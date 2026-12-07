@@ -40,6 +40,10 @@
 
 ## 客户端交付与待验事项
 
+- [x] **网页端产品化视觉**　保留 Hermes 原生 PTY/TUI 能力，补齐聊天工作区顶栏、连接状态、新建会话、面板切换和小屏布局；同时更新实际挂载的 `webui/` 用户入口，使侧栏、聊天消息、输入区、内容卡片和中枢抽屉与 iOS 产品表面统一。改动分别保存在 `backend/patches/0010-hermes-web-chat-shell.patch` 与 `backend/patches/0011-hodie-webui-visual-pass.patch`。
+- [x] **网页端静态校验**　`git diff --check` 和 `node --check backend/hermes/webui/app.js` 通过。当前环境没有可用浏览器，网页视觉尚未做浏览器截图验收。
+- [x] **本地 Hermes 实例**　NAS `hermes-web-dev` 已更新并重启，Dashboard 返回 302、Gateway 返回 200；更新前数据已保存为一致性备份 `data-consistent-before-20261208.tar.gz`。
+- [ ] **实体设备启动**　1.0.7（342）已安装到 iPhone 17，旧版本已由用户卸载；首次启动仍需在设备上信任 `inkroot2025@icloud.com`，当前 CoreDevice 还返回连接服务不可用，尚未开始真机 UI 回归。
 - [x] 后端 21 个测试文件联合回归 265 项通过；另外运行上游 Kanban 与技能扫描两组共 56 项通过。
 - [x] 阶段性 iOS 模拟器联合回归 116 项通过；Box 与头像专项 12 项通过。
 - [x] 上轮联合回归在 iPhone 17 模拟器（iOS 26.5）通过 200 项，失败 0，跳过 0，覆盖文件缓存切号、头像、点子、推送登记、月用量与设置。
@@ -50,4 +54,4 @@
 - [ ] APNs 发送通道及 Apple 签名真机送达，包含无效令牌反馈。当前设备登记可独立验收。
 - [ ] 将经过验收的后端或 iOS 构建发布至线上。本轮范围为本地验证。
 
-当前验收限制：`test_api_server_runs.py` 的普通客户端夹具现为自动发送适配器测试密钥，明确验证拒绝未认证请求的用例显式禁用认证，已修正 42 项用例的认证配置。NAS 当前 Hermes 源码没有测试树，相关测试未能在 NAS pytest 环境运行；代码通过 Python 编译检查，记忆迁移、API CRUD 和环境变量 reveal 在运行容器中单独实测。完整相关测试组待在开发检出中回归。
+当前验收限制：`test_api_server_runs.py` 的普通客户端夹具现为自动发送适配器测试密钥，明确验证拒绝未认证请求的用例显式禁用认证，已修正 42 项用例的认证配置。NAS 当前 Hermes 源码没有测试树，相关测试未能在 NAS pytest 环境运行；代码通过 Python 编译检查，记忆迁移、API CRUD 和环境变量 reveal 在运行容器中单独实测。网页端缺少浏览器截图验收，实体设备缺少信任证书和 CoreDevice 恢复后的启动回归。完整相关测试组待在开发检出中回归。
