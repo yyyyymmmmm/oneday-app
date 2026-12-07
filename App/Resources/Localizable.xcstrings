@@ -60974,6 +60974,12 @@
             "value": "Account"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuenta"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -92707,6 +92713,12 @@
             "value": "Server address"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección del servidor"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -113875,6 +113887,7 @@
       "extractionState" : "manual",
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Clear server address" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Borrar la dirección del servidor" } },
         "fr" : { "stringUnit" : { "state" : "translated", "value" : "Effacer l'adresse du serveur" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清空服务器地址" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清空伺服器地址" } }
@@ -113902,6 +113915,7 @@
       "extractionState" : "manual",
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Clear account" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Borrar el nombre de la cuenta" } },
         "fr" : { "stringUnit" : { "state" : "translated", "value" : "Effacer le compte" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清空账号" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清空帳號" } }
