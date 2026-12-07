@@ -1,520 +1,123 @@
-From bb6d1d259d55a759865291fae31e3841056cfc73 Mon Sep 17 00:00:00 2001
+From fa50263572e7104eca9e93128977ee72f9d44b4a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?=E6=9D=A8=E6=95=8F=E6=9D=B0?=
  <yangminjie@yangminjiedeMac-mini.local>
-Date: Tue, 8 Dec 2026 04:57:51 +0800
-Subject: [PATCH] Use structured memory records and support env-only login
+Date: Tue, 8 Dec 2026 05:44:33 +0800
+Subject: [PATCH] Tighten env reveal and test authentication fixtures
 
 ---
- hermes_cli/web_models.py                      |   7 +
- hermes_cli/web_routers/config_env.py          |   8 +-
- hermes_cli/web_routers/status.py              |  58 +++++-
- tests/gateway/test_api_server_runs.py         |  32 ++-
- .../test_config_env_schema_off_loop.py        |  16 ++
- tests/tools/test_memory_tool.py               |  21 ++
- tools/memory_tool_store.py                    | 184 ++++++++++++++++--
- 7 files changed, 294 insertions(+), 32 deletions(-)
+ hermes_cli/web_routers/config_env.py          |  6 +--
+ tests/gateway/test_api_server_runs.py         |  7 ++--
+ .../test_config_env_schema_off_loop.py        | 38 +++++++++++++++++--
+ 3 files changed, 42 insertions(+), 9 deletions(-)
 
-diff --git a/hermes_cli/web_models.py b/hermes_cli/web_models.py
-index 5e9367ed01..f621e8fc3b 100644
---- a/hermes_cli/web_models.py
-+++ b/hermes_cli/web_models.py
-@@ -236,6 +236,13 @@ class LearningMemoryCreate(BaseModel):
-     profile: Optional[str] = None
- 
- 
-+class LearningMemoryUpdate(BaseModel):
-+    id: str = Field(min_length=1, max_length=128)
-+    target: Literal["memory", "user"]
-+    content: str = Field(min_length=1, max_length=65536)
-+    profile: Optional[str] = None
-+
-+
- class LearningNodeRef(BaseModel):
-     id: str
-     profile: Optional[str] = None
 diff --git a/hermes_cli/web_routers/config_env.py b/hermes_cli/web_routers/config_env.py
-index 62cca6ab8a..2ba9c07c89 100644
+index 2ba9c07c89..bef349b602 100644
 --- a/hermes_cli/web_routers/config_env.py
 +++ b/hermes_cli/web_routers/config_env.py
-@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
+@@ -1230,10 +1230,10 @@ async def reveal_env_var(
  
- import contextlib
- import logging
-+import os
- import re
- import asyncio
- import time
-@@ -1230,7 +1231,12 @@ async def reveal_env_var(
      env_on_disk = await scoped_to_thread(body.profile or profile, load_env)
      value = env_on_disk.get(body.key)
+-    if value is None:
++    if value is None and body.key == "API_SERVER_KEY" and profile in (None, "default"):
+         # Container deployments commonly provide secrets through the process
+-        # environment and intentionally have no ~/.hermes/.env entry. The
+-        # Dashboard session remains the authorization boundary.
++        # environment and intentionally have no ~/.hermes/.env entry. Never
++        # expose arbitrary process variables or a root key to another profile.
+         value = os.environ.get(body.key)
      if value is None:
--        raise HTTPException(status_code=404, detail=f"{body.key} not found in .env")
-+        # Container deployments commonly provide secrets through the process
-+        # environment and intentionally have no ~/.hermes/.env entry. The
-+        # Dashboard session remains the authorization boundary.
-+        value = os.environ.get(body.key)
-+    if value is None:
-+        raise HTTPException(status_code=404, detail=f"{body.key} not found in the instance environment")
- 
-     _log.info("env/reveal: %s", body.key)
-     return {"key": body.key, "value": value}
-diff --git a/hermes_cli/web_routers/status.py b/hermes_cli/web_routers/status.py
-index 2a98cb6f4f..1c0a86e010 100644
---- a/hermes_cli/web_routers/status.py
-+++ b/hermes_cli/web_routers/status.py
-@@ -29,11 +29,11 @@ from hermes_cli.config import get_config_path, get_env_path
- from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
- from hermes_cli.version_info import get_version_info
- from hermes_constants import get_process_hermes_home, profile_name_for_home
--from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, LearningMemoryCreate, DebugShareRequest
-+from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, LearningMemoryCreate, LearningMemoryUpdate, DebugShareRequest
- from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
- from hermes_cli.web_routers.status_public import redact_status_for_unverified
- from pathlib import Path
--from typing import Any, Dict, Optional
-+from typing import Any, Dict, Literal, Optional
- 
- _log = logging.getLogger("hermes_cli.web_server")
- router = APIRouter()
-@@ -870,6 +870,60 @@ async def create_learning_memory(body: LearningMemoryCreate, profile: Optional[s
-     return await scoped_to_thread(body.profile or profile, _add)
- 
- 
-+@router.get("/api/learning/memories")
-+async def list_learning_memories(target: Literal["memory", "user"], profile: Optional[str] = None):
-+    from tools.memory_tool import MemoryStore, get_memory_dir
-+
-+    def _list():
-+        filename = "USER.md" if target == "user" else "MEMORY.md"
-+        return {"target": target, "entries": MemoryStore.structured_entries(get_memory_dir() / filename)}
-+
-+    return await scoped_to_thread(profile, _list)
-+
-+
-+@router.put("/api/learning/memory")
-+async def update_learning_memory(body: LearningMemoryUpdate, profile: Optional[str] = None):
-+    from tools.memory_tool import get_memory_dir, load_on_disk_store
-+
-+    def _update():
-+        store = load_on_disk_store()
-+        if not store.target_enabled(body.target):
-+            raise HTTPException(409, "This memory target is disabled")
-+        filename = "USER.md" if body.target == "user" else "MEMORY.md"
-+        entries = store.structured_entries(get_memory_dir() / filename)
-+        entry = next((item for item in entries if item["id"] == body.id), None)
-+        if entry is None:
-+            raise HTTPException(404, "Memory entry not found")
-+        result = store.replace(body.target, entry["content"], body.content, matched_entry=entry["content"])
-+        if not result["success"]:
-+            raise HTTPException(409, result.get("error", "Memory entry changed"))
-+        return {"ok": True, "entry": next(item for item in store.structured_entries(get_memory_dir() / filename)
-+                                             if item["content"] == body.content)}
-+
-+    return await scoped_to_thread(body.profile or profile, _update)
-+
-+
-+@router.delete("/api/learning/memory/{entry_id}")
-+async def delete_learning_memory(entry_id: str, target: Literal["memory", "user"], profile: Optional[str] = None):
-+    from tools.memory_tool import get_memory_dir, load_on_disk_store
-+
-+    def _delete():
-+        store = load_on_disk_store()
-+        if not store.target_enabled(target):
-+            raise HTTPException(409, "This memory target is disabled")
-+        filename = "USER.md" if target == "user" else "MEMORY.md"
-+        entries = store.structured_entries(get_memory_dir() / filename)
-+        entry = next((item for item in entries if item["id"] == entry_id), None)
-+        if entry is None:
-+            raise HTTPException(404, "Memory entry not found")
-+        result = store.remove(target, entry["content"], matched_entry=entry["content"])
-+        if not result["success"]:
-+            raise HTTPException(409, result.get("error", "Memory entry changed"))
-+        return {"ok": True, "id": entry_id}
-+
-+    return await scoped_to_thread(profile, _delete)
-+
-+
- @router.get("/api/learning/node")
- async def get_learning_node(id: str, profile: Optional[str] = None):
-     """Current content of a journey node (skill SKILL.md or memory chunk), for an edit prefill."""
+         raise HTTPException(status_code=404, detail=f"{body.key} not found in the instance environment")
 diff --git a/tests/gateway/test_api_server_runs.py b/tests/gateway/test_api_server_runs.py
-index b64c5e6cc3..a123c778ae 100644
+index a123c778ae..7d7de3e2cc 100644
 --- a/tests/gateway/test_api_server_runs.py
 +++ b/tests/gateway/test_api_server_runs.py
-@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
+@@ -39,7 +39,7 @@ class TestClient(AiohttpTestClient):
  
- import pytest
- from aiohttp import web
--from aiohttp.test_utils import TestClient, TestServer
-+from aiohttp.test_utils import TestClient as AiohttpTestClient, TestServer
+     def __init__(self, server, *args, authenticated=True, **kwargs):
+         if authenticated:
+-            adapter = server._app.get("api_server_adapter")
++            adapter = server.app.get("api_server_adapter")
+             api_key = getattr(adapter, "_api_key", "")
+             if api_key:
+                 headers = dict(kwargs.get("headers") or {})
+@@ -377,6 +377,7 @@ class TestStartRun:
+             PlatformConfig(
+                 enabled=True,
+                 extra={
++                    "key": "sk-secret",
+                     "model_routes": {
+                         "alias": {
+                             "model": "route/model",
+@@ -682,7 +683,7 @@ class TestRunEvents:
  
- from gateway.config import PlatformConfig
- from gateway.platforms.api_server_runs import _RunStream
-@@ -34,6 +34,20 @@ from tools import approval_gateway_wait
- from tests.waiting import async_wait_until
+         request = MagicMock()
+         request.match_info = {"run_id": run_id}
+-        request.headers = {}
++        request.headers = {"Authorization": "Bearer sk-secret"}
+         request.path = f"/v1/runs/{run_id}/events"
+         request.method = "GET"
  
- 
-+class TestClient(AiohttpTestClient):
-+    """Use the fixture adapter's configured credential for ordinary API tests."""
-+
-+    def __init__(self, server, *args, authenticated=True, **kwargs):
-+        if authenticated:
-+            adapter = server._app.get("api_server_adapter")
-+            api_key = getattr(adapter, "_api_key", "")
-+            if api_key:
-+                headers = dict(kwargs.get("headers") or {})
-+                headers.setdefault("Authorization", f"Bearer {api_key}")
-+                kwargs["headers"] = headers
-+        super().__init__(server, *args, **kwargs)
-+
-+
- # ---------------------------------------------------------------------------
- # Helpers
- # ---------------------------------------------------------------------------
-@@ -195,7 +209,7 @@ async def _read_sse_frame(response):
- 
- @pytest.fixture
- def adapter():
--    return _make_adapter()
-+    return _make_adapter(api_key="sk-secret")
- 
- 
- @pytest.fixture
-@@ -218,7 +232,7 @@ class TestStartRun:
-         app = _create_runs_app(auth_adapter)
-         handler = AsyncMock()
-         with patch.object(api_server_runs, "_handle_runs", handler):
--            async with TestClient(TestServer(app)) as cli:
-+            async with TestClient(TestServer(app), authenticated=False) as cli:
-                 response = await cli.post(
+@@ -897,7 +898,7 @@ class TestRunEvents:
+                 )
+                 attacker_resp = await cli.post(
                      "/v1/runs",
-                     data="{this body must never be parsed",
-@@ -1178,7 +1192,7 @@ class TestSteerRun:
-     @pytest.mark.asyncio
-     async def test_steer_requires_auth(self, auth_adapter):
-         app = _create_runs_app(auth_adapter)
--        async with TestClient(TestServer(app)) as cli:
-+        async with TestClient(TestServer(app), authenticated=False) as cli:
-             resp = await cli.post("/v1/runs/run_any/steer", json={"input": "hello"})
- 
-         assert resp.status == 401
-@@ -1897,7 +1911,7 @@ class TestRunIdempotency:
-         self, tmp_path
-     ):
-         path = tmp_path / "idem.db"
--        first_adapter = _make_adapter()
-+        first_adapter = _make_adapter(api_key="sk-secret")
-         _use_idempotency_db(first_adapter, path)
-         first_app = _create_runs_app(first_adapter)
-         async with TestClient(TestServer(first_app)) as cli:
-@@ -1921,7 +1935,7 @@ class TestRunIdempotency:
-                     await asyncio.sleep(0.05)
-         first_adapter._run_idempotency_store.close()
- 
--        restarted = _make_adapter()
-+        restarted = _make_adapter(api_key="sk-secret")
-         _use_idempotency_db(restarted, path)
-         restarted_app = _create_runs_app(restarted)
-         async with TestClient(TestServer(restarted_app)) as cli:
-@@ -1938,9 +1952,7 @@ class TestRunIdempotency:
-         from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
- 
-         path = tmp_path / "idem.db"
--        scope = hashlib.sha256(
--            b"default\0unauthenticated-test-listener"
--        ).hexdigest()
-+        scope = hashlib.sha256(b"default\0sk-secret").hexdigest()
-         store = RunIdempotencyStore(str(path))
-         store.reserve(
-             scope,
-@@ -1953,7 +1965,7 @@ class TestRunIdempotency:
-         )
-         store.close()
- 
--        restarted = _make_adapter()
-+        restarted = _make_adapter(api_key="sk-secret")
-         _use_idempotency_db(restarted, path)
-         app = _create_runs_app(restarted)
-         async with TestClient(TestServer(app)) as cli:
+-                    json={"input": "attacker", "session_id": "shared-project"},
++                    json={"input": "attacker", "session_id": "shared-project", "busy_mode": "queue"},
+                     headers={"Authorization": "Bearer sk-secret"},
+                 )
+                 assert victim_resp.status == 202
 diff --git a/tests/hermes_cli/web_routers/test_config_env_schema_off_loop.py b/tests/hermes_cli/web_routers/test_config_env_schema_off_loop.py
-index ad90da926c..226a0f541e 100644
+index 226a0f541e..1f2aee9757 100644
 --- a/tests/hermes_cli/web_routers/test_config_env_schema_off_loop.py
 +++ b/tests/hermes_cli/web_routers/test_config_env_schema_off_loop.py
-@@ -67,3 +67,19 @@ def test_get_egress_status_reads_off_the_loop_thread(monkeypatch):
-     assert "read" in idents, "the egress status read never ran"
-     assert idents["read"] != idents["loop"], "the egress status read ran on the event-loop thread"
-     assert result == {"text": "stub status text"}
+@@ -75,11 +75,43 @@ def test_reveal_reads_process_environment_when_dotenv_is_empty(monkeypatch):
+ 
+     monkeypatch.setattr(config_env, "_require_token", lambda request: None)
+     monkeypatch.setattr(config_env, "load_env", lambda: {})
+-    monkeypatch.setenv("ONEDAY_TEST_API_KEY", "container-secret")
++    monkeypatch.setenv("API_SERVER_KEY", "container-secret")
+     monkeypatch.setattr(config_env, "_reveal_timestamps", [])
+ 
+     result = asyncio.run(config_env.reveal_env_var(
+-        EnvVarReveal(key="ONEDAY_TEST_API_KEY"), request=object(), profile=None
++        EnvVarReveal(key="API_SERVER_KEY"), request=object(), profile=None
+     ))
+ 
+-    assert result == {"key": "ONEDAY_TEST_API_KEY", "value": "container-secret"}
++    assert result == {"key": "API_SERVER_KEY", "value": "container-secret"}
 +
 +
-+def test_reveal_reads_process_environment_when_dotenv_is_empty(monkeypatch):
-+    """Password sessions can resolve an API key in container-only deployments."""
++def test_reveal_does_not_expose_other_process_variables(monkeypatch):
++    from fastapi import HTTPException
 +    from hermes_cli.web_models import EnvVarReveal
 +
 +    monkeypatch.setattr(config_env, "_require_token", lambda request: None)
 +    monkeypatch.setattr(config_env, "load_env", lambda: {})
-+    monkeypatch.setenv("ONEDAY_TEST_API_KEY", "container-secret")
++    monkeypatch.setenv("ONEDAY_TEST_PRIVATE_ENV", "private-value")
 +    monkeypatch.setattr(config_env, "_reveal_timestamps", [])
 +
-+    result = asyncio.run(config_env.reveal_env_var(
-+        EnvVarReveal(key="ONEDAY_TEST_API_KEY"), request=object(), profile=None
-+    ))
-+
-+    assert result == {"key": "ONEDAY_TEST_API_KEY", "value": "container-secret"}
-diff --git a/tests/tools/test_memory_tool.py b/tests/tools/test_memory_tool.py
-index a1823dbd33..b8a1dc9784 100644
---- a/tests/tools/test_memory_tool.py
-+++ b/tests/tools/test_memory_tool.py
-@@ -425,6 +425,27 @@ class TestMemoryStorePersistence:
-         store.load_from_disk()
-         assert len(store.memory_entries) == 2
- 
-+    def test_structured_store_imports_legacy_markdown_once_and_keeps_entry_ids(self, tmp_path, monkeypatch):
-+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
-+        memory_file = tmp_path / "MEMORY.md"
-+        memory_file.write_text("first fact\n§\nsecond fact", encoding="utf-8")
-+
-+        rows = MemoryStore.structured_entries(memory_file)
-+        assert [row["content"] for row in rows] == ["first fact", "second fact"]
-+        assert len({row["id"] for row in rows}) == 2
-+        first_id = rows[0]["id"]
-+
-+        store = MemoryStore()
-+        store.load_from_disk()
-+        store.add("memory", "third fact")
-+        rows_after_write = MemoryStore.structured_entries(memory_file)
-+
-+        assert rows_after_write[0]["id"] == first_id
-+        assert [row["content"] for row in rows_after_write] == [
-+            "first fact", "second fact", "third fact"
-+        ]
-+        assert "third fact" in memory_file.read_text(encoding="utf-8")
-+
- 
- class TestMemoryStoreCharLimitOnLoad:
-     @pytest.mark.parametrize("filename, target", [("MEMORY.md", "memory"), ("USER.md", "user")])
-diff --git a/tools/memory_tool_store.py b/tools/memory_tool_store.py
-index fc0c193f10..e3ccf16f8b 100644
---- a/tools/memory_tool_store.py
-+++ b/tools/memory_tool_store.py
-@@ -4,10 +4,13 @@ Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) s
- in ``tools.memory_tool`` and is read lazily."""
- 
- import itertools
-+import hashlib
- import logging
- import os
- import re
-+import sqlite3
- import time
-+import uuid
- from contextlib import contextmanager, suppress
- from contextvars import ContextVar
- from pathlib import Path
-@@ -26,6 +29,141 @@ MEMORY_BLOCK_HEADERS = {
- ENTRY_DELIMITER = "\n§\n"
- 
- 
-+def _memory_database(path: Path) -> Path:
-+    return path.parent / "memory.sqlite3"
++    with pytest.raises(HTTPException) as error:
++        asyncio.run(config_env.reveal_env_var(
++            EnvVarReveal(key="ONEDAY_TEST_PRIVATE_ENV"), request=object(), profile=None
++        ))
++    assert error.value.status_code == 404
 +
 +
-+def _memory_target(path: Path) -> str:
-+    return "user" if path.name == "USER.md" else "memory"
++def test_reveal_does_not_use_root_key_for_named_profile(monkeypatch):
++    from fastapi import HTTPException
++    from hermes_cli.web_models import EnvVarReveal
 +
++    monkeypatch.setattr(config_env, "_require_token", lambda request: None)
++    monkeypatch.setattr(config_env, "load_env", lambda: {})
++    monkeypatch.setenv("API_SERVER_KEY", "container-secret")
++    monkeypatch.setattr(config_env, "_reveal_timestamps", [])
 +
-+def _memory_connection(path: Path) -> sqlite3.Connection:
-+    database = _memory_database(path)
-+    from hermes_constants import mkdir_under_hermes_home
-+
-+    mkdir_under_hermes_home(database.parent)
-+    connection = sqlite3.connect(database, timeout=10)
-+    connection.execute("PRAGMA busy_timeout=10000")
-+    connection.execute(
-+        "CREATE TABLE IF NOT EXISTS memory_entries ("
-+        "id TEXT PRIMARY KEY, target TEXT NOT NULL, position INTEGER NOT NULL, "
-+        "content TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
-+        "UNIQUE(target, content))"
-+    )
-+    connection.execute(
-+        "CREATE TABLE IF NOT EXISTS memory_store_meta ("
-+        "target TEXT PRIMARY KEY, migrated INTEGER NOT NULL, mirror_sha256 TEXT NOT NULL)"
-+    )
-+    try:
-+        os.chmod(database, 0o600)
-+    except OSError:
-+        pass
-+    return connection
-+
-+
-+def _memory_file_snapshot(path: Path) -> tuple[str, bool]:
-+    if not path.exists():
-+        return "", True
-+    try:
-+        return path.read_text(encoding="utf-8-sig"), True
-+    except (OSError, UnicodeDecodeError):
-+        return "", False
-+
-+
-+def _memory_digest(raw: str) -> str:
-+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-+
-+
-+def _memory_rows(connection: sqlite3.Connection, target: str) -> list[tuple[str, str]]:
-+    return connection.execute(
-+        "SELECT id, content FROM memory_entries WHERE target=? ORDER BY position, id",
-+        (target,),
-+    ).fetchall()
-+
-+
-+def _sync_memory_target(path: Path, connection: sqlite3.Connection) -> tuple[str, bool]:
-+    """Import legacy Markdown once, then accept edits to its compatibility mirror."""
-+    target = _memory_target(path)
-+    raw, read_ok = _memory_file_snapshot(path)
-+    if not read_ok:
-+        return "", False
-+    meta = connection.execute(
-+        "SELECT mirror_sha256 FROM memory_store_meta WHERE target=?", (target,)
-+    ).fetchone()
-+    digest = _memory_digest(raw)
-+    if meta is None:
-+        entries = list(dict.fromkeys(MemoryStore._parse_entries(raw)))
-+        now = str(time.time())
-+        with connection:
-+            connection.executemany(
-+                "INSERT OR IGNORE INTO memory_entries "
-+                "(id,target,position,content,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-+                [(str(uuid.uuid4()), target, i, entry, now, now) for i, entry in enumerate(entries)],
-+            )
-+            connection.execute(
-+                "INSERT OR REPLACE INTO memory_store_meta(target,migrated,mirror_sha256) VALUES(?,1,?)",
-+                (target, digest),
-+            )
-+    elif digest != meta[0]:
-+        entries = list(dict.fromkeys(MemoryStore._parse_entries(raw)))
-+        now = str(time.time())
-+        with connection:
-+            old = dict(connection.execute(
-+                "SELECT content,id FROM memory_entries WHERE target=?", (target,)
-+            ).fetchall())
-+            connection.execute("DELETE FROM memory_entries WHERE target=?", (target,))
-+            connection.executemany(
-+                "INSERT INTO memory_entries "
-+                "(id,target,position,content,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-+                [(old.get(entry, str(uuid.uuid4())), target, i, entry, now, now)
-+                 for i, entry in enumerate(entries)],
-+            )
-+            connection.execute(
-+                "UPDATE memory_store_meta SET mirror_sha256=? WHERE target=?", (digest, target)
-+            )
-+    rows = _memory_rows(connection, target)
-+    return ENTRY_DELIMITER.join(content for _, content in rows), True
-+
-+
-+def _replace_memory_rows(path: Path, entries: list[str]) -> list[dict[str, str]]:
-+    """Persist structured entries and refresh the human-readable compatibility mirror."""
-+    raw = ENTRY_DELIMITER.join(entries)
-+    try:
-+        atomic_write_text(path, raw, tmp_prefix=".mem_")
-+    except OSError as exc:
-+        raise RuntimeError(f"Failed to write memory file {path}: {exc}")
-+
-+    target = _memory_target(path)
-+    now = str(time.time())
-+    connection = _memory_connection(path)
-+    try:
-+        with connection:
-+            old_rows = connection.execute(
-+                "SELECT id, content, created_at, updated_at FROM memory_entries WHERE target=?", (target,)
-+            ).fetchall()
-+            old_by_content = {content: (entry_id, created_at, updated_at)
-+                              for entry_id, content, created_at, updated_at in old_rows}
-+            connection.execute("DELETE FROM memory_entries WHERE target=?", (target,))
-+            rows = []
-+            for position, content in enumerate(entries):
-+                entry_id, created_at, updated_at = old_by_content.get(content, (str(uuid.uuid4()), now, now))
-+                rows.append({"id": entry_id, "target": target, "content": content,
-+                             "position": position, "created_at": created_at, "updated_at": updated_at})
-+            connection.executemany(
-+                "INSERT INTO memory_entries "
-+                "(id,target,position,content,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-+                [(row["id"], target, row["position"], row["content"], row["created_at"], row["updated_at"])
-+                 for row in rows],
-+            )
-+            connection.execute(
-+                "INSERT OR REPLACE INTO memory_store_meta(target,migrated,mirror_sha256) VALUES(?,1,?)",
-+                (target, _memory_digest(raw)),
-+            )
-+        return rows
-+    finally:
-+        connection.close()
-+
-+
- def _scan_memory_content(content: str) -> Optional[str]:
-     """Error string if *content* matches injection/exfil patterns. Strict scope:
-     memory enters the system prompt, so a poisoned entry persists across sessions."""
-@@ -682,21 +820,14 @@ class MemoryStore:
- 
-     @staticmethod
-     def _read_raw_checked(path: Path) -> tuple[str, bool]:
--        """``(raw, read_ok)``; ``read_ok`` is False ONLY when the file EXISTS but can't be
--        read. Decoding stays STRICT (``errors="replace"`` would hand callers a lossy view
--        a save then persists); ``utf-8-sig`` strips a Notepad BOM off the first entry."""
--        if not path.exists():
--            return "", True
-+        """Read structured records and import legacy Markdown on first access."""
-+        connection = _memory_connection(path)
-         try:
--            # utf-8-sig strips a leading UTF-8 BOM (Notepad-edited memory files on Windows) and is
--            # byte-identical to utf-8 otherwise. Plain utf-8 kept U+FEFF glued to the first entry,
--            # corrupting matching/dedup for that entry forever (#10878 / PR #10888). Decode errors stay
--            # STRICT on purpose: errors="replace" would hand read-modify-write callers a lossy view that a
--            # subsequent save persists over the real bytes — the wipe class documented above. Undecodable
--            # bytes must surface as read_ok=False.
--            return path.read_text(encoding="utf-8-sig"), True
--        except (OSError, UnicodeDecodeError):
-+            return _sync_memory_target(path, connection)
-+        except (OSError, UnicodeDecodeError, sqlite3.Error):
-             return "", False
-+        finally:
-+            connection.close()
- 
-     @staticmethod
-     def _parse_entries(raw: str) -> list[str]:
-@@ -711,13 +842,28 @@ class MemoryStore:
- 
-     @staticmethod
-     def _write_file(path: Path, entries: list[str]):
--        """Atomic temp-file + rename: readers never see a truncated file. Callers
--        hold ``_file_lock`` (via ``_mutate``): a bare write from an earlier snapshot
--        drops concurrent entries (#119668)."""
-+        """Persist structured records and refresh the Markdown compatibility view."""
-+        _replace_memory_rows(path, entries)
-+
-+    @staticmethod
-+    def structured_entries(path: Path) -> list[dict[str, Any]]:
-+        """Return stable, profile-local records for native Dashboard clients."""
-+        _, read_ok = MemoryStore._read_raw_checked(path)
-+        if not read_ok:
-+            raise OSError(f"Memory store for {path.name} is unreadable")
-+        connection = _memory_connection(path)
-         try:
--            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_")
--        except OSError as e:
--            raise RuntimeError(f"Failed to write memory file {path}: {e}")
-+            target = _memory_target(path)
-+            return [
-+                {"id": entry_id, "target": target, "position": position, "content": content,
-+                 "created_at": created_at, "updated_at": updated_at}
-+                for entry_id, position, content, created_at, updated_at in connection.execute(
-+                    "SELECT id, position, content, created_at, updated_at "
-+                    "FROM memory_entries WHERE target=? ORDER BY position, id", (target,)
-+                ).fetchall()
-+            ]
-+        finally:
-+            connection.close()
- 
-     def _has_oversized_entry(self, target: str, raw: str) -> bool:
-         """True when one entry in *raw* is longer than the whole-file limit. A tool write
++    with pytest.raises(HTTPException) as error:
++        asyncio.run(config_env.reveal_env_var(
++            EnvVarReveal(key="API_SERVER_KEY"), request=object(), profile="secondary"
++        ))
++    assert error.value.status_code == 404
 -- 
 2.56.1
 
