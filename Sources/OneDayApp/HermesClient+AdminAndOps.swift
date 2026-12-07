@@ -1109,13 +1109,36 @@ extension HermesClient {
         )
     }
 
-    // MARK: - 推送登记（纯原生 Hermes 无内置 APNs 网关，改走原生 /api/webhooks，此处不发 404）
+    // MARK: - APNs 设备
 
     func registerPushToken(
-        config: ServerConfig, apiKey: String,
-        body: PushTokenRegistrationBody
+        config: ServerConfig, body: PushTokenRegistrationBody
     ) async throws -> PushTokenRegisteredResponse {
-        throw HermesError.pushEndpointNotReady
+        do {
+            return try await sendJSONDecoding(
+                config: config, path: "/api/push/devices/\(body.installationID.uuidString)",
+                method: "PUT", endpoint: "推送登记", body: [
+                    "device_token": .string(body.deviceToken),
+                    "environment": .string(body.environment.rawValue),
+                    "bundle_id": .string(body.bundleID),
+                    "app_version": .string(body.appVersion),
+                ]
+            )
+        } catch let error as HermesError {
+            switch error {
+            case .serverError(_, 404, _), .serverError(_, 405, _),
+                 .unexpectedStatus(_, 404), .unexpectedStatus(_, 405):
+                throw HermesError.pushEndpointNotReady
+            default: throw error
+            }
+        }
+    }
+
+    func removePushDevice(config: ServerConfig, installation: UUID) async throws {
+        try await sendJSON(
+            config: config, path: "/api/push/devices/\(installation.uuidString)",
+            method: "DELETE", endpoint: "取消推送登记"
+        )
     }
 
     // MARK: - 短时票据与会话管理（纯原生 Hermes 使用 Dashboard 会话 + API_SERVER_KEY，零 404）

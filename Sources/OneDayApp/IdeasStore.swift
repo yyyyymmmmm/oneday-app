@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OneDayCore
 
@@ -580,16 +581,26 @@ final class IdeasStore: TenantResettable {
         creating = true
         createError = nil
         defer { creating = false }
-        let request = BridgeIdeaCreateRequest.make(
+        var request = BridgeIdeaCreateRequest.make(
             title: title, detail: detail, goalId: goalId,
             category: category
         )
+        // Persist only a digest and the outstanding request ID. A lost POST receipt or
+        // a failed readback must retry the same creation, including after relaunch.
+        let fields = [config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? ""), request.title, request.detail, request.category, request.goalId]
+        let encoded = (try? JSONEncoder().encode(fields)) ?? Data()
+        let digest = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+        let pendingKey = "ideas.pendingCapture." + digest
+        let requestID = UserDefaults.standard.string(forKey: pendingKey).flatMap(UUID.init(uuidString:)) ?? UUID()
+        UserDefaults.standard.set(requestID.uuidString, forKey: pendingKey)
+        request.requestID = requestID
         do {
             let created = try await client.createIdea(
                 config: config, request: request
             )
             await refetch(appState: appState)
             if ideas.contains(where: { $0.id == created.id }) {
+                UserDefaults.standard.removeObject(forKey: pendingKey)
                 return true
             }
             createError = L10n.string("点子已提交，但还没有在列表里确认出现，请关闭后刷新核对。")

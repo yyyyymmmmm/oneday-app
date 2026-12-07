@@ -55,7 +55,9 @@ enum HermesSessionProvisioner {
             // 且该门随网关状态时开时闭、不可靠）。空种子落行改走
             // 网关直建（属主自家写口、恒可用）；带种子的落行
             // （分支克隆）不能丢种子，照旧抛 import 的错。
-            guard seed.isEmpty else { throw error }
+            guard seed.isEmpty,
+                  case HermesError.serverError(_, 503, "owner_unavailable") = error
+            else { throw error }
             ChatDiagTrace.record(
                 "会话供给 import 未达 id=\(id)：\((error as? HermesError)?.diagnosticDetail ?? error.localizedDescription)，回退网关直建"
             )

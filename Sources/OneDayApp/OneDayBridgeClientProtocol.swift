@@ -1,14 +1,9 @@
 import Foundation
 import OneDayCore
 
-/// oneday-bridge 客户端的协议面（§367 接缝）：本面
-/// 只收动态/点子/目标三店所用的 28 口，与 Hermes-
-/// ClientProtocol 同式——实客户端 OneDayBridgeClient
-/// 本体零改、经 extension  conform；三店改持本协议
-/// 注入（默认实客户端），测试得以用假客户端做请求
-/// 计数（CacheFreshnessGateC1Tests）。其余桥面
-/// （看板/监测/记忆等）不在本包范围，后续包按需扩入。
-protocol OneDayBridgeClientProtocol: Sendable {
+/// 动态、点子与目标数据客户端的协议面，供原生 Hermes
+/// 适配器及测试替身实现。其余桥面不在本协议范围内。
+protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     // MARK: - 动态
 
     func feedPosts(config: ServerConfig) async throws -> [BridgeFeedPost]
@@ -115,8 +110,6 @@ protocol OneDayBridgeClientProtocol: Sendable {
         config: ServerConfig, id: String
     ) async throws -> BridgeDelivery
 }
-
-extension OneDayBridgeClient: OneDayBridgeClientProtocol {}
 
 /// 默认实现：未接讨论信号的客户端（如测试假客户端）静默不记，
 /// 真客户端各自覆写（老桥走接口、原生桥落口味账）

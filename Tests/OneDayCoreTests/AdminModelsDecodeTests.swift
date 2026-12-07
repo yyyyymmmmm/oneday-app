@@ -149,6 +149,14 @@ final class AdminModelsDecodeTests: XCTestCase {
         let usage = try decoder.decode(UsageAnalytics.self, from: Data(json.utf8))
         let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-03T12:00:00Z"))
         XCTAssertEqual(usage.monthToDate(date).tokens, 321)
+        XCTAssertTrue(usage.monthIncludesEstimates(date))
+        for (method, expected) in [("recorded_at", false), ("includes_session_start_estimates", true),
+                                   ("session_start_estimate", true)] {
+            let labeled = json.replacingOccurrences(of: #""total_tokens":321"#,
+                with: "\"total_tokens\":321,\"attribution\":\"\(method)\"")
+            let result = try decoder.decode(UsageAnalytics.self, from: Data(labeled.utf8))
+            XCTAssertEqual(result.monthIncludesEstimates(date), expected)
+        }
         XCTAssertNil(usage.restricted(to: "2026-12-01"..."2026-12-03").monthlySummary)
     }
 

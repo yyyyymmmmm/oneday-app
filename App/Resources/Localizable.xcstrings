@@ -1074,6 +1074,7 @@
         }
       }
     },
+    "本月 Token 用量（含估算）": {"extractionState":"manual","localizations":{"en":{"stringUnit":{"state":"translated","value":"Monthly token usage (includes estimates)"}},"fr":{"stringUnit":{"state":"translated","value":"Jetons du mois (estimation partielle)"}},"zh-Hans":{"stringUnit":{"state":"translated","value":"本月 Token 用量（含估算）"}},"zh-Hant":{"stringUnit":{"state":"translated","value":"本月 Token 用量（含估算）"}}}},
     "本月 Token 用量": {
       "extractionState": "manual",
       "localizations": {

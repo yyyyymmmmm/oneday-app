@@ -120,7 +120,7 @@ struct AssistantDeliveryItem: View {
     let onOpenImage: (BridgeDelivery) -> Void
     let onOpenFile: (BridgeDelivery) -> Void
 
-    private let client = OneDayBridgeClient()
+    private var client: DeliveryResourceClient { DeliveryResourceClient(appState: appState) }
 
     var body: some View {
         Group {
@@ -235,7 +235,7 @@ struct DeliveryImageView: View {
     @Environment(AppState.self) private var appState
 
     let meta: BridgeDelivery
-    let client: OneDayBridgeClient
+    let client: DeliveryResourceClient
     let onOpen: () -> Void
 
     @State private var thumb: UIImage?
@@ -371,7 +371,7 @@ struct DeliveryFileCard: View {
     @Environment(AppState.self) private var appState
 
     let meta: BridgeDelivery
-    let client: OneDayBridgeClient
+    let client: DeliveryResourceClient
     let onOpen: () -> Void
 
     @State private var coverImage: UIImage?

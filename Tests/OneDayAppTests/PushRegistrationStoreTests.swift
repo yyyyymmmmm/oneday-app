@@ -13,6 +13,7 @@ final class PushRegistrationStoreTests: XCTestCase {
 
     private final class UploadStub: @unchecked Sendable {
         var bodies: [PushTokenRegistrationBody] = []
+        var removed: [UUID] = []
         var error: Error?
         var response = PushTokenRegisteredResponse(
             registered: true
@@ -20,7 +21,7 @@ final class PushRegistrationStoreTests: XCTestCase {
 
         func upload(
             client: HermesClientProtocol,
-            config: ServerConfig, apiKey: String,
+            config: ServerConfig,
             body: PushTokenRegistrationBody
         ) async throws -> PushTokenRegisteredResponse {
             bodies.append(body)
@@ -57,6 +58,7 @@ final class PushRegistrationStoreTests: XCTestCase {
             defaults: defaults,
             registerAction: { recorder.calls += 1 },
             environmentProvider: { environment },
+            remove: { _, _, id in stub.removed.append(id) },
             upload: stub.upload
         )
     }
@@ -68,8 +70,7 @@ final class PushRegistrationStoreTests: XCTestCase {
             client: FailingHermesClient(),
             config: ServerConfig(
                 rawInput: "https://hermes.didichou.site"
-            )!,
-            apiKey: "test-key"
+            )!
         )
     }
 
@@ -177,8 +178,26 @@ final class PushRegistrationStoreTests: XCTestCase {
         store.recordToken(Data([0xbb]))
         await awaitPhase(store, .registered)
         XCTAssertEqual(stub.bodies.count, 2)
+        XCTAssertEqual(stub.bodies.first?.installationID, stub.bodies.last?.installationID)
         XCTAssertEqual(stub.bodies.last?.deviceToken, "bb")
         XCTAssertEqual(store.snapshot?.tokenHex, "bb")
+    }
+
+    func testPermissionRevocationDeletesRegisteredDeviceAndNewGrantUsesFreshID() async {
+        let stub = UploadStub()
+        let store = makeStore(recorder: RegisterRecorder(), stub: stub)
+        adoptStubConnection(store)
+        await store.proceed(permission: .granted)
+        store.recordToken(Data([0xaa]))
+        await awaitPhase(store, .registered)
+        let original = stub.bodies.first?.installationID
+        await store.proceed(permission: .denied)
+        XCTAssertEqual(stub.removed.first, original)
+        XCTAssertEqual(store.phase, .idle)
+        await store.proceed(permission: .granted)
+        store.recordToken(Data([0xaa]))
+        await awaitPhase(store, .registered)
+        XCTAssertNotEqual(stub.bodies.last?.installationID, original)
     }
 
     // MARK: 上送分型

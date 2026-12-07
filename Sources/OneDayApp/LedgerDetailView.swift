@@ -175,9 +175,6 @@ struct LedgerDetailView: View {
             // LedgerMonitorChange）
             if !LedgerMonitorChange.isMonitorChange(itemID: item.id) {
                 await store.loadDetail(appState: appState, id: item.id)
-                await store.loadThreadDetail(
-                    appState: appState, item: item
-                )
                 await loadSessionStepsIfNeeded()
                 await refreshWhileActive()
             }
@@ -369,13 +366,10 @@ struct LedgerDetailView: View {
             // detailGone 时仍信列表快照的进行中——条目
             // 404 不代表活干完了
             let active = current.status.isActive
-            guard active else { return }
+            guard active, !store.detailGone, !(store.usesServerHistory && current.origin != "gateway_run") else { return }
             try? await Task.sleep(for: .seconds(3))
             if Task.isCancelled { return }
             await store.loadDetail(appState: appState, id: item.id)
-            await store.loadThreadDetail(
-                appState: appState, item: current
-            )
             await loadSessionStepsIfNeeded(force: true)
         }
     }
@@ -384,15 +378,13 @@ struct LedgerDetailView: View {
         isRetryingSteps = true
         defer { isRetryingSteps = false }
         await store.loadDetail(appState: appState, id: item.id)
-        await store.loadThreadDetail(
-            appState: appState, item: current
-        )
         await loadSessionStepsIfNeeded(force: true)
     }
 
     /// Muse 真源：线程真步空时，从会话 transcript 抽
     /// 本轮工具卡（优先于 history 状态变迁）。
     private func loadSessionStepsIfNeeded(force: Bool = false) async {
+        guard current.origin != "gateway_run" else { return }
         if !force,
            threadStepRows(serverNow: store.serverNow) != nil {
             return
@@ -791,7 +783,23 @@ struct LedgerDetailView: View {
     /// history → 空态。会话现场优先于空文案。
     @ViewBuilder
     private func stepsBlock(serverNow: Double) -> some View {
-        if !visibleMainSteps.isEmpty || !childStepGroups.isEmpty {
+        if current.origin == "gateway_run" {
+            if store.detailGone {
+                Text("这条活动记录已不存在。")
+            } else {
+                if let issue = store.detailIssue {
+                    Text(issue).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                }
+                let steps = store.nativeSteps(for: item.id, serverNow: serverNow)
+                if !steps.isEmpty {
+                    historyStepsContent(steps)
+                } else if store.detailLoading {
+                    ProgressView()
+                } else if store.detailIssue == nil {
+                    Text("暂无已记录的事件").font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                }
+            }
+        } else if !visibleMainSteps.isEmpty || !childStepGroups.isEmpty {
             activityStepsContent
         } else if let rows = threadStepRows(serverNow: serverNow) {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {

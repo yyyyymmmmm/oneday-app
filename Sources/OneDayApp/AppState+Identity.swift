@@ -7,38 +7,12 @@ import SwiftUI
 extension AppState {
     private func fetchResolvedIdentityName() async
         -> (name: String, updatedAt: Date?)? {
-        async let profile = fetchProfileSoulIdentity()
-        async let workspace = fetchWorkspaceFileIdentity()
-        let profileHit = await profile
-        let workspaceHit = await workspace
-
-        // 多源择优：显式「名字:」＞自称「我是X」＞
-        // 标题 `# X`；并丢掉模板名「我是谁」
-        let hits = [workspaceHit, profileHit].compactMap { $0 }
-        if let best = pickBestIdentityName(from: hits) {
-            return (best.name, best.updatedAt)
+        guard let profile = await fetchProfileSoulIdentity() else { return nil }
+        if AgentName.hasResolvedName(in: profile.raw), profile.name != "我是谁" {
+            return (profile.name, profile.updatedAt)
         }
-        return nil
-    }
-
-    private func pickBestIdentityName(
-        from hits: [IdentityNameHit]
-    ) -> IdentityNameHit? {
-        let usable = hits.filter {
-            AgentName.hasResolvedName(in: $0.raw)
-                && $0.name != "我是谁"
-        }
-        if let idFile = usable.first(where: \.fromIdentityFile) {
-            return idFile
-        }
-        // 正文含显式「名字:」的次之
-        if let labeled = usable.first(where: {
-            $0.raw.contains("名字:") || $0.raw.contains("名字：")
-                || $0.raw.lowercased().contains("name:")
-        }) {
-            return labeled
-        }
-        return usable.first
+        guard let legacy = await fetchWorkspaceFileIdentity() else { return nil }
+        return (legacy.name, legacy.updatedAt)
     }
 
     private struct IdentityNameHit {
@@ -82,7 +56,7 @@ extension AppState {
                     let isIdentityFile = path.lowercased().contains("identity")
                     if AgentName.hasResolvedName(in: text), name != "我是谁" {
                         return (index, IdentityNameHit(
-                            name: name, updatedAt: Date(), raw: text,
+                            name: name, updatedAt: nil, raw: text,
                             fromIdentityFile: isIdentityFile
                         ))
                     }
@@ -211,32 +185,7 @@ extension AppState {
         guard let fetched = await fetchResolvedIdentityName(), generation == accountGeneration else { return }
         identityNameResolved = true
         await adoptFetchedIdentityName(fetched)
-        // 对话落定等 force 路径：工作区已改名、档案
-        // soul 仍旧时，把档案标题也写齐，避免中枢只
-        // 读 profileSoul 的 bio／下一次误回落旧名
-        guard generation == accountGeneration else { return }
-        if force {
-            await reconcileProfileSoulNameIfNeeded(fetched.name)
-        }
-        sessionScope.hubStoreIfLoaded()?
-            .syncIdentityNameFromAppState()
-    }
-
-    /// 工作区 IDENTITY／SOUL 已是新名、默认档案 soul
-    /// 仍解析成旧名时，直连写穿档案（与 App 改名同口）。
-    /// 失败静默——呈现已以多源择优名为准，不挡刷新
-    private func reconcileProfileSoulNameIfNeeded(
-        _ resolvedName: String
-    ) async {
-        guard config != nil, !isDemo else { return }
-        let generation = accountGeneration
-        guard let profile = await fetchProfileSoulIdentity(), generation == accountGeneration
-        else { return }
-        guard profile.name != resolvedName else { return }
-        guard let workspace = await fetchWorkspaceFileIdentity(),
-              generation == accountGeneration, workspace.name == resolvedName
-        else { return }
-        _ = try? await writeAgentNameDirect(resolvedName)
+        sessionScope.hubStoreIfLoaded()?.syncIdentityNameFromAppState()
     }
 
     /// soul 编辑保存后的身份名重解析（§155 HUB-1）：
@@ -304,7 +253,7 @@ extension AppState {
     private func writeAgentNameDirect(
         _ rawName: String
     ) async throws {
-        guard let config else {
+        guard config != nil else {
             throw IdentityBridgeError.noKey
         }
         let name: String
@@ -316,7 +265,6 @@ extension AppState {
             )
         }
         let generation = accountGeneration
-        let outcome: (previousName: String, replacedTitle: Bool)
         do {
             let profiles = try await performAdmin { client, config in
                 try await client.profiles(config: config)
@@ -329,15 +277,9 @@ extension AppState {
                     L10n.string("身份名保存失败，请稍后再试。")
                 )
             }
-            outcome = try await performAdmin { client, config in
+            try await performAdmin { client, config in
                 let document = try await client.profileSoul(
                     config: config, name: profile.name
-                )
-                let previous = AgentName.resolve(
-                    soulContent: document.content
-                )
-                let replaced = AgentName.hasIdentityTitle(
-                    in: document.content
                 )
                 guard let updated = AgentName.applyingNewName(
                     name, to: document.content
@@ -351,8 +293,6 @@ extension AppState {
                     config: config, name: profile.name,
                     content: updated
                 )
-                return (previousName: previous,
-                        replacedTitle: replaced)
             }
         } catch let error as IdentityBridgeError {
             throw error
@@ -363,25 +303,7 @@ extension AppState {
                 L10n.string("身份名保存失败，请稍后再试。")
             )
         }
-        await reportAgentNameTrace(
-            config: config, name: name,
-            previousName: outcome.previousName,
-            replacedTitle: outcome.replacedTitle
-        )
     }
-
-    /// 改名留痕自报（§383 包一，best-effort）：
-    /// 五要素与桥 _set_name 自记同形（action=
-    /// identity.set_name、actor=user、target 为
-    /// soul 名位、result 摘要同桥文案式样），
-    /// detail 标 via=app-direct 以别于桥内改名；
-    /// 自报失败不回滚改名——落本地诊断留痕（对
-    /// 齐「留痕不许静默消失」口径的 App 侧等价物）
-    /// 纯原生模式下改名已直写官方 `/api/profiles/{name}/soul`，不再向旧伴生桥写 trace。
-    private func reportAgentNameTrace(
-        config: ServerConfig, name: String,
-        previousName: String, replacedTitle: Bool
-    ) async {}
 
     /// 身份写穿失败的诊断留痕短码：只记错误类别、不
     /// 嵌原文（§232 安全门同口径），供事后定案改名/

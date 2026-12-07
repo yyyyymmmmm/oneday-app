@@ -34,7 +34,7 @@ struct GlobalSearchView: View {
     @State private var searching = false
     @State private var searchTask: Task<Void, Never>?
 
-    private let bridgeClient = OneDayBridgeClient()
+    @Environment(\.modelContext) private var modelContext
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -106,17 +106,9 @@ struct GlobalSearchView: View {
             await cronStore.loadIfNeeded()
             if libraryStore.deliverables == nil {
                 _ = await libraryStore.refreshIfNeeded(
-                    currentConfigKey: appState.config?.baseString
+                    currentConfigKey: appState.config.map { $0.baseString + (appState.isDemo ? "#demo" : "") }
                 ) {
-                    guard let config = appState.config else {
-                        throw HermesError.sessionExpired
-                    }
-                    let page = try await bridgeClient.fileLibrary(
-                        config: config
-                    )
-                    return page.items.map {
-                        Deliverable(entry: $0.entry, source: $0.source)
-                    }
+                    try await DeliverablesView.fetchLibraryPage(appState: appState, container: modelContext.container)
                 }
             }
         }

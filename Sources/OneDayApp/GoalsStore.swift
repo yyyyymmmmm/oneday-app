@@ -342,10 +342,12 @@ final class GoalsStore: TenantResettable {
     /// 尝试从 Hermes 官方看板插件拉取任务并投影为目标列表；未开启看板插件时返回 false 触发无感回落
     private func tryLoadFromKanban(appState: AppState, now: Date, request: UUID) async -> Bool {
         guard let config = appState.config else { return false }
+        var boardDirectoryAvailable = false
         do {
             let boards = try await appState.performAdmin { client, cfg in
                 try await client.kanbanBoards(config: cfg)
             }
+            boardDirectoryAvailable = true
             guard activeLoad == request, appState.config == config else { return true }
             availableBoards = boards
             let targetBoard: String
@@ -374,14 +376,18 @@ final class GoalsStore: TenantResettable {
             return true
         } catch {
             guard activeLoad == request, appState.config == config else { return true }
-            if case .kanban = dataSourceMode {
-                if loadState != .ready { loadState = .failed((error as? HermesError)?.userMessage ?? error.localizedDescription) }
-                // 已有看板内容（含种子）：保旧不回落，
-                // 只标新鲜度
-                lastRefreshFailed = true
-                return true
+            let routeMissing: Bool
+            switch error {
+            case HermesError.unexpectedStatus(_, 404), HermesError.unexpectedStatus(_, 405),
+                 HermesError.serverError(_, 404, _), HermesError.serverError(_, 405, _):
+                routeMissing = true
+            default:
+                routeMissing = false
             }
-            return false
+            if !boardDirectoryAvailable && !isKanbanBacked && routeMissing { return false }
+            if loadState != .ready { loadState = .failed((error as? HermesError)?.userMessage ?? error.localizedDescription) }
+            lastRefreshFailed = true
+            return true
         }
     }
 
@@ -397,8 +403,8 @@ final class GoalsStore: TenantResettable {
     private static func projectKanbanTask(_ task: KanbanTask) -> BridgeGoal {
         let lowerStatus = task.status.lowercased()
         let isDone = lowerStatus == "done" || lowerStatus == "completed"
-        let created = (task.createdAt ?? Date()).timeIntervalSince1970
-        let updated = (task.completedAt ?? task.startedAt ?? task.createdAt ?? Date()).timeIntervalSince1970
+        let created = task.createdAt?.timeIntervalSince1970 ?? 0
+        let updated = (task.completedAt ?? task.startedAt ?? task.createdAt)?.timeIntervalSince1970 ?? created
         let activityState: GoalActivityState
         let activityLabel: String
         switch lowerStatus {
@@ -456,7 +462,7 @@ final class GoalsStore: TenantResettable {
             lastActivityAt: updated,
             polledAt: Date().timeIntervalSince1970
         )
-        let fp = "\(task.status)|\(Int(updated))|\(summaryText.hashValue)|\(task.currentRunId ?? 0)"
+        let fp = "\(task.status)|\(Int(updated))|\(MemoryDigest.sha256Hex(summaryText))|\(task.currentRunId ?? 0)"
         return BridgeGoal(
             id: task.id,
             title: task.title,
@@ -627,6 +633,13 @@ final class GoalsStore: TenantResettable {
         creating = true
         createError = nil
         defer { creating = false }
+        if dataSourceMode == .unknown {
+            await load(appState: appState)
+            guard appState.config == config, dataSourceMode != .unknown else {
+                createError = L10n.string("目标列表尚未同步，请刷新后重试。")
+                return nil
+            }
+        }
         if case .kanban(let board) = dataSourceMode {
             do {
                 if let parentId, personalTaskKey != nil {

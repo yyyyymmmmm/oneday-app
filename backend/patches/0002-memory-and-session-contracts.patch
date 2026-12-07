@@ -1,0 +1,446 @@
+From 7bbd5a6dc856ec836d04272e043eef1cf2fa28a7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9D=A8=E6=95=8F=E6=9D=B0?=
+ <yangminjie@yangminjiedeMac-mini.local>
+Date: Tue, 8 Dec 2026 03:38:47 +0800
+Subject: [PATCH] Unify memory writes and exercise native chat and session
+ contracts
+
+---
+ hermes_cli/web_models.py                      |  6 ++
+ hermes_cli/web_routers/status.py              | 20 ++++-
+ tests/agent/test_learning_mutations.py        | 22 ++++++
+ tests/gateway/test_api_server_jobs.py         | 76 +++++++++++++------
+ .../test_api_server_run_approval_choice.py    |  4 +-
+ tests/gateway/test_api_server_runs.py         | 15 ++--
+ .../test_api_session_create_after_delete.py   | 16 ++++
+ 7 files changed, 128 insertions(+), 31 deletions(-)
+
+diff --git a/hermes_cli/web_models.py b/hermes_cli/web_models.py
+index ed751b3c0020f34d97610852ee527b5271e5ff46..5e9367ed017b78c050ccd4a1ab041e22024e0822 100644
+--- a/hermes_cli/web_models.py
++++ b/hermes_cli/web_models.py
+@@ -230,6 +230,12 @@ class GitBranchSwitchBody(BaseModel):
+ class CuratorPause(BaseModel):
+     paused: bool
+ 
++class LearningMemoryCreate(BaseModel):
++    target: Literal["memory", "user"]
++    content: str = Field(min_length=1, max_length=65536)
++    profile: Optional[str] = None
++
++
+ class LearningNodeRef(BaseModel):
+     id: str
+     profile: Optional[str] = None
+diff --git a/hermes_cli/web_routers/status.py b/hermes_cli/web_routers/status.py
+index 8fb1cf204aced189ab16782b73fa42e280b4ea9e..2a98cb6f4f8205495d25f2ec82912338a8f44a31 100644
+--- a/hermes_cli/web_routers/status.py
++++ b/hermes_cli/web_routers/status.py
+@@ -29,7 +29,7 @@ from hermes_cli.config import get_config_path, get_env_path
+ from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
+ from hermes_cli.version_info import get_version_info
+ from hermes_constants import get_process_hermes_home, profile_name_for_home
+-from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
++from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, LearningMemoryCreate, DebugShareRequest
+ from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
+ from hermes_cli.web_routers.status_public import redact_status_for_unverified
+ from pathlib import Path
+@@ -852,6 +852,24 @@ async def _learning_mutation(profile: Optional[str], fn, status: int, fallback:
+     return res
+ 
+ 
++@router.post("/api/learning/memory")
++async def create_learning_memory(body: LearningMemoryCreate, profile: Optional[str] = None):
++    from tools.memory_tool import ENTRY_DELIMITER, load_on_disk_store
++
++    def _add():
++        store = load_on_disk_store()
++        if not store.target_enabled(body.target):
++            raise HTTPException(409, "This memory target is disabled")
++        if ENTRY_DELIMITER in body.content:
++            raise HTTPException(422, "Submit one memory entry at a time")
++        result = store.add(body.target, body.content)
++        if not result["success"]:
++            raise HTTPException(422, result.get("error", "Could not add memory"))
++        return {"ok": True}
++
++    return await scoped_to_thread(body.profile or profile, _add)
++
++
+ @router.get("/api/learning/node")
+ async def get_learning_node(id: str, profile: Optional[str] = None):
+     """Current content of a journey node (skill SKILL.md or memory chunk), for an edit prefill."""
+diff --git a/tests/agent/test_learning_mutations.py b/tests/agent/test_learning_mutations.py
+index 964fda057d3ad630652858c896ed87057d656446..fe0c322755e8730ac6671cfaa6651f1a518b42cb 100644
+--- a/tests/agent/test_learning_mutations.py
++++ b/tests/agent/test_learning_mutations.py
+@@ -254,3 +254,25 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
+     # The clicked card is gone now; its id must not fall back to whatever sits at that index.
+     result = mutate()
+     assert result["ok"] is False and "stale" in result["message"]
++
++
++def test_dashboard_create_and_edit_same_memory_as_agent(home):
++    from fastapi import FastAPI
++    from fastapi.testclient import TestClient
++    from hermes_cli.web_routers.status import router
++    from tools.memory_tool import load_on_disk_store
++
++    app = FastAPI()
++    app.include_router(router)
++    client = TestClient(app)
++    body = {"target": "user", "content": "New profile note"}
++    for _ in range(2):
++        assert client.post("/api/learning/memory", json=body).status_code == 200
++    assert load_on_disk_store().user_entries.count(body["content"]) == 1
++    graph = client.get("/api/learning/graph").json()
++    node = next(n for n in graph["nodes"] if n["label"] == body["content"])
++    assert client.get("/api/learning/node", params={"id": node["id"]}).json()["content"] == body["content"]
++    update = {"id": node["id"], "content": "Edited note"}
++    assert client.put("/api/learning/node", json=update).status_code == 200
++    assert client.put("/api/learning/node", json=update).status_code == 400
++    assert "Edited note" in load_on_disk_store().user_entries
+diff --git a/tests/gateway/test_api_server_jobs.py b/tests/gateway/test_api_server_jobs.py
+index 6a632e4a8b479eeac5ca786466a758b39941c651..d874c655d38ac5c31d84222d7e17f7066a4a96b2 100644
+--- a/tests/gateway/test_api_server_jobs.py
++++ b/tests/gateway/test_api_server_jobs.py
+@@ -49,6 +49,10 @@ def _make_adapter(api_key: str = "") -> APIServerAdapter:
+     return APIServerAdapter(config)
+ 
+ 
++def _jobs_client(app):
++    return TestClient(TestServer(app), headers={"Authorization": "Bearer jobs-test-key"})
++
++
+ def _create_app(adapter: APIServerAdapter) -> web.Application:
+     """Create the aiohttp app with jobs routes registered."""
+     app = web.Application(middlewares=[cors_middleware])
+@@ -68,7 +72,7 @@ def _create_app(adapter: APIServerAdapter) -> web.Application:
+ 
+ @pytest.fixture
+ def adapter():
+-    return _make_adapter()
++    return _make_adapter(api_key="jobs-test-key")
+ 
+ 
+ @pytest.fixture
+@@ -85,7 +89,7 @@ class TestListJobs:
+     async def test_list_jobs(self, adapter):
+         """GET /api/jobs returns job list."""
+         app = _create_app(adapter)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -112,7 +116,7 @@ class TestCreateJob:
+         """POST /api/jobs with valid body returns created job."""
+         app = _create_app(adapter)
+         mock_create = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -145,7 +149,7 @@ class TestCreateJob:
+         verified, so a job they create stays attributable after their pass expires."""
+         app = _create_app(adapter)
+         mock_create = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", mock_create):
+                 resp = await cli.post("/api/jobs", json={
+                     "name": "nightly", "schedule": "0 3 * * *", "prompt": "summarise the day"},
+@@ -164,7 +168,7 @@ class TestCreateJob:
+             SAMPLE_JOB,
+             RuntimeError("private callback URL and token"),
+         )
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_create", side_effect=failure
+             ):
+@@ -189,7 +193,7 @@ class TestCreateJob:
+         app = _create_app(adapter)
+         mock_create = MagicMock(return_value=SAMPLE_JOB)
+         mock_update = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_create", mock_create
+             ), patch(f"{_MOD}._cron_update", mock_update):
+@@ -207,7 +211,7 @@ class TestCreateJob:
+     async def test_create_job_prompt_too_long(self, adapter):
+         """POST /api/jobs with prompt > 5000 chars returns 400."""
+         app = _create_app(adapter)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True):
+                 resp = await cli.post("/api/jobs", json={
+                     "name": "test-job",
+@@ -229,7 +233,7 @@ class TestGetJob:
+         """GET /api/jobs/{id} returns job."""
+         app = _create_app(adapter)
+         mock_get = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -254,7 +258,7 @@ class TestUpdateJob:
+         app = _create_app(adapter)
+         updated_job = {**SAMPLE_JOB, "name": "new-name"}
+         mock_update = MagicMock(return_value=updated_job)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -289,7 +293,7 @@ class TestUpdateJob:
+         monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+         job = jobs.create_job(prompt="p", schedule="0 9 * * *", name="pre-market")
+         app = _create_app(adapter)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_update", jobs.update_job), \
+                     patch(f"{_MOD}._cron_create", jobs.create_job):
+                 resp = await cli.patch(f"/api/jobs/{job['id']}", json=patch_body)
+@@ -313,7 +317,7 @@ class TestDeleteJob:
+         """DELETE /api/jobs/{id} returns ok."""
+         app = _create_app(adapter)
+         mock_remove = MagicMock(return_value=True)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -337,7 +341,7 @@ class TestPauseJob:
+         app = _create_app(adapter)
+         paused_job = {**SAMPLE_JOB, "enabled": False}
+         mock_pause = MagicMock(return_value=paused_job)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -362,7 +366,7 @@ class TestResumeJob:
+         app = _create_app(adapter)
+         resumed_job = {**SAMPLE_JOB, "enabled": True}
+         mock_resume = MagicMock(return_value=resumed_job)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -387,7 +391,7 @@ class TestRunJob:
+         app = _create_app(adapter)
+         triggered_job = {**SAMPLE_JOB, "last_run": "2025-01-01T00:00:00Z"}
+         mock_trigger = MagicMock(return_value=triggered_job)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -405,7 +409,7 @@ class TestRunJob:
+         trigger_job as the transient extra_prompt."""
+         app = _create_app(adapter)
+         mock_trigger = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -425,7 +429,7 @@ class TestRunJob:
+         """Transient run prompt honors the same length cap as stored prompts."""
+         app = _create_app(adapter)
+         mock_trigger = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -443,7 +447,7 @@ class TestRunJob:
+         """Transient run prompt goes through the strict injection scanner."""
+         app = _create_app(adapter)
+         mock_trigger = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(
+                 f"{_MOD}._CRON_AVAILABLE", True
+             ), patch(
+@@ -504,7 +508,7 @@ class TestCronUnavailable:
+     async def test_cron_unavailable_list(self, adapter):
+         """GET /api/jobs returns 501 when _CRON_AVAILABLE is False."""
+         app = _create_app(adapter)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", False):
+                 resp = await cli.get("/api/jobs")
+                 assert resp.status == 501
+@@ -521,7 +525,7 @@ class TestCronUnavailable:
+             captured["job_id"] = job_id
+             return SAMPLE_JOB
+ 
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_pause", _plain_pause
+             ):
+@@ -541,7 +545,7 @@ class TestCronUnavailable:
+             captured["include_disabled"] = include_disabled
+             return [SAMPLE_JOB]
+ 
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_list", _plain_list
+             ):
+@@ -563,7 +567,7 @@ class TestCronUnavailable:
+             captured["updates"] = updates
+             return updated_job
+ 
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_update", _plain_update
+             ):
+@@ -604,7 +608,7 @@ class TestCronPromptScanParity:
+         reaches create_job."""
+         app = _create_app(adapter)
+         mock_create = MagicMock(return_value=SAMPLE_JOB)
+-        async with TestClient(TestServer(app)) as cli:
++        async with _jobs_client(app) as cli:
+             with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                 f"{_MOD}._cron_create", mock_create
+             ):
+@@ -618,3 +622,31 @@ class TestCronPromptScanParity:
+                 assert "Blocked" in data["error"] or "threat" in data["error"].lower()
+                 mock_create.assert_not_called()
+ 
++
++
++@pytest.mark.asyncio
++async def test_password_login_authorizes_only_its_own_gateway_and_honors_logout(monkeypatch):
++    import secrets
++    from hermes_cli.dashboard_auth import password_session
++    from plugins.dashboard_auth.basic import BasicAuthProvider, _settings, hash_password
++
++    monkeypatch.delenv("API_SERVER_KEY", raising=False)
++    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "owner")
++    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", hash_password("test-login"))
++    first_secret = secrets.token_hex(32)
++    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", first_secret)
++    panel = BasicAuthProvider(**_settings())
++    session = panel.complete_password_login(username="owner", password="test-login")
++    headers = {"Authorization": "Bearer " + session.access_token}
++    try:
++        for secret, expected in ((first_secret, 200), (secrets.token_hex(32), 401), (first_secret, 200)):
++            monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", secret)
++            password_session.reset_password_session_cache()
++            async with TestClient(TestServer(_create_app(_make_adapter()))) as cli:
++                with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_list", return_value=[]):
++                    assert (await cli.get("/api/jobs", headers=headers)).status == expected
++        panel.revoke_access_session(access_token=session.access_token)
++        async with TestClient(TestServer(_create_app(_make_adapter()))) as cli:
++            assert (await cli.get("/api/jobs", headers=headers)).status == 401
++    finally:
++        password_session.reset_password_session_cache()
+diff --git a/tests/gateway/test_api_server_run_approval_choice.py b/tests/gateway/test_api_server_run_approval_choice.py
+index 5220168577152bff49c73756953c21ac5525dae5..9e0aeed42bda78fe6ae9f608318aea7948564d55 100644
+--- a/tests/gateway/test_api_server_run_approval_choice.py
++++ b/tests/gateway/test_api_server_run_approval_choice.py
+@@ -13,8 +13,8 @@ from tools import approval_gateway_wait
+ @pytest.mark.asyncio
+ @pytest.mark.parametrize("answer", ["Approve", " ONCE "])
+ async def test_run_approval_resolves_spelling_variants_of_once_as_once(answer):
+-    adapter = _make_adapter()
+-    async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
++    adapter = _make_adapter(api_key="run-test-key")
++    async with TestClient(TestServer(_create_runs_app(adapter)), headers={"Authorization": "Bearer run-test-key"}) as cli:
+         with patch.object(adapter, "_create_agent") as mock_create:
+             mock_agent, agent_ready, _ = _make_slow_agent()
+             mock_create.return_value = mock_agent
+diff --git a/tests/gateway/test_api_server_runs.py b/tests/gateway/test_api_server_runs.py
+index 9a243ad2243366d03ee4b693374210822a94dc2f..b64c5e6cc3eaa528e7fa9c59c21a38b3d91711ec 100644
+--- a/tests/gateway/test_api_server_runs.py
++++ b/tests/gateway/test_api_server_runs.py
+@@ -393,7 +393,7 @@ class TestStartRun:
+ 
+     @pytest.mark.asyncio
+     @pytest.mark.parametrize("worker_fails", [False, True], ids=["completed", "failed"])
+-    async def test_events_stream_forwards_interim_commentary(self, adapter, worker_fails):
++    async def test_events_stream_forwards_interim_commentary(self, auth_adapter, worker_fails):
+         """Commentary reaches /v1/runs clients before the terminal event, even
+         when the worker finishes before asyncio wraps its Future (#67580)."""
+         import json
+@@ -408,6 +408,7 @@ class TestStartRun:
+                 return future
+ 
+         asyncio.get_running_loop().set_default_executor(CompletedWorkerExecutor(max_workers=1))
++        adapter = auth_adapter
+         app = _create_runs_app(adapter)
+ 
+         def create_agent(**kwargs):
+@@ -425,7 +426,7 @@ class TestStartRun:
+             agent.session_prompt_tokens = agent.session_completion_tokens = agent.session_total_tokens = 0
+             return agent
+ 
+-        async with TestClient(TestServer(app)) as cli:
++        async with TestClient(TestServer(app), headers={"Authorization": "Bearer sk-secret"}) as cli:
+             with patch.object(adapter, "_create_agent", side_effect=create_agent):
+                 resp = await cli.post("/v1/runs", json={"input": "hello"})
+                 run_id = (await resp.json())["run_id"]
+@@ -809,12 +810,13 @@ class TestRunEvents:
+             assert events[0]["delta"] == "shared"
+ 
+     @pytest.mark.asyncio
+-    async def test_reconnect_receives_exactly_missed_events_and_terminal(self, adapter):
++    async def test_reconnect_receives_exactly_missed_events_and_terminal(self, auth_adapter):
+         """Reconnect replays missed delta, steer, and terminal exactly once."""
++        adapter = auth_adapter
+         app = _create_runs_app(adapter)
+         create_agent, callbacks, ready, release = _make_scripted_agent()
+ 
+-        async with TestClient(TestServer(app)) as cli:
++        async with TestClient(TestServer(app), headers={"Authorization": "Bearer sk-secret"}) as cli:
+             with patch.object(adapter, "_create_agent", side_effect=create_agent):
+                 started = await cli.post("/v1/runs", json={"input": "hello"})
+                 run_id = (await started.json())["run_id"]
+@@ -1393,10 +1395,11 @@ class TestStopRun:
+                 assert adapter._run_statuses[run_id]["output"] == "late result"
+ 
+     @pytest.mark.asyncio
+-    async def test_stop_running_agent(self, adapter):
++    async def test_stop_running_agent(self, auth_adapter):
+         """Stop should interrupt the agent and cancel the task."""
++        adapter = auth_adapter
+         app = _create_runs_app(adapter)
+-        async with TestClient(TestServer(app)) as cli:
++        async with TestClient(TestServer(app), headers={"Authorization": "Bearer sk-secret"}) as cli:
+             with patch.object(adapter, "_create_agent") as mock_create:
+                 mock_agent, agent_ready, _ = _make_slow_agent()
+                 mock_create.return_value = mock_agent
+diff --git a/tests/gateway/test_api_session_create_after_delete.py b/tests/gateway/test_api_session_create_after_delete.py
+index 7dae00d0df7e7d6c0dbd9c361a10c6bf17aaf150..7795deb6eecf8e1aa205e6c2c034e691c5bd7252 100644
+--- a/tests/gateway/test_api_session_create_after_delete.py
++++ b/tests/gateway/test_api_session_create_after_delete.py
+@@ -35,3 +35,19 @@ async def test_creating_a_session_with_a_deleted_id_is_refused_by_name(api, owne
+         assert session_row(owner.persistence, 'client-conv') is None, 'the deleted row was recreated beside its fence'
+         fresh = await client.post('/api/sessions', json={'id': 'client-conv-2'}, headers=_AUTH)
+         assert fresh.status == 201, await fresh.text()
++
++
++@pytest.mark.asyncio
++async def test_concurrent_provisioning_of_one_client_id(api, owner):
++    import asyncio
++
++    api._api_key = _KEY
++    app = web.Application()
++    app.router.add_post('/api/sessions', api._handle_create_session)
++    async with TestClient(TestServer(app)) as client:
++        responses = await asyncio.gather(*(
++            client.post('/api/sessions', json={'id': 'same-client-id'}, headers=_AUTH)
++            for _ in range(2)
++        ))
++        assert sorted(r.status for r in responses) == [201, 409]
++        assert session_row(owner.persistence, 'same-client-id') is not None

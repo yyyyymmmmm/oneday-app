@@ -2,37 +2,28 @@ import OneDayDesign
 import OneDayCore
 import SwiftUI
 
-/// 记忆页（大厂标准）：KPI 白卡 + 胶囊搜索 +「长期记忆｜经验沉淀」大药丸分段
 struct MemoryView: View {
     @Environment(AppState.self) private var appState
 
+    var body: some View {
+        AccountMemoryView().id(appState.accountGeneration)
+    }
+}
+
+private struct AccountMemoryView: View {
+    @Environment(AppState.self) private var appState
     @State private var status: MemoryStatus?
     @State private var errorMessage: String?
     @State private var isLoading = false
     @State private var toast: AppToast?
     @State private var memoriesStore = MemoriesStore()
     @State private var learningStore = LearningGraphStore()
-    @State private var showMemoryEditorSheet = false
-    @State private var showMemoryRewindSheet = false
-    @State private var showCreateMemorySheet = false
     @State private var showMemoryAdvancedSheet = false
-    @State private var memorySearchText = ""
     var body: some View {
         List {
             Section {
                 NavigationLink {
-                    List { MemoryEntriesSection(store: memoriesStore, searchText: $memorySearchText) }
-                        .settingsListLayout()
-                        .navigationTitle("长期记忆")
-                        .searchable(text: $memorySearchText, prompt: Text("搜索记忆"))
-                        .refreshable { await memoriesStore.load(appState: appState) }
-                        .toolbar {
-                            if memoriesStore.loadState == .ready, memoriesStore.memoryGateEnabled != false {
-                                Button { memoriesStore.clearProposeError(); showCreateMemorySheet = true } label: {
-                                    Label("新建记忆", systemImage: "plus")
-                                }
-                            }
-                        }
+                    MemoryEntriesPage(store: memoriesStore)
                 } label: { Label("长期记忆", systemImage: "text.book.closed") }
                 NavigationLink {
                     List { LearningMemorySection(store: learningStore) }
@@ -40,11 +31,6 @@ struct MemoryView: View {
                         .refreshable { await learningStore.load(appState: appState) }
                 } label: { Label("经验沉淀", systemImage: "lightbulb") }
             }.foregroundStyle(DesignTokens.primaryText)
-            Section("记忆文档") {
-                NavigationLink("阅读 MEMORY.md") { HubMarkdownFile(path: "MEMORY.md") }
-                Button("编辑记忆文档") { showMemoryEditorSheet = true }
-                Button("版本回滚") { showMemoryRewindSheet = true }
-            }
             Section {
                 Button { showMemoryAdvancedSheet = true } label: {
                     Label("高级管理", systemImage: "slider.horizontal.3").foregroundStyle(DesignTokens.primaryText)
@@ -65,31 +51,14 @@ struct MemoryView: View {
             await memoriesStore.loadIfNeeded(appState: appState)
             await learningStore.loadIfNeeded(appState: appState)
         }
-        .sheet(isPresented: $showCreateMemorySheet) {
-            MemoryEntryEditorView(store: memoriesStore, mode: .create)
-        }
         .sheet(isPresented: $showMemoryAdvancedSheet) {
             MemoryAdvancedView(
                 status: $status,
                 errorMessage: $errorMessage,
                 isLoading: $isLoading,
                 toast: $toast,
-                showMemoryEditorSheet: $showMemoryEditorSheet,
-                showMemoryRewindSheet: $showMemoryRewindSheet,
                 reload: load
             )
-        }
-        .sheet(isPresented: $showMemoryEditorSheet) {
-            MemoryMarkdownEditorSheet(appState: appState) {
-                toast = AppToast.info("记忆文档与审批策略已保存。")
-                Task { await load() }
-            }
-        }
-        .sheet(isPresented: $showMemoryRewindSheet) {
-            MemoryRewindSheet(appState: appState) { targetRev in
-                toast = AppToast.info("已提交记忆回滚请求：\(targetRev)")
-                Task { await load() }
-            }
         }
     }
 
@@ -117,8 +86,6 @@ struct MemoryAdvancedView: View {
     @Binding var errorMessage: String?
     @Binding var isLoading: Bool
     @Binding var toast: AppToast?
-    @Binding var showMemoryEditorSheet: Bool
-    @Binding var showMemoryRewindSheet: Bool
     var reload: () async -> Void
 
     @State private var showClearOptions = false
@@ -285,44 +252,8 @@ struct MemoryAdvancedView: View {
                 value: status.builtinFiles["user"].map { AdminFormat.count($0) } ?? "—",
                 monospaced: true
             )
-            Button {
-                Haptics.selection()
-                showMemoryEditorSheet = true
-            } label: {
-                HStack(spacing: OneDayMetrics.spacingSM) {
-                    SettingsRowIcon(symbol: "square.and.pencil")
-                    Text("编辑记忆与档案")
-                        .font(.rowTitleL)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer()
-                    DisclosureChevron(font: .footnote.weight(.semibold))
-                }
-                .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                Haptics.selection()
-                showMemoryRewindSheet = true
-            } label: {
-                HStack(spacing: OneDayMetrics.spacingSM) {
-                    SettingsRowIcon(
-                        symbol:
-                            "clock.arrow.trianglehead.counterclockwise.rotate.90"
-                    )
-                    Text("版本历史与回滚")
-                        .font(.rowTitleL)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer()
-                    DisclosureChevron(font: .footnote.weight(.semibold))
-                }
-                .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         } header: {
-            SettingsSectionHeader("内置记忆文件与版本控制")
+            SettingsSectionHeader("内置记忆文件")
         }
         .listRowBackground(DesignTokens.rowBackground)
         .listRowInsets(OneDayMetrics.settingsRowInsets)

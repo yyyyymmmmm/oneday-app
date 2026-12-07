@@ -23,6 +23,11 @@ public struct ReleaseNoteEntry: Equatable, Sendable, Identifiable {
 public enum ReleaseNotes {
     /// 全部条目（新 → 旧）
     public static let entries: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(version: "1.0.7", highlights: [
+            "活动记录由 Hermes 统一保存，可在已连接设备间查看",
+            "聊天中的历史交付文件继续支持打开与预览",
+            "连接器、文件、记忆与用量管理改走 Hermes 原生接口",
+        ]),
         ReleaseNoteEntry(version: "1.0.0", highlights: [
             "正式版：连接器覆盖 Hermes 全量 66 条目录，原生品牌图标入包",
             "连接分流：无鉴权直装、GitHub PAT、OAuth 关页结算与人话错误",

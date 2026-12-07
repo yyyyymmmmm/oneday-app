@@ -78,7 +78,7 @@ struct DemoHermesClient: HermesClientProtocol {
     }
 
     func capabilities(config: ServerConfig, apiKey: String) async throws -> CapabilitiesResponse { throw HermesError.demoLimitReached }
-    func settingsRegistry(config: ServerConfig, apiKey: String) async throws -> SettingsRegistryResponse { throw HermesError.demoLimitReached }
+    func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse { throw HermesError.demoLimitReached }
     func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse { throw HermesError.demoLimitReached }
 
     /// 演示上游候选（与网关别名 hermes-agent 分开：选择器里
@@ -842,7 +842,7 @@ struct DemoHermesClient: HermesClientProtocol {
     func issueEnrollmentCode(config: ServerConfig, apiKey: String) async throws -> EnrollmentIssue { throw HermesError.demoLimitReached }
 
     func claimEnrollment(config: ServerConfig, code: String) async throws -> EnrollmentClaim { throw HermesError.demoLimitReached }
-    func registerPushToken(config: ServerConfig, apiKey: String, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse { throw HermesError.demoLimitReached }
+    func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse { throw HermesError.demoLimitReached }
     func listGrants(config: ServerConfig, apiKey: String) async throws -> GrantsListResponse { throw HermesError.demoLimitReached }
     func listApprovals(config: ServerConfig, apiKey: String) async throws -> ApprovalsListResponse {
         ApprovalsListResponse(approvals: [

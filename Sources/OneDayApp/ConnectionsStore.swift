@@ -21,43 +21,8 @@ final class ConnectionsStore {
 
     private let client = CompanionFrontClient()
 
-    /// 云电脑凭据镜像（从 Hermes 拉取的明文，供界面显示与编辑）
-    private(set) var boxCredentialMirror: BoxCredentialPayload?
-    private(set) var loadingCredential = false
-    private(set) var credentialError: String?
-
     var cloudComputers: [CompanionConnection] {
         connections.filter(\.isCloudComputer)
-    }
-
-    /// 拉取云电脑凭据镜像（Hermes 单一真源），并自动同步到本机 box.mcp.key，
-    /// 实现「登录一次 Hermes，云电脑预览与接管自动免密打通」
-    func fetchBoxCredential(id: String, appState: AppState) async {
-        guard !loadingCredential, let config = appState.config else { return }
-        loadingCredential = true
-        defer { loadingCredential = false }
-        do {
-            let mirror = try await client.fetchCredential(config: config, id: id)
-            boxCredentialMirror = mirror
-            credentialError = nil
-            let cleanKey = mirror.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanKey.isEmpty {
-                KeychainStore.save(cleanKey, account: "box.mcp.key")
-                if let mcpUrl = mirror.mcpUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !mcpUrl.isEmpty {
-                    UserDefaults.standard.set(mcpUrl, forKey: "box.mcp.url")
-                }
-            }
-        } catch OneDayBridgeError.recordGone {
-            // 旧版服务端尚未开放 GET /v1/front/connections/{id}/credential 时不误报“登录凭据被拒绝”
-            credentialError = L10n.string("当前服务端暂未开放凭据读取接口（云电脑状态如已生效可正常使用；如需本机预览请点下方更换凭据同步一次）。")
-            boxCredentialMirror = nil
-        } catch let error as OneDayBridgeError {
-            credentialError = error.userFacingText
-            boxCredentialMirror = nil
-        } catch {
-            credentialError = L10n.string("凭据没读出来，请稍后再试。")
-            boxCredentialMirror = nil
-        }
     }
 
 /// §416 新鲜度普查豁免：探测复合面一环（进页/下拉同序，含本地/设备探测），门不介入（判定表见 DESIGN §416）
@@ -70,19 +35,6 @@ final class ConnectionsStore {
                 config: config
             ).map { sanitized($0) }
             loadError = nil
-            // 276 第 2 件（一把钥匙）：同步触发点补齐
-            // ——凡经本口进连接列表/连接器面的刷新，顺
-            // 手把 box 凭据镜像同步一次（复用 fetchBox-
-            // Credential 既有同步逻辑：Hermes 真源→本
-            // 机 Keychain，服务端改了下次进面自动跟
-            // 上），不再只等用户点进云电脑详情页才同步
-            if let box = cloudComputers.first(where: {
-                $0.provider == "simular_box"
-            }) {
-                await fetchBoxCredential(
-                    id: box.id, appState: appState
-                )
-            }
         } catch let error as OneDayBridgeError {
             loadError = error == .noKey
                 ? L10n.string("还没有登录凭据，读不到电脑列表。")
@@ -283,7 +235,7 @@ final class ConnectionsStore {
         if let safe = ServerErrorText.userSafe(raw) {
             return safe
         }
-        ChatDiagTrace.record("连接回执 detail 未过安全门：\(raw)")
+        ChatDiagTrace.record("连接回执包含不可展示的详情")
         return fallback
     }
 

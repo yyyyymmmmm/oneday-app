@@ -4,6 +4,7 @@ import SwiftUI
 
 /// 通知设置（iOS 26 极简标准：线性无色图标 + 极简标题 + 触感反馈）
 struct NotificationSettingsView: View {
+    @Environment(AppState.self) private var appState
     @AppStorage("notify.category.approval.enabled")
     private var approvalEnabled = true
     @AppStorage("notify.category.runCompleted.enabled")
@@ -68,6 +69,11 @@ struct NotificationSettingsView: View {
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
+            if !appState.isDemo {
+                PushReadinessView(store: appState.pushRegistration)
+                    .listRowBackground(DesignTokens.rowBackground)
+                    .listRowInsets(OneDayMetrics.settingsRowInsets)
+            }
         }
         .settingsListLayout()
         .navigationTitle("通知")

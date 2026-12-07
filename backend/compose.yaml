@@ -1,0 +1,23 @@
+services:
+  hermes:
+    build: ./hermes
+    restart: unless-stopped
+    command: ["gateway", "run"]
+    environment:
+      HERMES_DASHBOARD: "1"
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${INSTANCE_LOGIN:?set the instance login}
+      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH: ${INSTANCE_PASSWORD_HASH:?set the instance password hash}
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
+      API_SERVER_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:${INSTANCE_DASHBOARD_PORT:?set the dashboard port}:9119"
+      - "127.0.0.1:${INSTANCE_GATEWAY_PORT:?set the gateway port}:8642"
+    volumes:
+      - data:/opt/data
+      - ../hermes-native-skills-cn/standing-context/SOUL.md:/opt/hermes/docker/SOUL.md:ro
+      - ../hermes-native-skills-cn/skills/claude-chat-cards:/opt/hermes/skills/oneday/claude-chat-cards:ro
+      - ../hermes-native-skills-cn/skills/claude-doc-markdown:/opt/hermes/skills/oneday/claude-doc-markdown:ro
+      - ../hermes-native-skills-cn/skills/claude-idea-capture:/opt/hermes/skills/oneday/claude-idea-capture:ro
+
+volumes:
+  data: {}

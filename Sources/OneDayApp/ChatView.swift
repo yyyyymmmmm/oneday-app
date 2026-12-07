@@ -2185,9 +2185,6 @@ struct ChatView: View {
                     await appState.sharedHubStore()
                         .refreshApprovalForChat()
                 }
-                Task {
-                    await refreshEchoTraces()
-                }
                 syncTailIfIdle(force: true)
                 // 发送失败机制包（语义 4）：落定同沿
                 // 的 drain 删除——它是死循环的自激触
@@ -2278,8 +2275,6 @@ struct ChatView: View {
             // 推送——P0 审计口径；§229 起拉成即物化
             // 为真条目；生成落定沿另有一次补刷，见
             // isStreaming 下降沿注）
-            guard !Task.isCancelled, openingID == currentThreadID else { return }
-            await refreshEchoTraces()
             guard !Task.isCancelled, openingID == currentThreadID else { return }
             syncTailIfIdle()
             // §251（换代包 2）：排版产物预热——进/切
@@ -4849,11 +4844,13 @@ struct ChatView: View {
         )
         var total: CGFloat = 0
         for (index, rawPath) in paths.enumerated() {
-            let name = (
-                FileLineAnchor.split(
-                    pathWithAnchor: rawPath
-                ).path as NSString
-            ).lastPathComponent
+            let path = FileLineAnchor.split(pathWithAnchor: rawPath).path
+            if FileSendAssembly.catalogPart(for: path) != nil {
+                total += FilePartCardView.estimatedHeight
+                if index > 0 { total += OneDayMetrics.spacingXS }
+                continue
+            }
+            let name = (path as NSString).lastPathComponent
             let measured = (name as NSString).size(
                 withAttributes: [.font: nameFont]
             ).width
@@ -7032,8 +7029,14 @@ struct ChatView: View {
                         ) {}
                     } else {
                         let file = FileLineAnchor.split(pathWithAnchor: paths[index])
-                        FileChip(path: file.path) {
-                            openChatFile(file.path, anchor: file.anchor)
+                        if let part = FileSendAssembly.catalogPart(for: file.path, size: fileMetadataStore.metadata(for: file.path)?.size) {
+                            FilePartCardView(part: part) { url in
+                                chatQuickLookItem = ChatQuickLookItem(url: url, name: part.fileName)
+                            }
+                        } else {
+                            FileChip(path: file.path) {
+                                openChatFile(file.path, anchor: file.anchor)
+                            }
                         }
                     }
                 }
@@ -7230,7 +7233,7 @@ struct ChatView: View {
         }
         Task {
             if let data = await DeliveryStore.shared.content(
-                id: meta.id, client: OneDayBridgeClient(), appState: appState
+                id: meta.id, client: DeliveryResourceClient(appState: appState), appState: appState
             ) {
                 let cacheURL = ChatFileStore.cacheURL(for: meta.path)
                 do {
@@ -8162,39 +8165,6 @@ struct ChatView: View {
             _ = await backfiller.syncTail(
                 thread: thread, context: modelContext
             )
-        }
-    }
-
-    func refreshEchoTraces() async {
-        guard let config = appState.config else { return }
-        guard let thread = currentThread else { return }
-        let threadID = thread.id
-        let isMain = isCurrentMainThread
-        let client = OneDayBridgeClient()
-        do {
-            let fetched: [BridgeTrace]
-            if isMain {
-                fetched = try await client.traces(
-                    config: config, limit: 100
-                )
-            } else if let sessionID = thread.serverSessionID {
-                fetched = try await client.traces(
-                    config: config, limit: 100,
-                    targetId: sessionID
-                )
-            } else {
-                return
-            }
-            guard currentThread?.id == threadID else { return }
-            TraceEchoMaterializationRunner.run(
-                traces: fetched,
-                thread: thread,
-                isMainThread: isMain,
-                agentName: appState.agentDisplayName,
-                context: modelContext
-            )
-        } catch {
-            // 保留已有回响（见函数头注）
         }
     }
 

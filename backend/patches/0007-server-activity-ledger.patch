@@ -1,0 +1,538 @@
+From f2d750895ab55f3cb3e16343c9f5e0d37aa790a4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9D=A8=E6=95=8F=E6=9D=B0?=
+ <yangminjie@yangminjiedeMac-mini.local>
+Date: Tue, 8 Dec 2026 04:28:06 +0800
+Subject: [PATCH] Add durable per-profile activity ledger
+
+---
+ gateway/platforms/api_server.py               |   6 +-
+ gateway/platforms/api_server_activity.py      | 215 ++++++++++++++++++
+ .../platforms/api_server_run_idempotency.py   |  19 ++
+ gateway/platforms/api_server_runs.py          |  66 ++++++
+ tests/gateway/test_api_server_activity.py     |  84 +++++++
+ 5 files changed, 389 insertions(+), 1 deletion(-)
+ create mode 100644 gateway/platforms/api_server_activity.py
+ create mode 100644 tests/gateway/test_api_server_activity.py
+
+diff --git a/gateway/platforms/api_server.py b/gateway/platforms/api_server.py
+index ef27d58deb..4368c078ef 100755
+--- a/gateway/platforms/api_server.py
++++ b/gateway/platforms/api_server.py
+@@ -50,7 +50,7 @@ _STATIC_FEATURE_FLAGS = {
+     "run_approval_response": True, "tool_progress_events": True, "approval_events": True,
+     "session_resources": True, "model_options": True, "session_chat": True,
+     "session_chat_streaming": True, "session_fork": True, "session_model_lock": True,
+-    "reasoning_streaming": True,
++    "reasoning_streaming": True, "activity_runs": True,
+     "admin_config_rw": False, "jobs_admin": False, "memory_write_api": False,
+     "skills_api": True, "audio_api": False, "realtime_voice": False,
+     "session_continuity_header": "X-Hermes-Session-Id",
+@@ -3218,6 +3218,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
+         # exists, so /v1/runs/{id}* control is confined to the starting profile.
+         # See #93689.
+         self._run_owners[run_id] = self._run_idempotency_scope(request)
++        _api_runs.activity.bind(self, request, run_id, _api_request_profile.get())
+         self._set_run_status(
+             run_id, "queued", session_id=session_id, model=ctx["body"].get("model", self._model_name))
+ 
+@@ -3234,6 +3235,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
+                     if event_type == "tool.completed" and kwargs.get("is_error")
+                     else event_type
+                 )
++                _api_runs.activity.observe(self, run_id, kind=event_name, tool=tool_name, identity=kwargs.get("tool_call_id"))
+                 events.enqueue(event_name, {"message_id": message_id, "tool_name": tool_name, "preview": preview, "args": args})
+ 
+         def _commentary(text: str, *, already_streamed: bool = False) -> None:
+@@ -3979,6 +3981,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
+     def _release_run_owner_if_forgotten(self, run_id: str) -> None:
+         _api_runs._release_run_owner_if_forgotten(self, run_id)
+ 
++    _handle_activity_runs = _run_route_delegate("_handle_activity_runs")
++    _handle_activity_detail = _run_route_delegate("_handle_activity_detail")
+     _handle_get_run = _run_route_delegate("_handle_get_run")
+     _handle_run_events = _run_route_delegate("_handle_run_events")
+     _handle_run_approval = _run_route_delegate("_handle_run_approval")
+diff --git a/gateway/platforms/api_server_activity.py b/gateway/platforms/api_server_activity.py
+new file mode 100644
+index 0000000000..f7c74c1986
+--- /dev/null
++++ b/gateway/platforms/api_server_activity.py
+@@ -0,0 +1,215 @@
++"""Public activity projection. The only persisted evidence is an event kind, safe
++tool identifier, timestamp, count and a digest used to suppress callback replays."""
++import hashlib
++import logging
++import re
++import sqlite3
++import threading
++import time
++import uuid
++from pathlib import Path
++
++
++TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
++STATES = TERMINAL | {"queued", "running", "stopping", "waiting_for_approval", "unknown"}
++TOOLS = {"tool.started", "tool.completed", "tool.failed"}
++TOOL_NAME = re.compile(r"[a-z][a-z0-9_.]{0,63}\Z")
++FILE_ID = re.compile(r"[a-fA-F0-9]{64}\Z")
++LOG = logging.getLogger(__name__)
++
++
++def _token(identity):
++    return hashlib.sha256(identity.encode()).hexdigest() if isinstance(identity, str) and identity else None
++
++
++class ActivityLedger:
++    def __init__(self, path=None):
++        if path is None:
++            from hermes_constants import get_hermes_home
++            path = get_hermes_home() / "activity_ledger.db"
++        path = Path(path)
++        path.parent.mkdir(parents=True, exist_ok=True)
++        self.conn = sqlite3.connect(path, check_same_thread=False, timeout=2, isolation_level=None)
++        self.conn.row_factory = sqlite3.Row
++        self.lock = threading.Lock()
++        path.chmod(0o600)
++        self.conn.execute("PRAGMA journal_mode=WAL")
++        self.conn.executescript("""
++            CREATE TABLE IF NOT EXISTS activity (
++                seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, run_id TEXT NOT NULL, session_id TEXT,
++                status TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
++                owner_pid INTEGER NOT NULL, owner_started INTEGER NOT NULL,
++                tool_count INTEGER NOT NULL DEFAULT 0, approval_count INTEGER NOT NULL DEFAULT 0,
++                file_count INTEGER NOT NULL DEFAULT 0, tool_name TEXT, UNIQUE(scope,run_id)
++            );
++            CREATE INDEX IF NOT EXISTS activity_page ON activity(scope,seq DESC);
++            CREATE TABLE IF NOT EXISTS activity_event (
++                seq INTEGER PRIMARY KEY, activity_id INTEGER NOT NULL, kind TEXT NOT NULL,
++                at REAL NOT NULL, tool_name TEXT, identity TEXT, count INTEGER,
++                UNIQUE(activity_id,kind,identity)
++            );
++            CREATE INDEX IF NOT EXISTS activity_history ON activity_event(activity_id,seq);
++            CREATE TABLE IF NOT EXISTS activity_imported (scope TEXT PRIMARY KEY);
++        """)
++
++    def close(self):
++        with self.lock:
++            self.conn.close()
++
++    def change(self, scope, run_id, state, *, created, session, owner, kind=None, name=None,
++               identity=None, files=(), at=None, existing_only=False):
++        if not scope or state not in STATES:
++            return False
++        now = time.time() if at is None else at
++        with self.lock:
++            self.conn.execute("BEGIN IMMEDIATE")
++            try:
++                changed = self._change(scope, run_id, state, created, session, owner, kind,
++                                       name, identity, files, now, existing_only)
++                self.conn.commit()
++                return changed
++            except BaseException:
++                self.conn.rollback()
++                raise
++
++    def _change(self, scope, run_id, state, created, session, owner, kind, name, identity, files, now, existing_only):
++        row = self.conn.execute("SELECT * FROM activity WHERE scope=? AND run_id=?", (scope, run_id)).fetchone()
++        if row is not None and row["status"] in TERMINAL:
++            return False
++        # A terminal plain-text answer is intentionally absent from this ledger.
++        # Late callbacks for such a run must not retroactively create a partial record.
++        if row is None and state in TERMINAL and kind in TOOLS | {"approval.request", "clarify.request"}:
++            return False
++        file_ids = {f["file_id"] for f in files if isinstance(f, dict) and f.get("type") == "file"
++                    and isinstance(f.get("file_id"), str) and FILE_ID.fullmatch(f["file_id"])}
++        if row is None:
++            if existing_only or not (kind in TOOLS or kind in ("approval.request", "clarify.request") or file_ids):
++                return False
++            seq = self.conn.execute("""INSERT INTO activity(scope,run_id,session_id,status,created_at,
++                updated_at,owner_pid,owner_started) VALUES(?,?,?,?,?,?,?,?)""",
++                (scope, run_id, session, "queued", created, created, *owner)).lastrowid
++            self._event(seq, "run.queued", created)
++            previous = "queued"
++            changed = True
++        else:
++            seq, previous = row["seq"], row["status"]
++            changed = False
++        if kind in TOOLS:
++            tool = name if isinstance(name, str) and TOOL_NAME.fullmatch(name) else "tool"
++            key = _token(identity)
++            # Old callbacks without call IDs still occur. Match a completion to the
++            # oldest unclosed start of this tool. Each distinct start is one call.
++            if not key and kind != "tool.started":
++                open_call = self.conn.execute("""SELECT identity FROM activity_event s WHERE activity_id=?
++                    AND kind='tool.started' AND tool_name=? AND NOT EXISTS(SELECT 1 FROM activity_event e
++                    WHERE e.activity_id=s.activity_id AND e.identity=s.identity AND e.kind IN
++                    ('tool.completed','tool.failed')) ORDER BY seq LIMIT 1""", (seq, tool)).fetchone()
++                key = open_call[0] if open_call else None
++            key = key or uuid.uuid4().hex
++            seen = self.conn.execute("""SELECT 1 FROM activity_event WHERE activity_id=?
++                AND identity=? AND kind LIKE 'tool.%' LIMIT 1""", (seq, key)).fetchone()
++            if self._event(seq, kind, now, tool, key) and not seen:
++                self.conn.execute("UPDATE activity SET tool_count=tool_count+1,tool_name=COALESCE(tool_name,?) WHERE seq=?",
++                                  (tool, seq))
++                changed = True
++        elif kind in ("approval.request", "clarify.request"):
++            if identity or previous != "waiting_for_approval":
++                if self._event(seq, kind, now, key=_token(identity)):
++                    self.conn.execute("UPDATE activity SET approval_count=approval_count+1 WHERE seq=?", (seq,))
++                    changed = True
++        if file_ids:
++            # One immutable delivery set accompanies a terminal receipt. Never copy filenames or ticket URLs.
++            if self._event(seq, "file.delivered", now, key="receipt", count=len(file_ids)):
++                self.conn.execute("UPDATE activity SET file_count=? WHERE seq=?", (len(file_ids), seq))
++                changed = True
++        if state != previous:
++            self._event(seq, "run." + state, now)
++            changed = True
++        if session and session != (row["session_id"] if row else None):
++            changed = True
++        if changed:
++            self.conn.execute("UPDATE activity SET status=?,session_id=COALESCE(?,session_id),updated_at=? WHERE seq=?",
++                              (state, session, now, seq))
++        return changed
++
++    def _event(self, seq, kind, now, tool=None, key=None, count=None):
++        return self.conn.execute("""INSERT OR IGNORE INTO activity_event(activity_id,kind,at,tool_name,identity,count)
++            VALUES(?,?,?,?,?,?)""", (seq, kind, now, tool, key, count)).rowcount == 1
++
++    def _public(self, row):
++        names = [entry[0] for entry in self.conn.execute("""SELECT tool_name FROM activity_event WHERE
++            activity_id=? AND tool_name IS NOT NULL GROUP BY tool_name ORDER BY MIN(seq)""", (row["seq"],))]
++        return {k: row[k] for k in ("run_id", "session_id", "status", "created_at", "updated_at", "tool_name",
++                                    "tool_count", "approval_count", "file_count")} | {
++            "category": "file" if row["file_count"] else "tool" if row["tool_count"] else "approval",
++            "tool_names": names}
++
++    def list(self, scope, *, limit=50, cursor=None):
++        if not 1 <= limit <= 100:
++            raise ValueError("Invalid limit")
++        before = 2 ** 63 - 1
++        if cursor is not None:
++            if not re.fullmatch(r"[1-9][0-9]{0,18}", cursor) or int(cursor) > before:
++                raise ValueError("Invalid cursor")
++            before = int(cursor)
++        with self.lock:
++            rows = self.conn.execute("SELECT * FROM activity WHERE scope=? AND seq<? ORDER BY seq DESC LIMIT ?",
++                                     (scope, before, limit + 1)).fetchall()
++            return {"items": [self._public(row) for row in rows[:limit]],
++                    "next_cursor": str(rows[limit - 1]["seq"]) if len(rows) > limit else None}
++
++    def detail(self, scope, run_id):
++        with self.lock:
++            row = self.conn.execute("SELECT * FROM activity WHERE scope=? AND run_id=?", (scope, run_id)).fetchone()
++            if row is None:
++                return None
++            events = self.conn.execute("""SELECT kind,at,tool_name,count FROM activity_event
++                WHERE activity_id=? ORDER BY seq""", (row["seq"],))
++            return {"run": self._public(row), "events": [{k: e[k] for k in e.keys() if e[k] is not None} for e in events]}
++
++    def refresh(self, adapter, scope, old_scope):
++        from gateway.platforms.api_server_authority_runs import run_projection
++        from gateway.platforms.api_server_runs import _owner_alive
++        with self.lock:
++            imported = self.conn.execute("SELECT 1 FROM activity_imported WHERE scope=?", (scope,)).fetchone()
++        if not imported:
++            # Previous versions retained only idempotent runs briefly. Only structured
++            # terminal file receipts prove a user-visible activity in those rows.
++            for rid, state in adapter._run_idempotency_store.activity_file_history(old_scope):
++                self.change(scope, rid, state["status"], created=state["created_at"], session=state.get("session_id"),
++                            owner=(0, 0), files=state["files"], at=state.get("updated_at"))
++            with self.lock:
++                self.conn.execute("INSERT OR IGNORE INTO activity_imported VALUES(?)", (scope,))
++        with self.lock:
++            live = self.conn.execute("""SELECT * FROM activity WHERE scope=? AND status NOT IN
++                ('completed','failed','cancelled','interrupted')""", (scope,)).fetchall()
++        for row in live:
++            if _owner_alive(row["owner_pid"], row["owner_started"]):
++                continue
++            # A managed admission may have survived its observing gateway worker.
++            latest = run_projection(adapter, row["run_id"])
++            state = latest["status"] if latest else "interrupted"
++            if state != row["status"]:
++                self.change(scope, row["run_id"], state, created=row["created_at"], session=row["session_id"],
++                            owner=(0, 0), files=(latest or {}).get("files", ()), existing_only=True)
++
++
++def bind(adapter, request, run_id, profile):
++    if not adapter._room_grant_token(request):
++        adapter._activity_scopes[run_id] = profile or "default"
++
++
++def observe(adapter, run_id, *, kind=None, tool=None, identity=None, files=(), status=None):
++    ledger = getattr(adapter, "_activity_ledger", None)
++    scope = getattr(adapter, "_activity_scopes", {}).get(run_id)
++    if ledger is None or not scope:
++        return
++    row = adapter._run_statuses.get(run_id, {})
++    try:
++        ledger.change(scope, run_id, status or row.get("status", "running"),
++                      created=row.get("created_at", time.time()), session=row.get("session_id"),
++                      owner=(adapter._run_owner_pid, adapter._run_owner_started), kind=kind,
++                      name=tool, identity=identity, files=files or ())
++    except (OSError, sqlite3.Error):
++        LOG.exception("Activity ledger write failed")
++        adapter._activity_write_failed = True
+diff --git a/gateway/platforms/api_server_run_idempotency.py b/gateway/platforms/api_server_run_idempotency.py
+index 0d4ed390f4..23b0c1f9e0 100755
+--- a/gateway/platforms/api_server_run_idempotency.py
++++ b/gateway/platforms/api_server_run_idempotency.py
+@@ -230,6 +230,25 @@ class RunIdempotencyStore:
+             return None
+         return {k: v for k, v in _record(None, *row).items() if k != "run_id"}
+ 
++    def activity_file_history(self, scope: str):
++        """Proven structured file deliveries from runs retained by the replay store."""
++        with self._lock:
++            rows = self._conn.execute("SELECT run_id,status_json FROM run_idempotency WHERE scope=?", (scope,)).fetchall()
++        result = []
++        for run_id, encoded in rows:
++            try:
++                status = json.loads(encoded)
++                if not isinstance(status, dict):
++                    continue
++                files = status.get("files") or ()
++                if status.get("status") in TERMINAL_STATUSES and files:
++                    result.append((run_id, {"status": status["status"], "created_at": status.get("created_at", 0),
++                                            "updated_at": status.get("updated_at", 0),
++                                            "session_id": status.get("session_id"), "files": files}))
++            except (TypeError, ValueError):
++                continue
++        return result
++
+     def extend_retention(self, scope: str, run_id: str, until: float) -> bool:
+         """Persist the latest verified recovery horizon for an active grant."""
+         checked_until = max(0.0, float(until or 0))
+diff --git a/gateway/platforms/api_server_runs.py b/gateway/platforms/api_server_runs.py
+index e6ca209fa1..31d7a6df68 100755
+--- a/gateway/platforms/api_server_runs.py
++++ b/gateway/platforms/api_server_runs.py
+@@ -29,6 +29,7 @@ except ImportError:
+ from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
+ from gateway.turn_executor import _UnboundedThreadExecutor
+ from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
++from gateway.platforms import api_server_activity as activity
+ from persistence import AuthorityRefusal
+ 
+ 
+@@ -311,6 +312,13 @@ def _uses_room_run_auth(self, request: web.Request) -> bool:
+ def _initialize_run_state(self, *, store_factory) -> None:
+     """Initialize adapter-owned durable and live ``/v1/runs`` state."""
+     self._run_idempotency_store = store_factory()
++    self._activity_scopes = {}
++    self._activity_write_failed = False
++    try:
++        self._activity_ledger = activity.ActivityLedger()
++    except (OSError, activity.sqlite3.Error):
++        self._activity_ledger = None
++        logger.exception("Activity store unavailable")
+     self._run_owner_pid = os.getpid()
+     try:
+         from gateway.status import get_process_start_time
+@@ -335,6 +343,8 @@ def _initialize_run_state(self, *, store_factory) -> None:
+ 
+ def _http_routes(self) -> list[tuple[str, str, Any]]:
+     return [
++        ("GET", "/v1/activity/runs", self._handle_activity_runs),
++        ("GET", "/v1/activity/runs/{run_id}", self._handle_activity_detail),
+         ("POST", "/v1/runs", self._handle_runs), ("GET", "/v1/runs/{run_id}", self._handle_get_run),
+         ("GET", "/v1/runs/{run_id}/events", self._handle_run_events),
+         ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
+@@ -353,6 +363,11 @@ def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
+ 
+ def _close_run_state(self) -> None:
+     retire_api_turn_executor()
++    try:
++        if getattr(self, "_activity_ledger", None) is not None:
++            self._activity_ledger.close()
++    except Exception:
++        logger.debug("Failed to close activity ledger for %s", self.name, exc_info=True)
+     try:
+         if getattr(self, "_run_idempotency_store", None) is not None:
+             self._run_idempotency_store.close()
+@@ -375,6 +390,10 @@ def _set_run_status(self, run_id: str, status: str, **fields: Any) -> dict[str,
+     if status != "waiting_for_approval":
+         current.pop("approval", None)
+     self._run_statuses[run_id] = current
++    if status != previous_status or fields.get("files") or fields.get("approval"):
++        approval = fields.get("approval") or {}
++        activity.observe(self, run_id, status=status, kind="approval.request" if approval else None,
++                         identity=approval.get("request_id"), files=fields.get("files"))
+     should_persist = (
+         status != previous_status
+         or status in TERMINAL_STATUSES
+@@ -432,6 +451,9 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
+     def _callback(event_type: str, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs):
+         # _thinking / subagent.tool / subagent_progress are deliberately dropped (UI noise);
+         # lifecycle boundaries must land so clients can observe delegate_task failures.
++        if event_type in activity.TOOLS:
++            kind = "tool.failed" if event_type == "tool.completed" and kwargs.get("is_error") else event_type
++            activity.observe(self, run_id, kind=kind, tool=tool_name, identity=kwargs.get("tool_call_id"))
+         fields = _FIXED_EVENT_FIELDS.get(event_type)
+         if fields is not None:
+             event_fields = fields(tool_name, preview, kwargs)
+@@ -666,6 +688,8 @@ def _forget_run(self, run_id: str, *tables) -> None:
+     for table in tables:
+         (table.discard if isinstance(table, set) else lambda k: table.pop(k, None))(run_id)
+     self._release_run_owner_if_forgotten(run_id)
++    if run_id not in self._run_statuses:
++        self._activity_scopes.pop(run_id, None)
+ 
+ 
+ def _retire_live_run(self, run_id: str) -> None:
+@@ -1017,6 +1041,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
+             idempotency_scope, idempotency_key, _openai_error)
+         if refused is not None:
+             return refused
++    activity.bind(self, request, run_id, launch.request_profile)
+     self._activate_admitted_request()
+     if admitted is not None:
+         task = self._active_run_tasks[run_id] = asyncio.create_task(
+@@ -1248,6 +1273,9 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
+             tool_cb = self._make_run_event_callback(run_id, loop)
+ 
+             def _control_cb(event_type, prompt):
++                if event_type in ("approval.request", "clarify.request"):
++                    activity.observe(self, run_id, kind=event_type, identity=prompt.get("request_id"),
++                                     status="waiting_for_approval" if event_type == "approval.request" else None)
+                 # Same authority prompt the WS viewer and GET pending_controls expose, on the
+                 # run's own stream so a streaming-only client learns it must respond.
+                 with suppress(Exception):
+@@ -1573,6 +1601,44 @@ async def _handle_run_clarify(self, request, *, _api_server):
+     return await _respond_authority_run(self, run_id, body, kind='clarify', _api_server=_api_server)
+ 
+ 
++async def _read_activity(self, request, *, _api_server, detail):
++    # Room grants authorize one delegated run. They must never inherit a browser
++    # session cookie's authority to enumerate the instance-wide activity ledger.
++    if self._room_grant_token(request):
++        return self._auth_failed_response()
++    auth = self._check_auth(request)
++    if auth is not None:
++        return auth
++    profile = _api_server._api_request_profile.get() or "default"
++    try:
++        limit = int(request.query.get("limit", "50"))
++        old_scope = self._run_idempotency_scope(request)
++        def read():
++            if self._activity_ledger is None or self._activity_write_failed:
++                raise OSError("Activity store unavailable")
++            self._activity_ledger.refresh(self, profile, old_scope)
++            if detail:
++                return self._activity_ledger.detail(profile, request.match_info["run_id"])
++            return self._activity_ledger.list(profile, limit=limit, cursor=request.query.get("cursor"))
++        result = await asyncio.to_thread(read)
++    except ValueError:
++        return _json_error(_api_server._openai_error, "Invalid activity query.", code="invalid_activity_query", status=400)
++    except Exception:
++        logger.exception("[api_server] activity query failed")
++        return _json_error(_api_server._openai_error, "Activity unavailable.", code="activity_unavailable", status=503)
++    if result is None:
++        return _json_error(_api_server._openai_error, "Activity not found.", code="activity_not_found", status=404)
++    return web.json_response(result)
++
++
++async def _handle_activity_runs(self, request, *, _api_server):
++    return await _read_activity(self, request, _api_server=_api_server, detail=False)
++
++
++async def _handle_activity_detail(self, request, *, _api_server):
++    return await _read_activity(self, request, _api_server=_api_server, detail=True)
++
++
+ async def _steer_active_run(self, run_id, steer_text, *, _api_server):
+     """Inject *steer_text* into a running run -> ``(accepted, reason, error)``.
+ 
+diff --git a/tests/gateway/test_api_server_activity.py b/tests/gateway/test_api_server_activity.py
+new file mode 100644
+index 0000000000..94c51ba724
+--- /dev/null
++++ b/tests/gateway/test_api_server_activity.py
+@@ -0,0 +1,84 @@
++"""Tests for the safe, durable activity projection."""
++
++from unittest.mock import MagicMock
++
++import pytest
++
++from gateway.platforms import api_server
++from gateway.platforms.api_server_activity import ActivityLedger
++from gateway.platforms.api_server_runs import _read_activity
++
++
++def test_duplicate_callbacks_do_not_change_ledger_or_updated_time(tmp_path):
++    ledger = ActivityLedger(tmp_path / "activity.db")
++    owner = (123, 456)
++    try:
++        assert ledger.change("default", "run-1", "running", created=10, session="s1",
++                             owner=owner, kind="tool.started", name="read_file",
++                             identity="call-1", at=11)
++        assert not ledger.change("default", "run-1", "running", created=10, session="s1",
++                                 owner=owner, kind="tool.started", name="read_file",
++                                 identity="call-1", at=12)
++        assert ledger.change("default", "run-1", "completed", created=10, session="s1",
++                             owner=owner, kind="tool.completed", name="read_file",
++                             identity="call-1", at=13)
++        assert not ledger.change("default", "run-1", "completed", created=10, session="s1",
++                                 owner=owner, kind="tool.completed", name="read_file",
++                                 identity="call-1", at=14)
++        detail = ledger.detail("default", "run-1")
++        assert detail["run"]["tool_count"] == 1
++        assert detail["run"]["updated_at"] == 13
++        assert all("secret" not in repr(event) for event in detail["events"])
++    finally:
++        ledger.close()
++
++
++def test_terminal_answer_without_activity_ignores_late_callback(tmp_path):
++    ledger = ActivityLedger(tmp_path / "activity.db")
++    try:
++        assert not ledger.change("default", "plain-run", "completed", created=10, session="s1",
++                                 owner=(123, 456), kind="tool.completed", name="read_file",
++                                 identity="call-1", at=12)
++        assert ledger.detail("default", "plain-run") is None
++    finally:
++        ledger.close()
++
++
++def test_receipt_requires_structured_file_part_and_scopes_are_isolated(tmp_path):
++    ledger = ActivityLedger(tmp_path / "activity.db")
++    receipt = {"type": "file", "file_id": "a" * 64}
++    try:
++        assert ledger.change("default", "file-run", "completed", created=10, session="s1",
++                             owner=(123, 456), files=[receipt], at=12)
++        assert ledger.detail("default", "file-run")["run"]["file_count"] == 1
++        assert ledger.detail("other-profile", "file-run") is None
++        assert not ledger.change("default", "text-run", "completed", created=10, session="s1",
++                                 owner=(123, 456), files=[{"path": "/private/secret"}], at=12)
++        ledger.close()
++        reopened = ActivityLedger(tmp_path / "activity.db")
++        try:
++            assert reopened.detail("default", "file-run")["run"]["status"] == "completed"
++        finally:
++            reopened.close()
++    except BaseException:
++        try:
++            ledger.close()
++        except Exception:
++            pass
++        raise
++
++
++@pytest.mark.asyncio
++async def test_room_grant_cannot_read_activity_even_with_session_cookie():
++    adapter = MagicMock()
++    request = MagicMock()
++    request.headers = {"Authorization": "HermesRoom grant-token"}
++    request.cookies = {"hermes_session_at": "valid-session"}
++    request.query = {}
++    adapter._room_grant_token = api_server.APIServerAdapter._room_grant_token
++    adapter._auth_failed_response.return_value = MagicMock(status=401)
++
++    response = await _read_activity(adapter, request, _api_server=api_server, detail=False)
++
++    assert response.status == 401
++    adapter._check_auth.assert_not_called()
+-- 
+2.56.1
+

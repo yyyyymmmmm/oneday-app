@@ -26,6 +26,12 @@ final class RunsScript: @unchecked Sendable {
     var submitError: HermesError?
     var progressEvents: [RunEventEnvelope] = []
     var statusKind: RunStatusKind = .running
+    var activityPage: ActivityRunPage?
+    var activityDetail: ActivityRunDetail?
+    var activityError: HermesError?
+    private var sessionListReads = 0
+    var sessionReadCount: Int { lock.withLock { sessionListReads } }
+    func noteSessionRead() { lock.withLock { sessionListReads += 1 } }
     var messages: [SessionMessage] = []
 
     func submit(
@@ -140,7 +146,7 @@ struct ScriptedRunsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func settingsRegistry(config: ServerConfig, apiKey: String) async throws -> SettingsRegistryResponse {
+    func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
         throw HermesError.unreachable("离线桩")
     }
 
@@ -338,8 +344,22 @@ struct ScriptedRunsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
+    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage {
+        if let error = runs.activityError { throw error }
+        return runs.activityPage ?? ActivityRunPage(items: [], nextCursor: nil)
+    }
+
+    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail {
+        if let error = runs.activityError { throw error }
+        guard let detail = runs.activityDetail, detail.run.runID == runID else {
+            throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
+        }
+        return detail
+    }
+
     func serverSessions(config: ServerConfig, limit: Int, includeChildren: Bool) async throws -> SessionsPage {
-        throw HermesError.unreachable("离线桩")
+        runs.noteSessionRead()
+        throw HermesError.unreachable("legacy session history must not be read")
     }
 
     func serverSession(config: ServerConfig, id: String) async throws -> ServerSession {
@@ -663,7 +683,7 @@ struct ScriptedRunsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func registerPushToken(config: ServerConfig, apiKey: String, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
+    func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
         throw HermesError.unreachable("离线桩")
     }
 

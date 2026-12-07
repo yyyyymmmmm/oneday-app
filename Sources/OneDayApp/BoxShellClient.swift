@@ -27,7 +27,7 @@ final class BoxShellClient: @unchecked Sendable {
     func run(
         config: ServerConfig, command: String
     ) async throws -> BoxShellResponse {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
 
         // 确保 Box 运行（shell 需要运行中的 Box）
         try await client.ensureRunning()
@@ -90,9 +90,9 @@ final class BoxShellClient: @unchecked Sendable {
 
     // MARK: - 辅助方法
 
-    private func getClient() async throws -> BoxMCPClient {
+    private func getClient(config: ServerConfig) async throws -> BoxMCPClient {
         do {
-            return try await BoxMCPClientFactory.getClient()
+            return try await BoxMCPClientFactory.getClient(config: config)
         } catch let error as BoxMCPError {
             switch error {
             case .noKey:

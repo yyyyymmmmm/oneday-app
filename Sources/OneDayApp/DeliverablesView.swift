@@ -1317,8 +1317,13 @@ struct DeliverablesView: View {
     /// 3. 用户在资源库手动点击「上传文件」传入 `<dataRoot>/uploads` 的文件；
     /// 4. 父目录容错核验：仅服务端明确 404/缺席才剔除，网络抖动保留不误删。完整服务器目录请走 `••• → 系统文件`。
     private func fetchLibraryPage() async throws -> [Deliverable] {
-        guard !appState.isDemo else { return try await fetchLegacyLibraryPage() }
-        async let legacy = fetchLegacyLibraryPage()
+        try await Self.fetchLibraryPage(appState: appState, container: modelContext.container) { resolvedUploadsPath = $0 }
+    }
+
+    static func fetchLibraryPage(appState: AppState, container: ModelContainer,
+                                 onUploadsPath: @escaping @MainActor @Sendable (String) -> Void = { _ in }) async throws -> [Deliverable] {
+        guard !appState.isDemo else { return try await fetchLegacyLibraryPage(appState: appState, container: container, onUploadsPath: onUploadsPath) }
+        async let legacy = fetchLegacyLibraryPage(appState: appState, container: container, onUploadsPath: onUploadsPath)
         let catalog: [Deliverable]
         do {
             catalog = try await appState.performGateway { client, config, key in
@@ -1334,7 +1339,7 @@ struct DeliverablesView: View {
                                 name: part.fileName, path: "file:" + part.fileID, isDirectory: false,
                                 size: part.fileSize, mtime: item.createdAt, mimeType: part.mimeType, filePart: part
                             ),
-                            source: "agent"
+                            source: item.source == "user" ? "user" : "agent"
                         )
                     }
                     guard page.nextCursor != cursor else { break }
@@ -1350,11 +1355,17 @@ struct DeliverablesView: View {
             }
             throw error
         }
-        let olderItems = try await legacy
-        return catalog + olderItems
+        do {
+            let olderItems = try await legacy
+            return catalog + olderItems.filter { FileSendAssembly.catalogPart(for: $0.entry.path) == nil }
+        } catch {
+            guard !catalog.isEmpty else { throw error }
+            return catalog
+        }
     }
 
-    private func fetchLegacyLibraryPage() async throws -> [Deliverable] {
+    private static func fetchLegacyLibraryPage(appState: AppState, container: ModelContainer,
+                                               onUploadsPath: @MainActor @Sendable (String) -> Void) async throws -> [Deliverable] {
         guard let config = appState.config else {
             throw HermesError.sessionExpired
         }
@@ -1375,10 +1386,10 @@ struct DeliverablesView: View {
             }
             serverScope = result
             if !result.dataRoot.isEmpty {
-                resolvedUploadsPath = FileBrowserLogic.joinPath(
+                onUploadsPath(FileBrowserLogic.joinPath(
                     directory: result.dataRoot,
                     name: FileBrowserLogic.uploadsDirectoryName
-                )
+                ))
             }
         } catch {
             serverScope = nil
@@ -1396,7 +1407,7 @@ struct DeliverablesView: View {
 
         // 2. 本地 SwiftData 聊天记录抽样（卸载到后台 ModelContext 避免主线程全表卡顿）
         let localRefs = await Self.collectChatLibraryRefsOffMain(
-            container: modelContext.container,
+            container: container,
             allowedRoots: allowedRoots
         )
 
@@ -1433,8 +1444,9 @@ struct DeliverablesView: View {
             combinedDeliveryIDs.append(id)
         }
 
-        let bridge = OneDayBridgeClient()
+        let bridge = DeliveryResourceClient(appState: appState)
         let store = DeliveryStore.shared
+        store.ingest(serverChatRefs.deliveries)
 
         // 登记号 → 元数据（缓存命中直用；否则桥拉）
         var deliveryMeta: [String: BridgeDelivery] = [:]
@@ -1788,7 +1800,9 @@ struct DeliverablesView: View {
         var deliveryIDs: [String] = []
         var seenPaths = Set<String>()
         var seenIDs = Set<String>()
+        var deliveries: [BridgeDelivery] = []
         for part in perSessionRefs {
+            deliveries.append(contentsOf: part.deliveries)
             for ref in part.pathRefs where seenPaths.insert(ref.path).inserted {
                 pathRefs.append(ref)
             }
@@ -1796,10 +1810,10 @@ struct DeliverablesView: View {
                 deliveryIDs.append(id)
             }
         }
-        return ChatLibraryRefs(pathRefs: pathRefs, deliveryIDs: deliveryIDs)
+        return ChatLibraryRefs(pathRefs: pathRefs, deliveryIDs: deliveryIDs, deliveries: deliveries)
     }
 
-    nonisolated private static func extractLibraryRefs(
+    nonisolated static func extractLibraryRefs(
         from messages: [SessionMessage],
         allowedRoots: [String]
     ) -> ChatLibraryRefs {
@@ -1816,6 +1830,8 @@ struct DeliverablesView: View {
             pathRefs.append(ChatLibraryPathRef(path: trimmed, source: source))
         }
 
+        let deliveries = messages.filter { $0.role.lowercased() == "assistant" }.flatMap(\.attachments)
+        for meta in deliveries where seenIDs.insert(meta.id).inserted { deliveryIDs.append(meta.id) }
         for msg in messages {
             let role = msg.role.lowercased()
             let content = msg.content ?? ""
@@ -1848,7 +1864,7 @@ struct DeliverablesView: View {
                 }
             }
         }
-        return ChatLibraryRefs(pathRefs: pathRefs, deliveryIDs: deliveryIDs)
+        return ChatLibraryRefs(pathRefs: pathRefs, deliveryIDs: deliveryIDs, deliveries: deliveries)
     }
 
     /// 父目录并发容错核验：仅当父目录列表成功返回且文件缺席（或目录明确 404）时
@@ -2206,6 +2222,7 @@ struct Deliverable: Identifiable, Equatable {
 struct ChatLibraryRefs: Equatable {
     var pathRefs: [ChatLibraryPathRef]
     var deliveryIDs: [String]
+    var deliveries: [BridgeDelivery] = []
 }
 
 struct ChatLibraryPathRef: Equatable {

@@ -95,6 +95,28 @@ final class NativeAdaptTests: XCTestCase {
         )
     }
 
+    func testStructuredIdeaRetainsArchiveAndOutcomeFields() throws {
+        let json = """
+        {"id":9,"title":"手记","source":"manual","status":"built","task_id":"task-7",
+         "legacy_id":"old","goal_id":"start","result_goal_id":"next","result_board":"career",
+         "emoji":"💡","category":"efficiency","category_label":"复盘","evidence_ref":"G1","kind":"goal",
+         "deliverables":[{"name":"报告","summary":"结果"}]}
+        """
+        let item = try JSONDecoder().decode(NativeIdea.self, from: Data(json.utf8))
+        let idea = item.bridgeIdea
+        XCTAssertEqual(item.legacyID, "old")
+        XCTAssertEqual(idea.taskId, "task-7")
+        XCTAssertEqual(idea.goalId, "start")
+        XCTAssertEqual(idea.resultGoalID, "next")
+        XCTAssertEqual(idea.resultBoard, "career")
+        XCTAssertEqual(idea.kind, .goal)
+        XCTAssertEqual(idea.category, "efficiency")
+        XCTAssertEqual(idea.categoryLabel, "复盘")
+        XCTAssertEqual(idea.deliverables.first?.summary, "结果")
+        let older = try JSONDecoder().decode(NativeFeedStatus.self, from: Data("{}".utf8))
+        XCTAssertFalse(older.manualIdeaCapture)
+    }
+
     func testPasswordSessionRefreshWindow() {
         let tokens = PasswordSessionTokens(
             accessToken: "at", refreshToken: "rt",

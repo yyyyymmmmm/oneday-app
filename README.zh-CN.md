@@ -14,7 +14,7 @@
 
 品牌标记是蓝色几何环标：环没有合拢，像一句没说完的「有天……」，缺口旁一点是落下的句号。视觉角色**一日伴**（胸口日轮的毛毡角色）用于头像与空态，不作 App 图标。品牌故事与权利边界见 [`BRAND.md`](BRAND.md)。
 
-> **状态：** 1.0.6，build 341。MIT。欢迎 issue、PR 与共同维护者。
+> **状态：** 1.0.7，build 342。MIT。欢迎 issue、PR 与共同维护者。
 
 ## 截图
 
@@ -54,7 +54,9 @@ Hermes 服务器（自托管）网关 :8642、仪表盘 :9119
 
 ## 服务端契约
 
-客户端目标 Hermes 0.23.5，全表面见 [`docs/API-SURFACE.md`](docs/API-SURFACE.md)，承重契约：
+每位用户使用独立 Hermes 实例和私有数据卷。后端基于官方 v0.23.5，当前仓库包含与线上基线的差异、后续修改和实例部署模板。[后端开发与部署](backend/README.md)
+
+客户端接口全表见 [`docs/API-SURFACE.md`](docs/API-SURFACE.md)，承重契约：
 
 - **鉴权——密码管全部。** `POST /auth/password-login` 发会话（访问令牌 12 小时、刷新 30 天），同时授权仪表盘与网关（对话、runs＋事件流、会话、文件）。`API_SERVER_KEY` 只作可选机器凭据，永不交给客户端；不支持密码会话的旧服经 `/v1/capabilities` 探测、过渡期走旧钥匙路。
 - **轮次**以 run 事件流式下发（`message.delta`、`message.interim`、`tool.started/completed`、`reasoning.available`、`approval.request`）；步间旁白是独立段，不是终条的一部分。
@@ -63,7 +65,7 @@ Hermes 服务器（自托管）网关 :8642、仪表盘 :9119
 
 ## 快速开始
 
-1. 部署 **Hermes**——[官方仓库](https://github.com/NousResearch/hermes-agent)，冒烟：`curl -fsS https://YOUR_HOST/health`
+1. 按[后端开发与部署](backend/README.md)部署 OneDay 版本的 **Hermes**——[官方仓库](https://github.com/NousResearch/hermes-agent)，冒烟：`curl -fsS https://YOUR_HOST/health`
 2. 构建 Hodie（有天）：`tuist install && tuist generate`（Xcode 26＋Tuist，方案 OneDayApp）
 3. 在「密码登录」中填写服务器地址、面板账号和密码，点「验证并连接」。也可以先点「先体验一下（无需服务器）」。
 4. 可选：**设置 → 搜索「部署包」**装中文 kit。

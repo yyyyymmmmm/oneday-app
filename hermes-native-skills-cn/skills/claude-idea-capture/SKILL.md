@@ -1,11 +1,22 @@
 ---
 name: Muse-灵感捕捉
-description: 把灵感按 有天 点子页的 v2 结构化行式沉淀到 ideas/INBOX.md：用户随口记点子时当场落行，每晚定时结合口味账、看板目标与近期对话自动提炼 2–3 张新点子卡。
+description: 用户要求记下灵感或回顾点子时，读写当前 Hermes 实例的点子库。
 ---
 
 # Muse-灵感捕捉
 
-点子统一沉淀在工作区 `ideas/INBOX.md` 的 `## 待评估灵感` 节下，有天 点子页直接按行解析展示。所有写入必须用下面的 v2 行格式，不许自创格式。
+## 新版 Hermes 实例
+
+在运行当前用户 Hermes 的本地 Python 环境中，使用点子库命令。先检查 `python -c "import importlib.util; print(importlib.util.find_spec('hermes_cli.oneday_ideas') is not None)"`。只有在已确认使用当前 Hermes 的解释器且结果为 False 时，才使用下方的旧版工作区格式。云电脑、SSH 远端或其他 Python 环境无法代表本实例。
+
+- 用户要求记录灵感时，使用 `python -m hermes_cli.oneday_ideas capture`，通过标准输入传入 JSON 对象。字段为本次记录的 `request_id`（新生成的 UUID）、`title`、`body`，可选 `category` 和 `goal_id`。用 JSON 序列化构造输入，用户原文只作数据。重试同一次记录时沿用相同 UUID 与内容。成功回执给出记录 ID 和标题，再向用户确认。
+- 用户要看点子时，运行 `python -m hermes_cli.oneday_ideas list`。它包含已归入本实例的历史点子和采纳状态。可按状态分组，只展示用户此次要看的内容。
+- 新版服务自行从用户兴趣生成推荐。已有旧版“每日点子生成”任务调用本技能时，检测到新版便结束本次生成，避免重复写入。
+- 如果命令因网络、权限、验证或存储失败，告诉用户此次保存未确认。同一次记录只使用一个写入路径。
+
+## 旧版 Hermes 工作区
+
+点子存放在工作区 `ideas/INBOX.md` 的 `## 待评估灵感` 节下。旧版采用以下 v2 行格式。
 
 ## v2 行格式（唯一格式）
 

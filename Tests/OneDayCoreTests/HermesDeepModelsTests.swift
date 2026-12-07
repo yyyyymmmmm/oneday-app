@@ -171,6 +171,15 @@ final class HermesDeepModelsTests: XCTestCase {
         XCTAssertEqual(graph.card(for: node)?.body, "用户住在西安，通勤靠地铁。")
     }
 
+    func testMemoryCardAcceptsFingerprintedNodeID() throws {
+        let graph = try decode(LearningGraph.self, """
+        {"nodes":[{"id":"memory:profile:0:bdee129a","kind":"memory","memorySource":"profile"}],
+         "memory":[{"source":"profile","title":"语言","body":"中文"}]}
+        """)
+        let node = try XCTUnwrap(graph.memoryNodes.first)
+        XCTAssertEqual(graph.card(for: node)?.body, "中文")
+    }
+
     func testLearningGraphCardMismatchReturnsNil() throws {
         // 序号越界/来源对不上 → nil（呈现退回 label，
         // 不拿错卡冒充这一条的内容）

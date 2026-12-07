@@ -224,44 +224,28 @@ actor BoxMCPClient {
     }
 }
 
-/// Box MCP 客户端工厂：管理全局单例
+/// Cache a desktop session only for its authenticated Hermes instance.
 @MainActor
-final class BoxMCPClientFactory {
-    private static var client: BoxMCPClient?
-    private static var lastApiKey: String?
-    private static var lastMCPURL: String?
-    private static let defaultMCPURL = "https://mcp.box.simular.ai/mcp"
+enum BoxMCPClientFactory {
+    private static var cached: (owner: String, client: BoxMCPClient, expires: Date)?
+    private static var generation = 0
 
-    /// 获取或创建客户端（凭据或自定义地址变更时会创建新实例）
-    /// 钥匙从 Keychain 镜像取（Hermes 为准，Keychain 只作缓存）
-    static func getClient() throws -> BoxMCPClient {
-        guard let apiKey = KeychainStore.read(account: "box.mcp.key"),
-              !apiKey.isEmpty else {
+    static func getClient(config: ServerConfig) async throws -> BoxMCPClient {
+        let owner = config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? "")
+        if let cached, cached.owner == owner, Date() < cached.expires { return cached.client }
+        let start = generation
+        let key = try await CompanionFrontClient().fetchBoxKey(config: config)
+        guard start == generation else { throw CancellationError() }
+        guard !key.isEmpty, let url = URL(string: CompanionFrontClient.defaultSimularMCPURL) else {
             throw BoxMCPError.noKey
         }
-        let rawURL = UserDefaults.standard.string(forKey: "box.mcp.url")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let urlString = (rawURL?.isEmpty == false) ? rawURL! : defaultMCPURL
-        guard let mcpURL = URL(string: urlString) else {
-            throw BoxMCPError.sessionFailed("Invalid Box MCP URL")
-        }
-
-        // 钥匙或地址变更时重建客户端
-        if let existing = client, lastApiKey == apiKey, lastMCPURL == urlString {
-            return existing
-        }
-
-        let newClient = BoxMCPClient(mcpURL: mcpURL, apiKey: apiKey)
-        client = newClient
-        lastApiKey = apiKey
-        lastMCPURL = urlString
-        return newClient
+        let client = BoxMCPClient(mcpURL: url, apiKey: key)
+        cached = (owner, client, Date().addingTimeInterval(60))
+        return client
     }
 
-    /// 重置客户端（用于凭据变更）
     static func reset() {
-        client = nil
-        lastApiKey = nil
-        lastMCPURL = nil
+        generation += 1
+        cached = nil
     }
 }

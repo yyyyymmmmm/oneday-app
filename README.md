@@ -14,7 +14,7 @@ Hodie is a native iOS app developed against Hermes Agent 0.23.5. The assistant i
 
 The brand mark is a blue geometric ring — a circle left open, like an unfinished “one day…”, with a single dot beside the gap: the full stop. The product character is **一日伴 (Day Companion)**, a felt character with a sun disk on the chest, used for avatars and empty states, not the app icon. Brand story and brand rights: [`BRAND.md`](BRAND.md).
 
-> **Status:** 1.0.6, build 341. MIT. Issues, PRs, and co-maintainers welcome.
+> **Status:** 1.0.7, build 342. MIT. Issues, PRs, and co-maintainers welcome.
 
 ## Screenshots
 
@@ -59,7 +59,9 @@ Chat rendering is segment-based: narration, tool calls, and the final answer sea
 
 ## Server contract
 
-The client targets Hermes 0.23.5. The full surface is in [`docs/API-SURFACE.md`](docs/API-SURFACE.md); the load-bearing contracts:
+OneDay builds on official Hermes v0.23.5. Each user has a private instance and data volume. The backend setup guide covers the editable checkout, the replayable patch series and the instance template. [Backend setup](backend/README.md)
+
+The client targets this build. The full surface is in [`docs/API-SURFACE.md`](docs/API-SURFACE.md); the load-bearing contracts:
 
 - **Auth — password manages everything.** `POST /auth/password-login` issues a session (access token 12h, refresh 30d). That session authorizes both the dashboard and the gateway (`/v1/chat/completions`, `/v1/runs` + event stream, sessions, files). `API_SERVER_KEY` remains only as an optional machine-to-machine credential; clients never receive it. Servers without password-session support are detected via `/v1/capabilities` and fall back to the legacy key path during transition.
 - **Turns** stream as run events (`message.delta`, `message.interim`, `tool.started/completed`, `reasoning.available`, `approval.request`). Intermediate narration is a first-class segment, not part of the final answer.
@@ -68,7 +70,7 @@ The client targets Hermes 0.23.5. The full surface is in [`docs/API-SURFACE.md`]
 
 ## Quick start
 
-1. Deploy **Hermes** — [official repo](https://github.com/NousResearch/hermes-agent). Smoke: `curl -fsS https://YOUR_HOST/health`
+1. Deploy the OneDay build of Hermes using the [backend setup guide](backend/README.md). Check the service with `curl -fsS https://YOUR_HOST/health`
 2. Build Hodie:
 
 ```sh

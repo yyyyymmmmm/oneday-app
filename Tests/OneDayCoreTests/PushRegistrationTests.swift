@@ -98,7 +98,7 @@ final class PushRegistrationTests: XCTestCase {
 
     func testRegistrationBodyEncoding() throws {
         let body = PushTokenRegistrationBody(
-            deviceToken: "deadbeef",
+            installationID: UUID(), deviceToken: "deadbeef",
             environment: .sandbox,
             bundleID: "site.didichou.oneday",
             appVersion: "0.50.98"
@@ -188,7 +188,16 @@ final class PushRegistrationTests: XCTestCase {
             report.rows[1].statusText.contains("生产环境")
         )
         XCTAssertEqual(report.rows[2].tone, .info)
-        XCTAssertTrue(report.summary.contains("就绪大半"))
+        XCTAssertTrue(report.summary.contains("尚无此设备收到"))
+    }
+
+    func testRegistrationReceiptDoesNotClaimDelivery() throws {
+        let payload = Data(#"{"registered":true,"sender_available":false,"delivery_status":"unverified"}"#.utf8)
+        let receipt = try JSONDecoder().decode(PushTokenRegisteredResponse.self, from: payload)
+        XCTAssertEqual(receipt.deliveryStatus, "unverified")
+        let report = PushReadiness.report(permission: .granted, phase: .registered, snapshot: nil, receipt: receipt)
+        XCTAssertTrue(report.rows[2].statusText.contains("尚未启用"))
+        XCTAssertTrue(report.summary.contains("尚无此设备收到"))
     }
 
     func testReadinessNotDeterminedGatesRegistration() {
@@ -223,7 +232,7 @@ final class PushRegistrationTests: XCTestCase {
         )
         XCTAssertEqual(report.rows[2].tone, .blocked)
         XCTAssertTrue(
-            report.rows[2].statusText.contains("批 4b")
+            report.rows[2].statusText.contains("不支持设备登记")
         )
     }
 

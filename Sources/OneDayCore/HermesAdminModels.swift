@@ -1581,17 +1581,25 @@ public struct UsageAnalytics: Decodable, Sendable {
     public struct MonthlySummary: Decodable, Sendable {
         public let month: String
         public let timezone: String
+        public let attribution: String?
         public let tokens: Double
         public let cost: Double?
 
         enum CodingKeys: String, CodingKey {
-            case month, timezone
+            case month, timezone, attribution
             case tokens = "total_tokens"
             case cost = "estimated_cost"
         }
     }
 
     public let monthlySummary: MonthlySummary?
+
+    /// An old server or a local-day fallback lacks accounting timestamps.
+    public func monthIncludesEstimates(_ date: Date = Date()) -> Bool {
+        guard let summary = monthlySummary, summary.timezone == TimeZone.current.identifier,
+              UsageAnalytics.dayKey(date).hasPrefix(summary.month + "-") else { return true }
+        return summary.attribution != "recorded_at"
+    }
 
     /// Hermes 的 days 查询为滚动窗口；月度展示按接口返回的公历日期桶归集。
     public func monthToDate(_ date: Date = Date()) -> (tokens: Double?, cost: Double?) {

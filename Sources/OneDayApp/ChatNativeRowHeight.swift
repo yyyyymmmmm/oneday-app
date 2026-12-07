@@ -3816,8 +3816,9 @@ struct ChatNativeRowHeightComposer {
             FileLineAnchor.split(pathWithAnchor: $0).path
         }
         if !fileNames.isEmpty {
-            let chips = fileNames.reduce(CGFloat.zero) {
-                $0 + fileChipHeight(path: $1, width: columnWidth)
+            let chips = fileNames.reduce(CGFloat.zero) { height, path in
+                if FileSendAssembly.catalogPart(for: path) != nil { return height + FilePartCardView.estimatedHeight }
+                return height + fileChipHeight(path: path, width: columnWidth)
             }
             slots.append(chips + OneDayMetrics.spacingXS * CGFloat(fileNames.count - 1))
         }

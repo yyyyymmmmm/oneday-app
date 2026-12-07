@@ -1,0 +1,965 @@
+From 6d18dfae0b402dc737173cadd0ac6b428ba01c47 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9D=A8=E6=95=8F=E6=9D=B0?=
+ <yangminjie@yangminjiedeMac-mini.local>
+Date: Tue, 8 Dec 2026 03:44:06 +0800
+Subject: [PATCH] Persist calendar usage and distinguish notification receipts
+
+---
+ hermes_cli/web_routers/analytics.py           | 56 +++++++++--
+ hermes_cli/web_routers/oneday_inbox.py        |  6 +-
+ persistence/sqlite/_schema_ddl.py             | 13 +++
+ .../conversation/_store/calendar_usage.py     | 95 +++++++++++++++++++
+ .../sqlite/conversation/_store/usage.py       | 11 ++-
+ .../sqlite/conversation/usage_analytics.py    |  7 ++
+ persistence/sqlite/workers/_receipt.py        |  4 +-
+ tests/gateway/test_session_api.py             | 70 +++++++-------
+ .../test_backup_retention_roundtrip.py        | 28 ++++++
+ tests/hermes_cli/test_local_models_routes.py  | 10 +-
+ .../test_web_analytics_corrupt_store.py       | 31 ++++++
+ .../web_routers/test_oneday_inbox_receipts.py | 36 +++++++
+ .../conversation_store/test_calendar_usage.py | 47 +++++++++
+ .../workers/test_runtime_worker_usage.py      |  1 +
+ tests/pm/_range_server.py                     | 13 ++-
+ tests/pm/test_downloader.py                   |  6 +-
+ 16 files changed, 377 insertions(+), 57 deletions(-)
+ create mode 100644 persistence/sqlite/conversation/_store/calendar_usage.py
+ create mode 100644 tests/hermes_cli/web_routers/test_oneday_inbox_receipts.py
+ create mode 100644 tests/persistence_sqlite/conversation_store/test_calendar_usage.py
+
+diff --git a/hermes_cli/web_routers/analytics.py b/hermes_cli/web_routers/analytics.py
+index af7ed73a8f9cf5cf6477c35968a1be2ba267fd83..d12c291266da797007dda74946de4bfcb716d3d6 100755
+--- a/hermes_cli/web_routers/analytics.py
++++ b/hermes_cli/web_routers/analytics.py
+@@ -8,6 +8,7 @@ import asyncio
+ import time
+ from datetime import datetime
+ from math import nextafter, inf
++from pathlib import Path
+ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ from typing import Any, Dict, List, Optional
+ 
+@@ -80,9 +81,46 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
+         return await asyncio.to_thread(_run)
+ 
+ 
++def _session_store_absent(path: Path) -> bool:
++    # Only a missing database in an accessible profile is a fresh instance. An empty
++    # file, dangling symlink, or orphan journal still needs the normal store diagnostics.
++    try:
++        for entry in (path, *(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))):
++            try:
++                entry.lstat()
++            except FileNotFoundError:
++                continue
++            return False
++        return path.parent.is_dir()
++    except OSError:
++        return False
++
++
++def _calendar_start(calendar_tz):
++    if not calendar_tz:
++        return None
++    try:
++        zone = ZoneInfo(calendar_tz)
++    except (ValueError, ZoneInfoNotFoundError):
++        raise HTTPException(status_code=422, detail="Unknown calendar time zone")
++    return datetime.now(zone).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
++
++
+ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None, calendar_tz: Optional[str] = None):
+     from agent.insights import InsightsEngine
+ 
++    start = _calendar_start(calendar_tz)
++    if _session_store_absent(_session_db_path_for_profile(profile)):
++        result = {
++            "daily": [], "by_model": [], "by_task": [], "period_days": days, "tools": [],
++            "skills": InsightsEngine(None)._compute_skill_breakdown([]),
++            "totals": {"total_input": 0, "total_output": 0, "total_cache_read": 0, "total_reasoning": 0,
++                       "total_estimated_cost": 0, "total_actual_cost": 0, "total_sessions": 0, "total_api_calls": 0},
++        }
++        if start is not None:
++            result["month_to_date"] = {"month": start.strftime("%Y-%m"), "timezone": calendar_tz,
++                                       "total_tokens": 0, "estimated_cost": 0, "attribution": "recorded_at"}
++        return result
+     persistence = _open_session_db_for_profile(profile, read_only=True)
+     try:
+         cutoff = time.time() - (days * 86400)
+@@ -111,18 +149,16 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None, calendar
+             "skills": usage["skills"],
+             "tools": usage["tools"],  # per-tool-name counts; desktop aggregates per toolset
+         }
+-        if calendar_tz:
+-            try:
+-                zone = ZoneInfo(calendar_tz)
+-            except (ValueError, ZoneInfoNotFoundError):
+-                raise HTTPException(status_code=422, detail="Unknown calendar time zone")
+-            start = datetime.now(zone).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+-            # The store uses a strict lower bound. Include sessions starting exactly at midnight.
+-            month = analytics.session_usage_totals(started_after=nextafter(start.timestamp(), -inf))
++        if start is not None:
++            if hasattr(analytics, "calendar_usage_since"):
++                month = analytics.calendar_usage_since(start.timestamp())
++            else:
++                older = analytics.session_usage_totals(started_after=nextafter(start.timestamp(), -inf))
++                month = {"total_tokens": (older["total_input"] or 0) + (older["total_output"] or 0),
++                         "estimated_cost": older["total_estimated_cost"], "attribution": "session_start_estimate"}
+             result["month_to_date"] = {
+                 "month": start.strftime("%Y-%m"), "timezone": calendar_tz,
+-                "total_tokens": (month["total_input"] or 0) + (month["total_output"] or 0),
+-                "estimated_cost": month["total_estimated_cost"],
++                **month,
+             }
+         return result
+     finally:
+diff --git a/hermes_cli/web_routers/oneday_inbox.py b/hermes_cli/web_routers/oneday_inbox.py
+index 18e0d98c44d175dd8f41a39514c25f8e43d00a68..4ed9ee4cb8f359db90a52826995d19ad2994132b 100644
+--- a/hermes_cli/web_routers/oneday_inbox.py
++++ b/hermes_cli/web_routers/oneday_inbox.py
+@@ -23,7 +23,7 @@ def exchange(conn, owner, body):
+                      '(owner TEXT, event TEXT, removed INTEGER NOT NULL, read_time TEXT, PRIMARY KEY(owner,event))')
+         if 'read_time' not in {r[1] for r in conn.execute('PRAGMA table_info(oneday_inbox_receipt)')}:
+             conn.execute('ALTER TABLE oneday_inbox_receipt ADD COLUMN read_time TEXT')
+-            conn.execute('UPDATE oneday_inbox_receipt SET read_time=CURRENT_TIMESTAMP')
++            conn.execute('UPDATE oneday_inbox_receipt SET read_time=CURRENT_TIMESTAMP WHERE removed=0')
+         conn.executemany('INSERT INTO oneday_inbox_receipt(owner,event,removed,read_time) VALUES(?,?,0,CURRENT_TIMESTAMP) '
+                          'ON CONFLICT(owner,event) DO UPDATE SET read_time=COALESCE(read_time,excluded.read_time)',
+                          ((owner, key) for key in body.read))
+@@ -34,9 +34,9 @@ def exchange(conn, owner, body):
+         keys = sorted(ids)
+         for offset in range(0, len(keys), 400):
+             chunk = keys[offset:offset+400]
+-            rows.extend(conn.execute('SELECT event, removed FROM oneday_inbox_receipt WHERE owner=? AND event IN ('
++            rows.extend(conn.execute('SELECT event, removed, read_time FROM oneday_inbox_receipt WHERE owner=? AND event IN ('
+                                      + ','.join('?' for _ in chunk) + ')', [owner, *chunk]))
+-    return {'read': [r[0] for r in rows], 'removed': [r[0] for r in rows if r[1]]}
++    return {'read': [r[0] for r in rows if r[2] is not None], 'removed': [r[0] for r in rows if r[1]]}
+ 
+ 
+ def session_owner(request):
+diff --git a/persistence/sqlite/_schema_ddl.py b/persistence/sqlite/_schema_ddl.py
+index bc09ffe6dd3d2772eab4ce749469cbd8a204898e..cb3c18f8e6aaa167d3fcd06ac9f6c5cae54e30e7 100644
+--- a/persistence/sqlite/_schema_ddl.py
++++ b/persistence/sqlite/_schema_ddl.py
+@@ -227,6 +227,19 @@ CREATE TABLE IF NOT EXISTS messages (
+     tool_call_uid TEXT
+ );
+ 
++CREATE TABLE IF NOT EXISTS calendar_usage (
++    recorded_at INTEGER PRIMARY KEY,
++    total_tokens INTEGER NOT NULL,
++    estimated_cost REAL NOT NULL
++);
++
++CREATE TABLE IF NOT EXISTS calendar_usage_cursor (
++    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
++    input_tokens INTEGER NOT NULL,
++    output_tokens INTEGER NOT NULL,
++    estimated_cost REAL NOT NULL
++);
++
+ CREATE TABLE IF NOT EXISTS session_model_usage (
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     model TEXT NOT NULL,
+diff --git a/persistence/sqlite/conversation/_store/calendar_usage.py b/persistence/sqlite/conversation/_store/calendar_usage.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa36daca21778283319c8854392a5e0613b9f987
+--- /dev/null
++++ b/persistence/sqlite/conversation/_store/calendar_usage.py
+@@ -0,0 +1,95 @@
++"""Instance-local calendar accounting, charged when the usage transaction commits.
++
++Raw prompts, responses and session IDs are absent from the retained time buckets.
++The per-session cursor only reconciles cumulative reports against the deltas already
++charged. Deleting a conversation removes this cursor and retains the aggregate.
++"""
++
++from __future__ import annotations
++
++from time import time
++
++
++_START_KEY = "calendar_usage_started"
++
++
++def _has_legacy_auxiliary(conn):
++    return conn.execute("""
++        SELECT 1 FROM session_model_usage WHERE task != ''
++        AND (input_tokens > 0 OR output_tokens > 0 OR estimated_cost_usd > 0) LIMIT 1
++    """).fetchone() is not None
++
++
++def seed_calendar(conn):
++    """Called inside the first usage writer's IMMEDIATE transaction, before new counts."""
++    if conn.execute("SELECT 1 FROM state_meta WHERE key=?", (_START_KEY,)).fetchone():
++        return
++    # Older releases only kept lifetime session totals. Preserve the old attribution
++    # explicitly. Model/task rows may overlap main calls and cannot be added safely.
++    conn.execute("""
++        INSERT INTO calendar_usage(recorded_at, total_tokens, estimated_cost)
++        SELECT CAST(started_at AS INTEGER), SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)),
++               SUM(COALESCE(estimated_cost_usd,0)) FROM sessions
++        WHERE input_tokens > 0 OR output_tokens > 0 OR estimated_cost_usd > 0
++        GROUP BY CAST(started_at AS INTEGER)
++    """)
++    has_legacy = conn.execute("SELECT 1 FROM calendar_usage LIMIT 1").fetchone() or _has_legacy_auxiliary(conn)
++    conn.execute("INSERT INTO state_meta(key,value) VALUES (?,?)",
++                 (_START_KEY, str(int(time()) if has_legacy else 0)))
++
++
++def record_charge(conn, tokens, cost):
++    if tokens or cost:
++        conn.execute("""
++            INSERT INTO calendar_usage(recorded_at,total_tokens,estimated_cost) VALUES (?,?,?)
++            ON CONFLICT(recorded_at) DO UPDATE SET
++                total_tokens=total_tokens+excluded.total_tokens,
++                estimated_cost=estimated_cost+excluded.estimated_cost
++        """, (int(time()), tokens, cost or 0))
++
++
++def record_main_usage(conn, session_id, input_tokens, output_tokens, cost, absolute):
++    if not absolute and not (input_tokens or output_tokens or cost):
++        return
++    seed_calendar(conn)
++    # The existing session counters seed the first report on upgrades. Keep the greatest
++    # observed cumulative values even when an older snapshot arrives after a newer one.
++    row = conn.execute("""
++        SELECT COALESCE(c.input_tokens,s.input_tokens,0), COALESCE(c.output_tokens,s.output_tokens,0),
++               COALESCE(c.estimated_cost,s.estimated_cost_usd,0)
++        FROM sessions s LEFT JOIN calendar_usage_cursor c ON c.session_id=s.id WHERE s.id=?
++    """, (session_id,)).fetchone()
++    if row is None:
++        return
++    amounts = (input_tokens or 0, output_tokens or 0, cost or 0)
++    if absolute:
++        amounts = tuple(max(0, reported - previous) for reported, previous in zip(amounts, row))
++    totals = tuple(previous + delta for previous, delta in zip(row, amounts))
++    conn.execute("""
++        INSERT INTO calendar_usage_cursor(session_id,input_tokens,output_tokens,estimated_cost)
++        VALUES (?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET input_tokens=excluded.input_tokens,
++            output_tokens=excluded.output_tokens, estimated_cost=excluded.estimated_cost
++    """, (session_id, *totals))
++    record_charge(conn, amounts[0] + amounts[1], amounts[2])
++
++
++def calendar_usage_since(conn, start):
++    marker = conn.execute("SELECT value FROM state_meta WHERE key=?", (_START_KEY,)).fetchone()
++    if marker is None:
++        # A read-only dashboard can be the first upgraded process to touch a legacy store.
++        row = conn.execute("""
++            SELECT COALESCE(SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)),0),
++                   COALESCE(SUM(estimated_cost_usd),0) FROM sessions WHERE started_at >= ?
++        """, (start,)).fetchone()
++        has_history = any(row) or conn.execute("""
++            SELECT 1 FROM sessions WHERE input_tokens > 0 OR output_tokens > 0 OR estimated_cost_usd > 0 LIMIT 1
++        """).fetchone() or _has_legacy_auxiliary(conn)
++        attribution = "session_start_estimate" if has_history else "recorded_at"
++    else:
++        row = conn.execute("""
++            SELECT COALESCE(SUM(total_tokens),0), COALESCE(SUM(estimated_cost),0)
++            FROM calendar_usage WHERE recorded_at >= ?
++        """, (start,)).fetchone()
++        upgraded_at = int(marker[0])
++        attribution = "includes_session_start_estimates" if upgraded_at and upgraded_at >= start else "recorded_at"
++    return {"total_tokens": row[0], "estimated_cost": row[1], "attribution": attribution}
+diff --git a/persistence/sqlite/conversation/_store/usage.py b/persistence/sqlite/conversation/_store/usage.py
+index 768f15cdcf139c2da8e623da06ef6176a50aba36..a6d21f0b30dcfa6cb34f1a87de272c80024e4b3f 100644
+--- a/persistence/sqlite/conversation/_store/usage.py
++++ b/persistence/sqlite/conversation/_store/usage.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import time
+ from typing import Any, Optional
+ from persistence.sqlite._holder import StoreHolder
++from persistence.sqlite.conversation._store.calendar_usage import record_charge, record_main_usage, seed_calendar
+ from persistence.sqlite.conversation._store.sessions import _insert_session_row, _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
+ 
+ 
+@@ -174,6 +175,7 @@ def _update_token_counts_in_transaction(
+                    SET model = ?, billing_provider = ?,
+                    billing_base_url = ?, billing_mode = ?
+                    WHERE id = ?""", (model, billing_provider, billing_base_url, billing_mode, session_id))
++    record_main_usage(conn, session_id, input_tokens, output_tokens, estimated_cost_usd, absolute)
+     conn.execute(sql, params)
+     if prompt_cache_clock is not None:
+         conn.execute("UPDATE sessions SET prompt_cache_clock = ? WHERE id = ?", (prompt_cache_clock, session_id))
+@@ -235,6 +237,13 @@ def _record_model_usage(
+         float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now))
+ 
+ 
++def _record_auxiliary_in_transaction(holder, conn, session_id, **usage):
++    seed_calendar(conn)
++    _record_model_usage(holder, conn, session_id, **usage)
++    record_charge(conn, (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0),
++                  usage.get("estimated_cost_usd"))
++
++
+ def record_auxiliary_usage(
+     holder: StoreHolder, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
+     billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
+@@ -267,7 +276,7 @@ def record_auxiliary_usage(
+             conn.execute(
+                 "UPDATE sessions SET profile_name=? WHERE id=? AND profile_name IS NULL",
+                 (own_profile, session_id))
+-        _record_model_usage(holder, conn, session_id, task=task, **usage)
++        _record_auxiliary_in_transaction(holder, conn, session_id, task=task, **usage)
+     holder._execute_write(_write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
+ 
+ 
+diff --git a/persistence/sqlite/conversation/usage_analytics.py b/persistence/sqlite/conversation/usage_analytics.py
+index 4aa985ce30a342215530c2b8669520b50e7754a2..e3674029792ec6e30467886736e713d6e80b98ef 100644
+--- a/persistence/sqlite/conversation/usage_analytics.py
++++ b/persistence/sqlite/conversation/usage_analytics.py
+@@ -182,6 +182,13 @@ class SQLiteUsageAnalytics:
+             GROUP BY model ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC
+         """, (started_after,)).fetchall()]
+ 
++    def calendar_usage_since(self, start: float) -> dict[str, JsonValue]:
++        from ._store.calendar_usage import calendar_usage_since
++
++        holder = self._store.holder()
++        with refusals(holder), holder._read_ctx() as conn:
++            return calendar_usage_since(conn, start)
++
+     def session_usage_totals(self, *, started_after: float, model_rows_only: bool = False) -> dict[str, JsonValue]:
+         holder = self._store.holder()
+         with refusals(holder), holder._read_ctx() as conn:
+diff --git a/persistence/sqlite/workers/_receipt.py b/persistence/sqlite/workers/_receipt.py
+index d5e309a6443271563d327dbaedf75b4aec6d0bf6..97732a3de9c07892422113b8b105b4f4281104d6 100644
+--- a/persistence/sqlite/workers/_receipt.py
++++ b/persistence/sqlite/workers/_receipt.py
+@@ -66,7 +66,7 @@ def _worker_turn(holder, conn, session_id, payload, operation):
+ 
+ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
+     from ..conversation._store.usage import (
+-        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, _update_token_counts_in_transaction,
++        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_auxiliary_in_transaction, _update_token_counts_in_transaction,
+     )
+     source = None
+     if not auxiliary:
+@@ -95,7 +95,7 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
+     if auxiliary:
+         if not payload.get('task'):
+             raise AuthorityRefusal('invalid_params')
+-        _record_model_usage(holder, conn, session_id, **({'api_call_count': 1} | payload))
++        _record_auxiliary_in_transaction(holder, conn, session_id, **({'api_call_count': 1} | payload))
+     else:
+         if payload.get('prompt_cache_clock') is not None:
+             from ._context import stamp_cache_generation
+diff --git a/tests/gateway/test_session_api.py b/tests/gateway/test_session_api.py
+index 54f70e7ab68f6c4efeb2bc93f368bef3d78e37af..01a514815eb3a2eff061881c95ad7f3b9e9a6392 100644
+--- a/tests/gateway/test_session_api.py
++++ b/tests/gateway/test_session_api.py
+@@ -35,7 +35,7 @@ def session_db(tmp_path, api_store):
+ 
+ @pytest.fixture
+ def adapter(session_db):
+-    adapter = APIServerAdapter(PlatformConfig(enabled=True))
++    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "session-test-key"}))
+     adapter._home_stores[str(get_hermes_home())] = session_db
+     return adapter
+ 
+@@ -47,6 +47,10 @@ def auth_adapter(session_db):
+     return adapter
+ 
+ 
++def _session_client(app):
++    return TestClient(TestServer(app), headers={"Authorization": "Bearer session-test-key"})
++
++
+ def _create_session_app(adapter: APIServerAdapter) -> web.Application:
+     app = web.Application()
+     app.router.add_get("/v1/capabilities", adapter._handle_capabilities)
+@@ -65,7 +69,7 @@ def _create_session_app(adapter: APIServerAdapter) -> web.Application:
+ @pytest.mark.asyncio
+ async def test_capabilities_advertises_session_control_surface(adapter):
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.get("/v1/capabilities")
+         assert resp.status == 200
+         data = await resp.json()
+@@ -106,7 +110,7 @@ async def test_get_session_projects_delegate_provenance_without_model_config(
+     )
+ 
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         child_resp = await cli.get(f"/api/sessions/{child_id}")
+         branch_resp = await cli.get(f"/api/sessions/{branch_id}")
+         assert child_resp.status == 200
+@@ -130,7 +134,7 @@ async def test_session_messages_default_to_latest_bounded_page(adapter, session_
+     )
+ 
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.get(f"/api/sessions/{session_id}/messages")
+         assert resp.status == 200
+         payload = await resp.json()
+@@ -161,7 +165,7 @@ async def test_forked_session_stays_listable_and_parent_survives_failed_fork(ada
+     marker, so it still shows in the default listing (the timestamp fallback no longer holds)."""
+     seed_session(session_db, "parent", "api_server")
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.post("/api/sessions/parent/fork", json={"id": "child"})
+         assert resp.status == 201
+         listed = await (await cli.get("/api/sessions")).json()
+@@ -204,7 +208,7 @@ async def test_list_sessions_resurrects_bot_chat_off_the_event_loop(adapter, ses
+     monkeypatch.setattr(sessions, "unarchive_recoverable", record_unarchive)
+ 
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         response = await cli.get("/api/sessions?title=Bot%20Chat")
+         payload = await response.json()
+ 
+@@ -233,7 +237,7 @@ async def test_session_model_lock_persists_off_the_event_loop(adapter, session_d
+     app = _create_session_app(adapter)
+     _register_session_model_route(app, adapter)
+     with patch.object(adapter, "_resolve_route", return_value=None):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/model",
+                 json={"provider": "nous", "model": "x-ai/grok-4.5", "require_model_lock": True})
+@@ -262,7 +266,7 @@ async def test_session_messages_returns_compression_ancestors(adapter, session_d
+     seed_messages(session_db, child_id, {"role": "user", "content": "after compression"})
+ 
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.get(f"/api/sessions/{child_id}/messages")
+         assert resp.status == 200
+         payload = await resp.json()
+@@ -285,7 +289,7 @@ async def test_fork_session_writes_branched_from_marker(adapter, session_db):
+         source_id, [NewMessage.from_live({"role": "user", "content": "hello"})], ReplaceMode.DESTRUCTIVE)
+ 
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.post(f"/api/sessions/{source_id}/fork", json={"id": "fork-child"})
+         assert resp.status == 201
+         payload = await resp.json()
+@@ -430,7 +434,7 @@ async def test_session_chat_stream_disconnect_keeps_control_refs_until_executor_
+                 raise ConnectionResetError("simulated client disconnect")
+ 
+     request = MagicMock()
+-    request.headers = {}
++    request.headers = {"Authorization": "Bearer session-test-key"}
+     request.match_info = {"session_id": session_id}
+ 
+     def _create_agent(**kwargs):
+@@ -494,7 +498,7 @@ async def test_session_chat_stream_classifies_failed_tool_completions(adapter, s
+ 
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", side_effect=fake_run):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat/stream",
+                 json={"message": "run tools"},
+@@ -548,7 +552,7 @@ async def test_session_chat_stream_run_completed_carries_turn_transcript(adapter
+ 
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", side_effect=fake_run):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat/stream",
+                 json={"message": "search then summarize"},
+@@ -593,7 +597,7 @@ async def test_session_chat_stream_reports_interrupted_turn_as_not_completed(ada
+ 
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", side_effect=fake_run):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "hello"})
+             body = await resp.text()
+ 
+@@ -626,7 +630,7 @@ async def test_session_chat_resolves_stored_model_route_alias(session_db, monkey
+     adapter = APIServerAdapter(
+         PlatformConfig(
+             enabled=True,
+-            extra={"model_routes": {"alias": {"model": "route/model", "provider": "openrouter"}}},
++            extra={"key": "session-test-key", "model_routes": {"alias": {"model": "route/model", "provider": "openrouter"}}},
+         )
+     )
+     adapter._home_stores[str(get_hermes_home())] = session_db
+@@ -635,7 +639,7 @@ async def test_session_chat_resolves_stored_model_route_alias(session_db, monkey
+     mock_run = AsyncMock(return_value=({"final_response": "ok", "session_id": session_id}, {"total_tokens": 1}))
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", mock_run):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat",
+                 json={"message": "hi"},
+@@ -655,7 +659,7 @@ async def test_session_chat_treats_pre_existing_poisoned_row_as_no_model(session
+     session_model override — it must fall through to the global default,
+     exactly like a row that never had a model at all (#session-model-
+     alias-leak)."""
+-    adapter = APIServerAdapter(PlatformConfig(enabled=True))
++    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "session-test-key"}))
+     adapter._home_stores[str(get_hermes_home())] = session_db
+     session_id = seed_session(
+         session_db, "poisoned-session", "api_server", model=adapter._model_name
+@@ -664,7 +668,7 @@ async def test_session_chat_treats_pre_existing_poisoned_row_as_no_model(session
+     mock_run = AsyncMock(return_value=({"final_response": "ok", "session_id": session_id}, {"total_tokens": 1}))
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", mock_run):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat",
+                 json={"message": "hi"},
+@@ -679,7 +683,7 @@ async def test_session_chat_treats_pre_existing_poisoned_row_as_no_model(session
+ async def test_session_chat_stream_treats_pre_existing_poisoned_row_as_no_model(session_db):
+     """Streaming twin of the above: the SSE chat path must apply the same
+     guard against a pre-existing poisoned session row."""
+-    adapter = APIServerAdapter(PlatformConfig(enabled=True))
++    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "session-test-key"}))
+     adapter._home_stores[str(get_hermes_home())] = session_db
+     session_id = seed_session(
+         session_db, "poisoned-stream-session", "api_server", model=adapter._model_name
+@@ -690,7 +694,7 @@ async def test_session_chat_stream_treats_pre_existing_poisoned_row_as_no_model(
+ 
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", side_effect=fake_run) as mock_run:
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat/stream",
+                 json={"message": "hi"},
+@@ -752,7 +756,7 @@ async def test_create_session_respects_browser_source_and_model_lock(adapter, se
+     seed_session(session_db, "live", "desktop")
+     session_db.sessions.set_title("live", "Taken")
+     app = _create_session_app(adapter)
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         taken = await cli.post("/api/sessions", json={"id": "dup", "title": "Taken"})
+         assert taken.status == 400
+         assert (await taken.json())["error"]["code"] == "invalid_title"
+@@ -833,7 +837,7 @@ async def test_session_model_lock_endpoint_then_chat_reuses_persisted_lock_and_p
+     app = _create_session_app(adapter)
+     _register_session_model_route(app, adapter)
+     with patch.object(adapter, "_resolve_route", return_value=None):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             lock_resp = await cli.post(
+                 f"/api/sessions/{session_id}/model",
+                 json={
+@@ -904,7 +908,7 @@ async def test_session_model_lock_endpoint_then_chat_stream_reuses_persisted_loc
+         "_run_agent",
+         side_effect=fake_run,
+     ):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             lock_resp = await cli.post(
+                 f"/api/sessions/{session_id}/model",
+                 json={
+@@ -1103,7 +1107,7 @@ async def test_unconfirmed_request_does_not_replace_confirmed_session_lock(adapt
+         "_run_agent",
+         mock_run,
+     ):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat",
+                 json={
+@@ -1131,7 +1135,7 @@ async def test_require_model_lock_hard_fails_when_global_default_would_be_used(a
+     monkeypatch.setattr(adapter, "_model_name", "gpt-5.5")
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_resolve_route", return_value=None), patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             # empty model + require_model_lock must not silently fall through
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}/chat",
+@@ -1163,7 +1167,7 @@ async def test_session_chat_passes_normalized_author_to_run_agent(adapter, sessi
+     session_id = seed_session(session_db, "author-session", "api_server")
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", AsyncMock(return_value=_CHAT_REPLY)) as mock_run:
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(f"/api/sessions/{session_id}/chat", json=body)
+             assert resp.status == 200, await resp.text()
+     assert mock_run.call_args.kwargs["turn_author"] == expected
+@@ -1176,7 +1180,7 @@ async def test_session_chat_rejects_non_object_author(adapter, session_db, suffi
+     session_id = seed_session(session_db, "bad-author-session", "api_server")
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             resp = await cli.post(
+                 f"/api/sessions/{session_id}{suffix}", json={"message": "hello", "author": author})
+             assert resp.status == 400, await resp.text()
+@@ -1222,7 +1226,7 @@ async def test_patch_session_persists_pinned_and_archived(adapter, session_db):
+     session_id = seed_session(session_db, "pin-session", "api_server")
+     app = _create_session_app(adapter)
+ 
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.patch(f"/api/sessions/{session_id}", json={"pinned": True})
+         assert resp.status == 200, await resp.text()
+         assert (await resp.json())["session"]["pinned"] is True
+@@ -1247,7 +1251,7 @@ async def test_patch_session_rejects_non_boolean_pinned(adapter, session_db):
+     session_id = seed_session(session_db, "pin-type-session", "api_server")
+     app = _create_session_app(adapter)
+ 
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.patch(f"/api/sessions/{session_id}", json={"pinned": "yes"})
+         assert resp.status == 400, await resp.text()
+         assert (await resp.json())["error"]["code"] == "invalid_session_field"
+@@ -1258,7 +1262,7 @@ async def test_patch_session_still_rejects_unknown_fields(adapter, session_db):
+     session_id = seed_session(session_db, "unknown-field-session", "api_server")
+     app = _create_session_app(adapter)
+ 
+-    async with TestClient(TestServer(app)) as cli:
++    async with _session_client(app) as cli:
+         resp = await cli.patch(f"/api/sessions/{session_id}", json={"nonsense": 1})
+         assert resp.status == 400, await resp.text()
+         assert (await resp.json())["error"]["code"] == "unsupported_session_field"
+@@ -1311,7 +1315,7 @@ async def test_session_stream_records_reply_text_for_post_disconnect_recovery(
+                 raise ConnectionResetError("simulated client disconnect")
+ 
+     request = MagicMock()
+-    request.headers = {}
++    request.headers = {"Authorization": "Bearer session-test-key"}
+     request.match_info = {"session_id": session_id}
+ 
+     with patch.object(
+@@ -1343,7 +1347,7 @@ async def test_session_stream_records_reply_text_for_post_disconnect_recovery(
+ 
+     # And it is reachable through the documented read path, not just the dict.
+     get_request = MagicMock()
+-    get_request.headers = {}
++    get_request.headers = {"Authorization": "Bearer session-test-key"}
+     get_request.match_info = {"run_id": run_id}
+     response = await adapter._handle_get_run(get_request)
+     assert response.status == 200
+@@ -1382,7 +1386,7 @@ async def test_worker_events_reach_the_session_stream_before_its_terminal_frames
+ 
+     app = _create_session_app(adapter)
+     with patch.object(adapter, "_create_agent", side_effect=fake_create_agent):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             body = await (await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})).text()
+     names = [ln[7:] for ln in body.splitlines() if ln.startswith("event: ")]
+     assert "assistant.commentary" in names, names
+@@ -1414,7 +1418,7 @@ async def test_interim_commentary_reaches_session_sse_and_responses_stream(adapt
+     app = _create_session_app(adapter)
+     app.router.add_post("/v1/responses", adapter._handle_responses)
+     with patch.object(adapter, "_create_agent", side_effect=fake_create_agent):
+-        async with TestClient(TestServer(app)) as cli:
++        async with _session_client(app) as cli:
+             sse = await (await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})).text()
+             responses = await (await cli.post(
+                 "/v1/responses", json={"model": "hermes-agent", "input": "go", "stream": True})).text()
+diff --git a/tests/hermes_cli/test_backup_retention_roundtrip.py b/tests/hermes_cli/test_backup_retention_roundtrip.py
+index 9586b1345092ed315f9d8cf3edeb17b9fe491aef..c82dec9e0dc11aec7fd6c0d9fa98c86ef1be1747 100644
+--- a/tests/hermes_cli/test_backup_retention_roundtrip.py
++++ b/tests/hermes_cli/test_backup_retention_roundtrip.py
+@@ -69,3 +69,31 @@ def test_import_restores_the_session_store_with_its_message_uids(tmp_path, monke
+ 
+     with open_persistence(profile_scope(home=hermes_home)) as restored:
+         assert [m["message_uid"] for m in conversation(restored, "s")] == uids
++
++
++def test_import_into_fresh_home_restores_files_and_calendar_usage(tmp_path, monkeypatch):
++    from hermes_cli.backup import run_backup, run_import
++    from persistence.sqlite._holder import StoreHolder
++    from persistence.sqlite.conversation._store.calendar_usage import calendar_usage_since
++    from persistence.sqlite.conversation._store.usage import update_token_counts
++
++    source = tmp_path / "source" / ".hermes"
++    target = tmp_path / "target" / ".hermes"
++    (source / "workspace").mkdir(parents=True)
++    target.mkdir(parents=True)
++    (source / "workspace" / "note.txt").write_bytes(b"private note")
++    monkeypatch.setenv("HERMES_HOME", str(source))
++    monkeypatch.setattr(Path, "home", lambda: source.parent)
++    db = StoreHolder(source / "state.db")
++    update_token_counts(db, "s", input_tokens=7, output_tokens=5)
++    db.close()
++    archive = tmp_path / "instance.zip"
++    assert run_backup(Namespace(output=str(archive)))
++    monkeypatch.setenv("HERMES_HOME", str(target))
++    monkeypatch.setattr(Path, "home", lambda: target.parent)
++    assert run_import(Namespace(zipfile=str(archive), force=True)) is None
++    assert (target / "workspace" / "note.txt").read_bytes() == b"private note"
++    restored = StoreHolder(target / "state.db")
++    with restored._read_ctx() as conn:
++        assert calendar_usage_since(conn, 1)["total_tokens"] == 12
++    restored.close()
+diff --git a/tests/hermes_cli/test_local_models_routes.py b/tests/hermes_cli/test_local_models_routes.py
+index 9b42c00b2eea8b11da4cc3af18e7e1ec068484e7..4d96e41c32a36c2eeede04634eaa4495a4cc9c70 100644
+--- a/tests/hermes_cli/test_local_models_routes.py
++++ b/tests/hermes_cli/test_local_models_routes.py
+@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
+ 
+ # The real loopback range server (shared with tests/pm): importing the
+ # fixture name at module scope registers it for these tests too.
+-from tests.pm._range_server import dl_server, url as _srv_url
++from tests.pm._range_server import ParallelRangeServer, dl_server, url as _srv_url
+ 
+ 
+ @pytest.fixture
+@@ -612,9 +612,13 @@ def _pause_when_flowing(client, job_id):
+     raise AssertionError("pause never reached the live download handle")
+ 
+ 
+-_BIG_BODY = bytes(range(256)) * (8 * 1024 * 1024 // 256)  # 8 MiB, deterministic
++# Paused parallel range requests can still be draining while the resumed worker probes.
++_parallel_ranges = pytest.mark.parametrize("dl_server", [ParallelRangeServer], indirect=True)
+ 
++_BIG_BODY = bytes(range(256)) * (16 * 1024 * 1024 // 256)  # two 1 MiB reads per range at full parallelism
+ 
++
++@_parallel_ranges
+ def test_download_resume_completes_bytes(client, monkeypatch, dl_server,
+                                          tmp_path):
+     """Resume after a mid-flight pause finishes the remaining ranges and
+@@ -649,6 +653,7 @@ def test_download_resume_completes_bytes(client, monkeypatch, dl_server,
+     assert job_id not in lm._RUNNING
+ 
+ 
++@_parallel_ranges
+ def test_repeated_resume_never_spawns_concurrent_writers(
+         client, monkeypatch, dl_server, tmp_path):
+     """Spamming resume while a worker is already running must not build a
+@@ -700,6 +705,7 @@ def test_repeated_resume_never_spawns_concurrent_writers(
+     assert status["status"] == "done", status
+ 
+ 
++@_parallel_ranges
+ def test_quickstart_pause_stops_the_sequence(client, monkeypatch, dl_server,
+                                              tmp_path):
+     """A quickstart paused mid-download must stop dead: no second file, no
+diff --git a/tests/hermes_cli/test_web_analytics_corrupt_store.py b/tests/hermes_cli/test_web_analytics_corrupt_store.py
+index 170fc4057508939d169f11c10413a157b543acc2..e510dd62adc499c2db1dcba4caa857e1d1393cf4 100644
+--- a/tests/hermes_cli/test_web_analytics_corrupt_store.py
++++ b/tests/hermes_cli/test_web_analytics_corrupt_store.py
+@@ -115,3 +115,34 @@ def test_corrupt_store_as_status_maps_replaced_store_errors_to_503_without_fix_n
+     app.include_router(sessions.list_router)
+     resp = TestClient(app, raise_server_exceptions=False).get("/api/sessions")
+     assert (resp.status_code, resp.json()["detail"]["error"]) == (503, "state_db_deleted_wal")
++
++
++def test_absent_store_reports_empty_month_without_creating_store(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    app = FastAPI()
++    app.include_router(analytics.router)
++    client = TestClient(app)
++    result = client.get("/api/analytics/usage?calendar_tz=Asia%2FShanghai")
++    assert result.status_code == 200
++    data = result.json()
++    assert data["totals"]["total_sessions"] == data["month_to_date"]["total_tokens"] == 0
++    assert data["month_to_date"]["attribution"] == "recorded_at"
++    assert data["daily"] == data["tools"] == []
++    assert not (tmp_path / "state.db").exists()
++    assert client.get("/api/analytics/usage?calendar_tz=Invalid%2FZone").status_code == 422
++
++
++@pytest.mark.parametrize("state", ["zero-byte", "orphan-wal", "dangling-symlink"])
++def test_damaged_store_does_not_become_zero_usage(tmp_path, monkeypatch, state):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    path = tmp_path / "state.db"
++    if state == "zero-byte":
++        path.touch()
++    elif state == "orphan-wal":
++        path.with_name("state.db-wal").touch()
++    else:
++        path.symlink_to(tmp_path / "missing-volume")
++    app = FastAPI()
++    app.include_router(analytics.router)
++    response = TestClient(app).get("/api/analytics/usage?calendar_tz=UTC")
++    assert response.status_code == 503
+diff --git a/tests/hermes_cli/web_routers/test_oneday_inbox_receipts.py b/tests/hermes_cli/web_routers/test_oneday_inbox_receipts.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f2c93149d29483ae9204ebb1124d36f3e8a5921
+--- /dev/null
++++ b/tests/hermes_cli/web_routers/test_oneday_inbox_receipts.py
+@@ -0,0 +1,36 @@
++import sqlite3
++
++from hermes_cli.web_routers.oneday_inbox import ReceiptBatch, exchange, ledger_view
++
++
++def test_receipts_keep_read_and_removal_separate_across_reload(tmp_path):
++    path = tmp_path / "feed.sqlite"
++    db = sqlite3.connect(path)
++    db.row_factory = sqlite3.Row
++    db.execute("CREATE TABLE notifications(id INTEGER PRIMARY KEY, read_at TEXT)")
++    db.executemany("INSERT INTO notifications VALUES(?,NULL)", [(1,), (2,)])
++    db.commit()
++    assert ledger_view(db, "bob", 50)["unread"] == 2
++    action = ReceiptBatch(read=["hub:1"], removed=["hub:2"])
++    for _ in range(2):
++        assert exchange(db, "alice", action) == {"read": ["hub:1"], "removed": ["hub:2"]}
++    db.close()
++    db = sqlite3.connect(path)
++    db.row_factory = sqlite3.Row
++    assert exchange(db, "alice", ReceiptBatch(lookup=["hub:1", "hub:2"])) == {
++        "read": ["hub:1"], "removed": ["hub:2"]}
++    alice = ledger_view(db, "alice", 50)
++    assert alice["unread"] == 0
++    assert [item["id"] for item in alice["notifications"]] == [1]
++    assert ledger_view(db, "bob", 50)["unread"] == 2
++    db.close()
++
++
++def test_migration_only_assigns_read_time_to_legacy_read_receipts():
++    db = sqlite3.connect(":memory:")
++    db.execute("CREATE TABLE oneday_inbox_receipt(owner, event, removed INTEGER, PRIMARY KEY(owner,event))")
++    db.executemany("INSERT INTO oneday_inbox_receipt VALUES('alice',?,?)", [("seen", 0), ("hide", 1)])
++    db.commit()
++    result = exchange(db, "alice", ReceiptBatch(lookup=["seen", "hide"]))
++    assert result == {"read": ["seen"], "removed": ["hide"]}
++    db.close()
+diff --git a/tests/persistence_sqlite/conversation_store/test_calendar_usage.py b/tests/persistence_sqlite/conversation_store/test_calendar_usage.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8e0ddd768b06cba7288dec933497ca6b53131b7
+--- /dev/null
++++ b/tests/persistence_sqlite/conversation_store/test_calendar_usage.py
+@@ -0,0 +1,47 @@
++"""Usage belongs to the instance and to the time of accounting, across session lifetimes."""
++
++from persistence.sqlite._holder import StoreHolder
++from persistence.sqlite.conversation._store import calendar_usage
++from persistence.sqlite.conversation._store.sessions import create_session
++from persistence.sqlite.conversation._store.usage import record_auxiliary_usage, update_token_counts
++
++
++def totals(db, since):
++    with db._read_ctx() as conn:
++        return calendar_usage.calendar_usage_since(conn, since)
++
++
++def test_month_boundary_and_idempotent_snapshots(tmp_path, monkeypatch):
++    db = StoreHolder(tmp_path / "state.db")
++    create_session(db, "s", source="cli")
++    assert totals(db, 99) == {"total_tokens": 0, "estimated_cost": 0, "attribution": "recorded_at"}
++    monkeypatch.setattr(calendar_usage, "time", lambda: 99)
++    update_token_counts(db, "s", input_tokens=80, output_tokens=20, estimated_cost_usd=1)
++    monkeypatch.setattr(calendar_usage, "time", lambda: 100)
++    for snapshot in [110, 110, 75, 110]:
++        update_token_counts(db, "s", input_tokens=snapshot, output_tokens=20, estimated_cost_usd=1.5, absolute=True)
++    update_token_counts(db, "s", input_tokens=3, output_tokens=2, task="voice_chat")
++    record_auxiliary_usage(db, "s", "compression", input_tokens=7, output_tokens=3, estimated_cost_usd=.25)
++    assert totals(db, 100) == {"total_tokens": 45, "estimated_cost": .75, "attribution": "recorded_at"}
++    db._execute_write(lambda conn: conn.execute("DELETE FROM sessions WHERE id='s'"))
++    db.close()
++    reopened = StoreHolder(tmp_path / "state.db")
++    assert totals(reopened, 99)["total_tokens"] == 145
++    reopened.close()
++
++
++def test_upgrade_keeps_estimate_and_old_session_new_spend(tmp_path, monkeypatch):
++    db = StoreHolder(tmp_path / "state.db")
++    create_session(db, "old", source="cli")
++    db._execute_write(lambda conn: conn.execute(
++        "UPDATE sessions SET started_at=50, input_tokens=10 WHERE id='old'"))
++    assert totals(db, 50)["attribution"] == "session_start_estimate"
++    monkeypatch.setattr(calendar_usage, "time", lambda: 100)
++    update_token_counts(db, "old", input_tokens=8, absolute=True)
++    update_token_counts(db, "old", input_tokens=15, absolute=True)
++    assert totals(db, 50) == {"total_tokens": 15, "estimated_cost": 0, "attribution": "includes_session_start_estimates"}
++    assert totals(db, 100)["total_tokens"] == 5
++    monkeypatch.setattr(calendar_usage, "time", lambda: 200)
++    record_auxiliary_usage(db, "old", "vision", input_tokens=42)
++    assert totals(db, 200) == {"total_tokens": 42, "estimated_cost": 0, "attribution": "recorded_at"}
++    db.close()
+diff --git a/tests/persistence_sqlite/workers/test_runtime_worker_usage.py b/tests/persistence_sqlite/workers/test_runtime_worker_usage.py
+index 63578888fc27db147aae0e467438da4a39dbdc4c..27ad0c42c430de8412d427adc2df32aca3e2c16e 100644
+--- a/tests/persistence_sqlite/workers/test_runtime_worker_usage.py
++++ b/tests/persistence_sqlite/workers/test_runtime_worker_usage.py
+@@ -34,6 +34,7 @@ def test_usage_receipt_includes_route_rows_and_rolls_back_on_receipt_failure(bac
+     assert get_session(holder, 's')['input_tokens'] == 13
+     with holder._read_ctx() as conn:
+         assert conn.execute("SELECT input_tokens FROM session_model_usage WHERE task='compression'").fetchone()[0] == 3
++        assert conn.execute("SELECT SUM(total_tokens) FROM calendar_usage").fetchone()[0] == 23
+     with pytest.raises(AuthorityRefusal, match='invalid_params'):
+         mutate_worker_execution(holder, **(args | {'sequence': 3, 'payload': {'input_tokens': -1}}))
+ 
+diff --git a/tests/pm/_range_server.py b/tests/pm/_range_server.py
+index 699469307afa0d88c5e72a9aacc2ba46b79da914..e8603e53dfde5d561c04375bd6f5ba5ed0a2889f 100644
+--- a/tests/pm/_range_server.py
++++ b/tests/pm/_range_server.py
+@@ -11,11 +11,17 @@ from __future__ import annotations
+ import hashlib
+ import threading
+ import time
+-from http.server import BaseHTTPRequestHandler, HTTPServer
++from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+ 
+ import pytest
+ 
+ 
++class ParallelRangeServer(ThreadingHTTPServer):
++    # Accept a full batch of eight range connections, including a probe or resume.
++    request_queue_size = 32
++    daemon_threads = False
++
++
+ class RangeHandler(BaseHTTPRequestHandler):
+     payloads: dict = {}
+     ranges_seen: list = []           # (path, start, end) from real Range requests
+@@ -102,7 +108,7 @@ class RangeHandler(BaseHTTPRequestHandler):
+ 
+ 
+ @pytest.fixture
+-def dl_server():
++def dl_server(request):
+     RangeHandler.payloads = {}
+     RangeHandler.ranges_seen = []
+     RangeHandler.abort_after = None
+@@ -110,7 +116,8 @@ def dl_server():
+     RangeHandler.no_range = False
+     RangeHandler.etags = True
+     RangeHandler.chunk = 1 << 20
+-    server = HTTPServer(("127.0.0.1", 0), RangeHandler)
++    server_type = getattr(request, "param", HTTPServer)
++    server = server_type(("127.0.0.1", 0), RangeHandler)
+     thread = threading.Thread(target=server.serve_forever, daemon=True)
+     thread.start()
+     try:
+diff --git a/tests/pm/test_downloader.py b/tests/pm/test_downloader.py
+index e040c4d34680293e01ed3515b8aea16acaefa9f1..b023c84845ddfa162232448ab4cc32a95e512a94 100644
+--- a/tests/pm/test_downloader.py
++++ b/tests/pm/test_downloader.py
+@@ -19,7 +19,7 @@ import pytest
+ from pm.downloader import (Download, DownloadError, DownloadPaused,
+                            HashError, Source, replace_when_released)
+ 
+-from tests.pm._range_server import RangeHandler as _Handler, url as _url
++from tests.pm._range_server import ParallelRangeServer, RangeHandler as _Handler, url as _url
+ from tests.pm._range_server import dl_server as dl_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+ 
+ 
+@@ -36,7 +36,6 @@ def _sha(data: bytes) -> str:
+ 
+ @pytest.mark.parametrize("connections", [2, 8])
+ def test_parallel_requests_overlap_without_exceeding_limit(tmp_path, connections):
+-    from http.server import ThreadingHTTPServer
+ 
+     total = 8 * (4 << 20)  # 32 MiB -> 8 x 4 MiB ranges
+     payload = _payload(total)
+@@ -67,7 +66,7 @@ def test_parallel_requests_overlap_without_exceeding_limit(tmp_path, connections
+                     active -= 1
+ 
+     dest = tmp_path / "big.bin"
+-    with ThreadingHTTPServer(("127.0.0.1", 0), ConcurrentHandler) as server:
++    with ParallelRangeServer(("127.0.0.1", 0), ConcurrentHandler) as server:
+         thread = threading.Thread(target=server.serve_forever, daemon=True)
+         thread.start()
+         try:
+@@ -294,6 +293,7 @@ def test_resume_across_plan_skips_completed_source(dl_server, tmp_path):
+ 
+ 
+ 
++@pytest.mark.parametrize("dl_server", [ParallelRangeServer], indirect=True)
+ def test_pause_mid_plan_resumes_to_completion(dl_server, tmp_path):
+     """Pause after source 1 completes: DownloadPaused is raised, source 1's
+     dest is moved/complete, and source 2's partial survives in the managed

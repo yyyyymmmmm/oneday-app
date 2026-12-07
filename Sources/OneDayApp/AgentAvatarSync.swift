@@ -97,7 +97,7 @@ enum AgentAvatarSync {
                 return
             }
             guard let data = try? await client.avatarImage(
-                config: config, id: current.id
+                config: config, id: current.id, assetDirectory: state.assetDirectory
             ), isCurrent() else { return }
             store.applyAvatarFromSync(cache: cache, imageData: data)
         default:

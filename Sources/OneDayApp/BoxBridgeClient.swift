@@ -17,18 +17,12 @@ enum BoxBridgeError: Error, Sendable, Equatable {
 /// - POST /api/box-bridge/screenshot → screenshot MCP 工具
 /// - POST /api/box-bridge/act → computer_act / browser_navigate MCP 工具
 ///
-/// 公开 API 不变（status/screenshot/act 签名保持），内部
-/// 改为直连 Box MCP 服务。凭据：盒子钥匙从 Keychain
-/// box.mcp.key 读取（独立于 Hermes api.key），MCP 地址
-/// 默认 https://mcp.box.simular.ai/mcp（可由用户覆盖）。
-///
-/// 会话语义对齐 box_bridge.py：长驻会话、串行调用、懒重连
-/// （重连=新会话，浏览器窗口重置是已知行为）。
+/// 桌面操作使用当前 Hermes 实例的连接，以官方 MCP 客户端访问 Simular。
 final class BoxBridgeClient: @unchecked Sendable {
     init() {}
 
     func status(config: ServerConfig) async throws -> BoxBridgeStatus {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
         let result = try await client.callTool(name: "box_status", arguments: [:], timeout: 30)
 
         // 检查工具错误（§344：走 humanToolErrorText 人
@@ -147,7 +141,7 @@ final class BoxBridgeClient: @unchecked Sendable {
 
     /// 获取带鉴权票据的实时桌面流 URL（补齐原 box_bridge.py:326 的 box_view_token）
     func viewToken(config: ServerConfig) async throws -> ViewTokenResult {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
         try await client.ensureRunning()
         let result = try await client.callTool(
             name: "box_view_token",
@@ -199,7 +193,7 @@ final class BoxBridgeClient: @unchecked Sendable {
     )
 
     func screenshot(config: ServerConfig) async throws -> BoxScreenshot {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
 
         // 确保 Box 运行（对齐 box_bridge.py:341 MCP.ensure_running）
         try await client.ensureRunning()
@@ -225,7 +219,7 @@ final class BoxBridgeClient: @unchecked Sendable {
     func act(
         config: ServerConfig, request: BoxActRequest
     ) async throws -> BoxActResponse {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
 
         // 确保 Box 运行
         try await client.ensureRunning()
@@ -315,9 +309,9 @@ final class BoxBridgeClient: @unchecked Sendable {
         return L10n.string("云电脑那边出了点问题，请稍后再试。")
     }
 
-    private func getClient() async throws -> BoxMCPClient {
+    private func getClient(config: ServerConfig) async throws -> BoxMCPClient {
         do {
-            return try await BoxMCPClientFactory.getClient()
+            return try await BoxMCPClientFactory.getClient(config: config)
         } catch let error as BoxMCPError {
             switch error {
             case .noKey:

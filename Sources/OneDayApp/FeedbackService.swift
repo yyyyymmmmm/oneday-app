@@ -19,8 +19,8 @@ enum FeedbackService {
         let id, ticket, message, created_at: String
     }
 
-    static func inboxUpdates() async -> [OverviewNotification] {
-        guard let base = FeedbackEndpointConfig.endpointURL, let key = replyKey(create: false) else { return [] }
+    static func inboxUpdates() async -> [OverviewNotification]? {
+        guard let base = FeedbackEndpointConfig.endpointURL, let key = replyKey(create: false) else { return nil }
         var request = URLRequest(url: base.appendingPathComponent("feedback/replies"))
         request.timeoutInterval = 5
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -28,7 +28,7 @@ enum FeedbackService {
         request.setValue(FeedbackEndpointConfig.clientHeader, forHTTPHeaderField: "X-OneDay-Feedback-Token")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let replies = try? JSONDecoder().decode([Reply].self, from: data) else { return [] }
+              let replies = try? JSONDecoder().decode([Reply].self, from: data) else { return nil }
         return replies.map { reply in
             OverviewNotification(id: "feedback:\(reply.id)", kind: "feedback_reply", title: L10n.string("你的反馈有新回复"), body: reply.message, createdAt: reply.created_at, read: false, refId: reply.ticket)
         }

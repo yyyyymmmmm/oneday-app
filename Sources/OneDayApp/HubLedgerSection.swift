@@ -42,6 +42,7 @@ struct HubLedgerSection: View {
     private var sendingEntries: [ChatEntry]
 
     private var localRequests: [ChatEntry] {
+        guard !store.usesServerHistory else { return [] }
         var seen = Set(appState.runLedger.entries.map(\.userEntryID))
         return (queuedEntries + sendingEntries)
             .filter { $0.role == "user" && seen.insert($0.id.uuidString).inserted }
@@ -194,6 +195,11 @@ struct HubLedgerSection: View {
             // §477：「正在进行」段头行（计数文案＋蓝色
             // ⊕ 新建菜单）整行退役——进行中条目并入
             // 今天段以状态副题呈现（见 ledgerRow），新
+            if store.usesLegacyHistory {
+                Text("此服务器使用旧版活动记录，历史来自本机与会话同步。")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
             if let syncIssue = store.syncIssue {
                 banner(
                     icon: "arrow.clockwise",
@@ -312,6 +318,25 @@ struct HubLedgerSection: View {
                             .listRowInsets(rowInsets)
                     }
                 }
+                if store.usesServerHistory, !store.archivedItems.isEmpty {
+                    Section {
+                        ForEach(store.archivedItems) { archived in
+                            Button {
+                                Haptics.selection()
+                                selectedDetailItem = archived
+                            } label: {
+                                ledgerRow(LedgerSessionGroup(representative: archived, members: [archived]))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("hub.activity.archivedRow")
+                            .listRowInsets(rowInsets)
+                        }
+                    } header: {
+                        sectionTitle("旧版历史记录")
+                    } footer: {
+                        Text("这些是升级前保存的活动，继续保留并单独标记。")
+                    }
+                }
                 ForEach(snapshot.daySections) { section in
                     Section {
                         DisclosureGroup(
@@ -343,6 +368,11 @@ struct HubLedgerSection: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(rowInsets)
                         .listRowBackground(Color.clear)
+                    }
+                }
+                if store.nativeCursor != nil {
+                    Button("载入更早的活动") {
+                        Task { await store.loadMore(appState: appState) }
                     }
                 }
             }

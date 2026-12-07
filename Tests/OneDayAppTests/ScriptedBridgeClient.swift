@@ -19,6 +19,7 @@ final class BridgeScript: @unchecked Sendable {
 
     var ideasCount = 0
     var createIdeaCount = 0
+    var createdRequestIDs: [UUID] = []
     var deleteIdeaCount = 0
     var patchIdeaCount = 0
     var generationInfoCount = 0
@@ -149,6 +150,7 @@ struct ScriptedBridgeClient: OneDayBridgeClientProtocol {
         config: ServerConfig, request body: BridgeIdeaCreateRequest
     ) async throws -> BridgeIdea {
         script.createIdeaCount += 1
+        if let requestID = body.requestID { script.createdRequestIDs.append(requestID) }
         return script.nextCreatedIdea()
     }
 

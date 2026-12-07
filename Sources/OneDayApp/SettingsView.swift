@@ -1052,20 +1052,16 @@ struct SettingsView: View {
         }
     }
 
-    /// 设置注册表拉取（§437）：能力位不亮／拉不到／
-    /// 解不开一律保持 nil 回落内置目录——注册表是增
-    /// 益不是依赖，失败零感知（判定走能力协商单源）
     private func loadSettingsRegistry() async {
-        guard appState.config != nil else { return }
-        guard let capabilities = await appState.refreshCapabilitiesRegistryIfNeeded(),
-              CapabilityNegotiation.settingsRegistryAvailability(capabilities) == .available else {
+        guard let sourceConfig = appState.config else {
+            settingsRegistry = nil
             return
         }
-        if let registry = try? await appState.performGateway({ client, config, apiKey in
-            try await client.settingsRegistry(config: config, apiKey: apiKey)
-        }) {
-            settingsRegistry = registry
+        let registry = try? await appState.performAdmin { client, config in
+            try await client.settingsRegistry(config: config)
         }
+        guard appState.config == sourceConfig else { return }
+        settingsRegistry = registry
     }
 
     // （根页重启执行副本 restartGateway() 已于台账
@@ -1124,6 +1120,9 @@ enum TokenBudgetPolicy {
             }
             result[period] = used
             let key = period.usedKey(scope, now)
+            if period == .month {
+                UserDefaults.standard.set(usage.monthIncludesEstimates(now), forKey: key + ".includesEstimates")
+            }
             if UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.double(forKey: key) != used {
                 UserDefaults.standard.set(used, forKey: key)
             }
@@ -1317,6 +1316,7 @@ private struct PlanLimitWindows: View {
     @AppStorage private var weekLimit: Int
     @AppStorage private var dayLimit: Int
     @AppStorage private var monthUsed: Double
+    @AppStorage private var monthIncludesEstimates: Bool
     @AppStorage private var weekUsed: Double
     @AppStorage private var dayUsed: Double
 
@@ -1324,7 +1324,9 @@ private struct PlanLimitWindows: View {
         _monthLimit = AppStorage(wrappedValue: 0, TokenPeriod.month.key(scope))
         _weekLimit = AppStorage(wrappedValue: 0, TokenPeriod.week.key(scope))
         _dayLimit = AppStorage(wrappedValue: 0, TokenPeriod.day.key(scope))
-        _monthUsed = AppStorage(wrappedValue: -1, TokenPeriod.month.usedKey(scope, date))
+        let monthKey = TokenPeriod.month.usedKey(scope, date)
+        _monthUsed = AppStorage(wrappedValue: -1, monthKey)
+        _monthIncludesEstimates = AppStorage(wrappedValue: true, monthKey + ".includesEstimates")
         _weekUsed = AppStorage(wrappedValue: -1, TokenPeriod.week.usedKey(scope, date))
         _dayUsed = AppStorage(wrappedValue: -1, TokenPeriod.day.usedKey(scope, date))
     }
@@ -1346,12 +1348,12 @@ private struct PlanLimitWindows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("本月 Token 用量")
+            Text(monthUsed >= 0 && monthIncludesEstimates ? L10n.string("本月 Token 用量（含估算）") : L10n.string("本月 Token 用量"))
                 .font(.body.weight(.semibold))
                 .foregroundStyle(DesignTokens.primaryText)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 46) // 环 34＋间距 12，照参照名行缩进口径
-                .frame(height: planNameLineHeight)
+                .frame(minHeight: planNameLineHeight)
             HStack(alignment: .center, spacing: 12) {
                 PlanLimitRings(windows: windows.map { (ratio: usedRatio($0), color: tone($0).ring) })
                     .frame(width: 34, height: 34)
@@ -1459,11 +1461,13 @@ private struct BudgetMeter: View {
     @AppStorage private var limit: Int
     @AppStorage private var used: Double
     @AppStorage private var tokensPerYuan: Double
+    @AppStorage private var monthIncludesEstimates: Bool
 
     init(period: TokenPeriod, scope: String, date: Date) {
         self.period = period
         _limit = AppStorage(wrappedValue: 0, period.key(scope))
         _used = AppStorage(wrappedValue: -1, period.usedKey(scope, date))
+        _monthIncludesEstimates = AppStorage(wrappedValue: true, TokenPeriod.month.usedKey(scope, date) + ".includesEstimates")
         _tokensPerYuan = AppStorage(wrappedValue: 0, "usage.tokensPerYuan." + scope)
     }
 
@@ -1483,7 +1487,9 @@ private struct BudgetMeter: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(L10n.format("%@ Token 用量", period.title)).font(.headline)
+                    Text(period == .month && used >= 0 && monthIncludesEstimates
+                         ? L10n.string("本月 Token 用量（含估算）") : L10n.format("%@ Token 用量", period.title))
+                        .font(.headline)
                     Spacer()
                     if limit > 0, used >= 0 {
                         let ratio = used / Double(limit)
@@ -1496,6 +1502,8 @@ private struct BudgetMeter: View {
                 if used >= 0 {
                     Text(L10n.string("已用 ") + AdminFormat.count(used) + " Token")
                         .font(.subheadline).foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.18), value: used)
                 }
                 if limit > 0 {
                     Text(budgetLine)
@@ -1503,12 +1511,6 @@ private struct BudgetMeter: View {
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
                         .animation(.easeOut(duration: 0.18), value: budgetLine)
-                } else if used >= 0 {
-                    Text(L10n.string("已用 ") + AdminFormat.count(used) + " Token")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.18), value: used)
                 }
                 // 轨道恒在位：未设预算/待统计时画空轨道，不让整条被数据条件关死。
                 meterBar(ratio: limit > 0 && used >= 0 ? used / Double(limit) : 0)

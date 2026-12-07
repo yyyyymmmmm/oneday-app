@@ -44,6 +44,13 @@ extension HermesClient {
         )
     }
 
+    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws {
+        try await sendJSON(
+            config: config, path: "/api/learning/memory", method: "POST",
+            endpoint: L10n.string("新增记忆"), body: ["target": .string(target.rawValue), "content": .string(content)]
+        )
+    }
+
     func learningGraph(config: ServerConfig) async throws -> LearningGraph {
         try await getJSON(
             config: config, path: "/api/learning/graph",

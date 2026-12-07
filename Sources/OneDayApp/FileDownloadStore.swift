@@ -41,6 +41,50 @@ final class FileDownloadStore: NSObject {
     private var progressSeen: [String: Int64] = [:]
     private var pausedIDs: Set<String> = []
     private var backgroundCompletion: (() -> Void)?
+    private var owner = ServerStorageScope.shared.activeHash
+
+    func activateCurrentAccount() {
+        let next = ServerStorageScope.shared.activeHash
+        guard next != owner else { return }
+        for task in ticketRequests.values { task.cancel() }
+        for task in tasks.values { task.cancel() }
+        ticketRequests = [:]
+        tasks = [:]
+        ticketRenewals = [:]
+        pausedIDs = []
+        states = [:]
+        metas = [:]
+        progressSeen = [:]
+        owner = next
+        restoreFromDisk()
+        reattachInflightTasks()
+    }
+
+    nonisolated private static func identity(_ task: URLSessionTask) -> (owner: String, id: String)? {
+        guard let description = task.taskDescription, let split = description.firstIndex(of: "/") else { return nil }
+        return (String(description[..<split]), String(description[description.index(after: split)...]))
+    }
+
+    func seedUploadedFile(_ file: FilePart, data: Data) async {
+        if let ready = localURL(for: file) {
+            states[file.fileID] = .downloaded(ready)
+            return
+        }
+        let cachedOwner = owner
+        let url = Self.finalURL(for: file)
+        do {
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            }.value
+            guard cachedOwner == owner, !Task.isCancelled else { return }
+            metas[file.fileID] = file
+            saveMeta(file)
+            states[file.fileID] = .downloaded(url)
+        } catch {
+            // The server receipt is durable. An eviction or full cache can be retried by ticket.
+        }
+    }
 
     private override init() {
         super.init()
@@ -131,6 +175,7 @@ final class FileDownloadStore: NSObject {
             return
         }
         states[id] = .downloading(received: 0, expected: file.fileSize ?? -1)
+        let requestOwner = owner
         ticketRequests[id] = Task {
             do {
                 let renewed = try await renew()
@@ -192,7 +237,7 @@ final class FileDownloadStore: NSObject {
             }
             task = session.downloadTask(with: request)
         }
-        task.taskDescription = file.fileID
+        task.taskDescription = owner + "/" + file.fileID
         tasks[file.fileID] = task
         task.resume()
     }
@@ -210,7 +255,7 @@ final class FileDownloadStore: NSObject {
         pausedIDs.insert(fileID)
         task.cancel(byProducingResumeData: { [weak self] data in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.tasks[fileID] === task else { return }
                 if let data, let file = self.metas[fileID] {
                     try? data.write(to: Self.resumeURL(for: file), options: .atomic)
                 }
@@ -234,8 +279,7 @@ final class FileDownloadStore: NSObject {
     // MARK: - 落盘布局
 
     static func baseDirectory() -> URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("FileDownloads", isDirectory: true)
+        ServerStorageScope.shared.cachesDirectory(subdirectory: "FileDownloads")
     }
 
     static func directory(for file: FilePart) -> URL {
@@ -244,7 +288,8 @@ final class FileDownloadStore: NSObject {
     }
 
     static func finalURL(for file: FilePart) -> URL {
-        directory(for: file).appendingPathComponent(sanitizedName(file.fileName))
+        directory(for: file).appendingPathComponent("content", isDirectory: true)
+            .appendingPathComponent(sanitizedName(file.fileName))
     }
 
     static func resumeURL(for file: FilePart) -> URL {
@@ -260,7 +305,7 @@ final class FileDownloadStore: NSObject {
         let cleaned = base
             .replacingOccurrences(of: "/", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "file" : cleaned
+        return ["", ".", ".."].contains(cleaned) ? "file" : cleaned
     }
 
     private func saveMeta(_ file: FilePart) {
@@ -310,9 +355,10 @@ final class FileDownloadStore: NSObject {
                 guard let self else { return }
                 for task in allTasks {
                     guard let download = task as? URLSessionDownloadTask,
-                          let fileID = download.taskDescription,
-                          !fileID.isEmpty
+                          let identity = Self.identity(download), identity.owner == self.owner,
+                          self.metas[identity.id] != nil, download.state != .canceling, download.state != .completed
                     else { continue }
+                    let fileID = identity.id
                     self.tasks[fileID] = download
                     let received = download.countOfBytesReceived
                     let expected = download.countOfBytesExpectedToReceive
@@ -350,9 +396,11 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let fileID = downloadTask.taskDescription, !fileID.isEmpty else { return }
+        guard let identity = Self.identity(downloadTask) else { return }
+        let fileID = identity.id
         Task { @MainActor [weak self] in
-            self?.noteProgress(
+            guard let self, self.tasks[fileID] === downloadTask else { return }
+            self.noteProgress(
                 fileID: fileID, received: totalBytesWritten,
                 expected: totalBytesExpectedToWrite
             )
@@ -364,7 +412,8 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let fileID = downloadTask.taskDescription, !fileID.isEmpty else { return }
+        guard let identity = Self.identity(downloadTask) else { return }
+        let fileID = identity.id
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 {
             Task { @MainActor [weak self] in
@@ -397,8 +446,10 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
             guard let self, self.tasks[fileID] === downloadTask,
                   let file = self.metas[fileID] else { return }
             defer {
-                self.tasks[fileID] = nil
-                self.ticketRenewals[fileID] = nil
+                if self.tasks[fileID] === downloadTask {
+                    self.tasks[fileID] = nil
+                    self.ticketRenewals[fileID] = nil
+                }
             }
             do {
                 try await Task.detached(priority: .utility) {
@@ -410,6 +461,7 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
                         throw FileDownloadError.checksumMismatch
                     }
                 }.value
+                guard self.owner == identity.owner, self.tasks[fileID] === downloadTask else { return }
                 let dest = Self.finalURL(for: file)
                 try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: dest.path) {
@@ -420,6 +472,7 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
                 try? fm.removeItem(at: Self.resumeURL(for: file))
                 self.states[fileID] = .downloaded(dest)
             } catch {
+                guard self.owner == identity.owner, self.tasks[fileID] === downloadTask else { return }
                 self.states[fileID] = .failed
             }
         }
@@ -430,7 +483,8 @@ extension FileDownloadStore: URLSessionDownloadDelegate {
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        guard let fileID = task.taskDescription, !fileID.isEmpty else { return }
+        guard let identity = Self.identity(task) else { return }
+        let fileID = identity.id
         Task { @MainActor [weak self] in
             guard let self, self.tasks[fileID] === task else { return }
             // 成功收尾走 didFinishDownloadingTo，此处

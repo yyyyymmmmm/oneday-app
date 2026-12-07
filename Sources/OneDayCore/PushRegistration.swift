@@ -1,15 +1,6 @@
 import Foundation
 
-/// 推送登记契约与就绪派生（总表 138／G-21，DESIGN §397）。
-///
-/// 定位先说清：远程推送的服务端半边（令牌登记端点＋APNs
-/// 发送）属部署包批 4b，随付费开发者账号解锁（用户令搁
-/// 置）；本文件是 App 侧准备面的纯逻辑单源——令牌编码、
-/// 环境判定、登记契约（批 4b §4.1 草案）、失败分型与就
-/// 绪报告派生全在此，App 层只做系统接线与状态持有，不
-/// 许在视图／存储层另拼口径。服务端未装机前，登记上送
-/// 的真回执是 404——按 serverNotReady 如实分型呈现，
-/// 不许冒充已登记。
+/// 设备登记、签名环境与远程通知状态。
 
 // MARK: - 环境与令牌编码
 
@@ -88,18 +79,19 @@ public enum PushProvisionReader {
 
 // MARK: - 登记契约（批 4b §4.1 草案）
 
-/// POST /v1/push/tokens 请求体（批 4b §4.1 草案契约：
-/// 按 device_token upsert、回 {registered: true}）
+/// 设备 ID 在 URL 中，令牌仅出现在请求体中。
 public struct PushTokenRegistrationBody: Encodable, Equatable, Sendable {
+    public let installationID: UUID
     public let deviceToken: String
     public let environment: PushEnvironment
     public let bundleID: String
     public let appVersion: String
 
     public init(
-        deviceToken: String, environment: PushEnvironment,
+        installationID: UUID, deviceToken: String, environment: PushEnvironment,
         bundleID: String, appVersion: String
     ) {
+        self.installationID = installationID
         self.deviceToken = deviceToken
         self.environment = environment
         self.bundleID = bundleID
@@ -114,12 +106,23 @@ public struct PushTokenRegistrationBody: Encodable, Equatable, Sendable {
     }
 }
 
-/// POST /v1/push/tokens 成功回执（批 4b §4.1 草案）
+/// 发送能力与设备登记分别由服务端回执报告。
 public struct PushTokenRegisteredResponse: Decodable, Equatable, Sendable {
     public let registered: Bool
 
-    public init(registered: Bool) {
+    public let senderAvailable: Bool?
+    public let deliveryStatus: String?
+
+    enum CodingKeys: String, CodingKey {
+        case registered
+        case senderAvailable = "sender_available"
+        case deliveryStatus = "delivery_status"
+    }
+
+    public init(registered: Bool, senderAvailable: Bool? = nil, deliveryStatus: String? = nil) {
         self.registered = registered
+        self.senderAvailable = senderAvailable
+        self.deliveryStatus = deliveryStatus
     }
 }
 
@@ -151,7 +154,7 @@ public enum PushRegistrationFailure: Equatable, Sendable {
         case .environmentUnknown:
             return "读不出这台设备的推送环境，令牌没有上送"
         case .serverNotReady:
-            return "服务端还没开通推送登记（部署包批 4b 待装机）"
+            return "当前服务器版本尚未提供推送登记"
         case .serverRejected:
             return "服务端没接受这次登记"
         case .unauthorizedByServer:
@@ -253,7 +256,8 @@ public enum PushReadiness {
     public static func report(
         permission: DevicePermissionState,
         phase: PushRegistrationPhase,
-        snapshot: PushRegistrationSnapshot?
+        snapshot: PushRegistrationSnapshot?,
+        receipt: PushTokenRegisteredResponse? = nil
     ) -> PushReadinessReport {
         var rows: [PushReadinessRow] = []
 
@@ -322,32 +326,27 @@ public enum PushReadiness {
             ))
         }
 
-        if phase == .registered {
-            rows.append(PushReadinessRow(
-                title: "服务端推送",
-                statusText: "登记端点已开通；真正推送到手机还差发送侧验收（部署包批 4b）",
-                tone: .info
-            ))
-        } else if case .failed(.serverNotReady) = phase {
-            rows.append(PushReadinessRow(
-                title: "服务端推送",
-                statusText: "未开通——登记端点还没装机（部署包批 4b，随付费开发者账号一并推进）",
-                tone: .blocked
-            ))
-        } else {
-            rows.append(PushReadinessRow(
-                title: "服务端推送",
-                statusText: "未验——令牌登记成功后才知道端点是否开通",
-                tone: .info
-            ))
-        }
-
         let summary: String
+        let status: String
+        let tone: PushReadinessRow.Tone
         if phase == .registered {
-            summary = "推送准备已就绪大半：令牌已登记到服务端；等批 4b 发送侧验收过后，待批与任务完成就能真推到这台手机。"
+            switch receipt?.senderAvailable {
+            case true:
+                status = "服务端已配置发送通道"
+            case false:
+                status = "当前服务器尚未启用 APNs 发送通道"
+            case nil:
+                status = "当前服务器未报告发送通道状态"
+            }
+            tone = .info
+            summary = "本机令牌已登记。尚无此设备收到远程通知的记录。"
         } else {
-            summary = "现在消息到达仍靠长轮询。推送在准备中：逐行看上面三项卡在哪一步。"
+            let unsupported = phase == .failed(.serverNotReady)
+            status = unsupported ? "当前服务器不支持设备登记" : "等待服务端确认"
+            tone = unsupported ? .blocked : .info
+            summary = "应用内的消息仍可通过长轮询更新。"
         }
+        rows.append(PushReadinessRow(title: "服务端推送", statusText: status, tone: tone))
         return PushReadinessReport(summary: summary, rows: rows)
     }
 }

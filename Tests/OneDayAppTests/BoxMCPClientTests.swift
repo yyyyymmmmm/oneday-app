@@ -1,7 +1,21 @@
 import XCTest
+import OneDayCore
 @testable import OneDayApp
 
 final class BoxMCPClientTests: XCTestCase {
+
+    func testBoxCredentialMatchesOnlyProviderAPIKey() {
+        func key(_ service: String, _ domain: String, _ fields: [String]) -> String? {
+            let request = MessageVaultRequest(requestID: "vreq_fixture", service: service, domain: domain,
+                                              reason: "", fields: fields, status: "pending")
+            return VaultRequestCardView.boxKeyField(request, markerID: request.requestID)
+        }
+        XCTAssertEqual(key("Simular Box", "", ["api_key"]), "api_key")
+        XCTAssertEqual(key("Cloud desktop", "https://mcp.box.simular.ai/mcp", ["token"]), "token")
+        XCTAssertNil(key("Simular Box", "site.example", ["api_key"]))
+        XCTAssertNil(key("Simular Box", "box.simular.ai", ["password"]))
+        XCTAssertNil(key("Simular Box", "", ["username", "password"]))
+    }
 
     /// M2 回归测试：Bool 参数应编码为 JSON true/false，不是数字
     func testAnyToJSONValueBoolEncoding() async throws {

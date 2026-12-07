@@ -775,6 +775,8 @@ final class AppState {
 
     /// 整包销毁当前服务器作用域内的全部共享 Store（断开连接或切换服务器时调用）
     func resetSessionScope() {
+        pushRegistration.resetConnection()
+        BoxMCPClientFactory.reset()
         sessionScopeInstance = nil
         invalidateModelCatalog()
     }
@@ -1076,9 +1078,7 @@ final class AppState {
         if !storedKey.isEmpty { sessionAPIKey = storedKey }
         if let storedSession {
             passwordSession = storedSession
-            if sessionAPIKey == nil {
-                sessionAPIKey = storedSession.accessToken
-            }
+            sessionAPIKey = storedSession.accessToken
         }
         if !storedPassword.isEmpty { sessionPassword = storedPassword }
         if UserDefaults.standard.string(forKey: Self.legacyChatOwnerKey) == nil {
@@ -1166,6 +1166,11 @@ final class AppState {
     ) {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return }
+        if let previous = passwordSession ?? (isDemo ? nil : KeychainStore.readPasswordSession()),
+           previous.accessToken != trimmedKey {
+            passwordSession = nil
+            if !isDemo { KeychainStore.deletePasswordSession() }
+        }
         sessionAPIKey = trimmedKey
         if let password {
             let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1404,18 +1409,19 @@ final class AppState {
 
     // MARK: - 引导四步连接（欢迎/登录/连接中/成功面）
 
-    /// 引导·密码登录一步制（用户 2026-11-11 定版，覆盖
-    /// 原型两步）：地址＋密码一步连上。链路全是现行生产
-    /// 端点——健康检查（兼量延迟）→ 伴生登录桥
-    /// web-login 验面板密码（§244 一把密码统一，桥在服
-    /// 务器内部换 dashboard 会话 cookie）→
-    /// /api/env/reveal 换取登录密钥 API_SERVER_KEY（服
-    /// 务端代管下发）→ 用该钥验 /v1/models 并读服务信
-    /// 息。全过才落 Keychain（三件套，与 connect 同口
-    /// 径，performAdmin 静默重登靠它）；本方法不置
-    /// phase——成功面先行展示，用户点「开始聊天」再由
-    /// activatePreparedConnection 进主界面（杀进程在成
-    /// 功面时 restore 照样凭 Keychain 成立）。
+    /// 新实例用面板密码会话访问网关，旧实例通过能力检查选择兼容认证。
+    private func supportsGatewayPasswordSession(
+        config: ServerConfig, token: String
+    ) async throws -> Bool {
+        do {
+            let capabilities = try await client.capabilities(config: config, apiKey: token)
+            return capabilities.authPasswordSession == true
+        } catch HermesError.unexpectedStatus(_, 404), HermesError.unexpectedStatus(_, 405),
+                HermesError.serverError(_, 404, _), HermesError.serverError(_, 405, _) {
+            return false
+        }
+    }
+
     func connectWithPassword(
         config: ServerConfig,
         username: String,
@@ -1445,14 +1451,10 @@ final class AppState {
             // 新本体密码管全部：capabilities 广告
             // password_session 且 AT 真能过网关，则整链
             // 无钥匙——不 reveal、不存 api.key。
-            if let sessionTokens,
-               let caps = try? await client.capabilities(
-                   config: config, apiKey: sessionTokens.accessToken
-               ),
-               caps.authPasswordSession == true,
-               let ids = try? await client.models(
-                   config: config, apiKey: sessionTokens.accessToken
-               ) {
+            if let sessionTokens, try await supportsGatewayPasswordSession(
+                config: config, token: sessionTokens.accessToken
+            ) {
+                let ids = try await client.models(config: config, apiKey: sessionTokens.accessToken)
                 if let first = ids.first { modelID = first }
                 let status = try? await client.status(config: config)
                 let options = try? await client.modelOptions(config: config)
@@ -1700,6 +1702,7 @@ final class AppState {
         let id = config.localAccountID(gatewayKey: key)
         let legacy = UserDefaults.standard.string(forKey: Self.legacyChatOwnerKey) == id
         ServerStorageScope.shared.activate(namespace: legacy ? ServerStorageScope.serverHash(for: config.baseString) : id)
+        FileDownloadStore.shared.activateCurrentAccount()
         guard chatAccountID != id else { return }
         let defaults = legacy ? UserDefaults.standard : UserDefaults(suiteName: "oneday.chat." + id)!
         installChatStores(defaults: defaults, keyPrefix: legacy ? "" : id + ".")
@@ -1963,7 +1966,7 @@ final class AppState {
             guard generation == accountGeneration, self.config == config else { throw CancellationError() }
             switch outcome {
             case .succeeded:
-                // 密码重登成功 → 立刻静默换票（实现：reveal API_SERVER_KEY）
+                // 网关沿用本次重登签发的密码会话；旧服同步机器钥。
                 _ = await syncAPIKeyFromDashboardSessionIfPossible()
                 guard generation == accountGeneration, self.config == config else { throw CancellationError() }
                 do {
@@ -2009,6 +2012,11 @@ final class AppState {
     func syncAPIKeyFromDashboardSessionIfPossible() async -> String? {
         let generation = accountGeneration
         guard !isDemo, let config else { return nil }
+        if passwordSession != nil || KeychainStore.readPasswordSession() != nil {
+            guard let tokens = client.currentPasswordSession(config: config) else { return nil }
+            adoptPasswordSession(tokens, deleteStoredAPIKey: true)
+            return tokens.accessToken
+        }
         guard let fetchedRaw = try? await client.revealEnvVar(
             config: config, key: "API_SERVER_KEY"
         ) else {
@@ -2081,35 +2089,24 @@ final class AppState {
             if let session = self.passwordSession
                 ?? KeychainStore.readPasswordSession(),
                let config = self.config {
-                if let next = try? await self.client
-                    .refreshPasswordSession(
-                        config: config, tokens: session
-                    ) {
-                    self.adoptPasswordSession(next)
+                do {
+                    let next = try await self.client.refreshPasswordSession(config: config, tokens: session)
+                    guard self.accountGeneration == generation, self.config == config else { return nil }
+                    self.adoptPasswordSession(next, deleteStoredAPIKey: true)
                     self.gatewayAuthIssueMessage = nil
                     return next.accessToken
-                }
-                self.passwordSession = nil
-                if !self.isDemo {
-                    KeychainStore.deletePasswordSession()
-                }
-                if let password = self.password, !password.isEmpty {
+                } catch HermesError.sessionExpired {
+                    guard self.accountGeneration == generation, self.config == config,
+                          let password = self.password, !password.isEmpty else { return nil }
                     let user = self.resolvedDashboardUsername()
-                    if let tokens = try? await self.client
-                        .loginPasswordSession(
-                            config: config, username: user,
-                            password: password
-                        ),
-                       let caps = try? await self.client.capabilities(
-                           config: config, apiKey: tokens.accessToken
-                       ),
-                       caps.authPasswordSession == true {
-                        self.adoptPasswordSession(
-                            tokens, deleteStoredAPIKey: true
-                        )
-                        self.gatewayAuthIssueMessage = nil
-                        return tokens.accessToken
-                    }
+                    guard let tokens = try? await self.client.loginPasswordSession(
+                        config: config, username: user, password: password
+                    ), self.accountGeneration == generation, self.config == config else { return nil }
+                    self.adoptPasswordSession(tokens, deleteStoredAPIKey: true)
+                    self.gatewayAuthIssueMessage = nil
+                    return tokens.accessToken
+                } catch {
+                    return nil
                 }
             }
             // ② cookie 仍有效：直接 reveal（旧服钥匙路）
@@ -2302,6 +2299,7 @@ final class AppState {
         chatAccountID = nil
         installChatStores(defaults: nil, keyPrefix: "")
         ServerStorageScope.shared.activate(namespace: "signed-out")
+        FileDownloadStore.shared.activateCurrentAccount()
         agentProfileStore = AgentProfileStore(defaults: UserDefaults(suiteName: "oneday.profile.signed-out")!, directory: ServerStorageScope.shared.cachesDirectory(subdirectory: "AgentProfile"))
         ChatFileStore.shared.resetForServerSwitch()
         FileMetadataStore.shared.resetForServerSwitch()
@@ -2362,9 +2360,10 @@ final class AppState {
             let tokens = passwordSession
                 ?? KeychainStore.readPasswordSession()
             let client = self.client
+            let pushInstallation = pushRegistration.detachForLogout()
             Task {
                 await client.logoutPasswordSession(
-                    config: config, tokens: tokens
+                    config: config, tokens: tokens, pushInstallation: pushInstallation
                 )
             }
             client.clearCookies(config: config)
@@ -2451,5 +2450,7 @@ extension AppState {
         await reconcileAllRunsAtAppLevel(context: modelContext)
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await flushTasteSignalOutboxIfNeeded()
+        guard generation == accountGeneration, !Task.isCancelled else { return }
+        await pushRegistration.synchronize(appState: self)
     }
 }

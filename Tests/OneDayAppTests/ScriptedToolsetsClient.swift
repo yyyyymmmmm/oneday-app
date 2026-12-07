@@ -150,7 +150,7 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func settingsRegistry(config: ServerConfig, apiKey: String) async throws -> SettingsRegistryResponse {
+    func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
         throw HermesError.unreachable("离线桩")
     }
 
@@ -646,7 +646,7 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func registerPushToken(config: ServerConfig, apiKey: String, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
+    func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
         throw HermesError.unreachable("离线桩")
     }
 

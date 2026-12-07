@@ -1505,7 +1505,7 @@ extension ChatView {
                 receipt = try await appState.performAdmin { client, config in
                     try await client.uploadAttachment(
                         config: config,
-                        path: FileSendAssembly.uploadPath(fileName: payload.name),
+                        path: FileSendAssembly.uploadPath(fileName: payload.name, entryID: entryID, index: index),
                         fileName: payload.name,
                         data: payload.data,
                         onProgress: { fraction in
@@ -1522,7 +1522,11 @@ extension ChatView {
                 )
             }
             upload?.finish(index)
-            ChatFileStore.shared.seedLocal(path: serverPath, data: payload.data)
+            if let part = receipt.filePart {
+                await FileDownloadStore.shared.seedUploadedFile(part, data: payload.data)
+            } else {
+                ChatFileStore.shared.seedLocal(path: serverPath, data: payload.data)
+            }
             paths.append(serverPath)
         }
         return paths

@@ -2,15 +2,8 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// iOS 聊天页安全密码卡（两段式，对齐大厂「安全存储」）：
-/// - 行内精简卡：盾牌锁 +「安全存储」+ 登录域名 +「添加」；
-/// - 点「添加」弹出底栏「安全凭证存储库」填账号/密码；
-/// - 优先消费消息行结构化块 `MessageVaultRequest`；
-/// - 兼容旧存档正文 `[[vreq:...]]`（自动查
-///   `GET /v1/vault/requests/{id}`）；
-/// - 密文仅活在 sheet 内 `@State`，点 Enter 直传
-///   `POST /v1/vault/requests/{id}/fulfill` 并立刻清
-///   空内存明文，不进聊天记录，完成后原地收起为状态行。
+/// Chat credential requests write to the current Hermes instance. A Box API key
+/// follows the same verified provider binding as the cloud computer setup screen.
 struct VaultRequestCardView: View {
     @Environment(AppState.self) private var appState
 
@@ -23,6 +16,7 @@ struct VaultRequestCardView: View {
     @State private var showSheet = false
     @State private var fieldValues: [String: String] = [:]
     @State private var revealedFields: Set<String> = []
+    @State private var canReuseBoxCredential = false
     @State private var saveToVault = true
     @State private var isSubmitting = false
     @State private var errorMessage: String?
@@ -151,6 +145,12 @@ struct VaultRequestCardView: View {
                     fieldValues: $fieldValues,
                     revealedFields: $revealedFields,
                     saveToVault: $saveToVault,
+                    isBoxRequest: Self.boxKeyField(block, markerID: requestID) != nil,
+                    reuseBoxKey: canReuseBoxCredential ? {
+                        Task {
+                            if await submit(request: block, decision: "reuse") { showSheet = false }
+                        }
+                    } : nil,
                     isSubmitting: isSubmitting,
                     errorMessage: errorMessage,
                     onCancel: {
@@ -167,6 +167,11 @@ struct VaultRequestCardView: View {
                         }
                     }
                 )
+                .task(id: block.requestID) {
+                    canReuseBoxCredential = false
+                    guard Self.boxKeyField(block, markerID: requestID) != nil, let config = appState.config else { return }
+                    canReuseBoxCredential = (try? await CompanionFrontClient().hasSavedBoxCredential(config: config)) == true
+                }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
@@ -422,8 +427,23 @@ struct VaultRequestCardView: View {
     /// 凭据提交成功通知（仅含环境变量名，绝不携带明文密码）
     static let vaultFulfilledNotification = Notification.Name("OneDayVaultCredentialFulfilled")
 
-    private static func fulfilledDefaultsKey(for id: String) -> String {
-        "native.vreq.fulfilled.\(id)"
+    private func fulfilledDefaultsKey(for id: String, config: ServerConfig) -> String {
+        let owner = config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? "")
+        return "native.vreq.fulfilled.\(owner).\(id)"
+    }
+
+    nonisolated static func boxKeyField(_ request: MessageVaultRequest, markerID: String) -> String? {
+        guard request.fields.count == 1, let field = request.fields.first else { return nil }
+        let prefix = VaultRequestMarker.parseInlinePayload(markerID)?.envPrefix?.uppercased()
+        let service = request.service.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let domain = request.domain.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedDomain = ["box.simular.ai", "mcp.box.simular.ai"]
+        let host = URLComponents(string: domain.contains("://") ? domain : "https://" + domain)?.host
+        // A login/password for a website running inside the desktop stays a website credential.
+        guard domain.isEmpty || expectedDomain.contains(host ?? "") else { return nil }
+        let namedProvider = ["simular box", "simular_box", "simular-box"].contains(service)
+        guard namedProvider || expectedDomain.contains(host ?? "") || ["MCP_BOX", "MCP_BOX_API_KEY"].contains(prefix ?? "") else { return nil }
+        return ["api_key", "apikey", "key", "token", "mcp_box_api_key"].contains(field.lowercased()) ? field : nil
     }
 
     private static func envPrefix(for request: MessageVaultRequest) -> String {
@@ -455,6 +475,7 @@ struct VaultRequestCardView: View {
 
     /// 纯原生解析凭据请求：零 `/v1/vault/requests/*` 404 调用
     private func fetchRequestStatus() async {
+        guard let config = appState.config else { return }
         // 1. 优先解析纯原生自包含 JSON 标记 `[[vreq:{...}]]`
         if let inline = VaultRequestMarker.parseInlinePayload(requestID) {
             let effectiveID = inline.id ?? requestID
@@ -471,7 +492,7 @@ struct VaultRequestCardView: View {
             )
             resolvedBlock = block
             if let savedRef = UserDefaults.standard.string(
-                forKey: Self.fulfilledDefaultsKey(for: effectiveID)
+                forKey: fulfilledDefaultsKey(for: effectiveID, config: config)
             ), !savedRef.isEmpty {
                 phase = .fulfilled(savedRef)
             } else {
@@ -483,7 +504,7 @@ struct VaultRequestCardView: View {
 
         // 2. 兼容历史消息中的旧标记 `[[vreq:vreq_...]]`：本地状态回读或直接开放安全录入
         if let savedRef = UserDefaults.standard.string(
-            forKey: Self.fulfilledDefaultsKey(for: requestID)
+            forKey: fulfilledDefaultsKey(for: requestID, config: config)
         ), !savedRef.isEmpty {
             let block = MessageVaultRequest(
                 requestID: requestID,
@@ -520,15 +541,17 @@ struct VaultRequestCardView: View {
             errorMessage = L10n.string("请填写完整凭证。")
             return false
         }
-        guard appState.config != nil else {
+        guard let config = appState.config else {
             errorMessage = L10n.string("当前未连接到 Hermes 服务器。")
             return false
         }
+        let generation = appState.accountGeneration
+        let owner = config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? "")
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
-        if decision != "fulfill" {
+        if decision != "fulfill" && decision != "reuse" {
             fieldValues = [:]
             revealedFields = []
             phase = .rejected
@@ -538,6 +561,21 @@ struct VaultRequestCardView: View {
         let trimmedValues = fieldValues.mapValues {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if let field = Self.boxKeyField(request, markerID: requestID) {
+            do {
+                let key = try await CompanionFrontClient().bindBox(
+                    config: config, key: decision == "reuse" ? nil : trimmedValues[field]
+                )
+                guard generation == appState.accountGeneration, config == appState.config else { return false }
+                finish(request: request, keys: [key], config: config)
+                return true
+            } catch {
+                errorMessage = (error as? OneDayBridgeError)?.userFacingText
+                    ?? "Hermes 未能验证云电脑工具，请检查连接后重试。"
+                return false
+            }
+        }
+        guard decision == "fulfill" else { return false }
         let inlinePrefix = VaultRequestMarker.parseInlinePayload(requestID)?.envPrefix?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = (inlinePrefix?.isEmpty == false)
@@ -560,6 +598,7 @@ struct VaultRequestCardView: View {
             // 单字段写失败不中断、不在此定性：回执
             // 丢失时这一笔可能其实已落值，统一交回
             // 读对账判
+            guard generation == appState.accountGeneration else { return false }
             _ = try? await appState.performAdmin { client, config in
                 try await client.setEnvVar(
                     config: config, key: item.envKey, value: item.value
@@ -572,6 +611,7 @@ struct VaultRequestCardView: View {
         // 键兜底。明文只在内存比对，不回显、不入
         // 日志。回读不一致按未确认处理并留痕，不
         // 许冒充已 fulfilled。
+        guard generation == appState.accountGeneration else { return false }
         let entries = try? await appState.performAdmin { client, config in
             try await client.envVars(config: config)
         }
@@ -579,6 +619,7 @@ struct VaultRequestCardView: View {
         var mismatchKeys: [String] = []
         var unconfirmedKeys: [String] = []
         for item in intended {
+            guard generation == appState.accountGeneration else { return false }
             switch await verifyEnvKey(
                 item.envKey, value: item.value, entries: entries
             ) {
@@ -593,9 +634,10 @@ struct VaultRequestCardView: View {
 
         // 已核实的键先镜像进 Keychain（与服务端已
         // 落值一致）；未核实的保留输入待重试
+        guard generation == appState.accountGeneration else { return false }
         if saveToVault {
             for item in intended where verifiedKeys.contains(item.envKey) {
-                KeychainStore.save(item.value, account: "vault.\(item.envKey)")
+                KeychainStore.save(item.value, account: "vault.\(owner).\(item.envKey)")
             }
         }
 
@@ -623,12 +665,17 @@ struct VaultRequestCardView: View {
 
         // 全核过才算 fulfilled（本地标记也只在此时
         // 落）：立刻清空内存明文
-        let writtenKeys = verifiedKeys
+        guard generation == appState.accountGeneration, config == appState.config else { return false }
+        finish(request: request, keys: verifiedKeys, config: config)
+        return true
+    }
+
+    private func finish(request: MessageVaultRequest, keys writtenKeys: [String], config: ServerConfig) {
         fieldValues = [:]
         revealedFields = []
         let ref = writtenKeys.joined(separator: ", ")
         UserDefaults.standard.set(
-            ref, forKey: Self.fulfilledDefaultsKey(for: request.requestID)
+            ref, forKey: fulfilledDefaultsKey(for: request.requestID, config: config)
         )
         phase = .fulfilled(ref)
         Haptics.success()
@@ -644,7 +691,6 @@ struct VaultRequestCardView: View {
         if !writtenKeys.isEmpty {
             onFulfilled?(request.service, writtenKeys)
         }
-        return true
     }
 
     /// 单键回读定性（本地三态：Core 的 KeyState 只
@@ -687,6 +733,8 @@ private struct VaultCredentialSheet: View {
     @Binding var fieldValues: [String: String]
     @Binding var revealedFields: Set<String>
     @Binding var saveToVault: Bool
+    let isBoxRequest: Bool
+    let reuseBoxKey: (() -> Void)?
     let isSubmitting: Bool
     let errorMessage: String?
     let onCancel: () -> Void
@@ -728,7 +776,7 @@ private struct VaultCredentialSheet: View {
                         Text("安全凭证存储库")
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(DesignTokens.primaryText)
-                        Text("请输入密码")
+                        Text(isBoxRequest ? "连接 Simular Box" : "请输入密码")
                             .font(.subheadline)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -744,24 +792,30 @@ private struct VaultCredentialSheet: View {
                         }
                     }
 
-                    Button {
-                        saveToVault.toggle()
-                        Haptics.selection()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: saveToVault
-                                  ? "checkmark.square.fill" : "square")
-                                .font(DesignTokens.cardTitle.weight(.medium))
-                                .foregroundStyle(
-                                    saveToVault ? DesignTokens.accent : DesignTokens.tertiaryText
-                                )
-                            Text("保存到安全凭证存储库")
-                                .font(.subheadline)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Spacer(minLength: 0)
-                        }
+                    if let reuseBoxKey {
+                        Button("使用此实例已保存的云电脑密钥", action: reuseBoxKey)
+                            .disabled(isSubmitting)
                     }
-                    .buttonStyle(.plain)
+                    if !isBoxRequest {
+                        Button {
+                            saveToVault.toggle()
+                            Haptics.selection()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: saveToVault
+                                      ? "checkmark.square.fill" : "square")
+                                    .font(DesignTokens.cardTitle.weight(.medium))
+                                    .foregroundStyle(
+                                        saveToVault ? DesignTokens.accent : DesignTokens.tertiaryText
+                                    )
+                                Text("保存到安全凭证存储库")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DesignTokens.primaryText)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -780,7 +834,7 @@ private struct VaultCredentialSheet: View {
                                     .tint(DesignTokens.onAccent)
                                     .controlSize(.small)
                             }
-                            Text(isSubmitting ? "提交中…" : "Enter")
+                            Text(isSubmitting ? "提交中…" : (isBoxRequest ? "保存并验证" : "Enter"))
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(Self.vaultPrimaryButtonText)
                         }

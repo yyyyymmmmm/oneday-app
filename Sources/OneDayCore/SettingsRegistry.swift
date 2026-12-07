@@ -229,6 +229,32 @@ public extension SettingsRegistryResponse {
     }
 }
 
+public extension SettingsRegistryResponse {
+    /// Native Dashboard schema supplies types and choices. Mobile selects the placement
+    /// of the settings it supports and reads effective values from the same profile.
+    init(config: [String: JSONValue], fields: [String: JSONValue]) {
+        let exposed: [(section: String, field: String, title: String, icon: String, group: SettingsGroupID)] = [
+            ("approvals", "mode", "工具审批策略", "checkmark.shield", .agent),
+            ("terminal", "backend", "终端执行后端", "terminal", .serverAndWorkspace)
+        ]
+        var records: [SettingsRegistryRecord] = []
+        for row in exposed {
+            let key = row.section + "." + row.field
+            guard let value = config[row.section]?.objectValue?[row.field]?.stringValue,
+                  let schema = fields[key]?.objectValue, let type = schema["type"]?.stringValue,
+                  type == "select" || type == "string" else { continue }
+            let options = schema["options"]?.arrayValue?.compactMap(\.stringValue)
+            records.append(SettingsRegistryRecord(
+                key: key, type: type == "select" ? .enumeration : .string,
+                title: row.title, summary: schema["description"]?.stringValue, icon: row.icon,
+                surface: row.group.rawValue, segment: row.group == .serverAndWorkspace ? SettingsSegmentID.workspace.rawValue : nil,
+                sort: records.count, options: options, value: .string(value), source: "server"
+            ))
+        }
+        self.init(version: 1, records: records)
+    }
+}
+
 extension SettingsRegistryResponse: Decodable {
     private enum CodingKeys: String, CodingKey {
         case version, records

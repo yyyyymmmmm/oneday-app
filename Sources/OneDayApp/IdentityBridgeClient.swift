@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import OneDayCore
 
-/// 身份与头像同步错误（纯原生工作区文件模式）
+/// 身份与头像同步错误。
 enum IdentityBridgeError: Error, Sendable, Equatable {
     case noKey
     case unauthorized
@@ -32,6 +32,7 @@ struct IdentityAvatarState: Codable, Sendable {
     var items: [Item]
     var currentUpdatedAt: Double?
     var currentSource: String?
+    var assetDirectory: String? = nil
 
     var currentItem: Item? {
         items.first(where: { $0.id == currentId })
@@ -61,12 +62,11 @@ struct IdentityAvatarState: Codable, Sendable {
     }
 }
 
-/// 纯原生 Hermes 身份与头像同步客户端（零 `/api/identity-bridge` 404）：
-/// 直接通过官方原生 `/api/files` 读写工作区 `oneday/avatar_state.json` 与 `oneday/avatars/<id>.jpg`，
-/// 实现多端头像与预置身份的零伴生桥同步。
+/// 新版实例管理头像选择和历史。图片继续使用 Hermes 原有文件服务。
 final class IdentityBridgeClient: @unchecked Sendable {
     private let hermes: HermesClient
 
+    private static let avatarPath = "/api/identity/avatar"
     private static let stateRelativePath = "oneday/avatar_state.json"
     private static let avatarDirRelativePath = "oneday/avatars"
 
@@ -76,7 +76,7 @@ final class IdentityBridgeClient: @unchecked Sendable {
 
     private func workspaceRoot(config: ServerConfig) async throws -> String {
         do {
-            return try await HermesWorkspaceRoot.resolve(using: hermes, config: config)
+            return try await HermesWorkspaceRoot.resolve(using: hermes, config: config, requireVerifiedRoot: true)
         } catch let err as HermesError {
             throw mapError(err)
         } catch {
@@ -99,23 +99,45 @@ final class IdentityBridgeClient: @unchecked Sendable {
     }
 
     func avatarState(config: ServerConfig) async throws -> IdentityAvatarState {
+        if let state = try await managedState(config: config) { return state }
+        return try await legacyState(config: config)
+    }
+
+    private func managedState(config: ServerConfig) async throws -> IdentityAvatarState? {
+        do {
+            return try await hermes.getJSON(config: config, path: Self.avatarPath, endpoint: "头像与历史")
+        } catch HermesError.unexpectedStatus(_, 404) {
+            return nil
+        }
+    }
+
+    private func select(config: ServerConfig, body: [String: JSONValue]) async throws -> IdentityAvatarState {
+        try await hermes.sendJSONDecoding(config: config, path: Self.avatarPath, method: "PUT", endpoint: "选择头像", body: body)
+    }
+
+    private func legacyState(config: ServerConfig) async throws -> IdentityAvatarState {
         let root = try await workspaceRoot(config: config)
         let path = fullPath(root: root, relative: Self.stateRelativePath)
         let data = try await hermes.fileData(config: config, path: path, revalidate: true)
         return try JSONDecoder().decode(IdentityAvatarState.self, from: data)
     }
 
-    private func stateForWriting(config: ServerConfig) async throws -> IdentityAvatarState {
+    private func legacyStateForWriting(config: ServerConfig) async throws -> IdentityAvatarState {
         do {
-            return try await avatarState(config: config)
+            return try await legacyState(config: config)
         } catch HermesError.unexpectedStatus(_, 404) {
             return IdentityAvatarState(currentId: nil, items: [], currentUpdatedAt: nil, currentSource: nil)
         }
     }
 
-    func avatarImage(config: ServerConfig, id: String) async throws -> Data {
-        let root = try await workspaceRoot(config: config)
-        let path = fullPath(root: root, relative: "\(Self.avatarDirRelativePath)/\(id).jpg")
+    func avatarImage(config: ServerConfig, id: String, assetDirectory: String?) async throws -> Data {
+        guard id.range(of: #"^[A-Za-z0-9_-]{1,160}$"#, options: .regularExpression) != nil else {
+            throw IdentityBridgeError.failed("头像文件标识无效。")
+        }
+        let directory: String
+        if let assetDirectory { directory = assetDirectory }
+        else { directory = fullPath(root: try await workspaceRoot(config: config), relative: Self.avatarDirRelativePath) }
+        let path = fullPath(root: directory, relative: "\(id).jpg")
         do {
             return try await hermes.fileData(config: config, path: path, revalidate: true)
         } catch let err as HermesError {
@@ -128,7 +150,11 @@ final class IdentityBridgeClient: @unchecked Sendable {
     func addAvatarPreset(
         config: ServerConfig, presetID: String
     ) async throws -> IdentityAvatarState {
-        var state = try await stateForWriting(config: config)
+        if let state = try await managedState(config: config) {
+            if state.currentItem?.presetId == presetID { return state }
+            return try await select(config: config, body: ["kind": .string("preset"), "preset_id": .string(presetID)])
+        }
+        var state = try await legacyStateForWriting(config: config)
         if let current = state.currentItem, current.kind == "preset", current.presetId == presetID {
             return state
         }
@@ -153,13 +179,23 @@ final class IdentityBridgeClient: @unchecked Sendable {
     func addAvatarImage(
         config: ServerConfig, imageData: Data
     ) async throws -> IdentityAvatarState {
-        let root = try await workspaceRoot(config: config)
-        let now = Date().timeIntervalSince1970
+        let state = try await managedState(config: config)
         let digest = SHA256.hash(data: imageData)
         let shaHex = digest.compactMap { String(format: "%02x", $0) }.joined()
-        let newID = "img-\(shaHex.prefix(12))"
-
-        let imgPath = fullPath(root: root, relative: "\(Self.avatarDirRelativePath)/\(newID).jpg")
+        let newID: String
+        let directory: String
+        if let state {
+            if state.currentItem?.sha256 == shaHex { return state }
+            guard let assetDirectory = state.assetDirectory else {
+                throw IdentityBridgeError.failed("实例缺少头像文件目录。")
+            }
+            newID = "img-\(shaHex)"
+            directory = assetDirectory
+        } else {
+            newID = "img-\(shaHex.prefix(12))"
+            directory = fullPath(root: try await workspaceRoot(config: config), relative: Self.avatarDirRelativePath)
+        }
+        let imgPath = fullPath(root: directory, relative: "\(newID).jpg")
         let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
         do {
             try await hermes.uploadFile(
@@ -169,7 +205,16 @@ final class IdentityBridgeClient: @unchecked Sendable {
             throw mapError(err)
         }
 
-        var state = try await stateForWriting(config: config)
+        if state != nil {
+            return try await select(config: config, body: ["kind": .string("image"), "sha256": .string(shaHex)])
+        }
+        return try await selectLegacyImage(config: config, newID: newID, shaHex: shaHex, bytes: imageData.count)
+    }
+
+    private func selectLegacyImage(
+        config: ServerConfig, newID: String, shaHex: String, bytes: Int
+    ) async throws -> IdentityAvatarState {
+        var state = try await legacyStateForWriting(config: config)
         if let current = state.currentItem, current.id == newID, current.sha256 == shaHex {
             return state
         }
@@ -178,10 +223,10 @@ final class IdentityBridgeClient: @unchecked Sendable {
             kind: "image",
             presetId: nil,
             contentType: "image/jpeg",
-            bytes: imageData.count,
+            bytes: bytes,
             sha256: shaHex,
             current: true,
-            createdAt: now,
+            createdAt: Date().timeIntervalSince1970,
             source: "app-user"
         )
         state.select(item)

@@ -29,7 +29,7 @@ final class BoxFilesClient: @unchecked Sendable {
     func list(
         config: ServerConfig, path: String?
     ) async throws -> FilesListing {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
 
         // F9：路径校验
         let relPath = try validateRelativePath(
@@ -64,7 +64,7 @@ final class BoxFilesClient: @unchecked Sendable {
     func fileData(
         config: ServerConfig, path: String
     ) async throws -> Data {
-        let client = try await getClient()
+        let client = try await getClient(config: config)
 
         // F9：路径校验
         let relPath = try validateRelativePath(
@@ -161,9 +161,9 @@ final class BoxFilesClient: @unchecked Sendable {
 
     // MARK: - 辅助方法
 
-    private func getClient() async throws -> BoxMCPClient {
+    private func getClient(config: ServerConfig) async throws -> BoxMCPClient {
         do {
-            return try await BoxMCPClientFactory.getClient()
+            return try await BoxMCPClientFactory.getClient(config: config)
         } catch let error as BoxMCPError {
             switch error {
             case .noKey:

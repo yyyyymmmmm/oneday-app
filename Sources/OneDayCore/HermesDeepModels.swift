@@ -382,7 +382,7 @@ public struct LearningNode: Decodable, Sendable, Equatable, Identifiable {
     public var memoryCardIndex: Int? {
         guard kind == "memory" else { return nil }
         let parts = id.split(separator: ":")
-        guard parts.count == 3, parts[0] == "memory",
+        guard (3...4).contains(parts.count), parts[0] == "memory",
               let index = Int(parts[2])
         else { return nil }
         return index

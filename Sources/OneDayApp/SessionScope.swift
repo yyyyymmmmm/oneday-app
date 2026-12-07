@@ -24,6 +24,7 @@ final class SessionScope {
     private var _hubStore: AgentHubStore?
     private var _cronStore: CronStore?
     private var _ledgerStore: LedgerStore?
+    private var _ledgerGeneration: UUID?
     private var _kanbanStore: KanbanStore?
     private var _monitorsStore: MonitorsStore?
     private var _ideasStore: IdeasStore?
@@ -57,9 +58,11 @@ final class SessionScope {
     }
 
     func ledgerStore() -> LedgerStore {
-        if let existing = _ledgerStore { return existing }
-        let store = LedgerStore(accountID: appState.chatAccountID, runLedger: appState.runLedger, archiveEnabled: !isDemo)
+        let generation = appState.accountGeneration
+        if let existing = _ledgerStore, _ledgerGeneration == generation { return existing }
+        let store = LedgerStore(accountID: appState.chatAccountID, runLedger: appState.runLedger, archiveEnabled: !isDemo, nativePreferred: !isDemo)
         _ledgerStore = store
+        _ledgerGeneration = generation
         return store
     }
 

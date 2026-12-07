@@ -2,16 +2,7 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 记忆条目段（0.13.0 P7 客户端先行）：「记忆」页
-/// （MemoryView）顶部段，与提供方/文件/重置各段同
-/// 页——枢纽记忆卡与设置页记忆行两个入口共用，不
-/// 双挂第二入口。契约 memory-bridge-contract-
-/// 20261109.md：条目面未开通时如实露「记忆条目尚
-/// 未开通」，零假数据；开通后即真列表（设计标准
-/// §7 P7 锚：条目行＝标题＋来源 small＋时间）。写
-/// 动作只有「发起待批」一途：新建/编辑/遗忘全走
-/// MemoriesStore 的 propose，裁决在活动格审批面，
-/// 本段只呈状态、不设批准/驳回钮。
+/// 展示当前实例的记忆条目，用户修改通过 Hermes 学习节点接口落盘。
 struct MemoryEntriesSection: View {
     @Environment(AppState.self) private var appState
     let store: MemoriesStore
@@ -72,9 +63,9 @@ struct MemoryEntriesSection: View {
                 set: { if !$0 { forgetTarget = nil } }
             ),
             title: "遗忘这条记忆？",
-            message: "提交后先进入待审批，在枢纽批准了才会真正删除（聊天页点顶部胶囊打开）；驳回则保持原样。",
-            actionTitle: "提交遗忘",
-            isDestructive: false
+            message: "确认后将从此 Hermes 实例删除这条记忆。",
+            actionTitle: "遗忘",
+            isDestructive: true
         ) {
             if let entry = forgetTarget {
                 Task {
@@ -360,9 +351,9 @@ struct MemoryEntryDetailView: View {
         .confirmAlert(
             isPresented: $confirmingForget,
             title: "遗忘这条记忆？",
-            message: "提交后先进入待审批，在枢纽批准了才会真正删除（聊天页点顶部胶囊打开）；驳回则保持原样。",
-            actionTitle: "提交遗忘",
-            isDestructive: false
+            message: "确认后将从此 Hermes 实例删除这条记忆。",
+            actionTitle: "遗忘",
+            isDestructive: true
         ) {
             Task {
                 if let entry = store.entry(id: entryID),
@@ -566,7 +557,7 @@ struct MemoryEntryEditorView: View {
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.danger)
                     } else {
-                        Text("提交后先进入待审批，在枢纽批准了才会真正生效；驳回则保持原样。")
+                        Text("保存后，新会话会读取更新的记忆。")
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -574,7 +565,7 @@ struct MemoryEntryEditorView: View {
                 .listRowBackground(DesignTokens.rowBackground)
 
                 Section {
-                    Button(store.proposing ? "提交中…" : "提交待审批") {
+                    Button(store.proposing ? "保存中…" : "保存") {
                         Task { await submit() }
                     }
                     .disabled(

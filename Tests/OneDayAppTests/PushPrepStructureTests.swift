@@ -33,16 +33,10 @@ final class PushPrepStructureTests: XCTestCase {
     }
 
     func testRootViewSynchronizesPushRegistration() throws {
-        let app = try source("Sources/OneDayApp/OneDayApp.swift")
-        let marker = "struct RootView: View {"
-        let start = try XCTUnwrap(app.range(of: marker))
-        let rootView = String(app[start.lowerBound...])
-        let calls = rootView.components(
-            separatedBy:
-                "pushRegistration.synchronize(appState: appState)"
-        ).count - 1
-        // 纯原生模式已撤除 RootView 内伴生推送同步调用
-        XCTAssertEqual(calls, 0)
+        let app = try source("Sources/OneDayApp/AppState.swift")
+        XCTAssertTrue(app.contains("await pushRegistration.synchronize(appState: self)"))
+        let settings = try source("Sources/OneDayApp/NotificationSettingsView.swift")
+        XCTAssertTrue(settings.contains("PushReadinessView(store: appState.pushRegistration)"))
     }
 
     func testStoreNeverRequestsAuthorization() throws {
@@ -75,7 +69,7 @@ final class PushPrepStructureTests: XCTestCase {
         let mainClient = try source("Sources/OneDayApp/HermesClient.swift")
         let adminOpsClient = try source("Sources/OneDayApp/HermesClient+AdminAndOps.swift")
         let client = mainClient + "\n" + adminOpsClient
-        XCTAssertTrue(client.contains("/v1/push/tokens"))
+        XCTAssertTrue(client.contains("/api/push/devices/"))
         XCTAssertTrue(client.contains("pushEndpointNotReady"))
         let appState = try source(
             "Sources/OneDayApp/AppState.swift"

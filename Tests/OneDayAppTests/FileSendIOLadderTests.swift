@@ -11,6 +11,35 @@ import XCTest
 final class FileSendIOLadderTests: XCTestCase {
     private let probe = FileIOStallProbe()
 
+    func testCatalogFileCacheFollowsActiveInstance() async throws {
+        let scope = ServerStorageScope.shared
+        let initial = scope.activeHash
+        let store = FileDownloadStore.shared
+        let first = "upload-fixture-" + UUID().uuidString
+        let second = "upload-fixture-" + UUID().uuidString
+        let data = Data("hello".utf8)
+        let file = FilePart(fileID: "abc", fileName: "meta.json", fileSize: Int64(data.count), isCatalogFile: true)
+        defer {
+            scope.activate(namespace: initial)
+            store.activateCurrentAccount()
+        }
+        scope.activate(namespace: first)
+        store.activateCurrentAccount()
+        let directory = FileDownloadStore.baseDirectory().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await store.seedUploadedFile(file, data: data)
+        let url = try XCTUnwrap(store.localURL(for: file))
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        XCTAssertNotEqual(url, FileDownloadStore.metaURL(for: file))
+        scope.activate(namespace: second)
+        store.activateCurrentAccount()
+        XCTAssertNil(store.localURL(for: file))
+        XCTAssertEqual(store.state(for: file.fileID), .idle)
+        scope.activate(namespace: first)
+        store.activateCurrentAccount()
+        XCTAssertEqual(store.state(for: file.fileID), .downloaded(url))
+    }
+
     private func ms(of duration: Duration) -> Double {
         Double(duration.components.seconds) * 1_000
             + Double(duration.components.attoseconds) / 1e15

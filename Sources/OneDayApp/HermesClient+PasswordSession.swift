@@ -269,7 +269,7 @@ extension HermesClient {
     }
 
     func logoutPasswordSession(
-        config: ServerConfig, tokens: PasswordSessionTokens?
+        config: ServerConfig, tokens: PasswordSessionTokens?, pushInstallation: UUID?
     ) async {
         let effective = tokens ?? currentPasswordSession(config: config)
         guard let effective else {
@@ -299,6 +299,12 @@ extension HermesClient {
             delegate: stopper,
             delegateQueue: nil
         )
+        if let pushInstallation {
+            var removal = request
+            removal.url = config.endpoint("/api/push/devices/\(pushInstallation.uuidString)")
+            removal.httpMethod = "DELETE"
+            _ = try? await logoutSession.data(for: removal)
+        }
         _ = try? await logoutSession.data(for: request)
         logoutSession.invalidateAndCancel()
     }

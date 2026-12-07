@@ -288,7 +288,7 @@ final class OverviewBridgeStore {
                 if let mtime = entry.mtime {
                     createdAt = formatter.string(from: Date(timeIntervalSince1970: mtime))
                 } else {
-                    createdAt = formatter.string(from: Date())
+                    createdAt = ""
                 }
                 return OverviewNotification(
                     id: id,
@@ -321,7 +321,7 @@ final class OverviewBridgeStore {
         guard appState.config == sourceConfig else { return }
         let feedback = await replies
         guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
-        if !briefingsOK && !ledgerOK && feedback.isEmpty {
+        if !briefingsOK && !ledgerOK && feedback == nil {
             if !notificationsLoaded {
                 installLoadedNotifications([])
             }
@@ -332,7 +332,7 @@ final class OverviewBridgeStore {
         // 合并去重：同 id 以账本为准（已读真值在服务端），
         // 按创建时间倒序；本地已读存档只兜简报与旧条目
         var byID: [String: OverviewNotification] = [:]
-        for item in feedback { byID[item.id] = item }
+        for item in feedback ?? [] { byID[item.id] = item }
         for item in briefings { byID[item.id] = item }
         for item in ledger {
             var merged = item

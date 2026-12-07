@@ -18,6 +18,9 @@ import EventSource
 /// 面以 2026-11-11 冻结清单为限，扩大须施工单点名；
 /// 新增桥 Client 一律不建 Demo 对应物。
 protocol HermesClientProtocol: Sendable {
+    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage
+    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail
+
     /// 探活一：GET /health（免鉴权）
     func health(config: ServerConfig) async throws -> HealthResponse
     /// 探活二：POST /api/companion/web-login 验面板密码
@@ -34,7 +37,7 @@ protocol HermesClientProtocol: Sendable {
         config: ServerConfig, tokens: PasswordSessionTokens
     ) async throws -> PasswordSessionTokens
     func logoutPasswordSession(
-        config: ServerConfig, tokens: PasswordSessionTokens?
+        config: ServerConfig, tokens: PasswordSessionTokens?, pushInstallation: UUID?
     ) async
     func currentPasswordSession(
         config: ServerConfig
@@ -60,13 +63,8 @@ protocol HermesClientProtocol: Sendable {
     func capabilities(
         config: ServerConfig, apiKey: String
     ) async throws -> CapabilitiesResponse
-    /// GET /v1/settings/registry（Bearer）：设置注册
-    /// 表下发（AI 自主设置权一期，DESIGN §437）——
-    /// 只读端点、无写面；能力位 features.settings_
-    /// registry 亮时才调，拉不到由调用方回落内置目录
-    func settingsRegistry(
-        config: ServerConfig, apiKey: String
-    ) async throws -> SettingsRegistryResponse
+    /// Dashboard 当前配置和原生 schema 提供设置行的生效值与可选项。
+    func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse
     /// GET /health/detailed（Bearer）：深度健康——
     /// readiness 逐项检查＋网关/平台/今日指标
     func healthDetailed(
@@ -197,6 +195,7 @@ protocol HermesClientProtocol: Sendable {
     /// GET /api/learning/graph（台账 164）：学到的
     /// 技能＋记忆块图谱（记忆真源在服务端，本面只
     /// 读呈现、写走 node 三口，不建本地第二真源）
+    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws
     func learningGraph(config: ServerConfig) async throws -> LearningGraph
     /// GET /api/learning/node?id=（台账 164）：节点
     /// 全文（编辑预填）；形态未钉死、宽容提取
@@ -698,14 +697,11 @@ protocol HermesClientProtocol: Sendable {
     func claimEnrollment(
         config: ServerConfig, code: String
     ) async throws -> EnrollmentClaim
-    /// POST /v1/push/tokens（Bearer）：登记/刷新本机
-    /// APNs 令牌（总表 138，批 4b §4.1 草案契约）——
-    /// 服务端未装机时回 404（pushEndpointNotReady），
-    /// 调用方如实分型，不许冒充已登记
+    /// 原生 Dashboard 负责当前登录用户的设备登记。
     func registerPushToken(
-        config: ServerConfig, apiKey: String,
-        body: PushTokenRegistrationBody
+        config: ServerConfig, body: PushTokenRegistrationBody
     ) async throws -> PushTokenRegisteredResponse
+    func removePushDevice(config: ServerConfig, installation: UUID) async throws
 
     // MARK: 短时票据与会话管理（#1 短时票据）
 
@@ -1112,6 +1108,16 @@ struct InboxReceipts: Codable, Sendable {
 }
 
 extension HermesClientProtocol {
+    func removePushDevice(config: ServerConfig, installation: UUID) async throws {
+        throw HermesError.pushEndpointNotReady
+    }
+
+
+    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws {
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("新增记忆"), status: 501)
+    }
+
+
     func inboxReceipts(config: ServerConfig, lookup: [String], read: [String], removed: [String]) async throws -> InboxReceipts {
         throw HermesError.unexpectedStatus(endpoint: "通知同步", status: 501)
     }
@@ -1986,44 +1992,16 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         )
     }
 
-    func settingsRegistry(
-        config: ServerConfig, apiKey: String
-    ) async throws -> SettingsRegistryResponse {
-        // 纯原生 Hermes 适配：基于原生 GET /api/config 构建动态设置快照，零 /v1/settings/registry 404
-        let raw = (try? await rawConfig(config: config)) ?? [:]
-        var records: [SettingsRegistryRecord] = []
-        if let approvals = raw["approvals"]?.objectValue,
-           let mode = approvals["mode"]?.stringValue {
-            records.append(SettingsRegistryRecord(
-                key: "approvals.mode",
-                type: .enumeration,
-                title: "工具审批策略",
-                summary: "Hermes 原生审批模式",
-                icon: "checkmark.shield",
-                surface: "security",
-                sort: 10,
-                options: ["smart", "manual", "off"],
-                defaultValue: .string("smart"),
-                value: .string(mode),
-                source: "server"
-            ))
+    func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
+        async let configValues = rawConfig(config: config)
+        async let schema: [String: JSONValue] = getJSON(
+            config: config, path: "/api/config/schema", endpoint: L10n.string("设置")
+        )
+        let (values, metadata) = try await (configValues, schema)
+        guard let fields = metadata["fields"]?.objectValue else {
+            throw HermesError.decodingFailed(endpoint: L10n.string("设置"))
         }
-        if let term = raw["terminal"]?.objectValue,
-           let backend = term["backend"]?.stringValue {
-            records.append(SettingsRegistryRecord(
-                key: "terminal.backend",
-                type: .string,
-                title: "终端执行后端",
-                summary: "当前生效的终端后端",
-                icon: "terminal",
-                surface: "tools",
-                sort: 20,
-                defaultValue: .string("local"),
-                value: .string(backend),
-                source: "server"
-            ))
-        }
-        return SettingsRegistryResponse(version: 1, records: records)
+        return SettingsRegistryResponse(config: values, fields: fields)
     }
 
     func healthDetailed(
@@ -2996,7 +2974,7 @@ extension HermesClientProtocol {
     }
 
     func logoutPasswordSession(
-        config: ServerConfig, tokens: PasswordSessionTokens?
+        config: ServerConfig, tokens: PasswordSessionTokens?, pushInstallation: UUID?
     ) async {
         clearCookies(config: config)
     }

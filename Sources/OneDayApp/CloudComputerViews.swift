@@ -297,12 +297,11 @@ struct CloudComputerDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(HubActiveComputer.storageKey) private var hubComputerID = ""
     @State private var showCredentialForm = false
-    @State private var showBoxApiKey = false
     @State private var pendingDisconnect = false
     @State private var pendingDelete = false
     @State private var copiedCommand = false
     /// 接管取数（盒子桥）：连接记录本身没有桌面地址，
-    /// 打开接管前先经盒子桥现拉状态取真实地址
+    /// 预览和接管使用当前实例 Box 返回的桌面地址。
     @State private var boxStore = BoxBridgeStore()
     @State private var openingTakeover = false
 
@@ -483,63 +482,7 @@ struct CloudComputerDetailView: View {
                 }
 
                 Section {
-                    if connection.provider == "simular_box" {
-                        if store.loadingCredential {
-                            HStack(spacing: OneDayMetrics.spacingS) {
-                                ProgressView()
-                                Text("正在读取凭据…")
-                                    .font(.callout)
-                                    .foregroundStyle(DesignTokens.secondaryText)
-                            }
-                        } else if let error = store.credentialError {
-                            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                                Text(error)
-                                    .font(.callout)
-                                    .foregroundStyle(DesignTokens.danger)
-                                Button("重试") {
-                                    Task { await store.fetchBoxCredential(id: connectionID, appState: appState) }
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        } else if let mirror = store.boxCredentialMirror {
-                            LabeledContent("API 密钥") {
-                                HStack(spacing: 8) {
-                                    Text(showBoxApiKey ? mirror.apiKey : String(repeating: "•", count: 32))
-                                        .font(DesignTokens.codeCaption)
-                                        .foregroundStyle(DesignTokens.primaryText)
-                                        .textSelection(.enabled)
-                                    Button {
-                                        showBoxApiKey.toggle()
-                                    } label: {
-                                        Image(systemName: showBoxApiKey ? "eye.slash.fill" : "eye.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(DesignTokens.secondaryText)
-                                    }
-                                    .accessibilityLabel(L10n.string("显示或隐藏密钥"))
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            if let mcpUrl = mirror.mcpUrl, !mcpUrl.isEmpty {
-                                LabeledContent("MCP 地址", value: mcpUrl)
-                            }
-                        } else {
-                            HStack {
-                                Text("凭据")
-                                    .foregroundStyle(DesignTokens.primaryText)
-                                Spacer()
-                                Text(connection.configured == true ? "已配置" : "未配置")
-                                    .foregroundStyle(DesignTokens.secondaryText)
-                            }
-                        }
-                    } else {
-                        HStack {
-                            Text("凭据")
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Spacer()
-                            Text(connection.configured == true ? "已配置" : "未配置")
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                    }
+                    LabeledContent("凭据", value: connection.configured == true ? "已配置" : "未配置")
                     Button {
                         store.resetCredentialPhase()
                         showCredentialForm = true
@@ -557,7 +500,7 @@ struct CloudComputerDetailView: View {
                 } header: {
                     SettingsSectionHeader("凭据与密钥")
                 } footer: {
-                    Text("密钥与密码仅加密保存于你的服务端，App 端永不回传明文。")
+                    Text("云电脑凭据保存在此 Hermes 实例。打开桌面时，App 使用此实例绑定的凭据连接。")
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -602,7 +545,6 @@ struct CloudComputerDetailView: View {
         .task(id: connection?.id) {
             guard let connection else { return }
             if connection.provider == "simular_box", connection.configured == true {
-                await store.fetchBoxCredential(id: connectionID, appState: appState)
                 await boxStore.refreshStatus(appState: appState)
                 if boxStore.status?.isRunning == true {
                     await boxStore.refreshScreenshot(appState: appState)
@@ -620,7 +562,7 @@ struct CloudComputerDetailView: View {
                                 showCredentialForm = false
                             }
                         } footer: {
-                            Text("密钥与密码仅加密保存于你的服务端，App 端永不回传明文。")
+                            Text("云电脑凭据保存在此 Hermes 实例。打开桌面时，App 使用此实例绑定的凭据连接。")
                         }
                     }
                     .settingsFormLayout()
@@ -657,19 +599,6 @@ struct CloudComputerDetailView: View {
         }
     }
 
-    /// 打开接管前先经盒子桥现拉一次状态取真实桌面
-    /// 地址：连接记录与服务端载荷都没有 view 地址
-    /// 与 box 标识，真实地址只在 box_status 里。
-    /// 「box」连接与盒子桥同钥同盒——提交凭据时服务
-    /// 端把密钥写入 MCP_BOX_API_KEY、客户端同步写
-    /// 入 Keychain box.mcp.key，box_status 无参返回
-    /// 的正是这台盒子的 box_id / view_url（与电脑面
-    /// 状态头同一条取数路）。取到才打开；取不到就
-    /// 不打开，把人话原因留在本页提示行，不许再传
-    /// 空地址进去静默卡在连接中。盒子未运行时
-    /// view_url 可能为空，此时 boxID 已是真值、
-    /// 地址如实为空，接管页会按既有通路切直控面
-    /// 唤醒出画面（与电脑面状态头的接管口径一致）。
     @ViewBuilder
     private func desktopPreviewCard(connection: CompanionConnection) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
@@ -798,7 +727,6 @@ struct CredentialFormView: View {
     @Environment(AppState.self) private var appState
     // Simular Box
     @State private var apiKey = ""
-    @State private var mcpUrl = ""
     @State private var showApiKey = false
     // VPS / NAT
     @State private var osType = "linux"
@@ -964,64 +892,38 @@ struct CredentialFormView: View {
                 .buttonStyle(.odPrimary)
                 .disabled(store.credentialPhase.isBusy || !inputReady)
             } else {
-                if store.loadingCredential {
-                    HStack(spacing: OneDayMetrics.spacingS) {
-                        ProgressView()
-                        Text("正在读取凭据…")
-                            .font(.callout)
+                HStack(spacing: OneDayMetrics.spacingS) {
+                    if showApiKey {
+                        TextField("API 密钥（Simular Box Key）", text: $apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .settingsFieldLabel("API 密钥")
+                    } else {
+                        SecureField("API 密钥（Simular Box Key）", text: $apiKey)
+                            .settingsFieldLabel("API 密钥")
+                    }
+                    Button {
+                        showApiKey.toggle()
+                    } label: {
+                        Image(systemName: showApiKey ? "eye.slash.fill" : "eye.fill")
+                            .font(.body)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
-                    .padding(.vertical, OneDayMetrics.spacingXS)
-                } else if let error = store.credentialError {
-                    VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                        Text(error)
-                            .font(.callout)
-                            .foregroundStyle(DesignTokens.danger)
-                        Button("重试") {
-                            Task { await store.fetchBoxCredential(id: connection.id, appState: appState) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(.vertical, OneDayMetrics.spacingXS)
-                } else {
-                    HStack(spacing: OneDayMetrics.spacingS) {
-                        if showApiKey {
-                            TextField("API 密钥（Simular Box Key）", text: $apiKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .settingsFieldLabel("API 密钥")
-                        } else {
-                            SecureField("API 密钥（Simular Box Key）", text: $apiKey)
-                                .settingsFieldLabel("API 密钥")
-                        }
-                        Button {
-                            showApiKey.toggle()
-                        } label: {
-                            Image(systemName: showApiKey ? "eye.slash.fill" : "eye.fill")
-                                .font(.body)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                        .accessibilityLabel(L10n.string("显示或隐藏"))
-                        .buttonStyle(.plain)
-                    }
-                    TextField("自定义 MCP 地址（可选，默认官方）", text: $mcpUrl)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .settingsFieldLabel("自定义 MCP 地址")
-                    Button {
-                        Task { await submit() }
-                    } label: {
-                        HStack {
-                            Text("保存并测试连接")
-                            Spacer()
-                            if store.credentialPhase.isBusy { ProgressView() }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.odPrimary)
-                    .disabled(store.credentialPhase.isBusy || !inputReady)
+                    .accessibilityLabel(L10n.string("显示或隐藏"))
+                    .buttonStyle(.plain)
                 }
+                Button {
+                    Task { await submit() }
+                } label: {
+                    HStack {
+                        Text("保存并测试连接")
+                        Spacer()
+                        if store.credentialPhase.isBusy { ProgressView() }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.odPrimary)
+                .disabled(store.credentialPhase.isBusy || !inputReady)
             }
 
             switch store.credentialPhase {
@@ -1039,13 +941,6 @@ struct CredentialFormView: View {
         }
         .padding(.vertical, OneDayMetrics.spacingS)
         .task {
-            if connection.provider == "simular_box" {
-                await store.fetchBoxCredential(id: connection.id, appState: appState)
-                if let mirror = store.boxCredentialMirror {
-                    apiKey = mirror.apiKey
-                    mcpUrl = mirror.mcpUrl ?? ""
-                }
-            }
             prefillFromMeta()
         }
     }
@@ -1057,7 +952,6 @@ struct CredentialFormView: View {
             if let u = meta.username, !u.isEmpty { username = u }
             if let os = meta.osType, !os.isEmpty { osType = os }
             if let auth = meta.authType, auth == "ssh_key" || auth == "password" { authType = auth }
-            if let mcp = meta.mcpUrl, mcpUrl.isEmpty { mcpUrl = mcp }
         }
     }
 
@@ -1119,17 +1013,13 @@ struct CredentialFormView: View {
         } else {
             body = ConnectionPayloads.simularCredential(
                 apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                mcpUrl: mcpUrl
+                mcpUrl: CompanionFrontClient.defaultSimularMCPURL
             )
         }
         await store.submitCredential(
             id: connection.id, body: body, appState: appState
         )
         if case .verified = store.credentialPhase {
-            if connection.provider == "simular_box" {
-                KeychainStore.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "box.mcp.key")
-                BoxMCPClientFactory.reset()
-            }
             onVerified()
         }
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OneDayCore
 import os
@@ -363,6 +364,7 @@ extension HermesClient {
             url: config.endpoint("/api/files/upload")
         )
         request.httpMethod = "POST"
+        request.setValue("chat-attachment", forHTTPHeaderField: "X-OneDay-Upload-Purpose")
         request.timeoutInterval = 180
         request.setValue(
             "application/json", forHTTPHeaderField: "Content-Type"
@@ -401,9 +403,18 @@ extension HermesClient {
             )
         }
         do {
-            return try decoder.decode(
-                ManagedFileUploadReceipt.self, from: responseData
-            )
+            let receipt = try decoder.decode(ManagedFileUploadReceipt.self, from: responseData)
+            if let file = receipt.filePart {
+                let digest = await Task.detached(priority: .userInitiated) {
+                    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                }.value
+                guard file.isValid, file.isCatalogFile, file.fileID == digest,
+                      file.fileSize == Int64(data.count), let path = receipt.serverPath,
+                      FileSendAssembly.catalogPart(for: path)?.fileID == digest else {
+                    throw HermesError.decodingFailed(endpoint: L10n.string("文件上传"))
+                }
+            }
+            return receipt
         } catch {
             throw HermesError.decodingFailed(endpoint: L10n.string("文件上传"))
         }
@@ -857,15 +868,18 @@ struct FileCatalogPage: Decodable, Sendable {
     struct Item: Decodable, Sendable {
         let part: FilePart
         let createdAt: Double
+        let source: String
 
         private enum CodingKeys: String, CodingKey {
             case createdAt = "created_at"
+            case source
         }
 
         init(from decoder: Decoder) throws {
             part = try FilePart(from: decoder)
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             createdAt = try fields.decode(Double.self, forKey: .createdAt)
+            source = try fields.decodeIfPresent(String.self, forKey: .source) ?? "agent"
         }
     }
 }

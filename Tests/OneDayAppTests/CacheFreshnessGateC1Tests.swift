@@ -135,6 +135,25 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         XCTAssertEqual(script.ideasCount, 3)
     }
 
+    func testIdeaCaptureReusesRequestAfterLostReadbackAcrossStoreRecreation() async {
+        let script = BridgeScript()
+        let client = ScriptedBridgeClient(script: script)
+        let appState = makeAppState()
+        let title = UUID().uuidString
+        let store = IdeasStore(client: client, snapshotFileURL: isolatedSnapshot())
+        script.ideasStaleReads = 1
+        let unconfirmed = await store.create(appState: appState, title: title, detail: "", goalId: nil, category: nil)
+        XCTAssertFalse(unconfirmed)
+        let reopened = IdeasStore(client: client, snapshotFileURL: isolatedSnapshot())
+        let confirmed = await reopened.create(appState: appState, title: title, detail: "", goalId: nil, category: nil)
+        XCTAssertTrue(confirmed)
+        let next = await reopened.create(appState: appState, title: title, detail: "", goalId: nil, category: nil)
+        XCTAssertTrue(next)
+        guard script.createdRequestIDs.count == 3 else { return XCTFail("Expected three request IDs") }
+        XCTAssertEqual(script.createdRequestIDs[0], script.createdRequestIDs[1])
+        XCTAssertNotEqual(script.createdRequestIDs[1], script.createdRequestIDs[2])
+    }
+
     // MARK: - 目标店计数＋写后回读不经门
 
     func testGoalsGateCountsAndWriteRefetchBypassesGate() async {

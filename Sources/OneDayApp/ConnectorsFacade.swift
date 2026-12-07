@@ -154,7 +154,7 @@ final class ConnectorsFacade {
 
     // MARK: - 客户端（纯原生 Hermes 适配层，零私有伴生桥）
 
-    private let nativeWorkspaceClient = NativeWorkspaceBridgeClient()
+    private let feedIdeasClient = NativeFeedIdeasClient()
 
     // MARK: - 目录派生（单源）
 
@@ -609,13 +609,17 @@ final class ConnectorsFacade {
         )
     }
 
-    /// 目标与点子：纯原生读取工作区 goals/INDEX.md 与 ideas/INBOX.md
+    /// 使用目标页和点子页的同一读取路径。
     private func probeOneDayBridge(
         config: ServerConfig
     ) async -> LocalServiceProbeOutcome {
-        let goals = (try? await nativeWorkspaceClient.goals(config: config))?.count ?? 0
-        let ideas = (try? await nativeWorkspaceClient.ideas(config: config))?.count ?? 0
-        return .success(metric: "目标 \(goals) · 点子 \(ideas)")
+        do {
+            async let goals = feedIdeasClient.goals(config: config)
+            async let ideas = feedIdeasClient.ideas(config: config)
+            return try await .success(metric: "目标 \(goals.count) · 点子 \(ideas.count)")
+        } catch {
+            return .failure(error.localizedDescription)
+        }
     }
 
     /// 总览数据：纯原生读取官方 /api/sessions 会话数

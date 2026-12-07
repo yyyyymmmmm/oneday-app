@@ -309,9 +309,6 @@ struct HubBrowserSection: View {
             return
         }
         if HubActiveComputer.supportsDesktopTakeover(resolved) {
-            await connectionsStore.fetchBoxCredential(
-                id: resolved.id, appState: appState
-            )
             await boxStore.refreshStatus(appState: appState)
         } else {
             await connectionsStore.activateSSHHostIfNeeded(

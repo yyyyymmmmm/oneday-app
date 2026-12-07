@@ -295,6 +295,7 @@ public struct NativeFeedStatus: Decodable, Sendable {
         }
     }
 
+    public let manualIdeaCapture: Bool
     public let postCount: Int
     public let generating: Bool
     public let lastGeneration: LastGeneration?
@@ -304,6 +305,7 @@ public struct NativeFeedStatus: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case generating
+        case manualIdeaCapture = "manual_idea_capture"
         case postCount = "post_count"
         case lastGeneration = "last_generation"
         case lastSuccessAt = "last_success_at"
@@ -313,6 +315,7 @@ public struct NativeFeedStatus: Decodable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        manualIdeaCapture = try c.decodeIfPresent(Bool.self, forKey: .manualIdeaCapture) ?? false
         postCount = try c.decodeIfPresent(Int.self, forKey: .postCount) ?? 0
         generating = try c.decodeIfPresent(
             Bool.self, forKey: .generating
@@ -375,26 +378,34 @@ public struct NativeIdea: Decodable, Equatable, Sendable {
     public let expiresAt: String?
     public let builtSessionID: String?
 
+    public let category: String?
+    public let goalID: String?
+    public let taskID: String?
+    public let resultGoalID: String?
+    public let resultBoard: String?
+    public let dismissReason: String?
+    public let legacyID: String?
+    public let evidenceRef: String?
+    public let anchorID: String?
+    public let emoji: String?
+    public let kind: String?
+    public let categoryLabel: String?
+    public let deliverables: [BridgeIdeaDeliverable]?
+
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, why, status, source
+        case id, title, body, why, status, source, category, emoji, kind, deliverables
+        case goalID = "goal_id"
+        case taskID = "task_id"
+        case resultGoalID = "result_goal_id"
+        case resultBoard = "result_board"
+        case dismissReason = "dismiss_reason"
+        case legacyID = "legacy_id"
+        case evidenceRef = "evidence_ref"
+        case anchorID = "anchor_id"
+        case categoryLabel = "category_label"
         case createdAt = "created_at"
         case expiresAt = "expires_at"
         case builtSessionID = "built_session_id"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(Int.self, forKey: .id)
-        title = try c.decodeIfPresent(String.self, forKey: .title)
-        body = try c.decodeIfPresent(String.self, forKey: .body)
-        why = try c.decodeIfPresent(String.self, forKey: .why)
-        status = try c.decodeIfPresent(String.self, forKey: .status)
-        source = try c.decodeIfPresent(String.self, forKey: .source)
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
-        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
-        builtSessionID = try c.decodeIfPresent(
-            String.self, forKey: .builtSessionID
-        )
     }
 
     public var bridgeIdea: BridgeIdea {
@@ -412,22 +423,17 @@ public struct NativeIdea: Decodable, Equatable, Sendable {
             id: NativeFeedIdeasID.idea(id),
             title: title ?? "",
             detail: body ?? "",
-            goalId: nil,
+            goalId: goalID,
             createdAt: NativeFeedIdeasDate.epoch(createdAt) ?? 0,
             source: mappedSource,
             evidence: why ?? "",
+            evidenceRef: evidenceRef, anchorId: anchorID, dismissReason: dismissReason,
             status: mappedStatus,
-            // built_session_id 不是 kanban task；用带
-            // 前缀的 taskId 槽承载并由 UI 识别打开
-            // 服务端会话，绝不冒充任务 id。
-            taskId: builtSessionID.map(NativeFeedIdeasID.sessionTask),
+            taskId: taskID ?? builtSessionID.map(NativeFeedIdeasID.sessionTask),
+            resultGoalID: resultGoalID, resultBoard: resultBoard,
             expiresAt: NativeFeedIdeasDate.epoch(expiresAt),
-            // 原生契约无分类；现列表会丢无分类卡，
-            // 诚实落「其他」，不猜具体类别。
-            category: "other",
-            kind: .chat,
-            // sourceRaw 末参：BridgeIdea 初始化器里
-            // sourceRaw 在 kind 之后，实参须同序
+            emoji: emoji, category: category ?? "other", deliverables: deliverables ?? [],
+            categoryLabel: categoryLabel, kind: IdeaKind.from(kind),
             sourceRaw: source
         )
     }

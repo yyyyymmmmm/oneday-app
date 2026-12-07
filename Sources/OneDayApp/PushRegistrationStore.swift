@@ -8,7 +8,6 @@ import UIKit
 typealias PushUploadFunction = @Sendable (
     _ client: HermesClientProtocol,
     _ config: ServerConfig,
-    _ apiKey: String,
     _ body: PushTokenRegistrationBody
 ) async throws -> PushTokenRegisteredResponse
 
@@ -129,18 +128,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// 推送登记存储（总表 138／G-21 准备面，DESIGN §397）：
-/// 持有登记状态机（Core PushRegistrationPhase）、令牌
-/// 快照落盘与服务端上送。边界：服务端登记端点属部署
-/// 包批 4b（未装机）——上送真回 404 时如实记 serverNot-
-/// Ready，不许冒充已登记；签名权益卡付费账号——系统回
-/// 调失败如实记 noEntitlement。
-///
-/// 授权铁律在本类的落法：只在通知授权**现读为 granted**
-/// 时发起系统登记（registerForRemoteNotifications 不是
-/// 授权请求，但时机仍以已授权为门）；未决定／已拒绝绝
-/// 不在此触发任何授权请求——请求归连接引导段，本类连
-/// requestAuthorization 都不许出现（结构钉测把守）。
+/// Uses the system callback to confirm the current token before registering with the Dashboard.
 @MainActor
 @Observable
 /// §416 新鲜度普查豁免：推送注册生命周期事件驱动，无读触发拉取（判定表见 DESIGN §416）
@@ -150,6 +138,7 @@ final class PushRegistrationStore {
     private(set) var snapshot: PushRegistrationSnapshot?
     /// 没能落点的点按路由（如 run 完成推送的会话落点，
     /// 缺口登记见 §397.6）：如实记账待接，不假装已达
+    private(set) var receipt: PushTokenRegisteredResponse?
     private(set) var pendingRoute: PushNotificationRoute?
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -157,11 +146,42 @@ final class PushRegistrationStore {
     @ObservationIgnored private let environmentProvider:
         @Sendable () -> PushEnvironment?
     @ObservationIgnored private let upload: PushUploadFunction
+    @ObservationIgnored private let remove: @Sendable (HermesClientProtocol, ServerConfig, UUID) async throws -> Void
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private var connection: (
-        client: HermesClientProtocol, config: ServerConfig, apiKey: String
+        client: HermesClientProtocol, config: ServerConfig
     )?
-    @ObservationIgnored private var uploadInFlight = false
+    @ObservationIgnored private var binding = UUID()
+    @ObservationIgnored private var uploadBinding: UUID?
+    @ObservationIgnored private var hasCurrentToken = false
+    private static let installationKey = "push.registration.installation.v1"
+
+    private var installation: UUID {
+        if let stored = defaults.string(forKey: Self.installationKey), let id = UUID(uuidString: stored) {
+            return id
+        }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: Self.installationKey)
+        return id
+    }
+
+    /// Capture the old ID for authenticated remote deletion. Immediate relogin gets a fresh ID.
+    func detachForLogout() -> UUID? {
+        let id = defaults.string(forKey: Self.installationKey).flatMap(UUID.init(uuidString:))
+        defaults.removeObject(forKey: Self.installationKey)
+        if id != nil { UIApplication.shared.unregisterForRemoteNotifications() }
+        resetConnection()
+        return id
+    }
+
+    func resetConnection() {
+        binding = UUID()
+        connection = nil
+        receipt = nil
+        hasCurrentToken = false
+        phase = .idle
+        pendingRoute = nil
+    }
 
     private static let snapshotKey = "push.registration.snapshot.v1"
 
@@ -172,18 +192,24 @@ final class PushRegistrationStore {
         },
         environmentProvider: @escaping @Sendable () -> PushEnvironment?
             = {
-                guard let url = Bundle.main.url(
-                    forResource: "embedded",
-                    withExtension: "mobileprovision"
-                ), let data = try? Data(contentsOf: url)
-                else { return nil }
-                return PushProvisionReader.apsEnvironment(
-                    fromProvisionData: data
-                )
+                if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+                   let data = try? Data(contentsOf: url) {
+                    return PushProvisionReader.apsEnvironment(fromProvisionData: data)
+                }
+                // Store distributions omit embedded.mobileprovision. The signed build uses
+                // the same explicit environment for its Info.plist and entitlement.
+                switch Bundle.main.object(forInfoDictionaryKey: "OneDayAPNSEnvironment") as? String {
+                case "development": return .sandbox
+                case "production": return .production
+                default: return nil
+                }
             },
-        upload: @escaping PushUploadFunction = { client, config, apiKey, body in
+        remove: @escaping @Sendable (HermesClientProtocol, ServerConfig, UUID) async throws -> Void = {
+            try await $0.removePushDevice(config: $1, installation: $2)
+        },
+        upload: @escaping PushUploadFunction = { client, config, body in
             try await client.registerPushToken(
-                config: config, apiKey: apiKey, body: body
+                config: config, body: body
             )
         }
     ) {
@@ -191,6 +217,7 @@ final class PushRegistrationStore {
         self.registerAction = registerAction
         self.environmentProvider = environmentProvider
         self.upload = upload
+        self.remove = remove
         if let data = defaults.data(forKey: Self.snapshotKey),
            let decoded = try? JSONDecoder().decode(
             PushRegistrationSnapshot.self, from: data
@@ -218,32 +245,21 @@ final class PushRegistrationStore {
     /// 就绪报告（呈现单源在 Core，本类只喂现行状态）
     var readinessReport: PushReadinessReport {
         PushReadiness.report(
-            permission: permission, phase: phase, snapshot: snapshot
+            permission: permission, phase: phase, snapshot: snapshot, receipt: receipt
         )
     }
 
     // MARK: 同步（RootView 三处与伴生探测同拍调用）
 
-    /// 冷启／回前台／连接成立时调用：收连接三件套→现读
-    /// 授权→granted 才发起登记（每次启动重登记是令牌轮
-    /// 换的拾取口，批 4b §4.4）→已有令牌补上送（upsert
-    /// 幂等，每次启动真回读，不拿旧账冒充现行）
+    /// Reconcile Dashboard registration with the current notification permission on launch and resume.
     func synchronize(appState: AppState) async {
         self.appState = appState
-        guard !appState.isDemo else { return }
-        if appState.phase == .connected, appState.config != nil {
-            // 先确保网关票就绪（密码权威静默换票），再收连接三件套
-            if let key = await appState.ensureGatewayKeyReadyForSend(),
-               let config = appState.config {
-                adoptConnection(
-                    client: appState.client, config: config,
-                    apiKey: key
-                )
-            }
-        }
-        await proceed(
-            permission: await NotificationEngine.readSystemState()
-        )
+        guard !appState.isDemo, appState.phase == .connected, let config = appState.config else { return }
+        let generation = appState.accountGeneration
+        adoptConnection(client: appState.client, config: config)
+        let state = await NotificationEngine.readSystemState()
+        guard generation == appState.accountGeneration, config == appState.config else { return }
+        await proceed(permission: state)
     }
 
     /// 授权现读后的推进（synchronize 的可测缝）：钉测
@@ -251,25 +267,42 @@ final class PushRegistrationStore {
     func proceed(permission state: DevicePermissionState) async {
         permission = state
         guard state == .granted else {
+            if state == .denied || state == .restricted {
+                hasCurrentToken = false
+                if let id = defaults.string(forKey: Self.installationKey).flatMap(UUID.init(uuidString:)), let connection {
+                    let scope = binding
+                    do {
+                        if let appState {
+                            try await appState.performAdmin { client, config in
+                                try await remove(client, config, id)
+                            }
+                        } else {
+                            try await remove(connection.client, connection.config, id)
+                        }
+                        guard binding == scope, permission == state else { return }
+                        receipt = nil
+                        defaults.removeObject(forKey: Self.installationKey)
+                        phase = .idle
+                    } catch {
+                        guard binding == scope, permission == state else { return }
+                        phase = .failed(.network(error.localizedDescription))
+                    }
+                }
+            }
             if phase == .registering { phase = .idle }
             return
         }
+        if phase == .registered, hasCurrentToken { phase = .uploadPending }
         if shouldAttemptRegistration {
             phase = .registering
             registerAction()
         }
-        if snapshot != nil {
-            await uploadIfPossible()
-        }
+        if hasCurrentToken { await uploadIfPossible() }
     }
 
-    /// 连接三件套收编（synchronize 的可测缝）：生产由
-    /// synchronize(appState:) 喂真值，钉测直喂假值
-    func adoptConnection(
-        client: HermesClientProtocol, config: ServerConfig,
-        apiKey: String
-    ) {
-        connection = (client, config, apiKey)
+    func adoptConnection(client: HermesClientProtocol, config: ServerConfig) {
+        if let connection, connection.config != config { resetConnection() }
+        connection = (client, config)
     }
 
     /// 终局失败（无权益／环境不明）不许每次回前台重撞系
@@ -296,6 +329,7 @@ final class PushRegistrationStore {
     /// 令牌到手：编码→读环境→落快照→上送。环境读不出
     /// ＝不许上送（拿猜的环境登记是给服务端埋错令牌）
     func recordToken(_ data: Data) {
+        guard permission != .denied, permission != .restricted else { return }
         let hex = PushTokenHex.encode(data)
         guard !hex.isEmpty else { return }
         guard let environment = environmentProvider() else {
@@ -310,6 +344,7 @@ final class PushRegistrationStore {
         )
         let changed = snap.tokenHex != snapshot?.tokenHex
             || snap.environment != snapshot?.environment
+        hasCurrentToken = true
         snapshot = snap
         persistSnapshot()
         if phase == .registered, !changed {
@@ -357,45 +392,49 @@ final class PushRegistrationStore {
     // MARK: 上送
 
     private func uploadIfPossible() async {
-        guard !uploadInFlight, phase != .registered,
-              let snap = snapshot else { return }
+        let scope = binding
+        guard uploadBinding != scope, phase != .registered, hasCurrentToken, let snap = snapshot else { return }
         guard let connection else {
-            if phase != .registered { phase = .uploadPending }
+            phase = .uploadPending
             return
         }
-        uploadInFlight = true
-        defer { uploadInFlight = false }
+        uploadBinding = scope
+        let body = PushTokenRegistrationBody(
+            installationID: installation, deviceToken: snap.tokenHex, environment: snap.environment,
+            bundleID: Self.bundleID, appVersion: Self.appVersion
+        )
+        defer {
+            if uploadBinding == scope { uploadBinding = nil }
+            if scope == binding, hasCurrentToken, snap.tokenHex != snapshot?.tokenHex || snap.environment != snapshot?.environment {
+                phase = .uploadPending
+                Task { await uploadIfPossible() }
+            }
+        }
         do {
-            let body = PushTokenRegistrationBody(
-                deviceToken: snap.tokenHex,
-                environment: snap.environment,
-                bundleID: Self.bundleID,
-                appVersion: snap.appVersion
-            )
             let response: PushTokenRegisteredResponse
             if let appState {
-                response = try await appState.performGateway { client, config, apiKey in
-                    try await upload(client, config, apiKey, body)
+                response = try await appState.performAdmin { client, config in
+                    try await upload(client, config, body)
                 }
             } else {
-                response = try await upload(
-                    connection.client, connection.config,
-                    connection.apiKey, body
-                )
+                response = try await upload(connection.client, connection.config, body)
             }
-            phase = response.registered
-                ? .registered : .failed(.serverRejected)
-        } catch let error as HermesError {
-            switch error {
-            case .pushEndpointNotReady:
-                phase = .failed(.serverNotReady)
-            case .apiKeyRejected:
-                phase = .failed(.unauthorizedByServer)
-            default:
-                phase = .failed(.network(error.userMessage))
-            }
+            guard scope == binding, hasCurrentToken else { return }
+            receipt = response
+            phase = response.registered ? .registered : .failed(.serverRejected)
         } catch {
-            phase = .failed(.network(error.localizedDescription))
+            guard scope == binding, hasCurrentToken else { return }
+            switch error as? HermesError {
+            case .pushEndpointNotReady: phase = .failed(.serverNotReady)
+            case .apiKeyRejected, .sessionExpired, .unexpectedStatus(_, 401), .unexpectedStatus(_, 403),
+                 .serverError(_, 401, _), .serverError(_, 403, _):
+                phase = .failed(.unauthorizedByServer)
+            case .unexpectedStatus(_, 410), .serverError(_, 410, _):
+                defaults.removeObject(forKey: Self.installationKey)
+                phase = .uploadPending
+            case .unexpectedStatus, .serverError: phase = .failed(.serverRejected)
+            default: phase = .failed(.network(error.localizedDescription))
+            }
         }
     }
 

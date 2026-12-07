@@ -63,7 +63,7 @@ final class DeliveryStore {
     }
 
     func loadMeta(
-        id: String, client: OneDayBridgeClientProtocol, appState: AppState
+        id: String, client: DeliveryMetadataReading, appState: AppState
     ) async {
         if case .loaded = metaResults[id] { return }
         if case .notFound = metaResults[id] { return }
@@ -83,12 +83,18 @@ final class DeliveryStore {
             metaResults[id] = .loaded(meta)
             metaFailureCounts.removeValue(forKey: id)
             metaRevision &+= 1
+        } catch HermesError.unexpectedStatus(_, 404) {
+            metaResults[id] = .notFound
+            metaFailureCounts.removeValue(forKey: id)
+            metaRevision &+= 1
         } catch let error as OneDayBridgeError where error == .recordGone {
             metaResults[id] = .notFound
             metaFailureCounts.removeValue(forKey: id)
             metaRevision &+= 1
         } catch let error as OneDayBridgeError {
             recordFailure(id: id, message: Self.failureMessage(for: error))
+        } catch let error as HermesError {
+            recordFailure(id: id, message: error.userMessage)
         } catch {
             recordFailure(id: id, message: L10n.string("网络请求失败"))
         }
@@ -101,7 +107,7 @@ final class DeliveryStore {
     }
 
     func retryMeta(
-        id: String, client: OneDayBridgeClientProtocol, appState: AppState
+        id: String, client: DeliveryMetadataReading, appState: AppState
     ) async {
         metaResults.removeValue(forKey: id)
         metaFailureCounts.removeValue(forKey: id)
@@ -129,7 +135,7 @@ final class DeliveryStore {
     /// 状态变化重入，完成方落账后自然补上）
     func image(
         id: String, variant: DeliveryImageVariant,
-        client: OneDayBridgeClient, appState: AppState
+        client: DeliveryResourceClient, appState: AppState
     ) async -> Data? {
         let key = "\(id)/\(variant.rawValue)"
         if let hit = imageBytes[key] { return hit }
@@ -140,7 +146,7 @@ final class DeliveryStore {
         imageInFlight.insert(key)
         defer { imageInFlight.remove(key) }
         do {
-            let data = try await client.deliveryImage(
+            let data = try await client.snapshot(
                 config: config, id: id, variant: variant
             )
             imageBytes[key] = data
@@ -157,7 +163,7 @@ final class DeliveryStore {
     /// 原文件/原图字节（GET /deliveries/{id}/content）：
     /// 快照缺失或需要原文件时优先走桥鉴权通道获取
     func content(
-        id: String, client: OneDayBridgeClient, appState: AppState
+        id: String, client: DeliveryResourceClient, appState: AppState
     ) async -> Data? {
         let key = "\(id)/content"
         if let hit = imageBytes[key] { return hit }
@@ -168,9 +174,9 @@ final class DeliveryStore {
         imageInFlight.insert(key)
         defer { imageInFlight.remove(key) }
         do {
-            let data = try await client.deliveryContent(
-                config: config, id: id
-            )
+            let path: String?
+            if case .loaded(let meta) = metaResults[id] { path = meta.path } else { path = nil }
+            let data = try await client.content(config: config, id: id, path: path)
             imageBytes[key] = data
             return data
         } catch let error as HermesError
@@ -190,5 +196,88 @@ private extension HermesError {
         guard case .unexpectedStatus(_, let status) = self
         else { return false }
         return status == 404 || status == 410
+    }
+}
+
+
+protocol DeliveryMetadataReading: Sendable {
+    func delivery(config: ServerConfig, id: String) async throws -> BridgeDelivery
+}
+
+/// The legacy registry signed opaque dlv_ IDs. The native file catalog uses SHA-256 IDs.
+@MainActor
+struct DeliveryResourceClient: DeliveryMetadataReading {
+    let appState: AppState
+
+    func delivery(config: ServerConfig, id: String) async throws -> BridgeDelivery {
+        if DeliveryMarker.isValidID(id) {
+            let data = try await legacy(config: config, id: id)
+            let metadata = try JSONDecoder().decode(BridgeDelivery.self, from: data)
+            guard metadata.id == id else { throw HermesError.decodingFailed(endpoint: "交付内容") }
+            return metadata
+        }
+        guard id.hasPrefix("/") else { throw OneDayBridgeError.recordGone }
+        let parent = (id as NSString).deletingLastPathComponent
+        let listing = try await appState.performAdmin { client, active in
+            guard active == config else { throw CancellationError() }
+            return try await client.files(config: config, path: parent)
+        }
+        guard let item = listing.entries.first(where: { $0.path == id && !$0.isDirectory }) else {
+            throw OneDayBridgeError.recordGone
+        }
+        return BridgeDelivery(id: id, status: .ok, name: item.name, path: item.path, size: item.size ?? 0,
+                              mime: item.mimeType, kind: item.mediaKind == .image ? "image" : "file",
+                              cover: .init(thumb: false, cover: false))
+    }
+
+    func snapshot(config: ServerConfig, id: String, variant: DeliveryImageVariant) async throws -> Data {
+        try await legacy(config: config, id: id, suffix: "/" + variant.rawValue)
+    }
+
+    func content(config: ServerConfig, id: String, path: String?) async throws -> Data {
+        if DeliveryMarker.isValidID(id) {
+            do { return try await legacy(config: config, id: id, suffix: "/content") }
+            catch HermesError.unexpectedStatus(_, 404) { }
+        }
+        guard let path = path ?? (id.hasPrefix("/") ? id : nil), path.hasPrefix("/") else {
+            throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+        }
+        return try await appState.performAdmin { client, active in
+            guard active == config else { throw CancellationError() }
+            return try await client.fileData(config: active, path: path)
+        }
+    }
+
+    private func legacy(config: ServerConfig, id: String, suffix: String = "") async throws -> Data {
+        guard DeliveryMarker.isValidID(id), !appState.isDemo else {
+            throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+        }
+        return try await appState.performGateway { _, active, key in
+            guard active == config else { throw CancellationError() }
+            return try await Self.readLegacy(config: active, key: key, id: id, suffix: suffix) { request in
+                try await OneDayNetworkTransport.shared.performHTTPWithRetry(request)
+            }
+        }
+    }
+
+    nonisolated static func readLegacy(config: ServerConfig, key: String, id: String, suffix: String,
+                          send: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)) async throws -> Data {
+        guard DeliveryMarker.isValidID(id), ["", "/thumb", "/cover", "/content"].contains(suffix) else {
+            throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+        }
+        guard !key.isEmpty else { throw OneDayBridgeError.noKey }
+        let resource = "/deliveries/" + id + suffix
+        let paths = [config.endpoint("/api/oneday-bridge" + resource), config.gatewayEndpoint("/v1/oneday" + resource)]
+        for url in paths {
+            var request = URLRequest(url: url)
+            request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            let (data, http) = try await send(request)
+            if http.statusCode == 404 { continue }
+            guard (200...299).contains(http.statusCode) else {
+                throw HermesError.fromHTTPResponse(endpoint: "交付内容", status: http.statusCode, data: data)
+            }
+            return data
+        }
+        throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
     }
 }

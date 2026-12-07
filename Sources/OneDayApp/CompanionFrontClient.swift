@@ -10,16 +10,12 @@ enum CompanionProbe: Sendable {
     case unreachable
 }
 
-/// 纯原生 Hermes 云电脑与远程主机管理客户端（零伴生桥，零 /v1/front/* 404）：
-/// - 主机列表与元数据持久化于 Hermes 工作区 `oneday/computers.json`（原生 `/api/files` 读写，多端同步）
-/// - 托管云电脑（Simular Box）：原生 `PUT /api/env` 写入 `MCP_BOX_API_KEY` + 原生 `POST /api/mcp/servers` 注册 `simular_box` MCP + Keychain 镜像 + `BoxBridgeClient` 直连 MCP 验活
-/// - 自建 VPS / NAT / Tailscale SSH 主机：本机 CryptoKit 生成 Ed25519 OpenSSH 密钥对 + 原生 `/api/files` 落盘私钥 + 原生 `PUT /api/config` 写入 `terminal.*` SSH 后端配置
+/// 云电脑绑定由 Hermes 的 MCP 注册表与实例凭据决定。工作区保存显示名称和 SSH 主机资料。
 final class CompanionFrontClient: @unchecked Sendable {
     private let hermes: HermesClient
-    private let boxBridge = BoxBridgeClient()
 
     private static let computersRelativePath = "oneday/computers.json"
-    private static let defaultSimularMCPURL = "https://mcp.box.simular.ai/mcp"
+    static let defaultSimularMCPURL = "https://mcp.box.simular.ai/mcp"
     private static let boxEnvKey = "MCP_BOX_API_KEY"
     private static let boxMCPName = "simular_box"
 
@@ -41,7 +37,7 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     private func workspaceRoot(config: ServerConfig) async throws -> String {
         do {
-            return try await HermesWorkspaceRoot.resolve(using: hermes, config: config)
+            return try await HermesWorkspaceRoot.resolve(using: hermes, config: config, requireVerifiedRoot: true)
         } catch let err as HermesError {
             throw mapError(err)
         } catch {
@@ -57,12 +53,16 @@ final class CompanionFrontClient: @unchecked Sendable {
     private func loadStoredConnections(config: ServerConfig) async throws -> [CompanionConnection] {
         let root = try await workspaceRoot(config: config)
         let path = fullPath(root: root, relative: Self.computersRelativePath)
-        if let data = try? await hermes.fileData(config: config, path: path),
-           let decoded = try? JSONDecoder().decode([CompanionConnection].self, from: data),
-           !decoded.isEmpty {
-            return decoded
+        do {
+            let data = try await hermes.fileData(config: config, path: path)
+            var records = try JSONDecoder().decode([CompanionConnection].self, from: data)
+            if !records.contains(where: { $0.provider == Self.boxMCPName }) {
+                records.insert(defaultBoxConnection(), at: 0)
+            }
+            return records
+        } catch HermesError.unexpectedStatus(_, 404) {
+            return [defaultBoxConnection()]
         }
-        return [defaultBoxConnection()]
     }
 
     private func saveStoredConnections(
@@ -89,15 +89,14 @@ final class CompanionFrontClient: @unchecked Sendable {
     }
 
     private func defaultBoxConnection() -> CompanionConnection {
-        let hasLocalKey = !(KeychainStore.read(account: "box.mcp.key")?.isEmpty ?? true)
         return CompanionConnection(
             id: "box",
             kind: "cloud_computer",
             provider: "simular_box",
             name: "托管云电脑",
-            configured: hasLocalKey,
+            configured: false,
             lastVerify: nil,
-            effective: hasLocalKey ? "已连接" : nil,
+            effective: nil,
             note: "直连 Simular Box MCP，支持实时桌面预览与全屏接管。",
             meta: .init(mcpUrl: Self.defaultSimularMCPURL)
         )
@@ -116,21 +115,11 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     func connections(config: ServerConfig) async throws -> [CompanionConnection] {
         var list = try await loadStoredConnections(config: config)
-        if !list.contains(where: { $0.id == "box" || $0.provider == "simular_box" }) {
-            list.insert(defaultBoxConnection(), at: 0)
-        }
-
-        // 若服务端已注册 simular_box MCP 或环境变量已有 MCP_BOX_API_KEY，自动回填 configured 状态
-        let mcpList = (try? await hermes.mcpServers(config: config)) ?? []
-        let hasSimularMCP = mcpList.contains { $0.name == Self.boxMCPName && $0.enabled }
-        let hasLocalKey = !(KeychainStore.read(account: "box.mcp.key")?.isEmpty ?? true)
-        if let idx = list.firstIndex(where: { $0.provider == "simular_box" }) {
-            if hasSimularMCP || hasLocalKey {
-                list[idx].configured = true
-                if list[idx].effective == nil {
-                    list[idx].effective = "已连接"
-                }
-            }
+        let state = try await boxBinding(config: config)
+        for idx in list.indices where list[idx].provider == Self.boxMCPName {
+            list[idx].configured = state.ready
+            list[idx].effective = state.presentation
+            list[idx].lastVerify = nil
         }
         return list
     }
@@ -140,6 +129,9 @@ final class CompanionFrontClient: @unchecked Sendable {
         config: ServerConfig, provider: String, name: String, osType: String? = nil
     ) async throws -> (connection: CompanionConnection, pairing: ReverseNodePairing?) {
         var list = try await loadStoredConnections(config: config)
+        if provider == Self.boxMCPName {
+            return (list.first(where: { $0.provider == Self.boxMCPName }) ?? defaultBoxConnection(), nil)
+        }
         let normalizedProvider = provider == "reverse_node" ? "vps_ssh" : provider
         let id = "\(normalizedProvider)-\(Int(Date().timeIntervalSince1970))"
         let note: String? = provider == "reverse_node"
@@ -167,34 +159,98 @@ final class CompanionFrontClient: @unchecked Sendable {
         return (created, nil)
     }
 
-    // MARK: - 凭据回读（原生 POST /api/env/reveal + Keychain 兜底）
+    private static let boxPath = "/api/mcp/simular-box"
 
-    func fetchCredential(
-        config: ServerConfig, id: String
-    ) async throws -> BoxCredentialPayload {
-        let list = (try? await loadStoredConnections(config: config)) ?? []
-        let savedMcpUrl = list.first(where: { $0.id == id })?.meta?.mcpUrl
-            ?? UserDefaults.standard.string(forKey: "box.mcp.url")
-            ?? Self.defaultSimularMCPURL
-
-        if let revealed = try? await hermes.revealEnvVar(config: config, key: Self.boxEnvKey),
-           !revealed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return BoxCredentialPayload(
-                apiKey: revealed.trimmingCharacters(in: .whitespacesAndNewlines),
-                mcpUrl: savedMcpUrl
-            )
+    private struct BoxBinding: Decodable {
+        let registered: Bool
+        let credential_present: Bool
+        let credential_key: String
+        let enabled_for_api_server: Bool
+        var tool_count: Int?
+        var managed_elsewhere: Bool?
+        var presentation: String? {
+            if managed_elsewhere == true { return "由连接器管理" }
+            if ready { return "已配置" }
+            if credential_present { return "已保存密钥，待生效" }
+            return nil
         }
-        if let localKey = KeychainStore.read(account: "box.mcp.key"),
-           !localKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return BoxCredentialPayload(
-                apiKey: localKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                mcpUrl: savedMcpUrl
-            )
-        }
-        throw OneDayBridgeError.recordGone
+        var ready: Bool { registered && enabled_for_api_server && credential_present }
     }
 
-    // MARK: - 提交凭据（Simular Box → MCP + Env + Keychain；SSH → 私钥落盘 + PUT /api/config）
+    private func boxBinding(config: ServerConfig) async throws -> BoxBinding {
+        do {
+            return try await hermes.getJSON(config: config, path: Self.boxPath, endpoint: "云电脑连接")
+        } catch HermesError.unexpectedStatus(_, 404) {
+            // Older dashboards expose registry and redacted key names separately.
+            let server = try await hermes.mcpServers(config: config).first { $0.name == Self.boxMCPName }
+            let keys = try await hermes.envVars(config: config).filter {
+                $0.isSet && [Self.boxEnvKey, "MCP_SIMULAR_BOX_API_KEY"].contains($0.key)
+            }
+            return BoxBinding(
+                registered: server != nil, credential_present: !keys.isEmpty,
+                credential_key: keys.count == 1 ? keys[0].key : "",
+                enabled_for_api_server: server?.url == Self.defaultSimularMCPURL && server?.enabled == true
+            )
+        }
+    }
+
+    func hasSavedBoxCredential(config: ServerConfig) async throws -> Bool {
+        try await boxBinding(config: config).credential_present
+    }
+
+    func fetchBoxKey(config: ServerConfig) async throws -> String {
+        let state = try await boxBinding(config: config)
+        guard state.ready else { throw BoxMCPError.noKey }
+        guard [Self.boxEnvKey, "MCP_SIMULAR_BOX_API_KEY"].contains(state.credential_key) else {
+            throw BoxMCPError.sessionFailed("请更新 Hermes 以辨别这台实例绑定的凭据。")
+        }
+        return try await hermes.revealEnvVar(config: config, key: state.credential_key)
+    }
+
+    func bindBox(config: ServerConfig, key: String?) async throws -> String {
+        do {
+            let state: BoxBinding = try await hermes.sendJSONDecoding(
+                config: config, path: Self.boxPath, method: "PUT", endpoint: "绑定云电脑",
+                body: key.map { ["api_key": .string($0)] } ?? [:]
+            )
+            guard state.ready, (state.tool_count ?? 0) > 0 else {
+                throw OneDayBridgeError.failed("Hermes 尚未确认云电脑工具可用。")
+            }
+            await BoxMCPClientFactory.reset()
+            return state.credential_key
+        } catch HermesError.unexpectedStatus(_, 404) {
+            // A verified existing connection can satisfy a chat request on older Hermes.
+            if key == nil {
+                try await verifyBox(config: config)
+                let state = try await boxBinding(config: config)
+                return state.credential_key.isEmpty ? Self.boxEnvKey : state.credential_key
+            }
+            throw OneDayBridgeError.failed("请先更新此实例的 OneDay 后端，再保存或更换云电脑密钥。")
+        } catch HermesError.unexpectedStatus(_, 409) {
+            throw OneDayBridgeError.failed("云电脑连接配置已更改，或工具被停用。请在连接器中核对后重试。")
+        } catch HermesError.unexpectedStatus(_, 502) {
+            throw OneDayBridgeError.failed("Hermes 未能验证 Simular 的工具目录，请检查密钥和服务器网络。")
+        }
+    }
+
+    private func verifyBox(config: ServerConfig) async throws {
+        do {
+            let state: BoxBinding = try await hermes.sendJSONDecoding(
+                config: config, path: Self.boxPath + "/verify", method: "POST",
+                endpoint: "验证云电脑工具", body: [:]
+            )
+            guard state.ready, (state.tool_count ?? 0) > 0 else {
+                throw OneDayBridgeError.failed("Hermes 尚未发现云电脑工具。")
+            }
+        } catch HermesError.unexpectedStatus(_, 404) {
+            let state = try await boxBinding(config: config)
+            guard state.ready else { throw OneDayBridgeError.failed("请先在 Hermes 中绑定云电脑。") }
+            let receipt = try await hermes.testMCPServer(config: config, name: Self.boxMCPName)
+            guard receipt.succeeded, (receipt.toolCount ?? 0) > 0 else {
+                throw OneDayBridgeError.failed("Hermes 未能读取云电脑工具目录。")
+            }
+        }
+    }
 
     func submitCredential(
         config: ServerConfig, id: String, body: [String: JSONValue]
@@ -211,62 +267,12 @@ final class CompanionFrontClient: @unchecked Sendable {
             guard !apiKey.isEmpty else {
                 return (false, "请填写有效的 Simular Box API 密钥。", conn, nil)
             }
-            let rawMCP = body["mcpUrl"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let mcpUrl = (rawMCP?.isEmpty == false) ? rawMCP! : Self.defaultSimularMCPURL
-
-            // 1. 写入 Hermes 原生环境变量
-            try? await hermes.setEnvVar(config: config, key: Self.boxEnvKey, value: apiKey)
-
-            // 2. 在 Hermes 原生 MCP 注册表挂载 simular_box（先删旧再建，确保最新凭据生效）
-            try? await hermes.deleteMCPServer(config: config, name: Self.boxMCPName)
-            do {
-                try await hermes.addMCPServer(
-                    config: config,
-                    name: Self.boxMCPName,
-                    url: mcpUrl,
-                    command: nil,
-                    args: [],
-                    env: [:],
-                    auth: "bearer",
-                    bearerToken: apiKey
-                )
-            } catch {
-                // MCP 已存在或 Dashboard 会话暂未预热时不阻断本机直连
-                ChatDiagTrace.record("simular_box MCP 注册提示：\(error.localizedDescription)")
-            }
-
-            // 3. 写入本机 Keychain 并刷新 MCP 客户端单例
-            KeychainStore.save(apiKey, account: "box.mcp.key")
-            UserDefaults.standard.set(mcpUrl, forKey: "box.mcp.url")
-            await BoxMCPClientFactory.reset()
-
-            // 4. 直连 Simular Box MCP 实测验活
-            var meta = conn.meta ?? .init()
-            meta.mcpUrl = mcpUrl
-            conn.meta = meta
-            do {
-                let status = try await boxBridge.status(config: config)
-                let stateText = status.isRunning ? "云电脑运行中" : "云电脑就绪（休眠待唤醒）"
-                conn.configured = true
-                conn.effective = "已连接"
-                conn.lastVerify = .init(at: nowISO, ok: true, detail: stateText)
-                list[idx] = conn
-                try? await saveStoredConnections(config: config, connections: list)
-                return (true, stateText, conn, nil)
-            } catch let boxErr as BoxBridgeError {
-                let detail: String
-                switch boxErr {
-                case .noKey: detail = "未找到 API 密钥。"
-                case .unauthorized: detail = "API 密钥被 Simular Box 拒绝，请检查是否有效。"
-                case .failed(let msg): detail = msg
-                }
-                conn.configured = true
-                conn.effective = "待修正"
-                conn.lastVerify = .init(at: nowISO, ok: false, detail: detail)
-                list[idx] = conn
-                try? await saveStoredConnections(config: config, connections: list)
-                return (false, detail, conn, nil)
-            }
+            _ = try await bindBox(config: config, key: apiKey)
+            let detail = "Hermes 已验证云电脑工具，新会话可以使用。"
+            conn.configured = true
+            conn.effective = "已连接"
+            conn.lastVerify = .init(at: nowISO, ok: true, detail: detail)
+            return (true, detail, conn, nil)
         } else {
             // VPS / NAT / Tailscale SSH 主机
             let host = body["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -412,27 +418,12 @@ final class CompanionFrontClient: @unchecked Sendable {
         let nowISO = SharedFormatterPool.shared.formatISO8601()
 
         if conn.provider == "simular_box" {
-            do {
-                let status = try await boxBridge.status(config: config)
-                let detail = status.isRunning ? "Simular Box 运行中，桌面流与控制通道正常。" : "Simular Box 已连通（当前休眠，点接管自动唤醒）。"
-                conn.configured = true
-                conn.effective = "已连接"
-                conn.lastVerify = .init(at: nowISO, ok: true, detail: detail)
-                list[idx] = conn
-                try? await saveStoredConnections(config: config, connections: list)
-                return (true, detail, conn)
-            } catch let boxErr as BoxBridgeError {
-                let detail: String
-                switch boxErr {
-                case .noKey: detail = "本机尚未保存云电脑 API 密钥，请先填写凭据。"
-                case .unauthorized: detail = "API 密钥无效或已过期，请更换凭据。"
-                case .failed(let msg): detail = msg
-                }
-                conn.lastVerify = .init(at: nowISO, ok: false, detail: detail)
-                list[idx] = conn
-                try? await saveStoredConnections(config: config, connections: list)
-                return (false, detail, conn)
-            }
+            try await verifyBox(config: config)
+            let detail = "Hermes 已验证云电脑工具目录。"
+            conn.configured = true
+            conn.effective = "已连接"
+            conn.lastVerify = .init(at: nowISO, ok: true, detail: detail)
+            return (true, detail, conn)
         } else {
             // 校验 Hermes 原生 /api/config 中 SSH 配置是否生效
             do {
@@ -466,9 +457,11 @@ final class CompanionFrontClient: @unchecked Sendable {
         let nowISO = SharedFormatterPool.shared.formatISO8601()
 
         if conn.provider == "simular_box" {
-            try? await hermes.deleteEnvVar(config: config, key: Self.boxEnvKey)
-            try? await hermes.deleteMCPServer(config: config, name: Self.boxMCPName)
-            KeychainStore.delete(account: "box.mcp.key")
+            do {
+                try await hermes.sendJSON(config: config, path: Self.boxPath, method: "DELETE", endpoint: "断开云电脑")
+            } catch HermesError.unexpectedStatus(_, 404) {
+                throw OneDayBridgeError.failed("请更新 OneDay 后端，或在连接器中管理旧版绑定。")
+            }
             await BoxMCPClientFactory.reset()
         } else {
             try? await hermes.deleteEnvVar(config: config, key: Self.sshPasswordEnvKey(for: id))
@@ -493,7 +486,7 @@ final class CompanionFrontClient: @unchecked Sendable {
     }
 
     func deleteConnection(config: ServerConfig, id: String) async throws {
-        _ = try? await disconnect(config: config, id: id)
+        _ = try await disconnect(config: config, id: id)
         var list = try await loadStoredConnections(config: config)
         list.removeAll { $0.id == id }
         try await saveStoredConnections(config: config, connections: list)

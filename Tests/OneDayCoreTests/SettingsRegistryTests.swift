@@ -8,6 +8,25 @@ import XCTest
 /// 回）与五型渲染模型各一例
 final class SettingsRegistryTests: XCTestCase {
 
+    func testNativeDashboardSettingsUseEffectiveValuesAndPublishedOptions() {
+        let config: [String: JSONValue] = [
+            "approvals": .object(["mode": .string("policy")]),
+            "terminal": .object(["backend": .string("plugin-runtime")])
+        ]
+        let fields: [String: JSONValue] = [
+            "approvals.mode": .object(["type": .string("select"), "options": .array([.string("policy")])]),
+            "terminal.backend": .object(["type": .string("select"),
+                                         "options": .array([.string("local"), .string("plugin-runtime")])])
+        ]
+        let registry = SettingsRegistryResponse(config: config, fields: fields)
+        XCTAssertEqual(registry.record(forKey: "approvals.mode")?.options, ["policy"])
+        XCTAssertEqual(registry.record(forKey: "terminal.backend")?.effectiveValue, .string("plugin-runtime"))
+        XCTAssertNil(registry.record(forKey: "terminal.backend")?.defaultValue)
+        XCTAssertTrue(SettingsRegistryResponse(config: [:], fields: fields).records.isEmpty)
+        XCTAssertTrue(SettingsRegistryResponse(config: config, fields: [:]).records.isEmpty)
+    }
+
+
     // MARK: - 回落全等（registry = nil）
 
     func testFallbackBrowseRowsMatchBuiltinForEveryGroup() {

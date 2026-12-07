@@ -136,18 +136,15 @@ final class FileThumbnailStore {
         }
     }
 
-    private static let bridgeClient = OneDayBridgeClient()
-
     static func renditionLoader(
         appState: AppState, path: String
     ) -> (String) async -> Data? {
-        let owner = appState.accountGeneration
+        let original = originalLoader(appState: appState, path: path)
         return { kind in
-            guard owner == appState.accountGeneration, let config = appState.config else { return nil }
-            return try? await bridgeClient.rendition(
-                config: config, path: path, width: 360,
-                kind: kind)
+            guard kind == "image" else { return nil }
+            return await original()
         }
+
     }
 
     /// loader＝原图取字节通道；renditionLoader＝变体

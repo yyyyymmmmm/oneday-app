@@ -23,6 +23,25 @@ public enum FileSendAssembly {
         return "\(uploadDirectory)/\(base)"
     }
 
+    /// Older dashboards ignore the chat upload purpose. Give each outbox slot its
+    /// own stable path there so retries work and equal filenames cannot overwrite each other.
+    public static func uploadPath(fileName: String, entryID: UUID, index: Int) -> String {
+        let name = (uploadPath(fileName: fileName) as NSString).lastPathComponent
+        return "\(uploadDirectory)/\(entryID.uuidString)/\(index)/\(name)"
+    }
+
+    /// Rebuild the immutable catalog reference from a persisted @file alias after reinstall.
+    public static func catalogPart(for path: String, size: Int64? = nil) -> FilePart? {
+        let components = (path as NSString).pathComponents.suffix(4)
+        guard components.count == 4 else { return nil }
+        let parts = Array(components)
+        let id = parts[2]
+        guard parts[0] == uploadDirectory, parts[1] == "by-sha256",
+              id.utf8.count == 64, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              !parts[3].isEmpty else { return nil }
+        return FilePart(fileID: id, fileName: parts[3], fileSize: size, sha256: id, isCatalogFile: true)
+    }
+
     /// 上传请求 data_url（MIME 按扩展名推断，与文件
     /// 页上传同走 FileBrowserLogic 单点，不另起口径）
     public static func dataURL(fileName: String, data: Data) -> String {
@@ -33,10 +52,10 @@ public enum FileSendAssembly {
     /// `_format_ref_value` 规则以双引号包裹，其余
     /// 直写（App 生成路径通常无空格）
     public static func fileRef(serverPath: String) -> String {
-        if serverPath.contains(" ")
-            || serverPath.contains("(")
-            || serverPath.contains(")") {
-            return "@file:\"\(serverPath)\""
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "()[]{}<>\"'`"))
+        if serverPath.rangeOfCharacter(from: separators) != nil,
+           let quote = ["\"", "`", "'"].first(where: { !serverPath.contains($0) }) {
+            return "@file:\(quote)\(serverPath)\(quote)"
         }
         return "@file:\(serverPath)"
     }
@@ -88,6 +107,12 @@ public struct ManagedFileUploadReceipt: Decodable, Sendable {
     public let ok: Bool?
     public let entry: WorkspaceFileEntry?
     public let path: String?
+    public let filePart: FilePart?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, entry, path
+        case filePart = "file_part"
+    }
 
     /// 演示态/拼装用直构（解码路径外）
     public init(
@@ -96,6 +121,7 @@ public struct ManagedFileUploadReceipt: Decodable, Sendable {
         self.ok = ok
         self.entry = entry
         self.path = path
+        self.filePart = nil
     }
 
     /// 拼装用绝对路径（entry 优先、顶层兜底）

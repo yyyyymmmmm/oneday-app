@@ -217,6 +217,12 @@ final class ChatSendConfirmPinTests: XCTestCase {
     func testAwayFromChatToolStartAppearsBeforeCompletionOrReply() async throws {
         let script = RunsScript()
         script.progressEvents = [.init(seq: 1, event: .toolStarted(id: "file", name: "read_file", preview: "report.md"))]
+        let started = Date().timeIntervalSince1970
+        script.activityPage = ActivityRunPage(items: [
+            ActivityRunRecord(runID: "r", sessionID: "s", status: "running",
+                createdAt: started, updatedAt: started, category: "tool", toolName: "read_file",
+                toolNames: ["read_file"], toolCount: 1, fileCount: 0, approvalCount: 0)
+        ], nextCursor: nil)
         let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .off)
         let config = try XCTUnwrap(ServerConfig(rawInput: "https://progress-\(UUID().uuidString).invalid"))
         try await state.connectDirect(config: config, apiKey: "fixture")
@@ -227,12 +233,13 @@ final class ChatSendConfirmPinTests: XCTestCase {
         state.runLedger.upsert(entry)
         state.watchBackgroundThreadRun(threadID: thread, runID: "r", sessionID: "s")
         let store = state.sharedLedgerStore()
+        await store.load(appState: state)
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(2)
         while store.items.isEmpty && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(store.items.first?.status, .running)
-        XCTAssertEqual(store.receipts.values.first?.savedSteps?.first?.id, "file")
-        XCTAssertNil(store.receipts.values.first?.savedSteps?.first?.endedAt)
+        XCTAssertEqual(store.items.first?.runId, "r")
+        XCTAssertEqual(store.items.first?.counts["toolCalls"], 1)
     }
 
     func testActivityCopyDoesNotRepeatRawChatOrMarkdown() {
@@ -489,6 +496,94 @@ final class ChatSendConfirmPinTests: XCTestCase {
         )
         XCTAssertTrue(cards.isEmpty)
     }
+    func testNativeActivityLoadUsesSharedGatewayLedgerAndDetail() async throws {
+        let script = RunsScript()
+        let started = Date().timeIntervalSince1970 - 20
+        let record = ActivityRunRecord(runID: "activity-1", sessionID: "session-1",
+            status: "completed", createdAt: started, updatedAt: started + 8,
+            category: "tool", toolName: "read_file", toolNames: ["read_file", "write_file"],
+            toolCount: 2, fileCount: 0, approvalCount: 0)
+        let detail = ActivityRunDetail(run: record, events: [
+            ActivityRunEvent(kind: "run.queued", at: started, toolName: nil, count: nil),
+            ActivityRunEvent(kind: "tool.started", at: started + 1, toolName: "read_file", count: nil),
+            ActivityRunEvent(kind: "tool.completed", at: started + 4, toolName: "read_file", count: nil),
+            ActivityRunEvent(kind: "run.completed", at: started + 8, toolName: nil, count: nil)
+        ])
+        script.activityPage = ActivityRunPage(items: [record], nextCursor: nil)
+        script.activityDetail = detail
+        let client = ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script)
+        let state = AppState(client: client, demoMode: .off)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://ledger-\(UUID().uuidString).invalid"))
+        try await state.connectDirect(config: config, apiKey: "fixture")
+        defer { state.disconnect() }
+
+        let store = state.sharedLedgerStore()
+        await store.load(appState: state)
+        XCTAssertTrue(store.usesServerHistory)
+        XCTAssertEqual(store.allItems.map(\.id), ["gateway-run:activity-1"])
+        XCTAssertEqual(store.allItems.first?.title, ["read_file", "write_file"]
+            .map { ToolCardClassifier.capsuleStatusPhrase(forToolName: $0, preview: "") }
+            .joined(separator: "、"))
+        XCTAssertEqual(store.allItems.first?.runId, "activity-1")
+        XCTAssertEqual(script.sessionReadCount, 0)
+
+        await store.loadDetail(appState: state, id: "gateway-run:activity-1")
+        XCTAssertEqual(store.detail?.runId, "activity-1")
+        XCTAssertEqual(store.nativeSteps(for: "gateway-run:activity-1", serverNow: started + 9).count, 4)
+        XCTAssertEqual(script.sessionReadCount, 0)
+    }
+
+    func testNativeLedgerKeepsLegacyArchiveVisibleAndDoesNotOverwriteIt() async throws {
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://legacy-ledger-\(UUID().uuidString).invalid"))
+        let account = UUID().uuidString
+        let old = LedgerStore(accountID: account)
+        let entry = RunLedgerEntry(threadID: "local", sessionID: "legacy-session", runID: "old-run",
+            idempotencyKey: "old-key", userEntryID: UUID().uuidString, userText: "旧任务",
+            submittedAt: Date(timeIntervalSince1970: 10), stopRequested: false)
+        let card = ToolCard(id: "read", toolName: "read_file", category: .file,
+            title: "读取文件", summary: "结果", result: "已读取", resultFailed: false)
+        let turn = SettledRunTurn(found: true, toolCards: [card], reasoning: nil, finalText: "完成",
+            failed: false, failureText: nil)
+        old.archive(entry, settled: turn, status: .completed, config: config)
+        XCTAssertEqual(old.items.count, 1)
+
+        let current = LedgerStore(accountID: account, nativePreferred: true)
+        current.openArchive(config)
+        XCTAssertTrue(current.usesServerHistory)
+        XCTAssertEqual(current.allItems.count, 0)
+        XCTAssertEqual(current.archivedItems.map(\.runId), ["old-run"])
+
+        let reopened = LedgerStore(accountID: account)
+        reopened.openArchive(config)
+        XCTAssertEqual(reopened.items.count, 1)
+        XCTAssertEqual(reopened.items.first?.runId, "old-run")
+    }
+
+    func testNativeActivityOfflineKeepsOnlyTheSameAccountCache() async throws {
+        let script = RunsScript()
+        let record = ActivityRunRecord(runID: "cached", sessionID: nil, status: "failed",
+            createdAt: 100, updatedAt: 101, category: "approval", toolName: nil,
+            toolNames: [], toolCount: 0, fileCount: 0, approvalCount: 1)
+        script.activityPage = ActivityRunPage(items: [record], nextCursor: nil)
+        let client = ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script)
+        let state = AppState(client: client, demoMode: .off)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://offline-ledger-\(UUID().uuidString).invalid"))
+        try await state.connectDirect(config: config, apiKey: "fixture")
+        let store = state.sharedLedgerStore()
+        await store.load(appState: state)
+        XCTAssertEqual(store.allItems.map(\.runId), ["cached"])
+
+        script.activityError = .unreachable("offline")
+        await store.load(appState: state)
+        XCTAssertEqual(store.allItems.map(\.runId), ["cached"])
+        XCTAssertNotNil(store.syncIssue)
+
+        let other = LedgerStore(accountID: "different-account", archiveEnabled: true, nativePreferred: true)
+        other.openArchive(config)
+        XCTAssertTrue(other.allItems.isEmpty)
+        state.disconnect()
+    }
+
 }
 
 extension ChatSendConfirmPinTests {

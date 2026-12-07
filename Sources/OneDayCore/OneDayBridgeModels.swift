@@ -1542,6 +1542,9 @@ public struct BridgeIdeaCreateRequest: Encodable, Equatable, Sendable {
     public let detail: String?
     public let goalId: String?
     public let category: String?
+    /// Native request identity; legacy workspace and bridge requests retain their original wire format.
+    public var requestID: UUID?
+    private enum CodingKeys: String, CodingKey { case title, detail, goalId, category }
 
     public init(
         title: String, detail: String?, goalId: String?,

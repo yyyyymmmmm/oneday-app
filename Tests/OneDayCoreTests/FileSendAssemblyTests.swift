@@ -7,6 +7,22 @@ import XCTest
 /// 则）、文本尾多文件顺序拼接
 final class FileSendAssemblyTests: XCTestCase {
 
+    func testUploadedCatalogReferenceSurvivesHistoryAndLegacyPathsRemainDistinct() throws {
+        let digest = String(repeating: "ab", count: 32)
+        let path = "/opt/data/attachments/by-sha256/\(digest)/报告.pdf"
+        let json = #"{"ok":true,"path":"\#(path)","file_part":{"file_id":"\#(digest)","file_name":"报告.pdf","catalog_file":true}}"#
+        let receipt = try JSONDecoder().decode(ManagedFileUploadReceipt.self, from: Data(json.utf8))
+        XCTAssertEqual(receipt.filePart?.fileID, FileSendAssembly.catalogPart(for: path)?.fileID)
+        XCTAssertEqual(FileSendAssembly.catalogPart(for: path)?.fileName, "报告.pdf")
+        let id = UUID()
+        let a = FileSendAssembly.uploadPath(fileName: "same.txt", entryID: id, index: 0)
+        XCTAssertEqual(a, FileSendAssembly.uploadPath(fileName: "same.txt", entryID: id, index: 0))
+        XCTAssertNotEqual(a, FileSendAssembly.uploadPath(fileName: "same.txt", entryID: id, index: 1))
+        XCTAssertNotEqual(a, FileSendAssembly.uploadPath(fileName: "same.txt", entryID: UUID(), index: 0))
+        XCTAssertNil(FileSendAssembly.catalogPart(for: a))
+        XCTAssertNil(FileSendAssembly.catalogPart(for: "/x/by-sha256/\(digest)/报告.pdf"))
+    }
+
     func testUploadPathUnderAttachments() {
         XCTAssertEqual(
             FileSendAssembly.uploadPath(fileName: "报告.pdf"),
