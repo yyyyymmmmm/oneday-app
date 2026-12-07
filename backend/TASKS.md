@@ -43,7 +43,7 @@
 - [x] **网页端产品化视觉**　保留 Hermes 原生 PTY/TUI 能力，补齐聊天工作区顶栏、连接状态、新建会话、面板切换和小屏布局；同时更新实际挂载的 `webui/` 用户入口，使侧栏、聊天消息、输入区、内容卡片和中枢抽屉与 iOS 产品表面统一。改动分别保存在 `backend/patches/0010-hermes-web-chat-shell.patch` 与 `backend/patches/0011-hodie-webui-visual-pass.patch`。
 - [x] **网页端静态校验**　`git diff --check` 和 `node --check backend/hermes/webui/app.js` 通过。当前环境没有可用浏览器，网页视觉尚未做浏览器截图验收。
 - [x] **本地 Hermes 实例**　NAS `hermes-web-dev` 已更新并重启，Dashboard 返回 302、Gateway 返回 200；更新前数据已保存为一致性备份 `data-consistent-before-20261208.tar.gz`。
-- [x] **客户端分支推送**　`codex/oneday-hermes-local-1.0.7` 已通过 SSH 推送到 GitHub，远端已接受提交 `78663761`。
+- [x] **客户端分支推送**　`codex/oneday-hermes-local-1.0.7` 已通过 SSH 推送到 GitHub，远端已接受提交 `7768b1fb`。
 - [ ] **实体设备回归**　1.0.7（342）已安装到 iPhone 17，旧版本已由用户卸载；`devicectl` 已成功启动 App。真机 UI 测试构建成功，但 XCTest 管理器断开，随后 CoreDevice 服务再次不可用，尚无 UI 回归结果。
 - [x] 后端 21 个测试文件联合回归 265 项通过；另外运行上游 Kanban 与技能扫描两组共 56 项通过。
 - [x] 阶段性 iOS 模拟器联合回归 116 项通过；Box 与头像专项 12 项通过。
