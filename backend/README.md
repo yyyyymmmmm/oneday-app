@@ -25,7 +25,7 @@ git -C backend/hermes switch -c codex/oneday-backend
 
 Compose 将已有部署包里的 SOUL 模板和三个基础技能（聊天卡片、Markdown 文档、点子捕捉）只读挂到官方镜像的模板目录。Hermes 的首启逻辑把 SOUL 写入新数据卷，`skills_sync` 管技能指纹与更新。新用户的记忆库从空内容开始。卡片格式由技能向模型说明，Swift 负责解析与显示。技能描述与实际连接器授权分别管理。
 
-旧客户端曾将手记写入 Dashboard 文件根目录的 MEMORY.md / USER.md。新客户端和 Agent 共同读写 Hermes 的 memories 子目录。升级前在目标实例的 Python 环境运行 `python import_legacy_memories.py <旧文件目录>` 预览计数，再用 `--apply` 导入旧 App 写入的列表项。原文件保留；退出码 1 表示有未识别行或条目被当前记忆策略拒绝，需要检查这部分内容。已存在的条目跳过。没有旧文件的新实例可直接使用。
+旧客户端曾将手记写入 Dashboard 文件根目录的 MEMORY.md / USER.md。Hermes 记忆首次读取时，将这两个文件幂等导入实例私有的 `memories/memory.sqlite3`，后续 Agent 与原生 `/api/learning/memories` 接口读写稳定 ID 的结构化记录。Markdown 文件继续由后端维护，供系统提示词、旧版本读取和人工检查使用。兼容镜像被外部编辑时，后端按摘要检测并同步内容，既有条目尽可能保留 ID。升级前在目标实例的 Python 环境运行 `python import_legacy_memories.py <旧文件目录>` 预览计数，再用 `--apply` 导入旧 App 写入的列表项。原文件保留；退出码 1 表示有未识别行或条目被当前记忆策略拒绝，需要检查这部分内容。已存在的条目跳过。没有旧文件的新实例可直接使用。
 
 ### 客户端、服务端和技能各自负责什么
 
