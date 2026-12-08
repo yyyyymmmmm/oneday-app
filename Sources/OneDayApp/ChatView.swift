@@ -4574,7 +4574,7 @@ struct ChatView: View {
         var isPartial = false
         var seenTools: Set<String> = []
 
-        func flush() {
+        func flush(lastTextID: UUID?, lastTextDate: Date?) {
             defer {
                 anchor = nil
                 answer = nil
@@ -4584,8 +4584,8 @@ struct ChatView: View {
                 isPartial = false
             }
             guard !isPartial, !steps.isEmpty,
-                  let rowID = answer?.id ?? lastText?.id ?? anchor else { return }
-            let end = answer?.createdAt ?? lastText?.createdAt ?? steps.compactMap(\.at).max()
+                  let rowID = answer?.id ?? lastTextID ?? anchor else { return }
+            let end = answer?.createdAt ?? lastTextDate ?? steps.compactMap(\.at).max()
             let duration = root.flatMap { start in end.map { max(0, $0.timeIntervalSince(start.createdAt)) } }
             result[rowID] = TurnStepsSummary(
                 key: Self.thinkingRowKey(token: root?.id.uuidString ?? rowID.uuidString),
@@ -4597,7 +4597,7 @@ struct ChatView: View {
             switch item {
             case .entry(let entry):
                 if entry.startsChatTurn {
-                    flush()
+                    flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
                     root = entry
                     continue
                 }
@@ -4637,7 +4637,7 @@ struct ChatView: View {
                 }
             }
         }
-        flush()
+        flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
         return result
     }
 
