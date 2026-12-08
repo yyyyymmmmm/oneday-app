@@ -8,8 +8,8 @@ let project = Project(
     settings: .settings(base: [
         "SWIFT_VERSION": "6.0",
         "TARGETED_DEVICE_FAMILY": "1",
-        "MARKETING_VERSION": "1.0.7",
-        "CURRENT_PROJECT_VERSION": "342",
+        "MARKETING_VERSION": "1.0.8",
+        "CURRENT_PROJECT_VERSION": "343",
     ]),
     targets: [
         .target(
