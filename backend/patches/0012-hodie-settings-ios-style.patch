@@ -1,0 +1,1177 @@
+From f7efac3ee12bc748875eef79d3aaf275c22a5282 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9D=A8=E6=95=8F=E6=9D=B0?=
+ <yangminjie@yangminjiedeMac-mini.local>
+Date: Mon, 7 Dec 2026 18:49:30 -0700
+Subject: [PATCH] Redesign Hodie settings for consumer web UX
+
+---
+ web/src/components/ChatSidebar.tsx       |   3 +-
+ web/src/components/ModelPickerDialog.tsx |  56 +--
+ web/src/lib/model-display-name.ts        | 100 +++++
+ web/src/pages/ModelsPage.tsx             |   5 +-
+ webui/app.js                             | 550 +++++++++++++++++++++--
+ webui/index.html                         |   3 +-
+ webui/styles.css                         | 118 +++++
+ 7 files changed, 744 insertions(+), 91 deletions(-)
+ create mode 100644 web/src/lib/model-display-name.ts
+
+diff --git a/web/src/components/ChatSidebar.tsx b/web/src/components/ChatSidebar.tsx
+index 694ae22b2d..fae6ece382 100644
+--- a/web/src/components/ChatSidebar.tsx
++++ b/web/src/components/ChatSidebar.tsx
+@@ -38,6 +38,7 @@ import { ReasoningPicker } from '@/components/ReasoningPicker'
+ import { GatewayClient, type ConnectionState } from '@/lib/gatewayClient'
+ import { EventsFeedClient } from '@/lib/eventsFeedClient'
+ import { api } from '@/lib/api'
++import { displayModelName } from '@/lib/model-display-name'
+ import {
+   EVENTS_MAX_RECONNECT_ATTEMPTS,
+   eventsGaveUpMessage,
+@@ -537,7 +538,7 @@ export function ChatSidebar({
+   // the fallback until the PTY has broadcast a runtime identity (fresh chat,
+   // events feed still connecting).
+   const modelName = runtimeModel || effectiveModel || info.model || '—'
+-  const modelLabel = modelName.split('/').slice(-1)[0] ?? '—'
++  const modelLabel = modelName === '—' ? '—' : displayModelName(modelName)
+   const credential = credentialWarning(info.credential_warning)
+   const banner = error ?? credential?.message ?? null
+   const showReload = isEventsAuthRejectionMessage(error)
+diff --git a/web/src/components/ModelPickerDialog.tsx b/web/src/components/ModelPickerDialog.tsx
+index 2bca8f3bdb..37e4b5fa9d 100644
+--- a/web/src/components/ModelPickerDialog.tsx
++++ b/web/src/components/ModelPickerDialog.tsx
+@@ -15,6 +15,7 @@ import { cn, themedBody } from "@/lib/utils";
+ import { queryMatchesProviderOnly } from "@/lib/model-picker-filter";
+ import { fuzzyRank, modelSearchText } from "@hermes/shared";
+ import { errorMessage } from "@/lib/api-error";
++import { displayModelName } from "@/lib/model-display-name";
+ import {
+   formatPickerCurrentLabel,
+   isAutoPickerCurrent,
+@@ -247,20 +248,15 @@ export function ModelPickerDialog(props: Props) {
+     [trimmedQuery, selectedProvider, models],
+   );
+ 
+-  // Fuzzy-ranked models carrying the matched character positions so the model
+-  // list can highlight why each entry matched. modelSearchText adds aliases
+-  // for brand-less wire ids (e.g. Kimi Coding `k3` ↔ search "kimi").
++  // Fuzzy-ranked model ids. modelSearchText adds aliases for brand-less wire
++  // ids (e.g. Kimi Coding `k3` ↔ search "kimi").
+   const filteredModels = useMemo(
+     () =>
+       fuzzyRank(
+         models,
+         queryMatchesSelectedProviderOnly ? "" : trimmedQuery,
+         modelSearchText,
+-      ).map((r) => ({
+-        model: r.item,
+-        // Positions may land in alias suffixes — keep only in-id highlights.
+-        positions: r.positions.filter((i) => i >= 0 && i < r.item.length),
+-      })),
++      ).map((r) => r.item),
+     [models, trimmedQuery, queryMatchesSelectedProviderOnly],
+   );
+ 
+@@ -602,7 +598,7 @@ function ModelColumn({
+   onConfirm,
+ }: {
+   provider: ModelOptionProvider | null;
+-  models: { model: string; positions: number[] }[];
++  models: string[];
+   allModels: string[];
+   selectedModel: string;
+   currentModel: string;
+@@ -635,7 +631,7 @@ function ModelColumn({
+             : "no models listed for this provider"}
+         </div>
+       ) : (
+-        models.map(({ model: m, positions }) => {
++        models.map((m) => {
+           const active = m === selectedModel;
+           const isCurrent =
+             m === currentModel && provider.slug === currentProviderSlug;
+@@ -651,8 +647,8 @@ function ModelColumn({
+               <Check
+                 className={`h-3 w-3 shrink-0 ${active ? "text-primary" : "text-transparent"}`}
+               />
+-              <span className="flex-1 truncate">
+-                <HighlightedText text={m} positions={positions} />
++              <span className="flex-1 truncate" title={m}>
++                {displayModelName(m)}
+               </span>
+               {isCurrent && <CurrentTag />}
+             </ListItem>
+@@ -670,39 +666,3 @@ function CurrentTag() {
+     </span>
+   );
+ }
+-
+-/**
+- * Render `text` with the characters at `positions` emphasised, so users can
+- * see which characters their fuzzy query matched. Positions are indices into
+- * `text`; out-of-range indices are ignored.
+- */
+-function HighlightedText({
+-  text,
+-  positions,
+-}: {
+-  text: string;
+-  positions: number[];
+-}) {
+-  if (!positions.length) {
+-    return <>{text}</>;
+-  }
+-
+-  const hit = new Set(positions);
+-
+-  return (
+-    <>
+-      {Array.from(text).map((ch, i) =>
+-        hit.has(i) ? (
+-          <mark
+-            key={i}
+-            className="bg-transparent text-primary font-semibold underline underline-offset-2"
+-          >
+-            {ch}
+-          </mark>
+-        ) : (
+-          <span key={i}>{ch}</span>
+-        ),
+-      )}
+-    </>
+-  );
+-}
+diff --git a/web/src/lib/model-display-name.ts b/web/src/lib/model-display-name.ts
+new file mode 100644
+index 0000000000..c852f0d8f7
+--- /dev/null
++++ b/web/src/lib/model-display-name.ts
+@@ -0,0 +1,100 @@
++/**
++ * Turn a provider model id into a readable label while keeping the id intact
++ * for requests and persistence. This is shared by the chat picker and model
++ * management surfaces so the same catalog never presents two names for one
++ * model.
++ */
++
++const VENDOR_CASING: ReadonlyArray<readonly [RegExp, string]> = [
++  [/\bDeepseek\b/g, "DeepSeek"],
++  [/\bGlm\b/g, "GLM"],
++  [/\bMinimax\b/g, "MiniMax"],
++  [/\bOpenai\b/g, "OpenAI"],
++  [/\bErnie\b/g, "ERNIE"],
++  [/\bMimo\b/g, "MiMo"],
++  [/\bBge\b/g, "BGE"],
++  [/\bVl\b/g, "VL"],
++  [/\bIt\b/g, "IT"],
++  [/\bFp8\b/g, "FP8"],
++  [/\bAi\b/g, "AI"],
++];
++
++const PARAMETER_COUNT = /\b(a?)(\d+(?:\.\d+)?)b\b/gi;
++
++const titleCase = (text: string): string =>
++  text.replace(/\b\w/g, (char) => char.toUpperCase()).trim();
++
++function applyVendorCasing(text: string): string {
++  let result = text.replace(
++    PARAMETER_COUNT,
++    (_match, prefix: string, size: string) => `${prefix.toUpperCase()}${size}B`,
++  );
++  for (const [pattern, replacement] of VENDOR_CASING) {
++    result = result.replace(pattern, replacement);
++  }
++  return result;
++}
++
++function baseModelID(model: string): string {
++  const trimmed = model.trim();
++  const slash = trimmed.lastIndexOf("/");
++  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
++}
++
++function prettifyModel(base: string): string {
++  if (/^claude-/i.test(base)) {
++    return applyVendorCasing(
++      titleCase(
++        base
++          .replace(/^claude-/i, "")
++          .replace(/(\d)-(?=\d)/g, "$1.")
++          .replace(/-/g, " "),
++      ),
++    );
++  }
++  if (/^gpt-/i.test(base)) return base.replace(/^gpt-/i, "GPT-");
++  if (/^gemini-/i.test(base)) {
++    return applyVendorCasing(
++      titleCase(base.replace(/^gemini-/i, "Gemini ").replace(/-/g, " ")),
++    );
++  }
++  return applyVendorCasing(titleCase(base.replace(/-/g, " ")));
++}
++
++/** Human readable model label for UI. The original model id remains the value. */
++export function displayModelName(model: string): string {
++  let base = baseModelID(model);
++  const tags: string[] = [];
++
++  const contextWindow = base.match(/\[(\d+[mk])\]$/i);
++  if (contextWindow) {
++    tags.push(contextWindow[1].toUpperCase());
++    base = base.slice(0, -contextWindow[0].length);
++  }
++
++  const variants: ReadonlyArray<readonly [RegExp, string]> = [
++    [/-fast$/i, "Fast"],
++    [/-flash$/i, "Flash"],
++    [/-thinking$/i, "Thinking"],
++    [/-preview$/i, "Preview"],
++    [/-latest$/i, "Latest"],
++  ];
++  for (const [pattern, label] of variants) {
++    if (pattern.test(base)) {
++      tags.unshift(label);
++      base = base.replace(pattern, "");
++      break;
++    }
++  }
++
++  const quant = base.match(/-(?:UD-)?(Q\d(?:_[A-Z0-9]+)*|IQ\d(?:_[A-Z0-9]+)*|F16|BF16)$/i);
++  if (quant) {
++    tags.push(quant[1].split("_")[0].toUpperCase());
++    base = base.slice(0, -quant[0].length);
++    base = base.replace(/-(?:Instruct|Chat)(?:-\d{4})?$/i, "");
++  }
++
++  base = base.replace(/-\d{8}$/, "");
++  const name = prettifyModel(base) || model.trim() || "No model";
++  return tags.length ? `${name} ${tags.join(" ")}` : name;
++}
+diff --git a/web/src/pages/ModelsPage.tsx b/web/src/pages/ModelsPage.tsx
+index 30fb6c2c47..154a5c744f 100644
+--- a/web/src/pages/ModelsPage.tsx
++++ b/web/src/pages/ModelsPage.tsx
+@@ -45,6 +45,7 @@ import { ModelPickerDialog } from "@/components/ModelPickerDialog";
+ import { ModelReloadConfirm } from "@/components/ModelReloadConfirm";
+ import { errorMessage } from "@/lib/api-error";
+ import { assignmentToPickerCurrent } from "@/lib/model-picker-current";
++import { displayModelName } from "@/lib/model-display-name";
+ 
+ const PERIODS = [
+   { label: "7d", days: 7 },
+@@ -67,9 +68,7 @@ function formatCost(n: number): string {
+ 
+ /** Short model name: strip vendor prefix like "openrouter/" or "anthropic/". */
+ function shortModelName(model: string): string {
+-  const slashIdx = model.indexOf("/");
+-  if (slashIdx > 0) return model.slice(slashIdx + 1);
+-  return model;
++  return displayModelName(model);
+ }
+ 
+ /** Extract vendor prefix from a model string like "anthropic/claude-opus-4.7" → "anthropic". */
+diff --git a/webui/app.js b/webui/app.js
+index 4985879026..98a49d39b5 100755
+--- a/webui/app.js
++++ b/webui/app.js
+@@ -7,6 +7,68 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
+    Missing keys fall back to Simplified Chinese, never to a raw key. ---- */
+ const I18N_DICTS = {"en":{"转向":"Steer","排队":"Queue","打断":"Interrupt","忙时发送方式":"While busy, sending will","忙时发送：注入当前任务，下一工具步吸收":"While busy: inject into the current task, absorbed at the next tool step","忙时发送：排队等当前任务结束":"While busy: queue until the current task ends","忙时发送：打断当前任务，用这句重开":"While busy: interrupt the current task and restart with this message","天天忙着呢，这句会注入当前任务…":"Tiantian is busy — this will steer the current task…","天天忙着呢，这句会排队等它说完…":"Tiantian is busy — this will queue until it finishes…","天天忙着呢，这句会打断它重开…":"Tiantian is busy — this will interrupt and restart…","已注入，下一工具步吸收":"Injected — absorbed at the next tool step","转向没被吸收，已排队等这一轮结束":"Steer wasn't absorbed — queued for after this turn","当前任务没接受转向，这句已排队":"The current task didn't accept the steer — queued instead","打断没成功，这句已排队":"Interrupt didn't land — queued instead","已打断上一轮":"Previous turn interrupted","排队中":"Queued","上移":"Move up","下移":"Move down","编辑":"Edit","30 天内":"Last 30 days","Hermes 全量设置":"All Hermes settings","Hermes 全量设置 · {count} 项 · {groups} 大类（{categories} 组）":"All Hermes settings · {count} items · {groups} groups ({categories} categories)","Hermes 文件":"Hermes files","JSON 格式不正确，修正后才能保存":"Invalid JSON — fix it before saving","Hodie 网页端":"Hodie for Web","Please reply in English.":"Please reply in English.","Réponds en français, s'il te plaît.":"Please reply in French.","{count} 条消息":"{count} messages","{count} 项未保存":"{count} unsaved","{count} 项格式不正确，修正后才能保存":"{count} items have format errors — fix before saving","{ext} 文件":"{ext} file","{head} · {steps} 步":"{head} · {steps} steps","{reason}。修好后点上方重试生成，新点子会随动态一起出。":"{reason}. Once fixed, retry above — new ideas arrive with the feed.","{reason}。点上方重试，或保存提示词重新生成。":"{reason}. Retry above, or save the brief to regenerate.","← 上一级":"← Up one level","♡ 喜欢":"♡ Love","♥ 已喜欢":"♥ Loved","上次生成 {time}":"Last generated {time}","上次生成 {time} · 下次预计 {time2}":"Last generated {time} · next expected {time2}","下次自动重试 {time}":"Next automatic retry {time}","下次预计 {time} · 约每 {hours} 小时":"Next expected {time} · about every {hours} h","下载文件":"Download file","中枢":"Hub","为什么写这条":"Why this post","主导航":"Main navigation","主线聊天":"Main chat","主线聊天与旁聊都在这里，动态和点子在左侧。":"Your main and side chats live here; Feed and Ideas are on the left.","事件流连接失败（{status}）":"Event stream failed ({status})","今天":"Today","今天想做点什么？":"What would you like to do today?","优先级 {priority}":"Priority {priority}","会话活动":"Chat activity","例如：把网页端自查循环跑完":"e.g. Finish the web self-audit loop","保存":"Save","保存 {count} 项":"Save {count} items","保存中…":"Saving…","保存后将清除":"Will be cleared on save","保存并生成":"Save & generate","保存提示词或点立即生成，天天会写第一篇。":"Save the brief or tap Generate now and Tiantian will write the first post.","停止":"Stop","允许一次":"Allow once","共 {count} 篇":"{count} posts","共找到 {total} 项，先显示 {shown} 项；再加一个关键词可缩小范围。":"Found {total} items; showing the first {shown}. Add a keyword to narrow down.","关":"Off","关闭中枢":"Close hub","关闭侧边栏":"Close sidebar","关闭设置":"Close settings","其余状态暂无任务：{list}":"No tasks in other states: {list}","切换后下一轮对话生效":"Takes effect from the next turn","创建目标":"Create goal","删除":"Delete","删除这个目标？删除后不能恢复。":"Delete this goal? This can't be undone.","删除这篇动态？删除后不能恢复。":"Delete this post? This can't be undone.","动态":"Feed","动态已删除":"Post deleted","动态已连续 {count} 次生成失败":"Feed generation has failed {count} times in a row","动态提示词":"Feed brief","动态暂不可用":"Feed unavailable","动态生成失败":"Feed generation failed","原因未记录":"No reason recorded","原因见动态页":"see the Feed page for details","发送":"Send","发送失败":"Failed to send","取消":"Cancel","可开工":"Ready","复制链接":"Copy link","多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"Most settings apply next turn; gateway/dashboard ones need a service restart.","天天":"Tiantian","天天 · 标准":"Tiantian · Standard","天天可能会犯错，重要信息请核对来源。":"Tiantian can make mistakes. Check important information against its sources.","天天想到的、可以替你做的事":"Things Tiantian thought of doing for you","天天替你写的报纸":"Your newspaper, written by Tiantian","天天正在回复，可先写下一句…":"Tiantian is replying — you can draft your next message…","天天请求执行一项操作":"Tiantian is asking to run an action","失败":"Failed","审批":"Approvals","审批、通知与活动记录":"Approvals, notifications and activity","密码":"Password","密码不正确":"Incorrect password","尝试太频繁，请稍后再试":"Too many attempts — try again later","就这么干":"Let's do it","已保存并回读确认。多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"Saved and verified by read-back. Most settings apply next turn; gateway/dashboard ones need a service restart.","已保存，但部分值经服务端规范化，请以回读值为准。":"Saved, but some values were normalized by the server — trust the read-back values.","已停止。":"Stopped.","已切换到 {model}，下一轮生效":"Switched to {model}; takes effect next turn","已完成":"Done","已带上这篇动态开聊":"Chat started with this post attached","已开始生成":"Generation started","已开始重试生成":"Retrying generation","已归档":"Archived","已思考":"Thought","已思考（用时 {duration}）":"Thought for {duration}","已批准":"Approved","已拒绝":"Denied","已按你的提示词定制":"Customized by your brief","已派活…":"Assigning…","已用时 {duration}":"{duration} elapsed","已设置，输入新值替换":"Set — enter a new value to replace","已过期":"Expired","已阻塞":"Blocked","开":"On","当前会话链接已复制":"Link to this chat copied","当前位置：{path}":"Current folder: {path}","待分诊":"Triage","待办":"To do","待批准操作":"Action awaiting approval","待验收":"In review","忽略":"Dismiss","忽略这张点子卡？":"Dismiss this idea card?","总是允许":"Always allow","截止 {time}":"Due {time}","打开中枢":"Open hub","打开侧边栏":"Open sidebar","找到 {count} 项设置":"Found {count} settings","拒绝":"Deny","提示词已保存，正在生成新动态":"Brief saved — generating a new post","提示词没有变化":"Brief unchanged","搜索会话":"Search","搜索设置":"Search settings","文件":"File","文件夹":"Folder","新动态已生成":"New feed post generated","新对话":"New chat","新建一个目标，天天会把它放进看板推进。":"Create a goal and Tiantian will move it across the board.","新建对话":"New chat","新建目标":"New goal","旁聊":"Side chats","昨天":"Yesterday","显示":"Show","暂无":"None","暂无待审批":"Nothing awaiting approval","暂无旁聊":"No side chats yet","暂无活动记录。":"No activity yet.","暂时没有新点子":"No new ideas right now","更早":"Earlier","最近一次生成失败：{reason}，新点子暂时出不来。":"Last generation failed: {reason}. New ideas are on hold.","最近失败：{reason}（连续 {count} 次）":"Last failure: {reason} ({count} in a row)","有效期至 {time}":"Expires {time}","服务器为当前地址，密码会话同时授权对话与设置。":"The server is this address; your password session authorizes both chat and settings.","未保存":"Unsaved","未命名":"Untitled","未命名会话":"Untitled chat","未命名点子":"Untitled idea","未命名目标":"Untitled goal","未设置":"Not set","未读":"unread","本会话允许":"Allow for this chat","来源":"Source","来自 Hermes 看板的真实任务":"Real tasks from the Hermes board","标准":"Standard","模型切换未确认，请在设置中查看":"Model switch not confirmed — check Settings","正在{tool}":"{tool}…","正在保存…":"Saving…","正在回复":"Replying","正在思考":"Thinking","正在打开 {name}…":"Opening {name}…","正在撰写新动态…":"Writing a new post…","正在生成新动态与点子…":"Generating new posts and ideas…","正在读取模型列表…":"Loading models…","正在载入 Hermes 全量设置…":"Loading all Hermes settings…","正在载入会话…":"Loading chat…","正在载入动态…":"Loading feed…","正在载入点子…":"Loading ideas…","正在载入目标…":"Loading goals…","正在载入资源库…":"Loading library…","每行一项，留空表示无":"One per line; leave empty for none","没有匹配的会话":"No matching chats","没有匹配的设置。试试中文名、说明里的词，或配置键。":"No matching settings. Try a name, a word from the description, or the config key.","活动":"Activity","活跃卡片已用完或过期。天天会在下一次动态生成时继续想{eta}。":"Active cards are used up or expired. Tiantian will think of more at the next feed generation{eta}.","深度思考":"Deep think","清除":"Clear","点子":"Ideas","点子已开工":"Idea started","点子暂不可用":"Ideas unavailable","点子生成失败":"Idea generation failed","状态":"Status","生成中…":"Generating…","生成失败：{reason}":"Generation failed: {reason}","界面语言":"Interface language","登录":"Log in","登录中…":"Logging in…","登录已过期，请重新登录":"Your session has expired. Please log in again.","目标":"Goals","目标名称":"Goal name","目标已创建":"Goal created","目标已删除":"Goal deleted","目标暂不可用":"Goals unavailable","目标状态已更新":"Goal status updated","看动态":"View feed","知道了":"Got it","秒":"s","立即生成":"Generate now","立即重试":"Retry now","等待你的批准":"Waiting for your approval","等待处理":"Pending","筛选当前文件夹":"Filter this folder","给天天发消息":"Message Tiantian","联网搜索":"Web search","背景、验收标准或下一步":"Context, acceptance criteria or next step","自动重试已停":"Automatic retries stopped","补充说明（可空）":"Notes (optional)","讨论":"Discuss","设置":"Settings","设置已保存":"Settings saved","设置载入失败":"Failed to load settings","请求失败（{status}）":"Request failed ({status})","请深入思考，必要时先说明简短旁白再调用工具。":"Think deeply; when needed, give a brief narration before calling tools.","请用简体中文回复。":"Please reply in Simplified Chinese.","请用繁體中文回覆。":"Please reply in Traditional Chinese.","请简洁直接地回答。":"Answer concisely and directly.","请联网查证，并给出真实来源链接。":"Verify online and provide real source links.","请输入数字":"Enter a number","调度心跳已停（上次 tick {time}），定时生成可能停摆":"Scheduler heartbeat stopped (last tick {time}); scheduled generation may be stalled","调整这一项的运行方式，保存后按生效规则应用。":"Adjust how this works; applied after saving per the effect rules.","账号":"Account","资源库":"Library","资源库暂不可用":"Library unavailable","跟随浏览器":"Follow browser","软件更新":"Software updates","载入失败":"Failed to load","辅助模型":"Auxiliary models","输入搜索，留空为默认":"Type to search; leave empty for default","输入面板密码":"Enter your panel password","运行中需要批准的操作会出现在这里与对话中。":"Actions needing approval during a run appear here and in the chat.","运行失败":"Run failed","近 7 天":"Last 7 days","还有 {count} 项设置未保存，确定关闭吗？":"{count} settings are unsaved. Close anyway?","还有 {count} 项设置未保存，确定退出登录吗？":"{count} settings are unsaved. Log out anyway?","还没有动态":"No posts yet","还没有目标":"No goals yet","这一轮没有完成":"This turn didn't finish","这篇没有记录单独的理由。":"No specific reason was recorded for this post.","这里没有匹配的文件。":"No matching files here.","这里需要 JSON 对象":"A JSON object is required here","这里需要 JSON 数组":"A JSON array is required here","进行中":"Running","退出登录":"Log out","选择模型":"Choose model","选项卡":"Tabs","通知":"Notifications","重试":"Retry","重试中…":"Retrying…","重试生成":"Retry generation","重试这一句":"Retry this message","隐藏":"Hide","需要你的批准":"Your approval is needed","高级":"Advanced","默认提示词，改一句即可定制":"Default brief — edit a line to customize","（预计 {time}）":" (expected {time})","{minutes} 分 {rest} 秒":"{minutes} min {rest} s","{minutes} 分钟":"{minutes} min","。下次自动重试 {time}。":". Next automatic retry {time}.","。自动重试已停，需要手动重试。":". Automatic retries have stopped; retry manually.","Ares 主题":"Ares theme","Bedrock 服务商":"Bedrock provider","Bitwarden 保险库":"Bitwarden vault","Daytona 沙箱":"Daytona sandbox","Discord 平台":"Discord","Docker 容器":"Docker container","Edge 语音":"Edge voice","Git 工作树":"Git worktrees","JSON 对象":"JSON object","JSON 数组":"JSON array","MCP 服务":"MCP services","Matrix 平台":"Matrix","Mattermost 平台":"Mattermost","Modal 云沙箱":"Modal cloud sandbox","Nous 服务":"Nous service","OpenRouter 服务商":"OpenRouter provider","SSH 远程":"SSH remote","Slack 平台":"Slack","Vercel 沙箱":"Vercel sandbox","Vertex 服务商":"Vertex provider","X 搜索":"X search","上下文":"Context","上下文压缩":"Context compression","丢弃":"Discard","中":"Medium","代码执行":"Code execution","代码语言服务":"Code language services","任务与自动化":"Tasks & automation","会话":"Session","会话保留":"Session retention","低":"Low","余烬主题":"Ember theme","保险库":"Vault","信息":"Info","修改文件":"Edit file","关闭":"Off","写入文件":"Write file","冷启动":"Cold start","出口代理":"Egress proxy","函数模式":"Function mode","分析图片":"Analyze image","分诊细化":"Triage specifier","列出技能":"List skills","午夜主题":"Midnight theme","压缩辅助":"Compression assistant","发送消息":"Send message","合成语音":"Text to speech","后台复核":"Background review","向你确认":"Ask you","唤醒词":"Wake word","固定延迟":"Fixed delay","填写页面":"Fill page","处理任务":"Handle tasks","处理图片":"Work with images","处理文件":"Work with files","处理语音":"Work with audio","复核辅助":"Review assistant","多模型聚合":"Multi-model aggregation","委派":"Delegation","委派与子智能体":"Delegation & sub-agents","委派子任务":"Delegate subtask","安全与审批":"Security & approvals","安全与密钥":"Security & secrets","完整":"Full","定时任务":"Scheduled tasks","审批辅助":"Approval assistant","密钥来源":"Secret sources","工具":"Tools","工具与开发":"Tools & development","工具循环护栏":"Tool-loop guardrails","工具输出":"Tool output","平台通道":"Platforms","开启":"On","很高":"Very high","循环任务":"Loop tasks","快速":"Fast","截取页面":"Screenshot page","手动":"Manual","打开网页":"Open page","打断当前":"Interrupt current","托管房间":"Hosted rooms","技能":"Skills","拟人延迟":"Human-like delay","排队等待":"Queue","提示词缓存":"Prompt caching","插件":"Plugins","搜索历史会话":"Search past chats","搜索文件":"Search files","搜索资料":"Search","操作浏览器":"Use browser","故障切换":"Failover","数据库":"Database","日志":"Logging","显示与外观":"Display & appearance","智能体":"Agent","智能判断":"Smart","暂存后恢复":"Stash & restore","更新待办":"Update to-dos","更新看板":"Update board","最高":"Highest","本地模型运行时":"Local model runtime","本机":"Local","机器人桌面":"Bot desktop","机器人模式":"Bot mode","极简":"Minimal","极高":"Ultra","查看技能":"View skill","查看页面":"View page","查阅记忆":"Check memory","标题生成":"Title generation","桌面与网页":"Desktop & web","桌面端":"Desktop","档案描述":"Profile describer","检查点":"Checkpoints","模型目录":"Model catalog","模型目录服务":"Model catalog service","模拟打字":"Simulated typing","正常":"Normal","沙箱模式":"Sandbox mode","流式输出":"Streaming","浏览器":"Browser","消息网关":"Message gateway","点击页面":"Click page","玫瑰主题":"Rose theme","环境变量":"Environment variable","生成图片":"Generate image","电脑操控":"Computer use","界面显示":"Interface display","监控辅助":"Monitor assistant","目标模式":"Goal mode","目标裁判":"Goal judge","看板与任务":"Board & tasks","看板拆解":"Board decomposer","石板主题":"Slate theme","管理后台进程":"Manage background processes","管理定时任务":"Manage scheduled tasks","终端":"Terminal","终端与执行":"Terminal & execution","网络":"Network","网页仪表盘":"Web dashboard","网页应用":"Web app","群聊路由":"Group chat routing","联网检索":"Web retrieval","聚合参考模型":"Aggregation reference model","聚合汇总模型":"Aggregation summary model","自动":"Auto","自定义":"Custom","自检修复":"Self-check & repair","视觉":"Vision","视觉辅助":"Vision assistant","警告":"Warning","记忆":"Memory","记忆与上下文":"Memory & context","记忆整理":"Memory curation","记忆整理辅助":"Memory curation assistant","记忆查询改写":"Memory query rewrite","语音":"Voice","语音合成":"Speech synthesis","语音对话":"Voice chat","语音对话辅助":"Voice chat assistant","语音识别":"Speech recognition","语音音频标签":"Voice audio tags","读写记忆":"Read/write memory","读取文件":"Read file","读取网页":"Fetch page","调用工具":"Call tool","调试":"Debug","赛博朋克主题":"Cyberpunk theme","转写音频":"Transcribe audio","转向引导":"Steer","辅助模型与服务商":"Auxiliary models & providers","运行与超时":"Runtime & timeouts","运行代码":"Run code","运行命令":"Run command","运行时":"Runtime","运行监控":"Runtime monitoring","通用与模型":"General & model","错误":"Error","附件":"Attachments","首次引导":"Onboarding","高":"High","黑白主题":"Mono theme","默认":"Default","{count} 未保存":"{count} unsaved"},"fr":{"转向":"Rediriger","排队":"File d'attente","打断":"Interrompre","忙时发送方式":"Envoi pendant une tâche","忙时发送：注入当前任务，下一工具步吸收":"Pendant une tâche : injecter dans la tâche en cours, absorbé à la prochaine étape d'outil","忙时发送：排队等当前任务结束":"Pendant une tâche : mettre en file jusqu'à la fin","忙时发送：打断当前任务，用这句重开":"Pendant une tâche : interrompre et repartir avec ce message","天天忙着呢，这句会注入当前任务…":"Tiantian est occupé — ceci redirigera la tâche en cours…","天天忙着呢，这句会排队等它说完…":"Tiantian est occupé — ceci attendra la fin…","天天忙着呢，这句会打断它重开…":"Tiantian est occupé — ceci interrompra et repartira…","已注入，下一工具步吸收":"Injecté — absorbé à la prochaine étape d'outil","转向没被吸收，已排队等这一轮结束":"La redirection n'a pas été absorbée — mise en file après ce tour","当前任务没接受转向，这句已排队":"La tâche en cours n'a pas accepté la redirection — mise en file","打断没成功，这句已排队":"L'interruption n'a pas abouti — mise en file","已打断上一轮":"Tour précédent interrompu","排队中":"En file","上移":"Monter","下移":"Descendre","编辑":"Modifier","30 天内":"30 derniers jours","Hermes 全量设置":"Tous les paramètres Hermes","Hermes 全量设置 · {count} 项 · {groups} 大类（{categories} 组）":"Tous les paramètres Hermes · {count} éléments · {groups} groupes ({categories} catégories)","Hermes 文件":"Fichiers Hermes","JSON 格式不正确，修正后才能保存":"JSON invalide — corrigez avant d'enregistrer","Hodie 网页端":"Hodie sur le Web","Please reply in English.":"Please reply in English.","Réponds en français, s'il te plaît.":"Réponds en français, s'il te plaît.","{count} 条消息":"{count} messages","{count} 项未保存":"{count} non enregistré(s)","{count} 项格式不正确，修正后才能保存":"{count} éléments ont des erreurs de format — corrigez avant d'enregistrer","{ext} 文件":"Fichier {ext}","{head} · {steps} 步":"{head} · {steps} étapes","{reason}。修好后点上方重试生成，新点子会随动态一起出。":"{reason}. Une fois corrigé, relancez ci-dessus : les idées arriveront avec le fil.","{reason}。点上方重试，或保存提示词重新生成。":"{reason}. Réessayez ci-dessus ou enregistrez la consigne pour régénérer.","← 上一级":"← Niveau supérieur","♡ 喜欢":"♡ Aimer","♥ 已喜欢":"♥ Aimé","上次生成 {time}":"Dernière génération {time}","上次生成 {time} · 下次预计 {time2}":"Dernière génération {time} · prochaine prévue {time2}","下次自动重试 {time}":"Prochaine tentative automatique {time}","下次预计 {time} · 约每 {hours} 小时":"Prochaine prévue {time} · environ toutes les {hours} h","下载文件":"Télécharger le fichier","中枢":"Centre","为什么写这条":"Pourquoi cette publication","主导航":"Navigation principale","主线聊天":"Discussion principale","主线聊天与旁聊都在这里，动态和点子在左侧。":"Vos discussions principale et secondaires sont ici ; le Fil et les Idées sont à gauche.","事件流连接失败（{status}）":"Échec du flux d'événements ({status})","今天":"Aujourd'hui","今天想做点什么？":"Que souhaitez-vous faire aujourd'hui ?","优先级 {priority}":"Priorité {priority}","会话活动":"Activité des discussions","例如：把网页端自查循环跑完":"ex. : terminer la boucle d'auto-audit Web","保存":"Enregistrer","保存 {count} 项":"Enregistrer {count} éléments","保存中…":"Enregistrement…","保存后将清除":"Sera effacé à l'enregistrement","保存并生成":"Enregistrer et générer","保存提示词或点立即生成，天天会写第一篇。":"Enregistrez la consigne ou touchez Générer maintenant : Tiantian écrira la première publication.","停止":"Arrêter","允许一次":"Autoriser une fois","共 {count} 篇":"{count} publications","共找到 {total} 项，先显示 {shown} 项；再加一个关键词可缩小范围。":"{total} éléments trouvés ; affichage des {shown} premiers. Ajoutez un mot-clé pour affiner.","关":"Désactivé","关闭中枢":"Fermer le centre","关闭侧边栏":"Fermer la barre latérale","关闭设置":"Fermer les paramètres","其余状态暂无任务：{list}":"Aucune tâche dans les autres états : {list}","切换后下一轮对话生效":"S'applique dès le prochain tour","创建目标":"Créer l'objectif","删除":"Supprimer","删除这个目标？删除后不能恢复。":"Supprimer cet objectif ? Cette action est irréversible.","删除这篇动态？删除后不能恢复。":"Supprimer cette publication ? Cette action est irréversible.","动态":"Fil","动态已删除":"Publication supprimée","动态已连续 {count} 次生成失败":"La génération du fil a échoué {count} fois d'affilée","动态提示词":"Consigne du fil","动态暂不可用":"Fil indisponible","动态生成失败":"Échec de la génération du fil","原因未记录":"Aucune raison enregistrée","原因见动态页":"voir la page Fil pour le détail","发送":"Envoyer","发送失败":"Échec de l'envoi","取消":"Annuler","可开工":"Prêt","复制链接":"Copier le lien","多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"La plupart des paramètres s'appliquent au prochain tour ; ceux de la passerelle/du tableau de bord exigent un redémarrage du service.","天天":"Tiantian","天天 · 标准":"Tiantian · Standard","天天可能会犯错，重要信息请核对来源。":"Tiantian peut se tromper. Vérifiez les informations importantes auprès des sources.","天天想到的、可以替你做的事":"Ce que Tiantian a pensé faire pour vous","天天替你写的报纸":"Votre journal, écrit par Tiantian","天天正在回复，可先写下一句…":"Tiantian répond — vous pouvez préparer le prochain message…","天天请求执行一项操作":"Tiantian demande d'exécuter une action","失败":"Échec","审批":"Approbations","审批、通知与活动记录":"Approbations, notifications et activité","密码":"Mot de passe","密码不正确":"Mot de passe incorrect","尝试太频繁，请稍后再试":"Trop de tentatives — réessayez plus tard","就这么干":"Allons-y","已保存并回读确认。多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"Enregistré et vérifié par relecture. La plupart s'appliquent au prochain tour ; passerelle/tableau de bord exigent un redémarrage.","已保存，但部分值经服务端规范化，请以回读值为准。":"Enregistré, mais certaines valeurs ont été normalisées par le serveur — fiez-vous aux valeurs relues.","已停止。":"Arrêté.","已切换到 {model}，下一轮生效":"Modèle {model} sélectionné ; s'applique au prochain tour","已完成":"Terminé","已带上这篇动态开聊":"Discussion ouverte avec cette publication","已开始生成":"Génération lancée","已开始重试生成":"Nouvelle génération lancée","已归档":"Archivé","已思考":"Réflexion terminée","已思考（用时 {duration}）":"Réflexion pendant {duration}","已批准":"Approuvé","已拒绝":"Refusé","已按你的提示词定制":"Personnalisé par votre consigne","已派活…":"Attribution…","已用时 {duration}":"{duration} écoulées","已设置，输入新值替换":"Défini — saisissez une nouvelle valeur pour remplacer","已过期":"Expiré","已阻塞":"Bloqué","开":"Activé","当前会话链接已复制":"Lien de cette discussion copié","当前位置：{path}":"Dossier actuel : {path}","待分诊":"À trier","待办":"À faire","待批准操作":"Action en attente d'approbation","待验收":"En revue","忽略":"Ignorer","忽略这张点子卡？":"Ignorer cette carte d'idée ?","总是允许":"Toujours autoriser","截止 {time}":"Échéance {time}","打开中枢":"Ouvrir le centre","打开侧边栏":"Ouvrir la barre latérale","找到 {count} 项设置":"{count} paramètres trouvés","拒绝":"Refuser","提示词已保存，正在生成新动态":"Consigne enregistrée — génération d'une nouvelle publication","提示词没有变化":"Consigne inchangée","搜索会话":"Rechercher une discussion","搜索设置":"Rechercher dans les paramètres","文件":"Fichier","文件夹":"Dossier","新动态已生成":"Nouvelle publication du fil générée","新对话":"Nouvelle discussion","新建一个目标，天天会把它放进看板推进。":"Créez un objectif : Tiantian le fera avancer sur le tableau.","新建对话":"Nouvelle discussion","新建目标":"Nouvel objectif","旁聊":"Discussions secondaires","昨天":"Hier","显示":"Afficher","暂无":"Aucun","暂无待审批":"Rien en attente d'approbation","暂无旁聊":"Aucune discussion secondaire","暂无活动记录。":"Aucune activité pour l'instant.","暂时没有新点子":"Aucune nouvelle idée pour l'instant","更早":"Plus tôt","最近一次生成失败：{reason}，新点子暂时出不来。":"Dernière génération en échec : {reason}. Les nouvelles idées sont en attente.","最近失败：{reason}（连续 {count} 次）":"Dernier échec : {reason} ({count} d'affilée)","有效期至 {time}":"Expire le {time}","服务器为当前地址，密码会话同时授权对话与设置。":"Le serveur est cette adresse ; votre session par mot de passe autorise le chat et les paramètres.","未保存":"Non enregistré","未命名":"Sans titre","未命名会话":"Discussion sans titre","未命名点子":"Idée sans titre","未命名目标":"Objectif sans titre","未设置":"Non défini","未读":"non lu","本会话允许":"Autoriser pour cette discussion","来源":"Source","来自 Hermes 看板的真实任务":"Tâches réelles du tableau Hermes","标准":"Standard","模型切换未确认，请在设置中查看":"Changement de modèle non confirmé — vérifiez les paramètres","正在{tool}":"{tool}…","正在保存…":"Enregistrement…","正在回复":"Réponse en cours","正在思考":"Réflexion en cours","正在打开 {name}…":"Ouverture de {name}…","正在撰写新动态…":"Rédaction d'une nouvelle publication…","正在生成新动态与点子…":"Génération de publications et d'idées…","正在读取模型列表…":"Chargement des modèles…","正在载入 Hermes 全量设置…":"Chargement de tous les paramètres Hermes…","正在载入会话…":"Chargement de la discussion…","正在载入动态…":"Chargement du fil…","正在载入点子…":"Chargement des idées…","正在载入目标…":"Chargement des objectifs…","正在载入资源库…":"Chargement de la bibliothèque…","每行一项，留空表示无":"Un par ligne ; vide = aucun","没有匹配的会话":"Aucune discussion correspondante","没有匹配的设置。试试中文名、说明里的词，或配置键。":"Aucun paramètre correspondant. Essayez un nom, un mot de la description ou la clé de configuration.","活动":"Activité","活跃卡片已用完或过期。天天会在下一次动态生成时继续想{eta}。":"Les cartes actives sont épuisées ou expirées. Tiantian en proposera d'autres à la prochaine génération{eta}.","深度思考":"Réflexion approfondie","清除":"Effacer","点子":"Idées","点子已开工":"Idée lancée","点子暂不可用":"Idées indisponibles","点子生成失败":"Échec de la génération d'idées","状态":"État","生成中…":"Génération…","生成失败：{reason}":"Échec de la génération : {reason}","界面语言":"Langue de l'interface","登录":"Se connecter","登录中…":"Connexion…","登录已过期，请重新登录":"Votre session a expiré. Veuillez vous reconnecter.","目标":"Objectifs","目标名称":"Nom de l'objectif","目标已创建":"Objectif créé","目标已删除":"Objectif supprimé","目标暂不可用":"Objectifs indisponibles","目标状态已更新":"État de l'objectif mis à jour","看动态":"Voir le fil","知道了":"Compris","秒":"s","立即生成":"Générer maintenant","立即重试":"Réessayer maintenant","等待你的批准":"En attente de votre approbation","等待处理":"En attente","筛选当前文件夹":"Filtrer ce dossier","给天天发消息":"Écrire à Tiantian","联网搜索":"Recherche Web","背景、验收标准或下一步":"Contexte, critères d'acceptation ou prochaine étape","自动重试已停":"Tentatives automatiques arrêtées","补充说明（可空）":"Notes (facultatif)","讨论":"Discuter","设置":"Paramètres","设置已保存":"Paramètres enregistrés","设置载入失败":"Échec du chargement des paramètres","请求失败（{status}）":"Échec de la requête ({status})","请深入思考，必要时先说明简短旁白再调用工具。":"Réfléchis en profondeur ; si nécessaire, donne une brève narration avant d'appeler les outils.","请用简体中文回复。":"Please reply in Simplified Chinese.","请用繁體中文回覆。":"Please reply in Traditional Chinese.","请简洁直接地回答。":"Réponds de façon concise et directe.","请联网查证，并给出真实来源链接。":"Vérifie en ligne et fournis de vrais liens sources.","请输入数字":"Saisissez un nombre","调度心跳已停（上次 tick {time}），定时生成可能停摆":"Le planificateur ne répond plus (dernier tick {time}) ; la génération programmée peut être bloquée","调整这一项的运行方式，保存后按生效规则应用。":"Ajustez ce comportement ; appliqué après enregistrement selon les règles d'effet.","账号":"Compte","资源库":"Bibliothèque","资源库暂不可用":"Bibliothèque indisponible","跟随浏览器":"Selon le navigateur","软件更新":"Mises à jour logicielles","载入失败":"Échec du chargement","辅助模型":"Modèles auxiliaires","输入搜索，留空为默认":"Tapez pour rechercher ; vide = par défaut","输入面板密码":"Saisissez le mot de passe du panneau","运行中需要批准的操作会出现在这里与对话中。":"Les actions nécessitant une approbation pendant l'exécution apparaissent ici et dans la discussion.","运行失败":"Échec de l'exécution","近 7 天":"7 derniers jours","还有 {count} 项设置未保存，确定关闭吗？":"{count} paramètres non enregistrés. Fermer quand même ?","还有 {count} 项设置未保存，确定退出登录吗？":"{count} paramètres non enregistrés. Se déconnecter quand même ?","还没有动态":"Aucune publication pour l'instant","还没有目标":"Aucun objectif pour l'instant","这一轮没有完成":"Ce tour n'a pas abouti","这篇没有记录单独的理由。":"Aucune raison particulière n'a été enregistrée pour cette publication.","这里没有匹配的文件。":"Aucun fichier correspondant ici.","这里需要 JSON 对象":"Un objet JSON est requis ici","这里需要 JSON 数组":"Un tableau JSON est requis ici","进行中":"En cours","退出登录":"Se déconnecter","选择模型":"Choisir le modèle","选项卡":"Onglets","通知":"Notifications","重试":"Réessayer","重试中…":"Nouvelle tentative…","重试生成":"Relancer la génération","重试这一句":"Réessayer ce message","隐藏":"Masquer","需要你的批准":"Votre approbation est requise","高级":"Avancé","默认提示词，改一句即可定制":"Consigne par défaut — modifiez une ligne pour personnaliser","（预计 {time}）":" (prévue {time})","{minutes} 分 {rest} 秒":"{minutes} min {rest} s","{minutes} 分钟":"{minutes} min","。下次自动重试 {time}。":". Prochaine tentative automatique {time}.","。自动重试已停，需要手动重试。":". Les tentatives automatiques sont arrêtées ; relancez manuellement.","Ares 主题":"Thème Ares","Bedrock 服务商":"Fournisseur Bedrock","Bitwarden 保险库":"Coffre Bitwarden","Daytona 沙箱":"Sandbox Daytona","Discord 平台":"Discord","Docker 容器":"Conteneur Docker","Edge 语音":"Voix Edge","Git 工作树":"Arbres de travail Git","JSON 对象":"Objet JSON","JSON 数组":"Tableau JSON","MCP 服务":"Services MCP","Matrix 平台":"Matrix","Mattermost 平台":"Mattermost","Modal 云沙箱":"Sandbox cloud Modal","Nous 服务":"Service Nous","OpenRouter 服务商":"Fournisseur OpenRouter","SSH 远程":"SSH distant","Slack 平台":"Slack","Vercel 沙箱":"Sandbox Vercel","Vertex 服务商":"Fournisseur Vertex","X 搜索":"Recherche X","上下文":"Contexte","上下文压缩":"Compression du contexte","丢弃":"Abandonner","中":"Moyen","代码执行":"Exécution de code","代码语言服务":"Services de langage de code","任务与自动化":"Tâches et automatisation","会话":"Session","会话保留":"Conservation des sessions","低":"Bas","余烬主题":"Thème Ember","保险库":"Coffre","信息":"Info","修改文件":"Modifier le fichier","关闭":"Désactivé","写入文件":"Écrire le fichier","冷启动":"Démarrage à froid","出口代理":"Proxy de sortie","函数模式":"Mode fonction","分析图片":"Analyser l'image","分诊细化":"Précision de triage","列出技能":"Lister les compétences","午夜主题":"Thème Midnight","压缩辅助":"Assistant de compression","发送消息":"Envoyer un message","合成语音":"Synthèse vocale","后台复核":"Revue en arrière-plan","向你确认":"Vous demander","唤醒词":"Mot d'éveil","固定延迟":"Délai fixe","填写页面":"Remplir la page","处理任务":"Gérer les tâches","处理图片":"Travailler sur les images","处理文件":"Travailler sur les fichiers","处理语音":"Travailler sur l'audio","复核辅助":"Assistant de revue","多模型聚合":"Agrégation multi-modèles","委派":"Délégation","委派与子智能体":"Délégation et sous-agents","委派子任务":"Déléguer une sous-tâche","安全与审批":"Sécurité et approbations","安全与密钥":"Sécurité et secrets","完整":"Complet","定时任务":"Tâches programmées","审批辅助":"Assistant d'approbation","密钥来源":"Sources de secrets","工具":"Outils","工具与开发":"Outils et développement","工具循环护栏":"Garde-fous de boucle d'outils","工具输出":"Sortie des outils","平台通道":"Plateformes","开启":"Activé","很高":"Très haut","循环任务":"Tâches en boucle","快速":"Rapide","截取页面":"Capturer la page","手动":"Manuel","打开网页":"Ouvrir la page","打断当前":"Interrompre en cours","托管房间":"Salons hébergés","技能":"Compétences","拟人延迟":"Délai humanisé","排队等待":"Mettre en file","提示词缓存":"Cache de prompt","插件":"Extensions","搜索历史会话":"Rechercher dans l'historique","搜索文件":"Rechercher des fichiers","搜索资料":"Rechercher","操作浏览器":"Utiliser le navigateur","故障切换":"Basculement","数据库":"Base de données","日志":"Journaux","显示与外观":"Affichage et apparence","智能体":"Agent","智能判断":"Intelligent","暂存后恢复":"Mettre de côté et restaurer","更新待办":"Mettre à jour les tâches","更新看板":"Mettre à jour le tableau","最高":"Maximum","本地模型运行时":"Runtime de modèle local","本机":"Local","机器人桌面":"Bureau du bot","机器人模式":"Mode bot","极简":"Minimal","极高":"Ultra","查看技能":"Voir la compétence","查看页面":"Voir la page","查阅记忆":"Consulter la mémoire","标题生成":"Génération de titres","桌面与网页":"Bureau et Web","桌面端":"Bureau","档案描述":"Description de profil","检查点":"Points de contrôle","模型目录":"Catalogue de modèles","模型目录服务":"Service de catalogue de modèles","模拟打字":"Frappe simulée","正常":"Normal","沙箱模式":"Mode sandbox","流式输出":"Streaming","浏览器":"Navigateur","消息网关":"Passerelle de messages","点击页面":"Cliquer sur la page","玫瑰主题":"Thème Rose","环境变量":"Variable d'environnement","生成图片":"Générer une image","电脑操控":"Contrôle de l'ordinateur","界面显示":"Affichage de l'interface","监控辅助":"Assistant de surveillance","目标模式":"Mode objectif","目标裁判":"Juge d'objectif","看板与任务":"Tableau et tâches","看板拆解":"Décomposition du tableau","石板主题":"Thème Slate","管理后台进程":"Gérer les processus d'arrière-plan","管理定时任务":"Gérer les tâches programmées","终端":"Terminal","终端与执行":"Terminal et exécution","网络":"Réseau","网页仪表盘":"Tableau de bord Web","网页应用":"Application Web","群聊路由":"Routage de groupe","联网检索":"Recherche Web","聚合参考模型":"Modèle de référence d'agrégation","聚合汇总模型":"Modèle de synthèse d'agrégation","自动":"Auto","自定义":"Personnalisé","自检修复":"Auto-diagnostic et réparation","视觉":"Vision","视觉辅助":"Assistant de vision","警告":"Avertissement","记忆":"Mémoire","记忆与上下文":"Mémoire et contexte","记忆整理":"Organisation de la mémoire","记忆整理辅助":"Assistant d'organisation de la mémoire","记忆查询改写":"Réécriture des requêtes mémoire","语音":"Voix","语音合成":"Synthèse vocale","语音对话":"Discussion vocale","语音对话辅助":"Assistant de discussion vocale","语音识别":"Reconnaissance vocale","语音音频标签":"Étiquettes audio vocales","读写记忆":"Lire/écrire la mémoire","读取文件":"Lire le fichier","读取网页":"Récupérer la page","调用工具":"Appeler l'outil","调试":"Débogage","赛博朋克主题":"Thème Cyberpunk","转写音频":"Transcrire l'audio","转向引导":"Réorienter","辅助模型与服务商":"Modèles auxiliaires et fournisseurs","运行与超时":"Exécution et délais","运行代码":"Exécuter du code","运行命令":"Exécuter la commande","运行时":"Runtime","运行监控":"Surveillance d'exécution","通用与模型":"Général et modèle","错误":"Erreur","附件":"Pièces jointes","首次引导":"Premiers pas","高":"Haut","黑白主题":"Thème Mono","默认":"Par défaut","{count} 未保存":"{count} non enregistré(s)"},"zh-TW":{"转向":"轉向","排队":"排隊","打断":"打斷","忙时发送方式":"忙時發送方式","忙时发送：注入当前任务，下一工具步吸收":"忙時發送：注入當前任務，下一工具步吸收","忙时发送：排队等当前任务结束":"忙時發送：排隊等當前任務結束","忙时发送：打断当前任务，用这句重开":"忙時發送：打斷當前任務，用這句重開","天天忙着呢，这句会注入当前任务…":"天天忙著呢，這句會注入當前任務…","天天忙着呢，这句会排队等它说完…":"天天忙著呢，這句會排隊等它說完…","天天忙着呢，这句会打断它重开…":"天天忙著呢，這句會打斷它重開…","已注入，下一工具步吸收":"已注入，下一工具步吸收","转向没被吸收，已排队等这一轮结束":"轉向沒被吸收，已排隊等這一輪結束","当前任务没接受转向，这句已排队":"當前任務沒接受轉向，這句已排隊","打断没成功，这句已排队":"打斷沒成功，這句已排隊","已打断上一轮":"已打斷上一輪","排队中":"排隊中","上移":"上移","下移":"下移","编辑":"編輯","30 天内":"30 天內","Hermes 全量设置":"Hermes 全量設定","Hermes 全量设置 · {count} 项 · {groups} 大类（{categories} 组）":"Hermes 全量設定 · {count} 項 · {groups} 大類（{categories} 組）","Hermes 文件":"Hermes 檔案","JSON 格式不正确，修正后才能保存":"JSON 格式不正確，修正後才能儲存","Hodie 网页端":"Hodie 網頁端","Please reply in English.":"Please reply in English.","Réponds en français, s'il te plaît.":"Réponds en français, s'il te plaît.","{count} 条消息":"{count} 條消息","{count} 项未保存":"{count} 項未儲存","{count} 项格式不正确，修正后才能保存":"{count} 項格式不正確，修正後才能儲存","{ext} 文件":"{ext} 檔案","{head} · {steps} 步":"{head} · {steps} 步","{reason}。修好后点上方重试生成，新点子会随动态一起出。":"{reason}。修好後點上方重試生成，新點子會隨動態一起出。","{reason}。点上方重试，或保存提示词重新生成。":"{reason}。點上方重試，或儲存提示詞重新生成。","← 上一级":"← 上一級","♡ 喜欢":"♡ 喜歡","♥ 已喜欢":"♥ 已喜歡","上次生成 {time}":"上次生成 {time}","上次生成 {time} · 下次预计 {time2}":"上次生成 {time} · 下次預計 {time2}","下次自动重试 {time}":"下次自動重試 {time}","下次预计 {time} · 约每 {hours} 小时":"下次預計 {time} · 約每 {hours} 小時","下载文件":"下載檔案","中枢":"中樞","为什么写这条":"為什麼寫這條","主导航":"主導航","主线聊天":"主線聊天","主线聊天与旁聊都在这里，动态和点子在左侧。":"主線聊天與旁聊都在這裡，動態和點子在左側。","事件流连接失败（{status}）":"事件流連接失敗（{status}）","今天":"今天","今天想做点什么？":"今天想做點什麼？","优先级 {priority}":"優先級 {priority}","会话活动":"會話活動","例如：把网页端自查循环跑完":"例如：把網頁端自查循環跑完","保存":"儲存","保存 {count} 项":"儲存 {count} 項","保存中…":"儲存中…","保存后将清除":"儲存後將清除","保存并生成":"儲存並生成","保存提示词或点立即生成，天天会写第一篇。":"儲存提示詞或點立即生成，天天會寫第一篇。","停止":"停止","允许一次":"允許一次","共 {count} 篇":"共 {count} 篇","共找到 {total} 项，先显示 {shown} 项；再加一个关键词可缩小范围。":"共找到 {total} 項，先顯示 {shown} 項；再加一個關鍵詞可縮小範圍。","关":"關","关闭中枢":"關閉中樞","关闭侧边栏":"關閉側邊欄","关闭设置":"關閉設定","其余状态暂无任务：{list}":"其餘狀態暫無任務：{list}","切换后下一轮对话生效":"切換後下一輪對話生效","创建目标":"創建目標","删除":"刪除","删除这个目标？删除后不能恢复。":"刪除這個目標？刪除後不能恢復。","删除这篇动态？删除后不能恢复。":"刪除這篇動態？刪除後不能恢復。","动态":"動態","动态已删除":"動態已刪除","动态已连续 {count} 次生成失败":"動態已連續 {count} 次生成失敗","动态提示词":"動態提示詞","动态暂不可用":"動態暫不可用","动态生成失败":"動態生成失敗","原因未记录":"原因未記錄","原因见动态页":"原因見動態頁","发送":"發送","发送失败":"發送失敗","取消":"取消","可开工":"可開工","复制链接":"複製連結","多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"多數設定下一輪生效；網關/儀錶盤類需重啟對應服務。","天天":"天天","天天 · 标准":"天天 · 標準","天天可能会犯错，重要信息请核对来源。":"天天可能會犯錯，重要資訊請核對來源。","天天想到的、可以替你做的事":"天天想到的、可以替你做的事","天天替你写的报纸":"天天替你寫的報紙","天天正在回复，可先写下一句…":"天天正在回復，可先寫下一句…","天天请求执行一项操作":"天天請求執行一項操作","失败":"失敗","审批":"審批","审批、通知与活动记录":"審批、通知與活動記錄","密码":"密碼","密码不正确":"密碼不正確","尝试太频繁，请稍后再试":"嘗試太頻繁，請稍後再試","就这么干":"就這麼幹","已保存并回读确认。多数设置下一轮生效；网关/仪表盘类需重启对应服务。":"已儲存並回讀確認。多數設定下一輪生效；網關/儀錶盤類需重啟對應服務。","已保存，但部分值经服务端规范化，请以回读值为准。":"已儲存，但部分值經服務端規範化，請以回讀值為準。","已停止。":"已停止。","已切换到 {model}，下一轮生效":"已切換到 {model}，下一輪生效","已完成":"已完成","已带上这篇动态开聊":"已帶上這篇動態開聊","已开始生成":"已開始生成","已开始重试生成":"已開始重試生成","已归档":"已歸檔","已思考":"已思考","已思考（用时 {duration}）":"已思考（用時 {duration}）","已批准":"已批准","已拒绝":"已拒絕","已按你的提示词定制":"已按你的提示詞定製","已派活…":"已派活…","已用时 {duration}":"已用時 {duration}","已设置，输入新值替换":"已設定，輸入新值替換","已过期":"已過期","已阻塞":"已阻塞","开":"開","当前会话链接已复制":"當前會話連結已複製","当前位置：{path}":"當前位置：{path}","待分诊":"待分診","待办":"待辦","待批准操作":"待批准操作","待验收":"待驗收","忽略":"忽略","忽略这张点子卡？":"忽略這張點子卡？","总是允许":"總是允許","截止 {time}":"截止 {time}","打开中枢":"打開中樞","打开侧边栏":"打開側邊欄","找到 {count} 项设置":"找到 {count} 項設定","拒绝":"拒絕","提示词已保存，正在生成新动态":"提示詞已儲存，正在生成新動態","提示词没有变化":"提示詞沒有變化","搜索会话":"搜尋會話","搜索设置":"搜尋設定","文件":"檔案","文件夹":"資料夾","新动态已生成":"新動態已生成","新对话":"新對話","新建一个目标，天天会把它放进看板推进。":"新建一個目標，天天會把它放進看板推進。","新建对话":"新建對話","新建目标":"新建目標","旁聊":"旁聊","昨天":"昨天","显示":"顯示","暂无":"暫無","暂无待审批":"暫無待審批","暂无旁聊":"暫無旁聊","暂无活动记录。":"暫無活動記錄。","暂时没有新点子":"暫時沒有新點子","更早":"更早","最近一次生成失败：{reason}，新点子暂时出不来。":"最近一次生成失敗：{reason}，新點子暫時出不來。","最近失败：{reason}（连续 {count} 次）":"最近失敗：{reason}（連續 {count} 次）","有效期至 {time}":"有效期至 {time}","服务器为当前地址，密码会话同时授权对话与设置。":"伺服器為當前地址，密碼會話同時授權對話與設定。","未保存":"未儲存","未命名":"未命名","未命名会话":"未命名會話","未命名点子":"未命名點子","未命名目标":"未命名目標","未设置":"未設定","未读":"未讀","本会话允许":"本會話允許","来源":"來源","来自 Hermes 看板的真实任务":"來自 Hermes 看板的真實任務","标准":"標準","模型切换未确认，请在设置中查看":"模型切換未確認，請在設定中查看","正在{tool}":"正在{tool}","正在保存…":"正在儲存…","正在回复":"正在回復","正在思考":"正在思考","正在打开 {name}…":"正在打開 {name}…","正在撰写新动态…":"正在撰寫新動態…","正在生成新动态与点子…":"正在生成新動態與點子…","正在读取模型列表…":"正在讀取模型列表…","正在载入 Hermes 全量设置…":"正在載入 Hermes 全量設定…","正在载入会话…":"正在載入會話…","正在载入动态…":"正在載入動態…","正在载入点子…":"正在載入點子…","正在载入目标…":"正在載入目標…","正在载入资源库…":"正在載入資源庫…","每行一项，留空表示无":"每行一項，留空表示無","没有匹配的会话":"沒有匹配的會話","没有匹配的设置。试试中文名、说明里的词，或配置键。":"沒有匹配的設定。試試中文名、說明裡的詞，或配置鍵。","活动":"活動","活跃卡片已用完或过期。天天会在下一次动态生成时继续想{eta}。":"活躍卡片已用完或過期。天天會在下一次動態生成時繼續想{eta}。","深度思考":"深度思考","清除":"清除","点子":"點子","点子已开工":"點子已開工","点子暂不可用":"點子暫不可用","点子生成失败":"點子生成失敗","状态":"狀態","生成中…":"生成中…","生成失败：{reason}":"生成失敗：{reason}","界面语言":"介面語言","登录":"登入","登录中…":"登入中…","登录已过期，请重新登录":"登入已過期，請重新登入","目标":"目標","目标名称":"目標名稱","目标已创建":"目標已創建","目标已删除":"目標已刪除","目标暂不可用":"目標暫不可用","目标状态已更新":"目標狀態已更新","看动态":"看動態","知道了":"知道了","秒":"秒","立即生成":"立即生成","立即重试":"立即重試","等待你的批准":"等待你的批准","等待处理":"等待處理","筛选当前文件夹":"篩選當前資料夾","给天天发消息":"給天天發消息","联网搜索":"聯網搜尋","背景、验收标准或下一步":"背景、驗收標準或下一步","自动重试已停":"自動重試已停","补充说明（可空）":"補充說明（可空）","讨论":"討論","设置":"設定","设置已保存":"設定已儲存","设置载入失败":"設定載入失敗","请求失败（{status}）":"請求失敗（{status}）","请深入思考，必要时先说明简短旁白再调用工具。":"請深入思考，必要時先說明簡短旁白再調用工具。","请用简体中文回复。":"請用簡體中文回復。","请用繁體中文回覆。":"請用繁體中文回覆。","请简洁直接地回答。":"請簡潔直接地回答。","请联网查证，并给出真实来源链接。":"請聯網查證，並給出真實來源連結。","请输入数字":"請輸入數字","调度心跳已停（上次 tick {time}），定时生成可能停摆":"調度心跳已停（上次 tick {time}），定時生成可能停擺","调整这一项的运行方式，保存后按生效规则应用。":"調整這一項的運行方式，儲存後按生效規則應用。","账号":"帳號","资源库":"資源庫","资源库暂不可用":"資源庫暫不可用","跟随浏览器":"跟隨瀏覽器","软件更新":"軟體更新","载入失败":"載入失敗","辅助模型":"輔助模型","输入搜索，留空为默认":"輸入搜尋，留空為預設","输入面板密码":"輸入面板密碼","运行中需要批准的操作会出现在这里与对话中。":"運行中需要批准的操作會出現在這裡與對話中。","运行失败":"運行失敗","近 7 天":"近 7 天","还有 {count} 项设置未保存，确定关闭吗？":"還有 {count} 項設定未儲存，確定關閉嗎？","还有 {count} 项设置未保存，确定退出登录吗？":"還有 {count} 項設定未儲存，確定登出嗎？","还没有动态":"還沒有動態","还没有目标":"還沒有目標","这一轮没有完成":"這一輪沒有完成","这篇没有记录单独的理由。":"這篇沒有記錄單獨的理由。","这里没有匹配的文件。":"這裡沒有匹配的檔案。","这里需要 JSON 对象":"這裡需要 JSON 對象","这里需要 JSON 数组":"這裡需要 JSON 數組","进行中":"進行中","退出登录":"登出","选择模型":"選擇模型","选项卡":"選項卡","通知":"通知","重试":"重試","重试中…":"重試中…","重试生成":"重試生成","重试这一句":"重試這一句","隐藏":"隱藏","需要你的批准":"需要你的批准","高级":"高級","默认提示词，改一句即可定制":"預設提示詞，改一句即可定製","（预计 {time}）":"（預計 {time}）","{minutes} 分 {rest} 秒":"{minutes} 分 {rest} 秒","{minutes} 分钟":"{minutes} 分鐘","。下次自动重试 {time}。":"。下次自動重試 {time}。","。自动重试已停，需要手动重试。":"。自動重試已停，需要手動重試。","Ares 主题":"Ares 主題","Bedrock 服务商":"Bedrock 服務商","Bitwarden 保险库":"Bitwarden 保險庫","Daytona 沙箱":"Daytona 沙盒","Discord 平台":"Discord 平臺","Docker 容器":"Docker 容器","Edge 语音":"Edge 語音","Git 工作树":"Git 工作樹","JSON 对象":"JSON 對象","JSON 数组":"JSON 數組","MCP 服务":"MCP 服務","Matrix 平台":"Matrix 平臺","Mattermost 平台":"Mattermost 平臺","Modal 云沙箱":"Modal 雲沙盒","Nous 服务":"Nous 服務","OpenRouter 服务商":"OpenRouter 服務商","SSH 远程":"SSH 遠程","Slack 平台":"Slack 平臺","Vercel 沙箱":"Vercel 沙盒","Vertex 服务商":"Vertex 服務商","X 搜索":"X 搜尋","上下文":"上下文","上下文压缩":"上下文壓縮","丢弃":"丟棄","中":"中","代码执行":"代碼執行","代码语言服务":"代碼語言服務","任务与自动化":"任務與自動化","会话":"會話","会话保留":"會話保留","低":"低","余烬主题":"餘燼主題","保险库":"保險庫","信息":"資訊","修改文件":"修改檔案","关闭":"關閉","写入文件":"寫入檔案","冷启动":"冷啟動","出口代理":"出口代理","函数模式":"函數模式","分析图片":"分析圖片","分诊细化":"分診細化","列出技能":"列出技能","午夜主题":"午夜主題","压缩辅助":"壓縮輔助","发送消息":"發送消息","合成语音":"合成語音","后台复核":"後臺覆核","向你确认":"向你確認","唤醒词":"喚醒詞","固定延迟":"固定延遲","填写页面":"填寫頁面","处理任务":"處理任務","处理图片":"處理圖片","处理文件":"處理檔案","处理语音":"處理語音","复核辅助":"覆核輔助","多模型聚合":"多模型聚合","委派":"委派","委派与子智能体":"委派與子智慧代理","委派子任务":"委派子任務","安全与审批":"安全與審批","安全与密钥":"安全與金鑰","完整":"完整","定时任务":"定時任務","审批辅助":"審批輔助","密钥来源":"金鑰來源","工具":"工具","工具与开发":"工具與開發","工具循环护栏":"工具循環護欄","工具输出":"工具輸出","平台通道":"平臺通道","开启":"開啟","很高":"很高","循环任务":"循環任務","快速":"快速","截取页面":"截取頁面","手动":"手動","打开网页":"打開網頁","打断当前":"打斷當前","托管房间":"託管房間","技能":"技能","拟人延迟":"擬人延遲","排队等待":"排隊等待","提示词缓存":"提示詞緩存","插件":"外掛","搜索历史会话":"搜尋歷史會話","搜索文件":"搜尋檔案","搜索资料":"搜尋資料","操作浏览器":"操作瀏覽器","故障切换":"故障切換","数据库":"資料庫","日志":"日誌","显示与外观":"顯示與外觀","智能体":"智慧代理","智能判断":"智能判斷","暂存后恢复":"暫存後恢復","更新待办":"更新待辦","更新看板":"更新看板","最高":"最高","本地模型运行时":"本地模型運行時","本机":"本機","机器人桌面":"機器人桌面","机器人模式":"機器人模式","极简":"極簡","极高":"極高","查看技能":"查看技能","查看页面":"查看頁面","查阅记忆":"查閱記憶","标题生成":"標題生成","桌面与网页":"桌面與網頁","桌面端":"桌面端","档案描述":"檔案描述","检查点":"檢查點","模型目录":"模型目錄","模型目录服务":"模型目錄服務","模拟打字":"模擬打字","正常":"正常","沙箱模式":"沙盒模式","流式输出":"流式輸出","浏览器":"瀏覽器","消息网关":"消息網關","点击页面":"點擊頁面","玫瑰主题":"玫瑰主題","环境变量":"環境變量","生成图片":"生成圖片","电脑操控":"電腦操控","界面显示":"介面顯示","监控辅助":"監控輔助","目标模式":"目標模式","目标裁判":"目標裁判","看板与任务":"看板與任務","看板拆解":"看板拆解","石板主题":"石板主題","管理后台进程":"管理後臺進程","管理定时任务":"管理定時任務","终端":"終端機","终端与执行":"終端機與執行","网络":"網路","网页仪表盘":"網頁儀錶盤","网页应用":"網頁應用","群聊路由":"群聊路由","联网检索":"聯網檢索","聚合参考模型":"聚合參考模型","聚合汇总模型":"聚合匯總模型","自动":"自動","自定义":"自定義","自检修复":"自檢修復","视觉":"視覺","视觉辅助":"視覺輔助","警告":"警告","记忆":"記憶","记忆与上下文":"記憶與上下文","记忆整理":"記憶整理","记忆整理辅助":"記憶整理輔助","记忆查询改写":"記憶查詢改寫","语音":"語音","语音合成":"語音合成","语音对话":"語音對話","语音对话辅助":"語音對話輔助","语音识别":"語音辨識","语音音频标签":"語音音訊標籤","读写记忆":"讀寫記憶","读取文件":"讀取檔案","读取网页":"讀取網頁","调用工具":"調用工具","调试":"調試","赛博朋克主题":"賽博朋克主題","转写音频":"轉寫音訊","转向引导":"轉向引導","辅助模型与服务商":"輔助模型與服務商","运行与超时":"運行與超時","运行代码":"運行代碼","运行命令":"運行命令","运行时":"運行時","运行监控":"運行監控","通用与模型":"通用與模型","错误":"錯誤","附件":"附件","首次引导":"首次引導","高":"高","黑白主题":"黑白主題","默认":"預設","{count} 未保存":"{count} 未儲存"}};
+ const LOCALE_NAMES = { "zh-CN": "简体中文", "zh-TW": "繁體中文", en: "English", fr: "Français" };
++Object.assign(I18N_DICTS.en, {
++  "高级配置": "Advanced settings", "返回常用设置": "Common settings", "查看 Hermes 全部原始配置": "View all raw Hermes configuration",
++  "返回手机端常用设置": "Return to common settings", "常用设置": "Common settings", "聊天与模型": "Chat & models",
++  "显示与语言": "Display & language", "通知与提示": "Notifications", "隐私与会话": "Privacy & sessions", "连接与扩展": "Connections & extensions",
++  "主要模型": "Main model", "使用聊天页同一份可用模型目录，保存后用于新会话。": "Uses the same available model catalog as chat. Applies to new chats after saving.",
++  "管理已连接的外部服务": "Manage connected services", "电脑环境的连接与可用状态": "Cloud computer connection and availability",
++  "已安装技能及其可用状态": "Installed skills and availability", "服务商凭证的配置状态": "Provider credential status",
++  "电脑操控权限和服务状态": "Computer access permissions and service status", "管理": "Manage", "服务状态": "Service status",
++  "读取中…": "Loading…", "暂不可用": "Unavailable", "已连接": "Connected", "已配置": "Configured", "未配置": "Not configured",
++  "由连接器管理": "Managed under Connectors", "当前设备不可用": "Unavailable on this device", "尚未安装": "Not installed", "需要授权": "Permission needed",
++  "待检查": "Needs checking", "已就绪": "Ready",
++  "暂无连接器": "No connectors", "暂无可用技能": "No available skills", "暂无已配置凭证": "No credentials configured", "未设置": "Not set",
++  "已启用": "enabled", "项可用": " available", "项已配置": " configured", "简洁": "Concise", "适中": "Balanced", "详细": "Detailed",
++  "跟随模型默认": "Use model default", "思考区块": "Thinking block", "引用样式": "Quote", "辅助说明": "Subtext",
++  "简要提示": "Brief notice", "显示更多内容": "Show more detail", "只显示结果": "Results only", "仅显示失败": "Failures only",
++  "保留格式": "Keep formatting", "纯文本": "Plain text", "原始内容": "Raw content", "响应速度": "Response speed", "回答详略": "Answer detail",
++  "忙碌时发送": "While busy", "显示思考过程": "Show reasoning", "思考摘要样式": "Reasoning style", "紧凑显示": "Compact display",
++  "回答格式": "Answer format", "网页主题": "Web theme", "记忆更新提示": "Memory notices", "后台任务提示": "Background task notices",
++  "界面语言": "Interface language",
++  "额度提示": "Usage notices", "消息时间": "Message timestamps", "显示费用": "Show cost", "继续终端会话": "Continue terminal sessions",
++  "{enabled}/{total} 已启用": "{enabled}/{total} enabled", "{count} 项可用": "{count} available", "{count} 项已配置": "{count} configured",
++  "常用设置 · {count} 项 · {groups} 类 + {services} 个服务入口": "Common settings · {count} items · {groups} groups + {services} service links",
++  "聊天时使用的默认模型": "Default model for chat", "选择标准速度或更快的响应模式": "Choose standard or faster responses",
++  "控制回答内容的详细程度": "Control how detailed answers are", "天天正在回复时，决定新消息如何处理": "Choose what happens to new messages while Tiantian is responding",
++  "显示模型提供的思考摘要": "Show the model's reasoning summary", "选择思考摘要的呈现方式": "Choose how reasoning summaries appear",
++  "减少界面留白，一屏显示更多内容": "Reduce spacing to fit more on screen", "选择是否在最终回答中保留 Markdown 格式": "Choose how Markdown appears in final answers",
++  "选择网页端的配色主题": "Choose the web color theme", "选择记忆更新时显示的提示内容": "Choose what appears when memory is updated",
++  "选择后台任务完成时显示的通知": "Choose notices for completed background tasks", "显示模型额度和用量提醒": "Show model credit and usage notices",
++  "在消息旁显示发送时间": "Show when messages were sent", "在状态信息中显示估算费用": "Show estimated cost in status information",
++  "恢复会话时继续关联的终端任务": "Continue associated terminal tasks when resuming a chat",
++  "这里显示 Hermes 的完整原始配置，包含内部选项和结构化字段。普通使用通常不需要修改这些内容。": "This view contains the full Hermes configuration, including internal options and structured fields. Most people do not need to change these.",
++  "模型切换已取消": "Model change cancelled", "此模型可能产生较高费用，是否继续？": "This model may incur higher costs. Continue?",
++  "正在载入设置…": "Loading settings…",
++});
++Object.assign(I18N_DICTS.fr, {
++  "高级配置": "Réglages avancés", "返回常用设置": "Réglages courants", "查看 Hermes 全部原始配置": "Afficher toute la configuration brute de Hermes",
++  "返回手机端常用设置": "Revenir aux réglages courants", "常用设置": "Réglages courants", "聊天与模型": "Chat et modèles",
++  "显示与语言": "Affichage et langue", "通知与提示": "Notifications", "隐私与会话": "Confidentialité et sessions", "连接与扩展": "Connexions et extensions",
++  "主要模型": "Modèle principal", "使用聊天页同一份可用模型目录，保存后用于新会话。": "Utilise le même catalogue de modèles que le chat. S'applique aux nouvelles conversations après l'enregistrement.",
++  "管理已连接的外部服务": "Gérer les services connectés", "电脑环境的连接与可用状态": "Connexion et disponibilité de l'ordinateur cloud",
++  "已安装技能及其可用状态": "Compétences installées et disponibilité", "服务商凭证的配置状态": "État des identifiants du fournisseur",
++  "电脑操控权限和服务状态": "Autorisations et état du contrôle de l'ordinateur", "管理": "Gérer", "服务状态": "État du service",
++  "读取中…": "Chargement…", "暂不可用": "Indisponible", "已连接": "Connecté", "已配置": "Configuré", "未配置": "Non configuré",
++  "由连接器管理": "Géré dans Connecteurs", "当前设备不可用": "Indisponible sur cet appareil", "尚未安装": "Non installé", "需要授权": "Autorisation requise",
++  "待检查": "À vérifier", "已就绪": "Prêt",
++  "暂无连接器": "Aucun connecteur", "暂无可用技能": "Aucune compétence disponible", "暂无已配置凭证": "Aucun identifiant configuré", "未设置": "Non défini",
++  "简洁": "Concis", "适中": "Équilibré", "详细": "Détaillé", "跟随模型默认": "Par défaut du modèle",
++  "{enabled}/{total} 已启用": "{enabled}/{total} activés", "{count} 项可用": "{count} disponibles", "{count} 项已配置": "{count} configurés",
++  "常用设置 · {count} 项 · {groups} 类 + {services} 个服务入口": "Réglages courants · {count} éléments · {groups} groupes + {services} accès aux services",
++  "思考区块": "Bloc de réflexion", "引用样式": "Citation", "辅助说明": "Texte secondaire", "简要提示": "Notice brève",
++  "显示更多内容": "Plus de détails", "只显示结果": "Résultats uniquement", "仅显示失败": "Échecs uniquement", "保留格式": "Conserver le format",
++  "纯文本": "Texte brut", "原始内容": "Contenu brut", "响应速度": "Vitesse de réponse", "回答详略": "Détail des réponses",
++  "忙碌时发送": "Pendant une réponse", "显示思考过程": "Afficher le raisonnement", "思考摘要样式": "Style du raisonnement",
++  "紧凑显示": "Affichage compact", "回答格式": "Format de réponse", "网页主题": "Thème web", "记忆更新提示": "Notifications de mémoire",
++  "后台任务提示": "Notifications des tâches en arrière-plan", "额度提示": "Notifications d'utilisation", "消息时间": "Horodatage des messages",
++  "界面语言": "Langue de l'interface",
++  "显示费用": "Afficher le coût", "继续终端会话": "Continuer les sessions terminal",
++  "聊天时使用的默认模型": "Modèle par défaut pour le chat", "控制回答内容的详细程度": "Contrôler le niveau de détail des réponses",
++  "这里显示 Hermes 的完整原始配置，包含内部选项和结构化字段。普通使用通常不需要修改这些内容。": "Cette vue contient toute la configuration Hermes, y compris les options internes et les champs structurés. Il est rarement nécessaire de les modifier.",
++  "模型切换已取消": "Changement de modèle annulé", "此模型可能产生较高费用，是否继续？": "Ce modèle peut entraîner des coûts plus élevés. Continuer ?",
++  "正在载入设置…": "Chargement des réglages…",
++});
+ function resolveLocale(choice) {
+   if (choice && choice !== "auto") return choice;
+   const langs = navigator.languages?.length ? navigator.languages : [navigator.language || "zh-CN"];
+@@ -88,6 +150,11 @@ const state = {
+   settingsSchema: null,
+   settingsConfig: null,
+   settingsCategory: null,
++  settingsAdvanced: false,
++  availableModels: null,
++  settingsModelProvider: "",
++  managementStatus: {},
++  managementStatusLoading: false,
+   settingsDirty: new Map(),
+   settingsInvalid: new Map(),
+   approvals: [],
+@@ -133,6 +200,114 @@ const SETTINGS_GROUPS = [
+   { id: "desktop", label: "桌面与网页", categories: ["desktop", "bot_desktop", "webapp"] },
+ ];
+ 
++// The phone app exposes task-oriented settings first. Keep the same contract
++// on the web. Hermes' complete schema remains available behind Advanced, but
++// internal paths, JSON blobs and provider plumbing are not a good first-run UI.
++const CONSUMER_SETTING_GROUPS = [
++  { id: "chat", label: "聊天与模型", paths: [
++    "model", "agent.service_tier", "agent.text_verbosity", "display.busy_input_mode",
++    "display.show_reasoning", "display.reasoning_style",
++  ] },
++  { id: "appearance", label: "显示与语言", paths: [
++    "display.language", "display.compact", "display.final_response_markdown", "dashboard.theme",
++  ] },
++  { id: "notifications", label: "通知与提示", paths: [
++    "display.memory_notifications", "display.background_process_notifications", "display.credits_notices",
++  ] },
++  { id: "privacy", label: "隐私与会话", paths: [
++    "display.timestamps", "display.show_cost", "session.terminal_continue",
++  ] },
++];
++
++// These are management surfaces backed by Hermes' own catalogs. The settings
++// sheet only shows their current state and sends the user to the existing
++// management page for changes, so no connector URL, variable name, or schema
++// object needs to be entered here.
++const MANAGEMENT_ENTRIES = [
++  {
++    id: "connectors",
++    label: "连接器",
++    description: "管理已连接的外部服务",
++    endpoint: "/api/mcp/servers",
++    target: "/mcp",
++    status(data) {
++      const rows = Array.isArray(data?.servers) ? data.servers : [];
++      const enabled = rows.filter((row) => row?.enabled !== false).length;
++      return rows.length ? t("{enabled}/{total} 已启用", { enabled: fmtNum(enabled), total: fmtNum(rows.length) }) : t("暂无连接器");
++    },
++  },
++  {
++    id: "cloud",
++    label: "云电脑",
++    description: "电脑环境的连接与可用状态",
++    endpoint: "/api/mcp/simular-box",
++    target: "/mcp",
++    status(data) {
++      if (data?.managed_elsewhere) return t("由连接器管理");
++      if (data?.enabled_for_api_server && data?.credential_present) return t("已连接");
++      if (data?.registered || data?.credential_present) return t("已配置");
++      return t("未配置");
++    },
++  },
++  {
++    id: "skills",
++    label: "技能",
++    description: "已安装技能及其可用状态",
++    endpoint: "/api/skills",
++    target: "/skills",
++    status(data) {
++      const rows = Array.isArray(data) ? data : [];
++      return rows.length ? t("{count} 项可用", { count: fmtNum(rows.length) }) : t("暂无可用技能");
++    },
++  },
++  {
++    id: "credentials",
++    label: "凭证",
++    description: "服务商凭证的配置状态",
++    endpoint: "/api/credentials/pool",
++    target: "/env",
++    status(data) {
++      const providers = Array.isArray(data?.providers) ? data.providers : [];
++      const configured = providers.reduce((count, provider) => count + (Array.isArray(provider?.entries) ? provider.entries.length : 0), 0);
++      return configured ? t("{count} 项已配置", { count: fmtNum(configured) }) : t("暂无已配置凭证");
++    },
++  },
++  {
++    id: "permissions",
++    label: "权限",
++    description: "电脑操控权限和服务状态",
++    endpoint: "/api/tools/computer-use/status",
++    target: "/system",
++    status(data) {
++      if (data?.ready || data?.granted || data?.status === "ready") return t("已就绪");
++      if (data?.platform_supported === false || data?.available === false || data?.status === "unavailable") return t("当前设备不可用");
++      if (data?.installed === false) return t("尚未安装");
++      if (data?.ready === false) return t("需要授权");
++      return t("待检查");
++    },
++  },
++];
++
++function visibleSettingEntries() {
++  const fields = state.settingsSchema?.fields || {};
++  if (state.settingsAdvanced) return Object.entries(fields);
++  const paths = new Set(CONSUMER_SETTING_GROUPS.flatMap((group) => group.paths));
++  return Object.entries(fields).filter(([path, field]) => {
++    if (!paths.has(path)) return false;
++    // A normal settings row must be a scalar control. Model is the one
++    // structured server value with a dedicated catalog-backed picker.
++    if (path === "model") return true;
++    const value = getPath(state.settingsConfig, path);
++    return field?.type !== "list" && (value === null || value === undefined || typeof value !== "object");
++  });
++}
++
++function dashboardHref(route) {
++  const prefix = window.location.pathname.replace(/\/assets\/oneday(?:\/.*)?$/, "").replace(/\/$/, "");
++  const suffix = String(route || "").startsWith("/") ? String(route) : `/${route}`;
++  return `${prefix}${suffix}` || suffix;
++}
++
+ const SEGMENT_LABELS = {
+   agent: "运行与超时", checkpoints: "检查点", mcp: "MCP 服务", prompt_caching: "提示词缓存",
+   context: "上下文", goals: "目标模式", skills: "技能", plugins: "插件", cron: "定时任务",
+@@ -357,11 +532,37 @@ function humanizeModel(id) {
+     "deepseek-chat": "DeepSeek Chat", "deepseek-reasoner": "DeepSeek Reasoner",
+   };
+   if (known[raw.toLowerCase()]) return known[raw.toLowerCase()];
+-  return raw.split(/[-_]/).filter(Boolean).map((part) => {
++  if (/^claude-/i.test(raw)) {
++    const name = raw.replace(/^claude-/i, "").replace(/(\d)-(\d)(?=$|[-_])/g, "$1.$2").replace(/[-_]/g, " ");
++    return `Claude ${name.split(/\s+/).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")}`;
++  }
++  if (/^gemini-/i.test(raw)) {
++    const name = raw.replace(/^gemini-/i, "").replace(/-/g, " ");
++    return `Gemini ${name.split(/\s+/).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")}`;
++  }
++  if (/^gpt-/i.test(raw)) return `GPT-${raw.slice(4).replace(/-/g, ".")}`;
++  const variants = [];
++  let base = raw;
++  for (const [suffix, label] of [["-fast", "Fast"], ["-flash", "Flash"], ["-thinking", "Thinking"], ["-preview", "Preview"], ["-latest", "Latest"]]) {
++    if (base.toLowerCase().endsWith(suffix)) {
++      variants.unshift(label);
++      base = base.slice(0, -suffix.length);
++      break;
++    }
++  }
++  const label = base.split(/[-_]/).filter(Boolean).map((part) => {
+     if (/^gpt$/i.test(part)) return "GPT";
+     if (/^\d/.test(part)) return part;
++    if (/^deepseek$/i.test(part)) return "DeepSeek";
++    if (/^glm$/i.test(part)) return "GLM";
++    if (/^openai$/i.test(part)) return "OpenAI";
++    if (/^mimo$/i.test(part)) return "MiMo";
++    if (/^bge$/i.test(part)) return "BGE";
++    if (/^fp8$/i.test(part)) return "FP8";
++    if (/^a?\d+(\.\d+)?b$/i.test(part)) return part.toUpperCase();
+     return part.charAt(0).toUpperCase() + part.slice(1);
+   }).join(" ");
++  return variants.length ? `${label} ${variants.join(" ")}` : label;
+ }
+ 
+ async function loadModelLabel() {
+@@ -376,6 +577,35 @@ async function loadModelLabel() {
+   } catch { /* label is decorative */ }
+ }
+ 
++function modelCatalogRows(data = state.availableModels) {
++  const providers = Array.isArray(data?.providers) ? data.providers : [];
++  return providers.flatMap((provider) => {
++    const providerSlug = String(provider?.slug || provider?.id || provider?.name || "");
++    const providerName = String(provider?.name || provider?.label || providerSlug || t("服务商"));
++    return (Array.isArray(provider?.models) ? provider.models : []).map((entry) => {
++      const id = typeof entry === "string" ? entry : entry?.id || entry?.model || entry?.name;
++      if (!id || id === "hermes-agent") return null;
++      const modelName = typeof entry === "object" ? entry.label || entry.display_name || (entry.name !== id ? entry.name : "") : "";
++      return { id: String(id), provider: providerSlug, providerName, label: modelName && modelName !== id ? modelName : humanizeModel(id) };
++    }).filter(Boolean);
++  });
++}
++
++async function loadModelCatalog() {
++  try {
++    state.availableModels = await api("/api/model/options?include_unconfigured=1");
++  } catch {
++    try {
++      const data = await api("/api/oneday/gateway/v1/models");
++      const models = (data.data || data.models || []).map((entry) => typeof entry === "string" ? entry : entry?.id || entry?.name).filter(Boolean);
++      state.availableModels = models.length ? { providers: [{ slug: "", name: "", models }] } : null;
++    } catch {
++      state.availableModels = null;
++    }
++  }
++  return state.availableModels;
++}
++
+ async function toggleModelMenu() {
+   const menu = $("#modelMenu");
+   const button = $("#modelButton");
+@@ -384,33 +614,56 @@ async function toggleModelMenu() {
+   button.setAttribute("aria-expanded", String(opening));
+   if (!opening) return;
+   menu.innerHTML = `<div class="model-menu-title">${t("选择模型")}</div><div class="model-menu-note">${t("正在读取模型列表…")}</div>`;
+-  let ids = [];
+-  try {
+-    const data = await api("/api/oneday/gateway/v1/models");
+-    ids = (data.data || data.models || []).map((m) => m.id || m.name || m).filter(Boolean);
+-  } catch { /* fall through to current-only menu */ }
+-  if (state.currentModel && !ids.includes(state.currentModel)) ids.unshift(state.currentModel);
+-  if (!ids.length) ids = [state.currentModel || t("标准")];
+-  menu.innerHTML = `<div class="model-menu-title">${t("选择模型")}</div>` + ids.map((id) => `
+-    <button class="model-option" role="menuitemradio" aria-checked="${id === state.currentModel}" data-model="${escapeHtml(id)}">
+-      <span>${escapeHtml(humanizeModel(id))}<small>${escapeHtml(id)}</small></span>
+-      ${id === state.currentModel ? '<span class="model-check">✓</span>' : ""}
++  await loadModelCatalog();
++  let rows = modelCatalogRows();
++  if (!rows.length) {
++    // Older deployments may not expose the shared catalog endpoint yet.
++    try {
++      const data = await api("/api/oneday/gateway/v1/models");
++      rows = (data.data || data.models || []).map((m) => {
++        const id = typeof m === "string" ? m : m.id || m.name || m;
++        return id && id !== "hermes-agent" ? { id: String(id), provider: "", providerName: "", label: humanizeModel(id) } : null;
++      }).filter(Boolean);
++    } catch { /* fall through to current-only menu */ }
++  }
++  const unique = new Map();
++  rows.forEach((row) => unique.set(`${row.provider}:${row.id}`, row));
++  rows = [...unique.values()];
++  if (state.currentModel && !rows.some((row) => row.id === state.currentModel)) {
++    rows.unshift({ id: state.currentModel, provider: "", providerName: "", label: humanizeModel(state.currentModel) });
++  }
++  if (!rows.length) rows = [{ id: state.currentModel || t("标准"), provider: "", providerName: "", label: humanizeModel(state.currentModel || t("标准")) }];
++  menu.innerHTML = `<div class="model-menu-title">${t("选择模型")}</div>` + rows.map((row) => `
++    <button class="model-option" role="menuitemradio" aria-checked="${row.id === state.currentModel}" data-model="${escapeHtml(row.id)}" data-provider="${escapeHtml(row.provider)}">
++      <span>${escapeHtml(row.label)}${row.providerName ? `<small>${escapeHtml(row.providerName)}</small>` : ""}</span>
++      ${row.id === state.currentModel ? '<span class="model-check">✓</span>' : ""}
+     </button>`).join("") +
+     `<div class="model-menu-note">${t("切换后下一轮对话生效")}</div>`;
+   menu.querySelectorAll(".model-option").forEach((option) => {
+-    option.addEventListener("click", () => switchModel(option.dataset.model));
++    option.addEventListener("click", () => switchModel(option.dataset.model, option.dataset.provider));
+   });
+ }
+ 
+-async function switchModel(id) {
++async function switchModel(id, provider = "") {
+   $("#modelMenu").classList.add("hidden");
+   $("#modelButton").setAttribute("aria-expanded", "false");
+-  if (!id || id === state.currentModel) return;
+-  const patch = typeof state.modelConfig === "string"
+-    ? { model: id }
+-    : { model: { ...(state.modelConfig || {}), default: id } };
++  if (!id || (id === state.currentModel && (!provider || provider === state.modelConfig?.provider))) return;
+   try {
+-    await api("/api/config", { method: "PUT", body: JSON.stringify({ config: patch }) });
++    if (provider) {
++      const body = { scope: "main", provider, model: id };
++      let result = await api("/api/model/set", { method: "POST", body: JSON.stringify(body) });
++      if (result?.confirm_required) {
++        if (!confirm(result.confirm_message || t("此模型可能产生较高费用，是否继续？"))) return;
++        result = await api("/api/model/set", {
++          method: "POST", body: JSON.stringify({ ...body, confirm_expensive_model: true }),
++        });
++      }
++    } else {
++      const patch = typeof state.modelConfig === "string"
++        ? { model: id }
++        : { model: { ...(state.modelConfig || {}), default: id } };
++      await api("/api/config", { method: "PUT", body: JSON.stringify({ config: patch }) });
++    }
+     await loadModelLabel();
+     if (state.currentModel === id) toast(t("已切换到 {model}，下一轮生效", { model: humanizeModel(id) }));
+     else toast(t("模型切换未确认，请在设置中查看"));
+@@ -1794,6 +2047,27 @@ function setPath(object, path, value) {
+ }
+ 
+ function settingText(path, field) {
++  if (!state.settingsAdvanced) {
++    const consumerText = {
++      model: ["主要模型", "聊天时使用的默认模型"],
++      "agent.service_tier": ["响应速度", "选择标准速度或更快的响应模式"],
++      "agent.text_verbosity": ["回答详略", "控制回答内容的详细程度"],
++      "display.busy_input_mode": ["忙碌时发送", "天天正在回复时，决定新消息如何处理"],
++      "display.show_reasoning": ["显示思考过程", "显示模型提供的思考摘要"],
++      "display.reasoning_style": ["思考摘要样式", "选择思考摘要的呈现方式"],
++      "display.language": ["界面语言", "设置 Hermes 提示和系统消息的语言"],
++      "display.compact": ["紧凑显示", "减少界面留白，一屏显示更多内容"],
++      "display.final_response_markdown": ["回答格式", "选择是否在最终回答中保留 Markdown 格式"],
++      "dashboard.theme": ["网页主题", "选择网页端的配色主题"],
++      "display.memory_notifications": ["记忆更新提示", "选择记忆更新时显示的提示内容"],
++      "display.background_process_notifications": ["后台任务提示", "选择后台任务完成时显示的通知"],
++      "display.credits_notices": ["额度提示", "显示模型额度和用量提醒"],
++      "display.timestamps": ["消息时间", "在消息旁显示发送时间"],
++      "display.show_cost": ["显示费用", "在状态信息中显示估算费用"],
++      "session.terminal_continue": ["继续终端会话", "恢复会话时继续关联的终端任务"],
++    };
++    if (consumerText[path]) return consumerText[path].map((part) => t(part));
++  }
+   const dict = window.SETTINGS_I18N?.[locale] || window.SETTINGS_ZH;
+   const translated = dict?.[path] || window.SETTINGS_ZH?.[path];
+   if (translated) return translated;
+@@ -1804,19 +2078,79 @@ function updateSettingsMeta() {
+   const schema = state.settingsSchema;
+   if (!schema) return;
+   const groups = settingsGroups();
++  if (!state.settingsAdvanced) {
++    const count = visibleSettingEntries().length;
++    $("#settingsMeta").textContent = t("常用设置 · {count} 项 · {groups} 类 + {services} 个服务入口", {
++      count: fmtNum(count), groups: fmtNum(CONSUMER_SETTING_GROUPS.length), services: fmtNum(MANAGEMENT_ENTRIES.length),
++    });
++    return;
++  }
+   const categoryCount = new Set(Object.values(schema.fields || {}).map((field) => field.category)).size;
+   $("#settingsMeta").textContent = t("Hermes 全量设置 · {count} 项 · {groups} 大类（{categories} 组）", {
+-    count: fmtNum(Object.keys(schema.fields || {}).length), groups: fmtNum(groups.length), categories: fmtNum(categoryCount),
++    count: fmtNum(Object.keys(schema.fields || {}).length), groups: fmtNum(groups.filter((group) => !group.management).length), categories: fmtNum(categoryCount),
+   });
+ }
+ 
+ function settingsGroups() {
+   const fields = state.settingsSchema?.fields || {};
+-  return SETTINGS_GROUPS.map((group) => {
++  if (!state.settingsAdvanced) {
++    const visible = new Map(visibleSettingEntries());
++    const groups = CONSUMER_SETTING_GROUPS.map((group) => {
++      const entries = group.paths.filter((path) => visible.has(path));
++      const dirty = entries.filter((path) => state.settingsDirty.has(path)).length;
++      return { ...group, label: t(group.label), count: entries.length, dirty };
++    });
++    return [...groups, {
++      id: "services", label: t("连接与扩展"), paths: [], categories: [],
++      count: MANAGEMENT_ENTRIES.length, dirty: 0, management: true,
++    }];
++  }
++  const schemaGroups = SETTINGS_GROUPS.map((group) => {
+     const entries = Object.entries(fields).filter(([, field]) => group.categories.includes(field.category));
+     const dirty = entries.filter(([path]) => state.settingsDirty.has(path)).length;
+     return { ...group, label: t(group.label), count: entries.length, dirty };
+   }).filter((group) => group.count > 0);
++  return [...schemaGroups, {
++    id: "services", label: t("连接与扩展"), paths: [], categories: [],
++    count: MANAGEMENT_ENTRIES.length, dirty: 0, management: true,
++  }];
++}
++
++function settingBelongsToGroup(path, field, group) {
++  if (!group) return false;
++  if (state.settingsAdvanced) return group.categories?.includes(field.category);
++  return group.paths?.includes(path);
++}
++
++async function loadManagementStatus() {
++  state.managementStatusLoading = true;
++  const results = await Promise.allSettled(MANAGEMENT_ENTRIES.map(async (entry) => {
++    try {
++      const data = await api(entry.endpoint);
++      state.managementStatus[entry.id] = { text: entry.status(data), ok: true };
++    } catch (error) {
++      state.managementStatus[entry.id] = { text: t("暂不可用"), detail: error.message, ok: false };
++    }
++  }));
++  state.managementStatusLoading = false;
++  return results;
++}
++
++function managementMatches(entry, query) {
++  const haystack = `${entry.label} ${entry.description} ${entry.id}`.toLowerCase();
++  return query.split(/\s+/).every((part) => haystack.includes(part));
++}
++
++function renderManagementCards(entries = MANAGEMENT_ENTRIES) {
++  if (!entries.length) return "";
++  return `<div class="settings-subgroup">${escapeHtml(t("服务状态"))}</div><div class="settings-management-grid">${entries.map((entry) => {
++    const status = state.managementStatus[entry.id];
++    const text = status?.text || (state.managementStatusLoading ? t("读取中…") : t("暂不可用"));
++    return `<article class="settings-management-card">
++      <div class="settings-management-copy"><div class="settings-management-name">${escapeHtml(t(entry.label))}</div><div class="settings-management-desc">${escapeHtml(t(entry.description))}</div></div>
++      <div class="settings-management-foot"><span class="settings-management-status ${status?.ok === false ? "unavailable" : ""}">${escapeHtml(text)}</span><a class="secondary-button compact" href="${escapeHtml(dashboardHref(entry.target))}">${escapeHtml(t("管理"))}</a></div>
++    </article>`;
++  }).join("")}</div>`;
+ }
+ 
+ function subgroupLabel(path, field, group) {
+@@ -1859,11 +2193,15 @@ function deepEqual(a, b) {
+ async function openSettings() {
+   $("#settingsModal").classList.remove("hidden");
+   if (!state.settingsSchema) {
+-    $("#settingsFields").innerHTML = `<div class="empty-state"><p>${t("正在载入 Hermes 全量设置…")}</p></div>`;
++    $("#settingsFields").innerHTML = `<div class="empty-state"><p>${t("正在载入设置…")}</p></div>`;
+     try {
+       const [schema, config] = await Promise.all([api("/api/config/schema"), api("/api/config")]);
+       state.settingsSchema = schema;
+       state.settingsConfig = config;
++      state.modelConfig = config.model;
++      state.settingsModelProvider = typeof config.model === "object" ? String(config.model?.provider || "") : "";
++      const model = typeof config.model === "string" ? config.model : config.model?.default;
++      if (model) state.currentModel = model;
+       const groups = settingsGroups();
+       state.settingsCategory = groups[0]?.id;
+       updateSettingsMeta();
+@@ -1871,7 +2209,19 @@ async function openSettings() {
+       $("#settingsFields").innerHTML = `<div class="empty-state"><h1>${t("设置载入失败")}</h1><p>${escapeHtml(error.message)}</p></div>`;
+       return;
+     }
++  } else {
++    try { state.settingsConfig = await api("/api/config"); } catch { /* keep the last readable settings snapshot */ }
++  }
++  state.modelConfig = state.settingsConfig?.model;
++  if (!state.settingsDirty.has("model")) {
++    state.settingsModelProvider = typeof state.modelConfig === "object" ? String(state.modelConfig?.provider || "") : "";
+   }
++  const currentModel = typeof state.modelConfig === "string" ? state.modelConfig : state.modelConfig?.default;
++  if (currentModel) state.currentModel = currentModel;
++  updateSettingsModeToggle();
++  renderSettings();
++  await Promise.allSettled([loadManagementStatus(), loadModelCatalog()]);
++  updateSettingsMeta();
+   renderSettings();
+   if (window.innerWidth > 900) $("#settingsSearch").focus();
+ }
+@@ -1880,8 +2230,49 @@ function optionLabel(option) {
+   return OPTION_LABELS[option] ? t(OPTION_LABELS[option]) : (option || t("默认"));
+ }
+ 
++function consumerSelectOptions(path, field) {
++  const curated = {
++    "display.language": [["", "跟随网页语言"], ["en", "English"], ["zh", "简体中文"], ["fr", "Français"], ["ja", "日本語"], ["de", "Deutsch"], ["es", "Español"]],
++    "agent.text_verbosity": [["", "跟随模型默认"], ["low", "简洁"], ["medium", "适中"], ["high", "详细"]],
++    "display.reasoning_style": [["code", "思考区块"], ["blockquote", "引用样式"], ["subtext", "辅助说明"]],
++    "display.memory_notifications": [["off", "关闭"], ["on", "简要提示"], ["verbose", "显示更多内容"]],
++    "display.background_process_notifications": [["off", "关闭"], ["concise", "简洁"], ["result", "只显示结果"], ["error", "仅显示失败"], ["all", "详细"]],
++    "display.final_response_markdown": [["render", "保留格式"], ["strip", "纯文本"], ["raw", "原始内容"]],
++  };
++  if (curated[path]) return curated[path].map(([value, label]) => ({ value, label: t(label) }));
++  if (field.type === "select") {
++    return (field.options || []).map((value) => ({ value: String(value ?? ""), label: optionLabel(String(value ?? "")) }));
++  }
++  return null;
++}
++
+ function settingControlHtml(path, field, value) {
+   const escapedPath = escapeHtml(path);
++  if (path === "model" && !state.settingsAdvanced) {
++    const current = String(value || "");
++    const catalogRows = modelCatalogRows();
++    const options = [];
++    const seen = new Set();
++    for (const row of catalogRows) {
++      const key = `${row.provider}:${row.id}`;
++      if (!seen.has(key)) { seen.add(key); options.push(row); }
++    }
++    if (!current) options.unshift({ id: "", provider: "", label: t("未设置"), providerName: "" });
++    if (current && !seen.has(`${state.modelConfig?.provider || ""}:${current}`)) {
++      options.unshift({ id: current, provider: state.modelConfig?.provider || "", label: humanizeModel(current), providerName: "" });
++    }
++    const preferredProvider = String(state.settingsModelProvider || state.modelConfig?.provider || "");
++    let selectedIndex = options.findIndex((row) => row.id === current && row.provider === preferredProvider);
++    if (selectedIndex < 0) selectedIndex = options.findIndex((row) => row.id === current);
++    if (selectedIndex < 0 && !current) selectedIndex = 0;
++    return `<div class="settings-model-catalog">
++      <div class="settings-model-catalog-title">${escapeHtml(t("主要模型"))}</div>
++      <select class="settings-model-select" data-setting="${escapedPath}" aria-label="${escapeHtml(t("选择模型"))}">
++        ${options.length ? options.map((row, index) => `<option value="${index}" data-model="${escapeHtml(row.id)}" data-provider="${escapeHtml(row.provider || "")}" ${index === selectedIndex ? "selected" : ""}>${escapeHtml(row.label)}${row.providerName ? ` · ${escapeHtml(row.providerName)}` : ""}</option>`).join("") : `<option value="0" data-model="${escapeHtml(current)}" selected>${escapeHtml(current ? humanizeModel(current) : t("未设置"))}</option>`}
++      </select>
++      <div class="settings-model-catalog-note">${escapeHtml(t("使用聊天页同一份可用模型目录，保存后用于新会话。"))}</div>
++    </div>`;
++  }
+   if (isSensitiveSetting(path)) {
+     const hasValue = Boolean(originalSettingValue(path));
+     const dirtyValue = state.settingsDirty.get(path);
+@@ -1893,6 +2284,17 @@ function settingControlHtml(path, field, value) {
+       ${hasValue && !clearing ? `<button class="text-button danger" type="button" data-clear-setting="${escapedPath}">${t("清除")}</button>` : ""}
+     </div>`;
+   }
++  if (!state.settingsAdvanced) {
++    const choices = consumerSelectOptions(path, field);
++    if (choices) {
++      const current = String(value ?? "");
++      if (current && !choices.some((choice) => choice.value === current)) {
++        choices.push({ value: current, label: humanizeModel(current) });
++      }
++      return `<select data-setting="${escapedPath}">${choices.map((choice) =>
++        `<option value="${escapeHtml(choice.value)}" ${current === choice.value ? "selected" : ""}>${escapeHtml(choice.label || t("默认"))}</option>`).join("")}</select>`;
++    }
++  }
+   if (field.type === "boolean") {
+     return `<label class="switch-wrap"><span class="switch-state">${value ? t("开") : t("关")}</span><span class="switch"><input type="checkbox" data-setting="${escapedPath}" ${value ? "checked" : ""}><span></span></span></label>`;
+   }
+@@ -1935,6 +2337,9 @@ function parseSettingControl(control, field) {
+   if (isSensitiveSetting(path)) {
+     return control.value ? { value: control.value } : { value: originalSettingValue(path) };
+   }
++  if (path === "model" && control.classList.contains("settings-model-select")) {
++    return { value: control.selectedOptions[0]?.dataset.model || "" };
++  }
+   if (field.type === "boolean") return { value: control.checked };
+   if (control.dataset.listMode === "lines") {
+     return { value: control.value.split("\n").map((item) => item.trim()).filter(Boolean) };
+@@ -1962,6 +2367,9 @@ function renderSettings(options = {}) {
+   const groups = settingsGroups();
+   const activeGroup = groups.find((group) => group.id === state.settingsCategory) || groups[0];
+   if (activeGroup) state.settingsCategory = activeGroup.id;
++  updateSettingsModeToggle();
++  updateSettingsMeta();
++  $("#settingsFields").classList.toggle("show-setting-keys", state.settingsAdvanced);
+   $("#settingsCategories").innerHTML = groups.map((group) => `
+     <button class="settings-category ${group.id === state.settingsCategory && !query ? "active" : ""}" data-category="${escapeHtml(group.id)}">
+       <span>${escapeHtml(group.label)}${group.dirty ? `<span class="dirty-dot" title="${t("{count} 项未保存", { count: fmtNum(group.dirty) })}"></span>` : ""}</span>
+@@ -1974,23 +2382,28 @@ function renderSettings(options = {}) {
+     document.querySelector(`[data-category="${button.dataset.category}"]`)?.focus();
+   }));
+ 
+-  const allEntries = Object.entries(state.settingsSchema?.fields || {});
++  const allEntries = visibleSettingEntries();
++  const activeManagement = Boolean(activeGroup?.management);
++  const managementEntries = (activeManagement || query)
++    ? MANAGEMENT_ENTRIES.filter((entry) => !query || managementMatches(entry, query)) : [];
+   let entries = query
+     ? allEntries.filter(([path, field]) => {
+         const [name, description] = settingText(path, field);
+-        const group = groups.find((item) => item.categories.includes(field.category));
++        const group = groups.find((item) => settingBelongsToGroup(path, field, item));
+         const zhText = window.SETTINGS_ZH?.[path] || ["", ""];
+-        const haystack = `${path} ${name} ${description} ${zhText[0]} ${zhText[1]} ${t(CATEGORY_LABELS[field.category] || "")} ${CATEGORY_LABELS[field.category] || ""} ${group?.label || ""} ${(field.options || []).map(optionLabel).join(" ")}`.toLowerCase();
++        const pathText = state.settingsAdvanced ? path : "";
++        const rawText = state.settingsAdvanced ? `${zhText[0]} ${zhText[1]} ${CATEGORY_LABELS[field.category] || ""}` : "";
++        const haystack = `${pathText} ${name} ${description} ${rawText} ${t(CATEGORY_LABELS[field.category] || "")} ${group?.label || ""} ${(field.options || []).map(optionLabel).join(" ")}`.toLowerCase();
+         return query.split(/\s+/).every((part) => haystack.includes(part));
+       })
+-    : allEntries.filter(([, field]) => activeGroup?.categories.includes(field.category));
++    : allEntries.filter(([path, field]) => settingBelongsToGroup(path, field, activeGroup));
+   const categoryRank = new Map();
+-  groups.forEach((group, groupIndex) => group.categories.forEach((category, index) => {
++  groups.forEach((group, groupIndex) => (group.categories || []).forEach((category, index) => {
+     categoryRank.set(category, groupIndex * 100 + index);
+   }));
+   entries = entries
+     .map((entry, index) => [entry, index])
+-    .sort((a, b) => (categoryRank.get(a[0][1].category) - categoryRank.get(b[0][1].category)) || a[1] - b[1])
++    .sort((a, b) => ((categoryRank.get(a[0][1].category) ?? 9999) - (categoryRank.get(b[0][1].category) ?? 9999)) || a[1] - b[1])
+     .map(([entry]) => entry);
+   const totalMatched = entries.length;
+   const renderCap = query ? 200 : entries.length;
+@@ -1999,8 +2412,8 @@ function renderSettings(options = {}) {
+   let lastSubgroup = null;
+   const rows = entries.map(([path, field]) => {
+     const [name, description] = settingText(path, field);
+-    const group = groups.find((item) => item.categories.includes(field.category));
+-    const subgroup = query ? (group?.label || "") : subgroupLabel(path, field, group);
++    const group = groups.find((item) => settingBelongsToGroup(path, field, item));
++    const subgroup = query ? (group?.label || "") : state.settingsAdvanced ? subgroupLabel(path, field, group) : "";
+     const heading = subgroup && subgroup !== lastSubgroup
+       ? `<div class="settings-subgroup">${escapeHtml(subgroup)}</div>` : "";
+     lastSubgroup = subgroup;
+@@ -2010,7 +2423,7 @@ function renderSettings(options = {}) {
+       <div class="setting-copy">
+         <div class="setting-name">${escapeHtml(name)}${dirty ? `<span class="dirty-badge">${t("未保存")}</span>` : ""}</div>
+         <div class="setting-desc">${escapeHtml(description)}</div>
+-        <div class="setting-key" title="${escapeHtml(path)}">${escapeHtml(path)}${query ? ` · ${escapeHtml(t(CATEGORY_LABELS[field.category] || field.category))}` : ""}</div>
++        ${state.settingsAdvanced ? `<div class="setting-key" title="${escapeHtml(path)}">${escapeHtml(path)}${query ? ` · ${escapeHtml(t(CATEGORY_LABELS[field.category] || field.category))}` : ""}</div>` : ""}
+       </div>
+       <div class="setting-control">
+         ${settingControlHtml(path, field, settingValue(path))}
+@@ -2018,11 +2431,19 @@ function renderSettings(options = {}) {
+       </div>
+     </div>`;
+   }).join("");
+-  $("#settingsFields").innerHTML = entries.length
+-    ? rows + (totalMatched > entries.length ? `<div class="settings-more">${t("共找到 {total} 项，先显示 {shown} 项；再加一个关键词可缩小范围。", { total: fmtNum(totalMatched), shown: fmtNum(entries.length) })}</div>` : "")
+-    : `<div class="empty-state"><p>${t("没有匹配的设置。试试中文名、说明里的词，或配置键。")}</p></div>`;
++  const advancedBanner = state.settingsAdvanced ? `<aside class="settings-advanced-banner">
++    <div><strong>${escapeHtml(t("高级配置"))}</strong><p>${escapeHtml(t("这里显示 Hermes 的完整原始配置，包含内部选项和结构化字段。普通使用通常不需要修改这些内容。"))}</p></div>
++  </aside>` : "";
++  const managementHtml = managementEntries.length ? renderManagementCards(managementEntries) : "";
++  const hasContent = rows || managementHtml;
++  $("#settingsFields").innerHTML = advancedBanner + (hasContent
++    ? managementHtml + rows + (totalMatched > entries.length ? `<div class="settings-more">${t("共找到 {total} 项，先显示 {shown} 项；再加一个关键词可缩小范围。", { total: fmtNum(totalMatched), shown: fmtNum(entries.length) })}</div>` : "")
++    : `<div class="empty-state"><p>${t("没有匹配的设置。试试中文名、说明里的词，或配置键。")}</p></div>`);
+   if (options.scrollTop) $("#settingsFields").scrollTop = 0;
+ 
++  $$(".settings-model-select").forEach((control) => control.addEventListener("change", () => {
++    state.settingsModelProvider = control.selectedOptions[0]?.dataset.provider || "";
++  }));
+   $$("[data-setting]").forEach((control) => {
+     const handler = () => {
+       const path = control.dataset.setting;
+@@ -2037,7 +2458,9 @@ function renderSettings(options = {}) {
+       } else {
+         state.settingsInvalid.delete(path);
+         if (errorEl) errorEl.classList.add("hidden");
+-        if (deepEqual(parsed.value, originalSettingValue(path))) state.settingsDirty.delete(path);
++        const modelProviderChanged = path === "model" && control.classList.contains("settings-model-select")
++          && (control.selectedOptions[0]?.dataset.provider || "") !== String(state.modelConfig?.provider || "");
++        if (deepEqual(parsed.value, originalSettingValue(path)) && !modelProviderChanged) state.settingsDirty.delete(path);
+         else state.settingsDirty.set(path, parsed.value);
+       }
+       if (field.type === "boolean") {
+@@ -2080,6 +2503,17 @@ function updateSettingsSaveState() {
+   }
+ }
+ 
++function updateSettingsModeToggle() {
++  const button = $("#settingsModeToggle");
++  if (!button) return;
++  const advanced = state.settingsAdvanced;
++  const label = advanced ? "返回常用设置" : "高级配置";
++  button.textContent = t(label);
++  button.setAttribute("aria-pressed", String(advanced));
++  button.setAttribute("aria-label", t(label));
++  button.title = t(advanced ? "返回手机端常用设置" : "查看 Hermes 全部原始配置");
++}
++
+ function closeSettings() {
+   if (state.settingsDirty.size && !confirm(t("还有 {count} 项设置未保存，确定关闭吗？", { count: fmtNum(state.settingsDirty.size) }))) return false;
+   $("#settingsModal").classList.add("hidden");
+@@ -2088,6 +2522,20 @@ function closeSettings() {
+ }
+ 
+ $("#settingsButton").addEventListener("click", openSettings);
++$("#settingsModeToggle").addEventListener("click", () => {
++  state.settingsAdvanced = !state.settingsAdvanced;
++  $("#settingsSearch").value = "";
++  const groups = settingsGroups();
++  if (!groups.some((group) => group.id === state.settingsCategory)) {
++    state.settingsCategory = groups[0]?.id;
++  }
++  if (state.settingsCategory === "services" && state.settingsAdvanced) {
++    state.settingsCategory = groups.find((group) => !group.management)?.id;
++  }
++  updateSettingsModeToggle();
++  updateSettingsMeta();
++  renderSettings({ scrollTop: true });
++});
+ $("#closeSettings").addEventListener("click", closeSettings);
+ $("#settingsModal").addEventListener("click", (event) => {
+   if (event.target === event.currentTarget) closeSettings();
+@@ -2108,16 +2556,42 @@ $("#settingsSearch").addEventListener("input", () => {
+ });
+ $("#saveSettings").addEventListener("click", async () => {
+   if (!state.settingsDirty.size || state.settingsInvalid.size) return;
++  const pending = new Map(state.settingsDirty);
+   const patch = {};
+-  for (const [path, value] of state.settingsDirty) setPath(patch, path, value);
++  const modelValue = pending.get("model");
++  const modelControl = $(".settings-model-select");
++  const modelProvider = !state.settingsAdvanced
++    ? (modelControl?.selectedOptions[0]?.dataset.provider || state.settingsModelProvider)
++    : "";
++  for (const [path, value] of pending) {
++    if (path !== "model" || !modelProvider) setPath(patch, path, value);
++  }
+   const button = $("#saveSettings");
+   button.disabled = true;
+   button.textContent = t("保存中…");
+   $("#settingsStatus").textContent = t("正在保存…");
+   try {
+-    await api("/api/config", { method: "PUT", body: JSON.stringify({ config: patch }) });
++    if (pending.has("model") && modelProvider) {
++      const body = { scope: "main", provider: modelProvider, model: String(modelValue || "") };
++      let result = await api("/api/model/set", { method: "POST", body: JSON.stringify(body) });
++      if (result?.confirm_required) {
++        if (!confirm(result.confirm_message || t("此模型可能产生较高费用，是否继续？"))) {
++          $("#settingsStatus").textContent = t("模型切换已取消");
++          updateSettingsSaveState();
++          return;
++        }
++        result = await api("/api/model/set", { method: "POST", body: JSON.stringify({ ...body, confirm_expensive_model: true }) });
++      }
++    }
++    if (Object.keys(patch).length) {
++      await api("/api/config", { method: "PUT", body: JSON.stringify({ config: patch }) });
++    }
+     state.settingsConfig = await api("/api/config");
+-    const verified = [...state.settingsDirty].every(([path, value]) => {
++    state.modelConfig = state.settingsConfig.model;
++    state.settingsModelProvider = typeof state.modelConfig === "object" ? String(state.modelConfig?.provider || "") : "";
++    const savedModel = typeof state.modelConfig === "string" ? state.modelConfig : state.modelConfig?.default;
++    if (savedModel) state.currentModel = savedModel;
++    const verified = [...pending].every(([path, value]) => {
+       if (isSensitiveSetting(path)) {
+         return value === "" ? !originalSettingValue(path) : Boolean(originalSettingValue(path));
+       }
+diff --git a/webui/index.html b/webui/index.html
+index 1c6ecd9924..f34d97975b 100755
+--- a/webui/index.html
++++ b/webui/index.html
+@@ -169,10 +169,11 @@
+   <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+     <div class="settings-dialog">
+       <header class="settings-head">
+-        <div><h2 id="settingsTitle" data-i18n="设置">设置</h2><p id="settingsMeta" data-i18n="Hermes 全量设置">Hermes 全量设置</p></div>
++        <div><h2 id="settingsTitle" data-i18n="设置">设置</h2><p id="settingsMeta" data-i18n="常用设置">常用设置</p></div>
+         <div class="settings-head-actions">
+           <label class="settings-lang"><span data-i18n="界面语言">界面语言</span><select class="lang-select" aria-label="Language"></select></label>
+           <input id="settingsSearch" type="search" data-i18n-placeholder="搜索设置" placeholder="搜索设置">
++          <button id="settingsModeToggle" class="secondary-button compact" type="button" data-i18n="高级配置">高级配置</button>
+           <button id="saveSettings" class="primary-button compact" disabled data-i18n="保存">保存</button>
+           <button id="closeSettings" class="icon-button" data-i18n-aria="关闭设置" aria-label="关闭设置"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+         </div>
+diff --git a/webui/styles.css b/webui/styles.css
+index 06547bb942..cc41ef5c2d 100755
+--- a/webui/styles.css
++++ b/webui/styles.css
+@@ -668,3 +668,121 @@ body { background: #fff; }
+     transition-duration: .01ms !important;
+   }
+ }
++
++/* Consumer settings surfaces. The cards link to the existing management
++   pages, while the advanced banner keeps the raw Hermes schema discoverable
++   without making it part of the first-run settings flow. */
++.settings-management-grid {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 12px;
++  padding: 6px 0 14px;
++}
++.settings-management-card {
++  min-width: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 15px;
++  padding: 15px 16px 13px;
++  border: 1px solid #e9ebf0;
++  border-radius: 14px;
++  background: #fafbfd;
++  box-shadow: 0 1px 3px rgba(23, 31, 47, .025);
++}
++.settings-management-copy { min-width: 0; }
++.settings-management-name {
++  color: var(--ink);
++  font-size: 15px;
++  font-weight: 680;
++  line-height: 1.4;
++}
++.settings-management-desc {
++  margin-top: 3px;
++  color: var(--muted);
++  font-size: 13px;
++  line-height: 1.45;
++}
++.settings-management-foot {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 10px;
++  min-width: 0;
++}
++.settings-management-status {
++  min-width: 0;
++  overflow: hidden;
++  color: #3f8d5e;
++  font-size: 12.5px;
++  font-weight: 620;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.settings-management-status.unavailable { color: #a06d20; }
++.settings-management-foot .secondary-button { flex: 0 0 auto; }
++
++.settings-advanced-banner {
++  display: flex;
++  align-items: flex-start;
++  justify-content: space-between;
++  gap: 14px;
++  margin: 8px 0 14px;
++  padding: 13px 15px;
++  border: 1px solid #dfe7f7;
++  border-radius: 12px;
++  background: #f6f8fd;
++  color: #4c5568;
++  font-size: 13px;
++  line-height: 1.5;
++}
++.settings-advanced-banner strong {
++  display: block;
++  margin-bottom: 2px;
++  color: #28344c;
++  font-size: 14px;
++}
++.settings-advanced-banner p { margin: 0; }
++.settings-advanced-banner .secondary-button { flex: 0 0 auto; }
++
++.settings-model-catalog {
++  display: grid;
++  gap: 8px;
++  margin: 6px 0 16px;
++  padding: 12px 14px;
++  border: 1px solid #e9ebf0;
++  border-radius: 12px;
++  background: #fff;
++}
++.settings-model-catalog-title {
++  color: var(--ink);
++  font-size: 13.5px;
++  font-weight: 680;
++}
++.settings-model-catalog-note {
++  color: var(--muted);
++  font-size: 12.5px;
++  line-height: 1.45;
++}
++.settings-model-catalog select,
++.settings-model-catalog input { width: 100%; }
++
++/* In consumer mode the wire key is implementation detail. The advanced
++   surface can opt in to showing it with the `show-setting-keys` class. */
++.settings-fields:not(.show-setting-keys) .setting-key { display: none; }
++.settings-fields:not(.show-setting-keys) .setting-row { padding-top: 11px; padding-bottom: 11px; }
++
++@media (max-width: 700px) {
++  .settings-management-grid { grid-template-columns: 1fr; }
++  .settings-management-card { padding: 14px; }
++  .settings-advanced-banner { flex-direction: column; gap: 10px; }
++  .settings-advanced-banner .secondary-button { align-self: flex-start; }
++}
++
++@media (max-width: 560px) {
++  .settings-management-grid { gap: 9px; padding-bottom: 10px; }
++  .settings-management-card { gap: 12px; border-radius: 12px; padding: 13px; }
++  .settings-management-foot { align-items: flex-start; flex-direction: column; gap: 8px; }
++  .settings-management-foot .secondary-button { width: 100%; }
++  .settings-advanced-banner { margin: 6px 0 11px; padding: 12px 13px; }
++  .settings-model-catalog { padding: 11px 12px; }
++}
+-- 
+2.56.1
+
