@@ -4562,6 +4562,7 @@ struct ChatView: View {
     }
 
     /// The process summary belongs to the whole turn and is anchored above its answer.
+    @MainActor
     func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
         var result: [UUID: TurnStepsSummary] = [:]
         var root: ChatEntry?
