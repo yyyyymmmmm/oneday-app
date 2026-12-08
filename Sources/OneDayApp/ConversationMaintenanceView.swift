@@ -178,10 +178,11 @@ struct ConversationMaintenanceView: View {
         }
         .task { await reload() }
         .refreshable { await reload() }
-        .blurScaleSheet(isPresented: $showEmptyCleanup) {
+        .sheet(isPresented: $showEmptyCleanup) {
             EmptyCleanupSheet {
                 Task { await reload() }
             }
+            .presentationDetents([.medium, .large])
         }
         .confirmAlert(
             isPresented: $showBatchDeleteConfirm,

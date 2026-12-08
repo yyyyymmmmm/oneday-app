@@ -84,11 +84,12 @@ struct WebhooksView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await store.load(ops: ops) }
         .refreshable { await store.load(ops: ops) }
-        .blurScaleSheet(isPresented: $showCreate) {
+        .sheet(isPresented: $showCreate) {
             WebhookCreateForm { input in
                 let saved = await store.create(ops: ops, input: input)
                 return saved ? nil : (store.note ?? "暂时无法保存，请重试。")
             }
+            .presentationDetents([.large])
         }
         .confirmAlert(
             isPresented: Binding(

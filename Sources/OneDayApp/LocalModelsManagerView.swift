@@ -82,7 +82,7 @@ struct LocalModelsManagerView: View {
         .modifier(SettingsDetailTitle())
         .refreshable { await loadAll() }
         .task { await loadAll() }
-        .blurScaleSheet(item: $selectedRepo) { hit in
+        .sheet(item: $selectedRepo) { hit in
             NavigationStack {
                 List {
                     if loadingRepoFiles {
@@ -128,6 +128,7 @@ struct LocalModelsManagerView: View {
                     }
                 }
             }
+            .presentationDetents([.large])
         }
         .blurScaleAlert(Text("侧载本地 GGUF 模型"), isPresented: $showSideloadAlert) {
             TextField("宿主机 .gguf 文件绝对路径", text: $sideloadPath)

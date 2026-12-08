@@ -144,10 +144,11 @@ struct CronJobsView: View {
                 Task { await store.refresh() }
             }
         }
-        .blurScaleSheet(isPresented: $showBlueprints) {
+        .sheet(isPresented: $showBlueprints) {
             CronBlueprintPickerView {
                 Task { await store.refresh() }
             }
+            .presentationDetents([.large])
         }
         .confirmAlert(
             isPresented: Binding(

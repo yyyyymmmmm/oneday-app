@@ -127,10 +127,11 @@ struct SkillsView: View {
                 .accessibilityLabel("新建技能")
             }
         }
-        .blurScaleSheet(isPresented: $showCreateSkill) {
+        .sheet(isPresented: $showCreateSkill) {
             CreateSkillSheet {
                 Task { await loadInstalled() }
             }
+            .presentationDetents([.large])
         }
         .sheet(item: $installTarget) { target in
             SkillInstallConsentSheet(skill: target) { prompt in

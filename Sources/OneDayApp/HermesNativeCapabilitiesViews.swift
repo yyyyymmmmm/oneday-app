@@ -810,7 +810,7 @@ struct WorkspaceFilesBrowserView: View {
         .refreshable {
             if currentPath.isEmpty { await initialLoad() } else { await openDirectory(currentPath) }
         }
-        .blurScaleSheet(item: $editingFile) { file in
+        .sheet(item: $editingFile) { file in
             NavigationStack {
                 VStack(spacing: 0) {
                     if let saveNotice {
@@ -836,6 +836,7 @@ struct WorkspaceFilesBrowserView: View {
                     }
                 }
             }
+            .presentationDetents([.large])
         }
     }
 

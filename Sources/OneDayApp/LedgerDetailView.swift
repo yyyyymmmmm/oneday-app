@@ -179,11 +179,13 @@ struct LedgerDetailView: View {
                 await refreshWhileActive()
             }
         }
-        .blurScaleSheet(item: $diffTarget) { record in
-            NavigationStack {
-                HubDiffView(store: hubStore, record: record)
+        .navigationDestination(isPresented: Binding(
+            get: { diffTarget != nil },
+            set: { if !$0 { diffTarget = nil } }
+        )) {
+            if let diffTarget {
+                HubDiffView(store: hubStore, record: diffTarget)
             }
-            .fullscreenPopBridge()
         }
         .navigationDestination(isPresented: Binding(
             get: { selectedStep != nil },

@@ -519,7 +519,7 @@ struct CloudComputerActionCardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DesignTokens.separator, lineWidth: 0.75)
         }
-        .blurScaleSheet(isPresented: $showNativeDisplaySheet) {
+        .sheet(isPresented: $showNativeDisplaySheet) {
             NavigationStack {
                 NativeDisplayAndEventsView()
                     .toolbar {
@@ -528,6 +528,7 @@ struct CloudComputerActionCardView: View {
                         }
                     }
             }
+            .presentationDetents([.large])
         }
         .task {
             await store.refreshStatus(appState: appState)

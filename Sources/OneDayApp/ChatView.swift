@@ -1835,7 +1835,7 @@ struct ChatView: View {
         .sheet(item: $chatFallbackTarget) { target in
             FileFallbackView(target: target)
         }
-        .blurScaleSheet(item: $fileOpenTarget) { target in
+        .sheet(item: $fileOpenTarget) { target in
             FileOpenView(
                 target: target, origin: .conversation,
                 onRequestResend: { quote in
@@ -1853,6 +1853,7 @@ struct ChatView: View {
                     }
                 }
             )
+            .presentationDetents([.large])
         }
     }
 

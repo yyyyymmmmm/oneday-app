@@ -1354,7 +1354,7 @@ private struct InlineWebCodeBlockCard: View {
             DesignTokens.codeFill,
             in: RoundedRectangle(cornerRadius: OneDayMetrics.codeCorner)
         )
-        .blurScaleSheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             NavigationStack {
                 SandboxedWebArtifactPreview(
                     html: preparedHTML,

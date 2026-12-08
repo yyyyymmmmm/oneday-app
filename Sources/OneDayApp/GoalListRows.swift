@@ -619,7 +619,7 @@ struct GoalOrganizerView: View {
             }
             .disabled(newFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .blurScaleSheet(item: $moving) { row in
+        .sheet(item: $moving) { row in
             NavigationStack {
                 List {
                     Button("清单顶层") { move(row, into: nil) }
@@ -634,6 +634,7 @@ struct GoalOrganizerView: View {
                 .navigationTitle("移动到")
                 .toolbar { Button("取消") { moving = nil } }
             }
+            .presentationDetents([.medium, .large])
         }
     }
 

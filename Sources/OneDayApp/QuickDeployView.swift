@@ -1526,7 +1526,7 @@ struct QuickDeployView: View {
                 .accessibilityLabel("更多操作")
             }
         }
-        .blurScaleSheet(isPresented: $showScope) {
+        .sheet(isPresented: $showScope) {
             NavigationStack {
                 Form { configSection }
                     .settingsFormLayout()
@@ -1534,8 +1534,9 @@ struct QuickDeployView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showScope = false } } }
             }
+            .presentationDetents([.medium, .large])
         }
-        .blurScaleSheet(isPresented: $showingLogSheet) {
+        .sheet(isPresented: $showingLogSheet) {
             deployLogsSheet
         }
         // 待确认项：先走系统 .alert 一次问完（全换/全留/逐项决定）；
@@ -1565,7 +1566,7 @@ struct QuickDeployView: View {
             Text(store.pendingChanges.map(\.label).joined(separator: "、")
                 + "：这些内容与配置包新版不同，部署没有擅自覆盖。换成新版前会先备份你的旧版，可随时恢复；保留我的则本次不做任何改动。")
         }
-        .blurScaleSheet(isPresented: $showingPendingSheet) {
+        .sheet(isPresented: $showingPendingSheet) {
             pendingDecisionsSheet
         }
         .onChange(of: store.pendingChanges) { _, changes in

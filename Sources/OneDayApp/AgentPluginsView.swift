@@ -115,10 +115,11 @@ struct AgentPluginsView: View {
                 .accessibilityLabel("通过地址安装插件")
             }
         }
-        .blurScaleSheet(isPresented: $showCustomInstall) {
+        .sheet(isPresented: $showCustomInstall) {
             InstallCustomPluginSheet { identifier in
                 await installCustom(identifier: identifier)
             }
+            .presentationDetents([.medium, .large])
         }
         .refreshable { await load() }
         .task { await load() }

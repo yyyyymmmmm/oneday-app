@@ -169,8 +169,9 @@ struct ProfilesView: View {
                 }
             )
         }
-        .blurScaleSheet(item: $exportingProfile) { profile in
+        .sheet(item: $exportingProfile) { profile in
             ProfileExportSheet(profile: profile)
+                .presentationDetents([.medium, .large])
         }
         .sheet(item: $editingProfile) { profile in
             ProfileDetailEditSheet(
@@ -989,96 +990,94 @@ struct ProfileExportSheet: View {
     @State private var downloadFailed = false
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
-                if let result {
-                    if let reference = result.archiveReference {
-                        Text("档案包已生成在服务器上：")
-                            .font(.body)
-                            .foregroundStyle(DesignTokens.primaryText)
-                        Text(reference)
-                            .font(.metaMonospaced)
-                            .foregroundStyle(DesignTokens.primaryText)
-                            .textSelection(.enabled)
-                        Text("需要恢复时，在「导入档案」里填这个路径即可导回。")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                        // §393 成包：包离机——下载到
-                        // 手机后可分享、也可装到别的
-                        // 服务器（导入面「手机里的包」）
-                        if let downloadedURL {
-                            HStack(spacing: OneDayMetrics.spacingSM) {
-                                ShareLink(item: downloadedURL) {
-                                    Label(
-                                        "分享 / 存到文件",
-                                        systemImage: "square.and.arrow.up"
-                                    )
-                                }
-                                .buttonStyle(.odPrimary)
-                            }
-                            Text("已存到手机的档案包库：在另一台服务器上打开「导入档案→手机里的包」就能装上。")
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        } else {
-                            Button {
-                                Task {
-                                    await downloadPackage(
-                                        reference: reference
-                                    )
-                                }
-                            } label: {
-                                if isDownloading {
-                                    HStack(
-                                        spacing: OneDayMetrics.spacingS
-                                    ) {
-                                        ProgressView()
-                                        Text("正在下载…")
-                                    }
-                                } else {
-                                    Label(
-                                        "下载到手机",
-                                        systemImage: "square.and.arrow.down"
-                                    )
-                                }
+        VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
+            if let result {
+                if let reference = result.archiveReference {
+                    Text("档案包已生成在服务器上：")
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.primaryText)
+                    Text(reference)
+                        .font(.metaMonospaced)
+                        .foregroundStyle(DesignTokens.primaryText)
+                        .textSelection(.enabled)
+                    Text("需要恢复时，在「导入档案」里填这个路径即可导回。")
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    // §393 成包：包离机——下载到
+                    // 手机后可分享、也可装到别的
+                    // 服务器（导入面「手机里的包」）
+                    if let downloadedURL {
+                        HStack(spacing: OneDayMetrics.spacingSM) {
+                            ShareLink(item: downloadedURL) {
+                                Label(
+                                    "分享 / 存到文件",
+                                    systemImage: "square.and.arrow.up"
+                                )
                             }
                             .buttonStyle(.odPrimary)
-                            .disabled(isDownloading)
-                            if downloadFailed {
-                                InlineError("下载没成功，包还在服务器上（路径见上），稍后再试。")
-                            }
                         }
-                    } else {
-                        Text("导出已完成，但服务端没有回档案包路径。")
-                            .font(.body)
-                            .foregroundStyle(DesignTokens.primaryText)
-                    }
-                } else if failed {
-                    InlineError("导出失败，请稍后再试。")
-                } else {
-                    HStack(spacing: OneDayMetrics.spacingS) {
-                        ProgressView()
-                        Text("正在导出…")
+                        Text("已存到手机的档案包库：在另一台服务器上打开「导入档案→手机里的包」就能装上。")
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
+                    } else {
+                        Button {
+                            Task {
+                                await downloadPackage(
+                                    reference: reference
+                                )
+                            }
+                        } label: {
+                            if isDownloading {
+                                HStack(
+                                    spacing: OneDayMetrics.spacingS
+                                ) {
+                                    ProgressView()
+                                    Text("正在下载…")
+                                }
+                            } else {
+                                Label(
+                                    "下载到手机",
+                                    systemImage: "square.and.arrow.down"
+                                )
+                            }
+                        }
+                        .buttonStyle(.odPrimary)
+                        .disabled(isDownloading)
+                        if downloadFailed {
+                            InlineError("下载没成功，包还在服务器上（路径见上），稍后再试。")
+                        }
                     }
+                } else {
+                    Text("导出已完成，但服务端没有回档案包路径。")
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.primaryText)
                 }
-                Spacer()
+            } else if failed {
+                InlineError("导出失败，请稍后再试。")
+            } else {
+                HStack(spacing: OneDayMetrics.spacingS) {
+                    ProgressView()
+                    Text("正在导出…")
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(OneDayMetrics.pageGutter)
-            // 0.36.0（宪法 §5／审计 C9 同族）：撤居中
-            // 标题与手写关闭——导出状态内容领头、关
-            // 闭走系统下拉手势
-            .task {
-                do {
-                    result = try await appState.performAdmin { client, config in
-                        try await client.exportProfile(
-                            config: config, name: profile.name
-                        )
-                    }
-                } catch {
-                    failed = true
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(OneDayMetrics.pageGutter)
+        // 0.36.0（宪法 §5／审计 C9 同族）：撤居中
+        // 标题与手写关闭——导出状态内容领头、关
+        // 闭走系统下拉手势
+        .task {
+            do {
+                result = try await appState.performAdmin { client, config in
+                    try await client.exportProfile(
+                        config: config, name: profile.name
+                    )
                 }
+            } catch {
+                failed = true
             }
         }
         .fullscreenPopBridge()

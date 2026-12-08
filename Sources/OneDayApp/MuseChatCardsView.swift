@@ -972,7 +972,7 @@ struct ChatHTMLCardView: View {
             }
             .buttonStyle(.plain)
         }
-        .blurScaleSheet(isPresented: $showingDocument) {
+        .sheet(isPresented: $showingDocument) {
             NavigationStack {
                 ChatHTMLWidgetWebView(html: Self.wrappedHTML(card.html))
                     .navigationTitle("交互式卡片")
@@ -992,8 +992,7 @@ struct ChatHTMLCardView: View {
             }
             .fullscreenPopBridge()
             .presentationDetents([.large])
-        }
-        .blurScaleSheet(isPresented: $showingSource) {
+            .sheet(isPresented: $showingSource) {
             NavigationStack {
                 ScrollView {
                     Text(card.html)
@@ -1011,6 +1010,8 @@ struct ChatHTMLCardView: View {
                 }
             }
             .fullscreenPopBridge()
+            .presentationDetents([.large])
+            }
         }
     }
 

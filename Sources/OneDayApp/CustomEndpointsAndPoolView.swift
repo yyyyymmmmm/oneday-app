@@ -25,8 +25,9 @@ struct ProviderCredentialPoolView: View {
         }
         .refreshable { await loadAll() }
         .task { await loadAll() }
-        .blurScaleSheet(isPresented: $showAddPoolKeySheet) {
+        .sheet(isPresented: $showAddPoolKeySheet) {
             AddCredentialPoolKeySheet { await loadAll() }
+                .presentationDetents([.medium, .large])
         }
     }
 

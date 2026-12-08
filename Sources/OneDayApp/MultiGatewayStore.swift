@@ -210,7 +210,7 @@ struct MultiGatewaySection: View {
             guard !appState.isDemo else { return }
             store.ensureCurrentRecorded(config: appState.config, apiKey: appState.apiKey)
         }
-        .blurScaleSheet(item: $loginTarget, onDismiss: { loginPassword = "" }) { item in
+        .sheet(item: $loginTarget, onDismiss: { loginPassword = "" }) { item in
             NavigationStack {
                 Form {
                     Text(item.serverAddress)

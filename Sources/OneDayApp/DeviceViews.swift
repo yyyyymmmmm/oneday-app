@@ -620,7 +620,7 @@ struct CalendarDetailView: View {
                 }
             }
         }
-        .blurScaleSheet(isPresented: $showNewEvent) {
+        .fullScreenCover(isPresented: $showNewEvent) {
             EventEditView(
                 store: controller.dispatcher.events.store
             ) {
@@ -831,11 +831,12 @@ struct RemindersDetailView: View {
                 }
             }
         }
-        .blurScaleSheet(isPresented: $showAdd) {
+        .sheet(isPresented: $showAdd) {
             AddReminderView {
                 showAdd = false
                 Task { await load() }
             }
+            .presentationDetents([.medium, .large])
         }
         .task { await load() }
         .modifier(
