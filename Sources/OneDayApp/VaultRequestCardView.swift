@@ -138,7 +138,7 @@ struct VaultRequestCardView: View {
                 await fetchRequestStatus()
             }
         }
-        .blurScaleSheet(isPresented: $showSheet) {
+        .blurScaleSheet(isPresented: $showSheet, detent: .large) {
             if let block = resolvedBlock {
                 VaultCredentialSheet(
                     request: block,
@@ -755,6 +755,14 @@ private struct VaultCredentialSheet: View {
         })
     }
 
+    /// 卡高下限（占屏一半，与宿主 medium 档同口径）：宿主按
+    /// 内容收身定高，Box 形态藏了保存行、只剩单个钥匙字段
+    /// 时整卡矮成一小条；定下限后两种形态同高开局，内容更
+    /// 高时自然长高（宿主 86% 封顶内滚动），大字体不截断。
+    private var sheetMinHeight: CGFloat {
+        UIScreen.main.bounds.height * 0.5
+    }
+
     private var urlText: String {
         VaultRequestCardView.displayURL(for: request)
     }
@@ -817,6 +825,10 @@ private struct VaultCredentialSheet: View {
                         .buttonStyle(.plain)
                     }
 
+                    // 填充结构：内容不足下限时由这段空白把操作
+                    // 区推到底部，卡高不随字段多少伸缩
+                    Spacer(minLength: 0)
+
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.caption)
@@ -859,6 +871,7 @@ private struct VaultCredentialSheet: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
+                .frame(minHeight: sheetMinHeight)
             }
             .background(DesignTokens.pageBackground)
             .toolbar(.hidden, for: .navigationBar)
