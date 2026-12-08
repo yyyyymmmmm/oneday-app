@@ -185,17 +185,17 @@ struct ConnectorsView: View {
             async let catalog: Void = facade.loadCatalog(appState: appState)
             _ = await (base, catalog)
         }
-        .blurScaleSheet(item: $detailTarget) { target in
+        .sheet(item: $detailTarget) { target in
             detailSheet(for: target)
         }
-        .sheet(isPresented: $showAddCustomMCPSheet) {
+        .blurScaleSheet(isPresented: $showAddCustomMCPSheet) {
             AddCustomMCPServerSheet(
                 existingNames: facade.servers.map(\.name),
                 facade: facade,
                 appState: appState
             )
         }
-        .sheet(item: $activeEnterprisePreset) { preset in
+        .blurScaleSheet(item: $activeEnterprisePreset) { preset in
             EnterpriseConnectorWizardSheet(
                 preset: preset,
                 facade: facade,
@@ -1467,7 +1467,7 @@ private struct MCPCatalogInstallSheet: View {
                     .background(
                         LinearGradient(
                             colors: canConnect
-                                ? [DesignTokens.accent, DesignTokens.accent]
+                                ? [BadgeGradient.blue.top, BadgeGradient.blue.bottom]
                                 : [DesignTokens.tertiaryText, DesignTokens.tertiaryText],
                             startPoint: .leading,
                             endPoint: .trailing
