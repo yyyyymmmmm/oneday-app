@@ -443,6 +443,31 @@ final class ImportDemotionAppTests: XCTestCase {
         XCTAssertTrue(importRecorder.calls.isEmpty)
     }
 
+    /// 状态残留实锤一：importing 落盘后进程身亡，
+    /// 下次启动该态必须被当作导入中断重跑一轮并落
+    /// 定——旧口径 needsSyncAttempt 不认 importing，
+    /// syncSeed 入口直接原样返回，种子永不重试
+    func testSeedImportingResidueRerunsAfterProcessDeath() async {
+        var client = ScriptedSessionsClient()
+        client.scriptedMissingSessions = ["oneday-side-seed"]
+        let importRecorder = SessionImportRecorder()
+        client.importRecorder = importRecorder
+        let appState = AppState(client: client, demoMode: .connected)
+        let thread = makeThread(serverSessionID: "oneday-side-seed")
+        // 上一进程死在 importing 落盘之后、回读之前
+        thread.seedSyncState = .importing
+        try? context.save()
+
+        let state = await SessionSeedSyncer(appState: appState)
+            .syncSeed(
+                thread: thread, seed: seedEntriesFixture,
+                title: "测线程", model: nil, context: context
+            )
+        XCTAssertEqual(state, .syncedTextOnly)
+        XCTAssertTrue(thread.serverSeeded)
+        XCTAssertEqual(importRecorder.calls.count, 1)
+    }
+
     func testSeedImportFailureMarksFailedForRetry() async {
         var client = ScriptedSessionsClient()
         client.scriptedMissingSessions = ["oneday-side-seed"]

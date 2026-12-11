@@ -623,20 +623,33 @@ public enum ToolResultUnwrap {
 
 // MARK: - 卡级呈现（0.36.10，诊断 D2/D3）
 
-/// 工具卡的呈现判定单一真源：状态只看本卡自己的结
-/// 果回没回（诊断 D2 第一名：旧实现拿整轮 isLive 冒
-/// 充每张卡进行中，结果已回的卡也挂转圈）。整轮进
-/// 行中归轮次级指示（发送舱/导航区），永不下放单卡。
+/// 工具卡的呈现判定单一真源：状态看本卡自己的结果
+/// 回没回＋所属轮次是否已终局（诊断 D2 第一名：旧
+/// 实现拿整轮 isLive 冒充每张卡进行中，结果已回的
+/// 卡也挂转圈；反面残留：轮次早已落定、结果永不回
+/// 的卡 result=nil 恒判进行中，历史里永久转圈——
+/// 状态残留实锤二）。整轮进行中归轮次级指示（发送
+/// 舱/导航区），永不下放单卡；终局只用来给无结果
+/// 卡诚实收口，不许把已回结果的卡拖回进行中。
 public enum ToolCardPresentation {
     public enum State: Equatable, Sendable {
-        /// 本卡结果未回
+        /// 本卡结果未回、所属轮次未终局
         case running
         case succeeded
         case failed
+        /// 所属轮次已终局、本卡结果永未回：已结束
+        /// 无结果，不冒充进行中、也不冒充成功
+        case endedNoResult
     }
 
-    public static func state(of card: ToolCard) -> State {
-        guard card.result != nil else { return .running }
+    /// turnFinal＝所属轮次已终局（落定/失败/停止，
+    /// 由呈现面按在飞账判定后传入；直播面恒 false）
+    public static func state(
+        of card: ToolCard, turnFinal: Bool = false
+    ) -> State {
+        guard card.result != nil else {
+            return turnFinal ? .endedNoResult : .running
+        }
         return card.resultFailed ? .failed : .succeeded
     }
 
@@ -669,15 +682,19 @@ public enum ToolCardPresentation {
 
     /// 一行状态语（卡面副行/详情状态行共用）：
     /// · 进行中 → 「进行中」
+    /// · 终局无结果 → 「已结束，无结果」
     /// · 失败 → 「失败」＋原因首行（有才拼）
     /// · 成功有输出 → 输出首行净化
     /// · 成功无输出 → 「（无输出）」
     public static func statusLine(
-        of card: ToolCard, locale: Locale = AppLocale.uiLocale
+        of card: ToolCard, turnFinal: Bool = false,
+        locale: Locale = AppLocale.uiLocale
     ) -> String {
-        switch state(of: card) {
+        switch state(of: card, turnFinal: turnFinal) {
         case .running:
             return L10n.string("进行中", locale: locale)
+        case .endedNoResult:
+            return L10n.string("已结束，无结果", locale: locale)
         case .failed:
             if let reason = firstMeaningfulLine(of: card.result) {
                 return L10n.format("失败 · %@", locale: locale, reason)
@@ -691,15 +708,17 @@ public enum ToolCardPresentation {
 
     /// 组头摘要（诊断 D3-8）：同轮连续 ≥2 张卡收成
     /// 一组，组头一行说清总数与命运分布；失败不隐藏
-    /// （D3-9），进行中如实计数
+    /// （D3-9），进行中/终局无结果如实计数——终局后
+    /// 无结果卡不许再计入进行中、也不许混进全部完成
     public static func groupHeader(
-        cards: [ToolCard], locale: Locale = AppLocale.uiLocale
+        cards: [ToolCard], turnFinal: Bool = false,
+        locale: Locale = AppLocale.uiLocale
     ) -> String {
         let total = cards.count
-        let running = cards.filter { $0.result == nil }.count
-        let failed = cards.filter {
-            $0.result != nil && $0.resultFailed
-        }.count
+        let states = cards.map { state(of: $0, turnFinal: turnFinal) }
+        let running = states.filter { $0 == .running }.count
+        let noResult = states.filter { $0 == .endedNoResult }.count
+        let failed = states.filter { $0 == .failed }.count
         var parts = [
             L10n.format("调用了 %lld 个工具", locale: locale, total)
         ]
@@ -707,16 +726,18 @@ public enum ToolCardPresentation {
             parts.append(
                 L10n.format("%@ 个进行中", locale: locale, String(running))
             )
-            if failed > 0 {
-                parts.append(
-                    L10n.format("%@ 个失败", locale: locale, String(failed))
-                )
-            }
-        } else if failed > 0 {
+        }
+        if noResult > 0 {
+            parts.append(
+                L10n.format("%@ 个无结果", locale: locale, String(noResult))
+            )
+        }
+        if failed > 0 {
             parts.append(
                 L10n.format("%@ 个失败", locale: locale, String(failed))
             )
-        } else {
+        }
+        if running == 0, noResult == 0, failed == 0 {
             parts.append(L10n.string("全部完成", locale: locale))
         }
         return parts.joined(separator: " · ")

@@ -163,7 +163,9 @@ public struct SubagentDelegationCard: Equatable, Sendable {
 }
 
 public enum SubagentDelegationParser {
-    public static func parse(from card: ToolCard) -> SubagentDelegationCard? {
+    public static func parse(
+        from card: ToolCard, turnFinal: Bool = false
+    ) -> SubagentDelegationCard? {
         let short = ToolCardClassifier.shortName(forToolName: card.toolName).lowercased()
         guard short == "delegate_task" || short == "delegate" || short == "subagent" else {
             return nil
@@ -212,7 +214,9 @@ public enum SubagentDelegationParser {
         }()
         return SubagentDelegationCard(
             tasks: tasks,
-            state: ToolCardPresentation.state(of: card),
+            state: ToolCardPresentation.state(
+                of: card, turnFinal: turnFinal
+            ),
             output: cleanedOutput
         )
     }
@@ -240,7 +244,9 @@ public struct TerminalExecutionCard: Equatable, Sendable {
 }
 
 public enum TerminalExecutionParser {
-    public static func parse(from card: ToolCard) -> TerminalExecutionCard? {
+    public static func parse(
+        from card: ToolCard, turnFinal: Bool = false
+    ) -> TerminalExecutionCard? {
         let short = ToolCardClassifier.shortName(forToolName: card.toolName).lowercased()
         guard short == "terminal"
             || short == "execute_code"
@@ -282,7 +288,9 @@ public enum TerminalExecutionParser {
         return TerminalExecutionCard(
             command: commandText.trimmingCharacters(in: .whitespacesAndNewlines),
             kindLabel: kindLabel,
-            state: ToolCardPresentation.state(of: card),
+            state: ToolCardPresentation.state(
+                of: card, turnFinal: turnFinal
+            ),
             output: cleanedOutput
         )
     }
@@ -328,23 +336,34 @@ public enum CloudComputerActionParser {
         "box_view",
     ]
 
-    public static func parse(from card: ToolCard) -> CloudComputerActionCard? {
+    public static func parse(
+        from card: ToolCard, turnFinal: Bool = false
+    ) -> CloudComputerActionCard? {
         let short = ToolCardClassifier.shortName(forToolName: card.toolName)
             .lowercased()
 
         if passiveBrowseShortNames.contains(short) {
             // 被动浏览里若工具结果明确卡在登录/人机，仍出单卡
             guard requiresHumanTakeover(card) else { return nil }
-            return makeCard(from: card, needsTakeover: true)
+            return makeCard(
+                from: card, needsTakeover: true,
+                turnFinal: turnFinal
+            )
         }
 
         if explicitTakeoverShortNames.contains(short) {
-            return makeCard(from: card, needsTakeover: true)
+            return makeCard(
+                from: card, needsTakeover: true,
+                turnFinal: turnFinal
+            )
         }
 
         if short == "computer_act" || short == "computer_use" {
             guard requiresHumanTakeover(card) else { return nil }
-            return makeCard(from: card, needsTakeover: true)
+            return makeCard(
+                from: card, needsTakeover: true,
+                turnFinal: turnFinal
+            )
         }
 
         return nil
@@ -385,7 +404,8 @@ public enum CloudComputerActionParser {
     }
 
     private static func makeCard(
-        from card: ToolCard, needsTakeover: Bool
+        from card: ToolCard, needsTakeover: Bool,
+        turnFinal: Bool = false
     ) -> CloudComputerActionCard {
         let detail: String = {
             if !card.summary.isEmpty { return card.summary }
@@ -397,7 +417,9 @@ public enum CloudComputerActionParser {
         return CloudComputerActionCard(
             title: card.title,
             detail: detail,
-            state: ToolCardPresentation.state(of: card),
+            state: ToolCardPresentation.state(
+                of: card, turnFinal: turnFinal
+            ),
             needsTakeover: needsTakeover
         )
     }

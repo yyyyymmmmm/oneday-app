@@ -127,6 +127,10 @@ struct FeedView: View {
     /// 讨论派活失败真因（假动作扫查 1.1：派活失败
     /// 如实报，不开空线程冒充已讨论）
     @State private var discussError: String?
+    /// 讨论派活在飞集（派活双跑守卫）：同帖连点只
+    /// 派一轮——确定性 submission_id（feed-{uid}）
+    /// 是服务端幂等第二道，本集挡客户端重复建会话
+    @State private var discussingPostIDs: Set<String> = []
     @State private var swipeRemoval = SpringSwipeRemoval()
 
     /// 页顶浮层的实测重叠高度（§126）：顶距改条件
@@ -1023,21 +1027,28 @@ struct FeedView: View {
     /// 再堆空会话；复用不覆盖其草稿（本路根本不
     /// 写草稿账），关联在但线程已删则补建并改写
     /// 关联（与点子流 openIdeaChat 同形）
-    /// 原生帖走真派活（见 discuss 本体）；本地回落
-    /// 路（非原生帖/插件未装）仍是引用卡＋亲笔。
+    /// 讨论只走真派活一条路：非原生帖/插件未装如
+    /// 实报错，不再换路本地引用线程冒充讨论已开
+    /// （discussLocally 本地回落已删——换路即假动
+    /// 作，派活双跑批）。
     private func discuss(_ post: BridgeFeedPost) {
+        guard !discussingPostIDs.contains(post.id) else { return }
+        discussingPostIDs.insert(post.id)
         markRead(post)
         // 真派活（假动作扫查 1.1 根治）：插件只回
         // canonical 意图，客户端真建 canonical 会话
         // 并 prompt.submit，受理后开该线程看回复；
-        // 虚构会话 id 永不落盘。非原生帖/插件未装回
-        // 本地引用线程（亲笔发送），其余失败如实报。
+        // 虚构会话 id 永不落盘。非原生/未开通如实
+        // 报错，不换路。
         Task {
+            defer { discussingPostIDs.remove(post.id) }
             do {
                 guard let receipt = try await store.discussNative(
                     appState: appState, post: post
                 ) else {
-                    discussLocally(post)
+                    discussError = L10n.string(
+                        "这条动态不是服务器原生动态，没法派活讨论。"
+                    )
                     return
                 }
                 let existing = appState.sessionLedger
@@ -1056,35 +1067,14 @@ struct FeedView: View {
                 appState.router.drawerThreadSelection = outcome.thread.id
                 appState.router.mainTabSwitchRequest = .chat
             } catch OneDayBridgeError.bridgeMissing {
-                discussLocally(post)
+                discussError = L10n.string(
+                    "这台服务器还没开通动态派活，讨论没有发出去。"
+                )
             } catch {
                 discussError = (error as? LocalizedError)?
                     .errorDescription ?? error.localizedDescription
             }
         }
-    }
-
-    private func discussLocally(_ post: BridgeFeedPost) {
-        let thread: ChatThread
-        if let linkedID = appState.sessionLedger.threadID(
-            forFeedDiscussPostID: post.id
-        ), let existing = fetchThread(linkedID) {
-            thread = existing
-        } else {
-            let fresh = ChatThread()
-            modelContext.insert(fresh)
-            try? modelContext.save()
-            appState.sessionLedger.linkFeedDiscussThread(
-                fresh.id, postID: post.id
-            )
-            thread = fresh
-        }
-        // §210：引用直写目标线程的待发状态（落点决定
-        // 与引用写入同动作完成），不再经全局种子
-        appState.pendingQuotes.feedQuotesByThread[thread.id] =
-            FeedPostQuote(post: post)
-        appState.router.drawerThreadSelection = thread.id
-        appState.router.mainTabSwitchRequest = .chat
     }
 
     /// 按 id 取本地线程（点子流 fetchThread 同形）
@@ -1240,7 +1230,7 @@ struct FeedView: View {
         switch ref.refType {
         case .idea:
             IdeaDetailView(
-                store: ideasStore, kanban: kanban, ideaID: ref.id
+                store: ideasStore, ideaID: ref.id
             )
         case .goal:
             GoalDetailView(store: goalsStore, goalID: ref.id)

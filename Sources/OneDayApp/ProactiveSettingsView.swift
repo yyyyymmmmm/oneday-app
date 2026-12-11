@@ -671,16 +671,53 @@ final class ContentRefreshFeedback {
     }
     private(set) var phase: Phase?
     private(set) var token = UUID()
+    /// 本轮进行态起始时刻（begin/转 reading 时记）：
+    /// begin 自愈判陈旧用，见 staleInProgressLimit
+    private var phaseStartedAt: Date?
 
-    func begin() -> UUID? {
-        guard phase != .requesting && phase != .reading else { return nil }
+    /// 进行态陈旧上限：生成等待上限 30 秒＋重拉读数
+    /// 余量（waitUntilSettled 硬上限 32 秒同族）。超
+    /// 此仍停在 requesting/reading＝本轮所有者已早
+    /// 退/身亡（切账号 guard return 曾把相位永久卡
+    /// 死、begin 恒 nil 再也刷不动——状态残留实锤
+    /// 三），begin 见陈旧进行态直接接管自愈，不等
+    /// 90 秒视图兜底（视图不在场时兜底根本不跑）
+    static let staleInProgressLimit: TimeInterval = 40
+
+    func begin(now: Date = Date()) -> UUID? {
+        if phase == .requesting || phase == .reading {
+            let started = phaseStartedAt ?? .distantPast
+            guard now.timeIntervalSince(started)
+                >= Self.staleInProgressLimit
+            else { return nil }
+            // 陈旧进行态：旧轮 token 作废（其迟到
+            // update 被 token 围栏挡下），新轮接管
+        }
         token = UUID()
         phase = .requesting
+        phaseStartedAt = now
         return token
     }
 
-    func update(_ value: Phase, token: UUID) {
-        if self.token == token { phase = value }
+    func update(_ value: Phase, token: UUID, now: Date = Date()) {
+        guard self.token == token else { return }
+        phase = value
+        // 转 reading 重新起算陈旧钟（生成段与读取段
+        // 各自有界）；落定清钟
+        phaseStartedAt = value == .reading ? now : nil
+    }
+
+    /// 本轮所有者早退复位（切账号/换配置 guard）：
+    /// 相位立即回 nil、token 作废，下一记 begin 不
+    /// 被上一轮残留卡死。只认本轮 token，不许误清
+    /// 已被新轮接管的相位
+    func abandon(token: UUID) {
+        guard self.token == token,
+              phase == .requesting || phase == .reading
+        else { return }
+        self.token = UUID()
+        phase = nil
+        phaseStartedAt = nil
     }
 
     func failIfHung(token: UUID) {
@@ -689,11 +726,13 @@ final class ContentRefreshFeedback {
         // 稍后返回，也不能把失败提示覆写成永久转圈。
         self.token = UUID()
         phase = .failed(L10n.string("更新等待时间较长，当前进度无法确认。可以重试。"))
+        phaseStartedAt = nil
     }
 
     func clear() {
         token = UUID()
         phase = nil
+        phaseStartedAt = nil
     }
 
     /// 下拉刷新服务端生成等待上限：工作区路径触发定时任务同步回执、超时 600 秒，

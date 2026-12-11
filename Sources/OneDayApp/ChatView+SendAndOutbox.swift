@@ -540,7 +540,7 @@ extension ChatView {
                             jitterUnit: Double.random(in: 0...1)
                         )
                     case .offlineParked, .rateLimitedParked,
-                         .stopped:
+                         .steerUnknownParked, .stopped:
                         break
                     }
                 }
@@ -597,6 +597,16 @@ extension ChatView {
                             entry: entry,
                             earliestBackoff: earliestBackoff
                         ),
+                        threadID: thread.id
+                    )
+                    return
+                case .steerUnknownParked:
+                    // steer 未知停泊：不报离线失败（可能
+                    // 已吸收），排钟续对账——对账认账即
+                    // 收口、证明未吸收才放行提交
+                    armOutboxWake(
+                        earliestBackoff
+                            ?? Date().addingTimeInterval(15),
                         threadID: thread.id
                     )
                     return
@@ -1285,11 +1295,43 @@ extension ChatView {
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
         var busy = attached.running || otherInFlight
+        // steer 未知停泊对账（派活双跑批）：上轮 steer
+        // 回执丢失的条目，续投前先 transcript 对账——
+        // 已吸收认账收口、证明未吸收才放行、判不清继
+        // 续停泊。不许跳过对账直接再 steer/submit，
+        // 那是同一句跑两遍的双跑口
+        if BusyModeStore.isSteerUnknown(userEntry.id) {
+            let messages = try? await appState.performAdmin { client, cfg in
+                try await client.sessionMessages(
+                    config: cfg, id: sessionID
+                )
+            }
+            switch SteerUnknownReconcile.decision(
+                messages: messages, text: tail.content,
+                entryCreatedAt: userEntry.createdAt,
+                targetBusy: busy
+            ) {
+            case .absorbed:
+                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                BusyModeStore.setBadge(.steered, for: userEntry.id)
+                userEntry.markSendState(.delivered, in: modelContext)
+                appState.outboxRetry.clear(entryID: userEntry.id)
+                return .accepted
+            case .park:
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                userEntry.markPendingSend(in: modelContext)
+                return .steerUnknownParked
+            case .notAbsorbed:
+                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
+            }
+        }
         if busy, busyMode == .steer, attachments.isEmpty, fileRefs.isEmpty {
-            let status = await appState.gatewaySync.steer(
+            let outcome = await appState.gatewaySync.steer(
                 storedSessionID: sessionID, text: tail.content,
                 generation: attached.generation)
-            if status == "redirected" || status == "queued" {
+            switch outcome {
+            case .absorbed:
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 BusyModeStore.setBadge(.steered, for: userEntry.id)
                 userEntry.markSendState(.delivered, in: modelContext)
@@ -1299,13 +1341,24 @@ extension ChatView {
                     tier: .brief
                 )
                 return .accepted
+            case .unknown:
+                // 回执丢失、可能已吸收：停泊对账，不许
+                // 换路排队 submit 重发同一句（旧口径落
+                // 回排队＝已吸收时双跑）。标记跨进程，
+                // 泵排钟续投时先过上方对账门
+                BusyModeStore.setSteerUnknown(true, for: userEntry.id)
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                userEntry.markPendingSend(in: modelContext)
+                showNotice(
+                    L10n.string("插话结果未确认，已停泊对账，不会重复发送"),
+                    tier: .brief
+                )
+                return .steerUnknownParked
+            case .notAbsorbed:
+                // 证明未吸收（拒绝/没发出去）：落回排
+                // 队提交不双跑，徽标明示降级
+                BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
             }
-            // rejected/nil（拒绝或未知）：不许假装已
-            // 插话删账——旧口径 nil 即标送达，消息
-            // 可能从未被吸收且无重试。落回排队提交
-            // （不丢条；极端下 steer 已吸收但回执丢，
-            // 至多下一轮重复一句，好过静默丢失）
-            BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
         } else if busy, busyMode == .steer {
             // 带附件 steer 不吸收、实际排队：徽标明示
             // 降级，不许静默（菜单侧已禁用插话项，点按

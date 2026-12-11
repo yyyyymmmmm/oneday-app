@@ -12,6 +12,7 @@ import SwiftData
 enum BusyModeStore {
     private static let entryModesKey = "busyMode.entryModes"
     private static let badgesKey = "busyMode.badges"
+    private static let steerUnknownKey = "busyMode.steerUnknown"
     private static let cap = 300
 
     enum Badge: String {
@@ -49,6 +50,34 @@ enum BusyModeStore {
 
     static func isSteered(_ entryID: UUID) -> Bool {
         badge(for: entryID) == .steered
+    }
+
+    /// steer 结果未知停泊标记（跨进程存活）：在册
+    /// 条目续投前必须先 transcript 对账（Core
+    /// SteerUnknownReconcile），对账认账/证明未吸收
+    /// 后才清标；标记丢了最坏退回旧风险，不丢消息
+    static func isSteerUnknown(_ entryID: UUID) -> Bool {
+        let list = UserDefaults.standard.stringArray(
+            forKey: steerUnknownKey
+        ) ?? []
+        return list.contains(entryID.uuidString)
+    }
+
+    static func setSteerUnknown(_ unknown: Bool, for entryID: UUID) {
+        var list = UserDefaults.standard.stringArray(
+            forKey: steerUnknownKey
+        ) ?? []
+        if unknown {
+            if !list.contains(entryID.uuidString) {
+                list.append(entryID.uuidString)
+            }
+            if list.count > cap {
+                list = Array(list.suffix(cap))
+            }
+        } else {
+            list.removeAll { $0 == entryID.uuidString }
+        }
+        UserDefaults.standard.set(list, forKey: steerUnknownKey)
     }
 
     static func setBadge(_ badge: Badge, for entryID: UUID) {

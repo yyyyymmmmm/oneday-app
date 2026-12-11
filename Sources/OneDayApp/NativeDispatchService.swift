@@ -140,12 +140,13 @@ enum NativeDispatchService {
                 existingThread, title: title, sessionID: sessionID,
                 modelName: modelName, modelContext: modelContext
             )
-            let entry = ChatEntry(role: "user", content: intent.text, thread: thread)
-            entry.clientMessageID = intent.submissionID
+            let entry = materializeEntry(
+                thread: thread, intent: intent,
+                modelContext: modelContext
+            ).entry
             if let rowID = admission.userRowID, let numeric = Int(rowID) {
                 entry.serverRowID = numeric
             }
-            modelContext.insert(entry)
             entry.markSendState(.accepted, in: modelContext)
             var ledger = RunLedgerEntry(
                 threadID: thread.id.uuidString,
@@ -201,12 +202,13 @@ enum NativeDispatchService {
                 existingThread, title: title, sessionID: sessionID,
                 modelName: modelName, modelContext: modelContext
             )
-            let entry = ChatEntry(
-                role: "user", content: intent.text, thread: thread)
-            entry.clientMessageID = intent.submissionID
-            modelContext.insert(entry)
+            let materialized = materializeEntry(
+                thread: thread, intent: intent,
+                modelContext: modelContext
+            )
+            let entry = materialized.entry
             entry.markSendState(.delivered, in: modelContext)
-            if !finalContent.isEmpty {
+            if materialized.isNew, !finalContent.isEmpty {
                 let assistant = ChatEntry(
                     role: "assistant", content: finalContent,
                     thread: thread)
@@ -237,14 +239,37 @@ enum NativeDispatchService {
                 existingThread, title: title, sessionID: sessionID,
                 modelName: modelName, modelContext: modelContext
             )
-            let entry = ChatEntry(role: "user", content: intent.text, thread: thread)
-            entry.clientMessageID = intent.submissionID
-            modelContext.insert(entry)
+            let entry = materializeEntry(
+                thread: thread, intent: intent,
+                modelContext: modelContext
+            ).entry
             entry.markPendingSend(in: modelContext)
             thread.updatedAt = Date()
             try? modelContext.save()
             return Outcome(thread: thread, sessionID: sessionID, admitted: false)
         }
+    }
+
+    /// 意图条目落盘（确定性 submission_id 配套）：
+    /// 同一意图（feed-{uid}/idea-{iid}）重复派活时
+    /// 服务端同键回同一 admission，本地也只许有一
+    /// 条——已有同 clientMessageID 条目直接复用，
+    /// 不许每次点讨论都在线程里堆一条重复用户消息
+    private static func materializeEntry(
+        thread: ChatThread, intent: NativeDispatchReceipt.Canonical,
+        modelContext: ModelContext
+    ) -> (entry: ChatEntry, isNew: Bool) {
+        if let existing = thread.entries.first(where: {
+            $0.clientMessageID == intent.submissionID
+        }) {
+            return (existing, false)
+        }
+        let entry = ChatEntry(
+            role: "user", content: intent.text, thread: thread
+        )
+        entry.clientMessageID = intent.submissionID
+        modelContext.insert(entry)
+        return (entry, true)
     }
 
     private static func materializeThread(

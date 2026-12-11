@@ -153,9 +153,13 @@ def _intent(kind, ref_id, text):
     # No session exists yet: session_id stays null. The client creates a
     # real canonical session and prompt.submits this text into it; a
     # fabricated id here used to be persisted client-side as if real.
+    # submission_id is DETERMINISTIC per intent (feed-{uid} / idea-{iid}):
+    # a random suffix made every double-tap / retry a brand-new intent
+    # that dispatched a second run (dispatch double-run). Same key
+    # resubmitted returns the same admission server-side.
     return {"session_id": None, "run_id": None,
             "canonical": {"method": "prompt.submit",
-                          "submission_id": f"oneday-{kind}-{ref_id}-{uuid.uuid4().hex[:12]}",
+                          "submission_id": f"{kind}-{ref_id}",
                           "text": text}}
 
 def feed_discuss(db, uid):

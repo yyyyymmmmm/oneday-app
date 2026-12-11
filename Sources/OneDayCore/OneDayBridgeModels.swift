@@ -1573,38 +1573,6 @@ public struct BridgeIdeaCreateRequest: Encodable, Equatable, Sendable {
     }
 }
 
-// MARK: - 点子转任务计划
-
-/// 点子 → kanban 任务的载荷组装（纯函数，单测钉死）：
-/// 标题直用点子标题；正文＝详情（有才带行）＋关联目标
-/// 行（挂了且目标名可解析才带）＋来源行。任务本体经
-/// P3 KanbanStore.createTask 落板并回读确认，本计划
-/// 只管「建成什么样」，不管成没成
-public enum IdeaTaskPlan {
-    public static func make(
-        idea: BridgeIdea, goalTitle: String?
-    ) -> (title: String, body: String) {
-        var lines: [String] = []
-        let detail = idea.detail.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        if !detail.isEmpty {
-            lines.append(detail)
-        }
-        if idea.goalId != nil, let goalTitle, !goalTitle.isEmpty {
-            lines.append("关联目标：\(goalTitle)")
-        }
-        let evidence = idea.evidence.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        if !evidence.isEmpty {
-            lines.append("依据：\(evidence)")
-        }
-        lines.append("来源：点子")
-        return (title: idea.title, body: lines.joined(separator: "\n"))
-    }
-}
-
 // MARK: - 已转任务本地标记
 
 /// 【0.32.0 退役为真源】「已转任务」标记曾只存本地

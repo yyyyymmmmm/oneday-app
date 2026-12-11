@@ -869,10 +869,19 @@ final class GatewaySyncClient {
         return CanonicalAdmission.parse(r)
     }
 
-    /// session.steer 回执 status：queued/redirected/rejected；
-    /// nil＝未知（不许冒充未注入诱导重发）。
+    /// session.steer 结果三分：已吸收（queued/
+    /// redirected）／证明未吸收（status=rejected、
+    /// RPC 明确拒绝、或根本没发出去）／未知（传输
+    /// 中断回执丢失，可能已吸收——不许冒充未注入
+    /// 诱导换路重发，调用方停泊对账）。
+    enum SteerOutcome: Equatable {
+        case absorbed
+        case notAbsorbed
+        case unknown
+    }
+
     func steer(storedSessionID: String, text: String,
-               generation: Int?) async -> String? {
+               generation: Int?) async -> SteerOutcome {
         // 代次必须新鲜：attach 缓存的 generation 不随
         // 事件更新，旧代次 steer 必吃 stale_generation
         let fresh = await refreshSnapshot(
@@ -883,12 +892,29 @@ final class GatewaySyncClient {
         }
         guard let session,
               let gen = fresh?.generation ?? generation
-                ?? session.generation,
-              let r = await rpcResult(.steer, params: CanonicalWire.params(
+                ?? session.generation
+        else { return .notAbsorbed }
+        switch await rpcOutcome(
+            method: CanonicalVerb.steer.rawValue,
+            params: CanonicalWire.params(
                 .steer, sessionID: session.runtimeID,
-                text: text, generation: gen))
-        else { return nil }
-        return r["status"] as? String
+                text: text, generation: gen),
+            timeout: 15
+        ) {
+        case .result(let r):
+            switch r["status"] as? String {
+            case "queued", "redirected":
+                return .absorbed
+            case "rejected":
+                return .notAbsorbed
+            default:
+                return .unknown
+            }
+        case .refused:
+            return .notAbsorbed
+        case .unknown:
+            return .unknown
+        }
     }
 
     func interrupt(storedSessionID: String, generation: Int?,

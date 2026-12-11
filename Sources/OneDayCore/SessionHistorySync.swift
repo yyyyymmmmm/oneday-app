@@ -42,9 +42,18 @@ public enum SeedSyncState: String, Equatable, Sendable {
     }
 
     /// 本态下种子是否还欠一轮同步尝试（调度触发点
-    /// 的统一判据：待导入与失败待重试才排队）
+    /// 的统一判据：待导入、失败待重试、导入中断都
+    /// 排队）。importing 落盘后进程身亡（杀后台/
+    /// 崩溃/断电）时，磁盘上的 importing 只剩「上
+    /// 一轮没跑完」一种解释——本进程内真在飞由调
+    /// 度器 seedSyncTasks 在飞集挡重入，不靠本态
+    /// 自锁；旧口径 importing 不欠账＝身亡即永不
+    /// 重试、种子义务静默烂在盘上（状态残留实锤
+    /// 一）。重跑安全：回读决策＋稳定 request_id
+    /// 双层幂等，已落的种子认账不重导
     public var needsSyncAttempt: Bool {
         self == .pending || self == .failed
+            || self == .importing
     }
 }
 

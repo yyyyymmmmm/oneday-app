@@ -218,6 +218,10 @@ struct ChatView: View {
         /// 端明示等待时长，条目折回待发、唤醒钟已
         /// 在停泊点排好，到点自动续——不是失败
         case rateLimitedParked
+        /// steer 结果未知停泊：插话可能已吸收，条目
+        /// 折回待发等 transcript 对账，不许换路排队
+        /// submit 重发同一句（派活双跑批）
+        case steerUnknownParked
         case stopped
     }
     /// 本轮 run 的状态机（0.31.0）：相位与终态证据的
@@ -5131,6 +5135,21 @@ struct ChatView: View {
         return Self.isUserFacingInteractiveToolCard(card)
     }
 
+    /// 落盘工具卡所属轮次是否已终局（状态残留实锤
+    /// 二）：本条还在直播 partial 集、或其轮主正是
+    /// 当前在飞 run 的用户条目＝未终局；其余落盘卡
+    /// 的轮次早已落定/中断，result=nil 须标已结束
+    /// 无结果，不许在历史里永久转圈冒充进行中
+    func toolCardTurnFinal(_ entry: ChatEntry) -> Bool {
+        if livePartialEntryIDs.contains(entry.id) { return false }
+        if activeRunThreadID == currentThreadID,
+           let owner = entry.turnOwnerID,
+           owner.uuidString == activeRunUserEntryID {
+            return false
+        }
+        return true
+    }
+
     static func isUserFacingInteractiveToolCard(_ card: ToolCard) -> Bool {
         GoalToolReceipt(card: card) != nil || TodoChecklistParser.parse(from: card) != nil
             || ClarifyPromptParser.parse(from: card) != nil
@@ -6101,9 +6120,13 @@ struct ChatView: View {
                     input = choice
                     send()
                 }
-            } else if let subagentCard = SubagentDelegationParser.parse(from: card) {
+            } else if let subagentCard = SubagentDelegationParser.parse(
+                from: card, turnFinal: toolCardTurnFinal(entry)
+            ) {
                 SubagentDelegationCardView(card: subagentCard)
-            } else if let cloudCard = CloudComputerActionParser.parse(from: card) {
+            } else if let cloudCard = CloudComputerActionParser.parse(
+                from: card, turnFinal: toolCardTurnFinal(entry)
+            ) {
                 CloudComputerActionCardView(card: cloudCard) {
                     activeCloudTakeover = CloudComputerTarget(
                         id: "live-box",

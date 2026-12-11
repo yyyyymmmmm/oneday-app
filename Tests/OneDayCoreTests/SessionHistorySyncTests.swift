@@ -84,8 +84,11 @@ final class SessionHistorySyncTests: XCTestCase {
     func testSeedSyncStateNeedsSyncAttempt() {
         XCTAssertTrue(SeedSyncState.pending.needsSyncAttempt)
         XCTAssertTrue(SeedSyncState.failed.needsSyncAttempt)
+        // importing 落盘后身亡＝导入中断，启动须重跑，
+        // 不许永不重试（状态残留实锤一）
+        XCTAssertTrue(SeedSyncState.importing.needsSyncAttempt)
         for state in [
-            SeedSyncState.notOwed, .importing, .syncedTextOnly,
+            SeedSyncState.notOwed, .syncedTextOnly,
             .serverHeld, .localOnly,
         ] {
             XCTAssertFalse(state.needsSyncAttempt)

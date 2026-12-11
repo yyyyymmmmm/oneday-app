@@ -169,7 +169,7 @@ struct IdeasView: View {
             )) {
                 if let selectedIdeaID {
                     IdeaDetailView(
-                        store: store, kanban: kanban,
+                        store: store,
                         ideaID: selectedIdeaID,
                         startAtWhy: detailStartAtWhy
                     )
@@ -617,7 +617,6 @@ struct IdeaDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     let store: IdeasStore
-    let kanban: KanbanStore
     let ideaID: String
     /// 2026-12-06：卡面 why 入口点开时为真，sheet
     /// 出场即滚到 why 节；其余入口（行点按/回跳）
@@ -1127,15 +1126,25 @@ struct IdeaDetailView: View {
     /// 插件 canonical 意图→真建 canonical 会话并
     /// prompt.submit→受理后才标 built→开线程看回
     /// 复。派活失败点子保持待阅＋行内真因；非原生
-    /// 点子/插件未装回落看板转任务旧路。
+    /// 点子/插件未装如实报错——转看板换路已删，不
+    /// 许拿建任务冒充派活已开。在飞守卫在 store
+    /// actingIDs（同点子连点只派一轮，派活双跑）。
     private func startIdeaChat(_ idea: BridgeIdea) async {
+        guard store.beginDispatch(ideaID: idea.id) else { return }
+        defer { store.endDispatch(ideaID: idea.id) }
         let receipt: NativeDispatchReceipt?
         do {
             receipt = try await store.runNative(
                 appState: appState, idea: idea
             )
         } catch OneDayBridgeError.bridgeMissing {
-            receipt = nil
+            store.noteDispatchFailure(
+                ideaID: idea.id,
+                message: L10n.string(
+                    "这台服务器还没开通点子派活，没有发出去。"
+                )
+            )
+            return
         } catch {
             store.noteDispatchFailure(
                 ideaID: idea.id,
@@ -1145,14 +1154,12 @@ struct IdeaDetailView: View {
             return
         }
         guard let receipt else {
-            await store.convertToTask(
-                appState: appState, idea: idea, kanban: kanban
+            store.noteDispatchFailure(
+                ideaID: idea.id,
+                message: L10n.string(
+                    "这个点子不是服务器原生点子，没法派活。"
+                )
             )
-            if let fresh = store.ideas.first(
-                where: { $0.id == idea.id }
-            ), fresh.taskId != nil, store.notes[idea.id] == nil {
-                openIdeaChat(fresh)
-            }
             return
         }
         do {
