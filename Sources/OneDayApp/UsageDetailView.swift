@@ -627,7 +627,7 @@ struct UsageDetailView: View {
     private var notesBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Token 按输入＋输出计，缓存读不并入。")
-            Text("估算费用由服务端按价格表折算，仅供参考。")
+            Text("月用量为插件估算口径（读会话聚合，辅助用量可能漏计），不是精确账；活动账为近似口径。估算费用按价格表折算，仅供参考。")
             if let refreshed = cache.periods[queryDays]?.refreshed {
                 Text("数据更新于 \(refreshed.formatted(date: .abbreviated, time: .shortened))")
             }
