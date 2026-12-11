@@ -69,7 +69,7 @@ final class PushPrepStructureTests: XCTestCase {
         let mainClient = try source("Sources/OneDayApp/HermesClient.swift")
         let adminOpsClient = try source("Sources/OneDayApp/HermesClient+AdminAndOps.swift")
         let client = mainClient + "\n" + adminOpsClient
-        XCTAssertTrue(client.contains("/api/push/devices/"))
+        XCTAssertTrue(client.contains("/api/plugins/oneday/push/devices/"))
         XCTAssertTrue(client.contains("pushEndpointNotReady"))
         let appState = try source(
             "Sources/OneDayApp/AppState.swift"

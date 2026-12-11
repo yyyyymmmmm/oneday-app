@@ -113,6 +113,7 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
         let path = url.path
         guard path == "/api/files/download"
                 || path == "/api/files/stream"
+                || path == "/api/plugins/oneday/files/download"
         else { return false }
         return URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.contains { $0.name == "ticket" } == true

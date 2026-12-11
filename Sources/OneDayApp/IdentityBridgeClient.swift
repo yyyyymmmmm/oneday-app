@@ -66,7 +66,7 @@ struct IdentityAvatarState: Codable, Sendable {
 final class IdentityBridgeClient: @unchecked Sendable {
     private let hermes: HermesClient
 
-    private static let avatarPath = "/api/identity/avatar"
+    private static let avatarPath = "/api/plugins/oneday/identity/avatar"
     private static let stateRelativePath = "oneday/avatar_state.json"
     private static let avatarDirRelativePath = "oneday/avatars"
 

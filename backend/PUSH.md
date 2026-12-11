@@ -1,14 +1,28 @@
-# iOS 远程通知
+# iOS 远程通知（sealed 信封口径）
 
-Hermes Dashboard 的 `/api/push/devices/{installation_uuid}` 复用已登录用户的面板会话。PUT 登记或轮换 APNs 令牌，GET 查询本机状态，DELETE 撤销本机登记。服务端把记录保存在该实例数据卷的 SQLite 库中，按用户区分。接口回执只包含登记和发送状态。撤销会清理令牌并保留旧安装 ID 的作废标记，以防延迟的 PUT 恢复登记。
+登记与发送端都在 OneDay 插件（`plugin/oneday/`），官方原装 Hermes 不打补丁。
+登记路由：`PUT/GET/DELETE /api/plugins/oneday/push/devices/{installation_uuid}`
+（插件 SQLite 存储，DELETE 撤销并清令牌）。回执 `sender_available` 按真实
+配置返回：relay 与封缄钥匙都配齐才为 `true`，否则 `false` 且
+`delivery_status` 给原因码（`relay_not_configured` / `seal_key_missing`），
+不再有硬编码桩。
 
-客户端在连接成立、回到前台时读取 iOS 通知授权，收到系统令牌后才发起登记。用户在系统设置关闭通知后，下次连接会取消登记。退出登录会用原会话尝试撤销设备并清理本地登记。离线退出时远端撤销需另行确认。用户可以在「设置 → 通知 → 推送准备」查看当前状态。
+## Sealed 信封与 relay 契约
 
-付费签名构建需要让对应的 App ID 和 provisioning profile 都具备 Push Notifications 能力。重新生成 Tuist 工程后，归档时设置这两个 Xcode build settings：
+- 插件发送时把 `{title, body}` 用 AES-256-GCM 封缄（钥匙
+  `ONEDAY_PUSH_SEAL_KEY`，base64 的 32 字节；AAD = installation id），
+  信封格式 `{v:1, alg:"AES-256-GCM", nonce, ciphertext, tag}`（base64）。
+- 插件只把信封交给自营 relay：`POST {ONEDAY_PUSH_RELAY_URL}/v1/push`，
+  体 `{installation, envelope}`。relay 只见密文，看不到标题/正文。
+- APNs 钥匙集中在 relay；relay 持 installation→device token 映射与封缄
+  钥匙的解封端，解封后组 APNs payload 投递。Apple 与 relay 之间只有
+  占位/密文口径以 relay 实现为准，插件侧不直连 APNs、不持 APNs 钥匙。
+- 插件内工具 `oneday_push_send` 与路由 `POST /api/plugins/oneday/push/send`
+  共用同一发送端。
 
-- `ONEDAY_APNS_ENTITLEMENTS=App/OneDayPush.entitlements`
-- `ONEDAY_APNS_ENVIRONMENT=development`（开发包）或 `production`（TestFlight / App Store）
+客户端登记时机、付费签名构建的 Push Notifications 能力与
+`ONEDAY_APNS_ENTITLEMENTS` / `ONEDAY_APNS_ENVIRONMENT` 设置不变（见 git
+历史旧版说明）；向插件登记成功只说明服务器已保存设备记录。
 
-这两个设置只作用于主 App。可用 `codesign -d --entitlements :- <OneDayApp.app>` 核对最终签名中的 `aps-environment`。默认免费侧载及未签名构建省略推送权益。Apple 负责签名授权，向 Dashboard 登记成功只说明服务器已保存设备记录。
-
-本版回执的 `sender_available` 为 `false`，`delivery_status` 为 `unverified`。Gateway 的共享 API key 及房间授权各有运行作用域，发送前须把业务事件绑定到可向其投递的设备主体，再接入 APNs provider。动态定时任务依产品策略静默运行。真机送达仍需签名构建、有效 provider 凭据、Apple 的响应及设备端观察。[Apple 远程通知服务](https://developer.apple.com/documentation/usernotifications/setting-up-a-remote-notification-server)
+未验证明说：真机 APNs 送达（锁屏可达、relay 只见密文的线上实证）待真机
+验收，本期只有插件侧封缄/解封与登记的单测证据，不冒充已送达。

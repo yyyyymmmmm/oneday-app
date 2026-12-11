@@ -112,14 +112,14 @@ extension HermesClient {
         config: ServerConfig
     ) async throws -> ServerNotificationListResponse {
         try await getJSON(
-            config: config, path: "/api/notifications",
+            config: config, path: "/api/plugins/oneday/notifications",
             endpoint: L10n.string("通知账本"),
             query: [URLQueryItem(name: "limit", value: "50")]
         )
     }
 
     func inboxReceipts(config: ServerConfig, lookup: [String], read: [String], removed: [String]) async throws -> InboxReceipts {
-        try await sendJSONDecoding(config: config, path: "/api/notifications/receipts", method: "POST", endpoint: "通知同步", body: [
+        try await sendJSONDecoding(config: config, path: "/api/plugins/oneday/notifications/receipts", method: "POST", endpoint: "通知同步", body: [
             "lookup": .array(lookup.map(JSONValue.string)), "read": .array(read.map(JSONValue.string)),
             "removed": .array(removed.map(JSONValue.string))
         ])
@@ -130,7 +130,7 @@ extension HermesClient {
     ) async throws {
         guard !ids.isEmpty else { return }
         try await sendJSON(
-            config: config, path: "/api/notifications/read",
+            config: config, path: "/api/plugins/oneday/notifications/read",
             method: "POST", endpoint: L10n.string("通知已读"),
             body: ["ids": .array(ids.map { .number(Double($0)) })]
         )
@@ -900,7 +900,7 @@ extension HermesClientProtocol {
 
 extension HermesClient {
     func fileCatalog(config: ServerConfig, apiKey: String, before: Int64?) async throws -> FileCatalogPage {
-        let endpoint = config.gatewayEndpoint("/api/files/catalog")
+        let endpoint = config.gatewayEndpoint("/api/plugins/oneday/files/catalog")
         var url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
         if let before { url?.queryItems = [URLQueryItem(name: "before", value: String(before))] }
         return try await fileCatalogJSON(url: url?.url ?? endpoint, apiKey: apiKey, method: "GET")
@@ -924,7 +924,7 @@ extension HermesClient {
         guard fileID.utf8.count == 64,
               fileID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw HermesError.unexpectedStatus(endpoint: L10n.string("资源库"), status: 404) }
-        return "/api/files/catalog/" + fileID
+        return "/api/plugins/oneday/files/catalog/" + fileID
     }
 
     private func fileCatalogJSON<T: Decodable>(url: URL, apiKey: String, method: String) async throws -> T {

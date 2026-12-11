@@ -1,0 +1,83 @@
+import os, sys, tempfile, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["ONEDAY_PLUGIN_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["ONEDAY_FILES_ROOT"] = tempfile.mkdtemp()
+import core
+
+class CoreTest(unittest.TestCase):
+    def setUp(self): self.db = core.connect()
+    def test_aes256_known_vector(self):
+        out = core._aes256_block(bytes(range(32)),
+            bytes.fromhex("00112233445566778899aabbccddeeff"))
+        self.assertEqual(out.hex(), "8ea2b7ca516745bfeafc49904b496089")
+    def test_seal_roundtrip_and_tamper(self):
+        key = bytes(range(32))
+        env = core.aes_gcm_seal(key, b"title/body secret", b"inst-1")
+        self.assertNotIn("secret", str(env))
+        self.assertEqual(core.aes_gcm_open(key, env, b"inst-1"), b"title/body secret")
+        env["ciphertext"] = env["ciphertext"][:-4] + "AAAA"
+        with self.assertRaises(ValueError): core.aes_gcm_open(key, env, b"inst-1")
+    def test_context_operations_bound(self):
+        ctx = core.context()
+        self.assertEqual(ctx["notFoundSemantics"], "pluginRequired")
+        self.assertIn("push", ctx["unavailable"])  # no relay configured in test
+        self.assertTrue(all(op in ctx["operations"] for op in
+                            ("push.register", "files.catalog", "avatar.get")))
+    def test_receipts_and_notifications(self):
+        self.assertEqual(core.list_notifications(self.db)["unread"], 0)
+        core.receipts(self.db, [], ["a"], ["b"])
+        self.assertEqual(core.receipts(self.db, ["a", "b", "c"], [], []),
+                         {"read": ["a"], "removed": ["b"]})
+    def test_avatar_and_push_registration(self):
+        core.avatar_put(self.db, {"currentId": "x", "items": []})
+        self.assertEqual(core.avatar_get(self.db)["currentId"], "x")
+        r = core.push_register(self.db, "inst-1", {"device_token": "t"})
+        self.assertTrue(r["registered"]); self.assertFalse(r["sender_available"])
+        self.assertEqual(r["delivery_status"], "relay_not_configured")
+        core.push_remove(self.db, "inst-1")
+        self.assertFalse(core.push_status(self.db, "inst-1")["registered"])
+    def test_catalog_and_path_guard(self):
+        p = Path(os.environ["ONEDAY_FILES_ROOT"]) / "a.txt"; p.write_text("hi")
+        fid = core.catalog_register(self.db, "a.txt")
+        page = core.catalog_list(self.db)
+        self.assertEqual(page["data"][0]["file_id"], fid)
+        self.assertIn("/api/plugins/oneday/files/download",
+                      core.catalog_ticket(self.db, fid)["download_url"])
+        with self.assertRaises(ValueError): core._safe_path("../escape")
+    def test_analytics_estimate_basis(self):
+        self.assertEqual(core.analytics_usage()["basis"], "estimate")
+
+if __name__ == "__main__": unittest.main()
+
+class PluginApiImportTest(unittest.TestCase):
+    def test_router_registers_all_operations(self):
+        import types
+        fastapi = types.ModuleType("fastapi")
+        routes = []
+        class APIRouter:
+            def _reg(self, method, path):
+                def deco(fn): routes.append((method, path)); return fn
+                return deco
+            def get(self, p): return self._reg("GET", p)
+            def post(self, p): return self._reg("POST", p)
+            def put(self, p): return self._reg("PUT", p)
+            def delete(self, p): return self._reg("DELETE", p)
+        fastapi.APIRouter = APIRouter
+        fastapi.Body = lambda *a, **k: None
+        fastapi.Query = lambda *a, **k: None
+        fastapi.HTTPException = type("HTTPException", (Exception,),
+            {"__init__": lambda s, code, msg="": setattr(s, "code", code)})
+        responses = types.ModuleType("fastapi.responses")
+        responses.FileResponse = object
+        fastapi.responses = responses
+        sys.modules["fastapi"] = fastapi
+        sys.modules["fastapi.responses"] = responses
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "plugin_api", Path(__file__).resolve().parent.parent
+            / "dashboard" / "plugin_api.py")
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        self.assertEqual(len(routes), 17)
+        self.assertIn(("GET", "/context"), routes)
+        self.assertIn(("POST", "/push/send"), routes)
