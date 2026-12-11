@@ -211,7 +211,8 @@ public enum SessionLedgerMerge {
             source: source, sessionKey: sessionKey
         )
         if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(effective, sessionID: id) {
+           !SessionSources.isNonUserChannel(
+               effective, sessionID: id, rawSource: source) {
             return "R2"
         }
         if id.hasPrefix(SessionClassifier.appSideSessionPrefix) {
@@ -230,7 +231,7 @@ public enum SessionLedgerMerge {
         if let effective,
            SessionSources.structuralSystem.contains(effective),
            !SessionSources.isCanonicalLocalSession(
-               id: id, source: effective
+               id: id, source: source
            ) {
             return "R5"
         }

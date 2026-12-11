@@ -228,9 +228,12 @@ public enum SessionSources {
     /// R2 例外谓词（带 id 形态）：canonical 本地
     /// 会话是人开的，不因 source=local 被压层
     public static func isNonUserChannel(
-        _ effective: String?, sessionID: String
+        _ effective: String?, sessionID: String,
+        rawSource: String?
     ) -> Bool {
-        if isCanonicalLocalSession(id: sessionID, source: effective) {
+        // 双认只认 source 本体：sessionKey 回落的
+        // "local"（kanban/缺失）不借此放宽
+        if isCanonicalLocalSession(id: sessionID, source: rawSource) {
             return false
         }
         return isNonUserChannel(effective)
@@ -537,7 +540,8 @@ public enum SessionClassifier {
         // 级——线程本体保留、分类跟随会话继续往下判
         // （沿 DrawerSideChatFilter 现行口径）
         if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(effective, sessionID: id) {
+           !SessionSources.isNonUserChannel(
+               effective, sessionID: id, rawSource: source) {
             return .mine
         }
         // R3 App 铸旁聊前缀（R2 未命中：本地线程已删
@@ -577,7 +581,7 @@ public enum SessionClassifier {
         if let effective,
            SessionSources.structuralSystem.contains(effective),
            !SessionSources.isCanonicalLocalSession(
-               id: id, source: effective
+               id: id, source: source
            ) {
             return .system
         }

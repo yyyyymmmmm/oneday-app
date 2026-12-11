@@ -197,20 +197,23 @@ final class SegmentReducerTests: XCTestCase {
     /// delta offset 重放去重；complete 重放不重复轮。
     func testRoute1PreStartIdleAndReplayDedupe() {
         var reducer = SegmentReducer()
-        reducer.apply(.messageStart(turnID: "t1"), now: 0)
+        // start 前的 session.info running=false 不误落定
         reducer.apply(.sessionInfo(running: false), now: 0)
+        reducer.apply(.messageStart(turnID: "t1"), now: 0)
         XCTAssertEqual(reducer.currentTurn?.isSettled, false)
         reducer.applyDelta("命令", offset: 0, now: 1)
         reducer.applyDelta("命令", offset: 0, now: 2)
+        // offset=1 的增量「令行」＝全文[1...]，与已显
+        // 「命令」重叠 1 字，剪后拼「行」→「命令行」
         reducer.applyDelta("令行", offset: 1, now: 3)
         XCTAssertEqual(
-            reducer.currentTurn?.segments.last?.text, "命令令行")
-        reducer.apply(.messageComplete("命令令行"), now: 4)
+            reducer.currentTurn?.segments.last?.text, "命令行")
+        reducer.apply(.messageComplete("命令行"), now: 4)
         reducer.apply(.sessionInfo(running: true), now: 4)
         reducer.apply(.sessionInfo(running: false), now: 5)
         XCTAssertEqual(reducer.currentTurn?.isSettled, true)
         let turnCount = reducer.turns.count
-        reducer.apply(.messageComplete("命令令行"), now: 6)
+        reducer.apply(.messageComplete("命令行"), now: 6)
         XCTAssertEqual(reducer.turns.count, turnCount)
     }
 

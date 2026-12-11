@@ -238,7 +238,7 @@ final class FeedbackFullDiagnosticsTests: XCTestCase {
 
 
         let tabBar = try source("Sources/OneDayApp/TabBarDiag.swift")
-        XCTAssertTrue(tabBar.contains("tabbar-diagnostics.txt"))
+        XCTAssertTrue(tabBar.contains("tabbar-diag.json"))
         XCTAssertFalse(
             tabBar.contains("ShareLink(item: TabBarDiagStore"),
             "底栏诊断不许退回纯文本 ShareLink"
