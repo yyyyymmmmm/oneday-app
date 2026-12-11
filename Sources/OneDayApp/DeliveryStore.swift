@@ -260,23 +260,45 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
         }
     }
 
+    /// 旧交付三路回落（鉴权横扫 S1）：dashboard 面见
+    /// Bearer 只验 Bearer、不回落 cookie，旧 AT/网关钥
+    /// 打 `/api/oneday-bridge/*` 会吃 401 且新鲜 cookie
+    /// 被连带判死——故 401 不许终局，须同路改纯 cookie
+    /// 再试、仍不通才落网关面 Bearer。桥 sidecar 在位
+    /// 时首路 Bearer 照旧直通，不回归；无钥（纯密码
+    /// 会话）只走纯 cookie 一路，不再以 noKey 挡路。
+    /// 403/5xx/传输失败仍终局，不拿回落掩盖真故障。
     nonisolated static func readLegacy(config: ServerConfig, key: String, id: String, suffix: String,
                           send: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)) async throws -> Data {
         guard BridgeDelivery.isValidID(id), ["", "/thumb", "/cover", "/content"].contains(suffix) else {
             throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
         }
-        guard !key.isEmpty else { throw OneDayBridgeError.noKey }
         let resource = "/deliveries/" + id + suffix
-        let paths = [config.endpoint("/api/oneday-bridge" + resource), config.gatewayEndpoint("/v1/oneday" + resource)]
-        for url in paths {
+        let dashboard = config.endpoint("/api/oneday-bridge" + resource)
+        var attempts: [(url: URL, bearer: Bool)] = []
+        if !key.isEmpty { attempts.append((dashboard, true)) }
+        attempts.append((dashboard, false))
+        if !key.isEmpty {
+            attempts.append((config.gatewayEndpoint("/v1/oneday" + resource), true))
+        }
+        for (index, attempt) in attempts.enumerated() {
+            let url = attempt.url
             var request = URLRequest(url: url)
-            request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
-            let (data, http) = try await send(request)
-            if http.statusCode == 404 { continue }
-            guard (200...299).contains(http.statusCode) else {
-                throw HermesError.fromHTTPResponse(endpoint: "交付内容", status: http.statusCode, data: data)
+            if attempt.bearer {
+                request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
             }
-            return data
+            let (data, http) = try await send(request)
+            if (200...299).contains(http.statusCode) { return data }
+            let canFallBack = index < attempts.count - 1
+                && (http.statusCode == 401 || http.statusCode == 404)
+            if canFallBack { continue }
+            // 末路 404 保持 unexpectedStatus 分型：
+            // 上层靠它判「查无此号」落账，不许被错误码
+            // 提取改写成 serverError 漏过终局判定
+            if http.statusCode == 404 {
+                throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+            }
+            throw HermesError.fromHTTPResponse(endpoint: "交付内容", status: http.statusCode, data: data)
         }
         throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
     }

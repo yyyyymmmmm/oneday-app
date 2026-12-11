@@ -30,9 +30,11 @@ extension HermesClient {
     ) async -> RouteProbeResult? {
         var request = URLRequest(url: config.endpoint(path))
         request.timeoutInterval = 15
-        if let apiKey {
+        // 面校验（S7）：探针路径任意，Bearer 只许打
+        // 网关面，dashboard 面纯 cookie 探
+        if let bearer = Self.gatewayBearer(apiKey, path: path) {
             request.setValue(
-                "Bearer \(apiKey)", forHTTPHeaderField: "Authorization"
+                "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
             )
         }
         guard let (data, http) = try? await dataRequest(request)

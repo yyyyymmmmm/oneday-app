@@ -21,11 +21,10 @@ enum CredentialKey {
     /// 下替代 api.key，断开连接一并清除。
     static let passwordSession = "auth.passwordSession"
     /// 旧桥共用钥的发放键（0.5.0–0.32.1 历史）：设置页
-    /// 「桥钥匙」曾写入本键、桥客户端曾以它作 Bearer。
-    /// 0.33.1 起无人读写（桥请求改用 api.key、入口在服
-    /// 务器内部换钥，见 BridgeCredential）；键名保留作档
-    /// 案，存量值不删（回滚 0.32.1 时仍可用），不并入
-    /// all（断开连接不清它，生命周期独立）
+    /// 「桥钥匙」曾写入本键。0.33.1 起无人再写，
+    /// BridgeCredential 仍把它作兜底读（api.key 与 AT
+    /// 皆无时）；存量值不删（回滚 0.32.1 时仍可用），
+    /// 不并入 all（断开连接不清它，生命周期独立）
     static let writeGateKey = "writegate.key"
 
     static let all = [baseURL, username, password, apiKey, shortLivedTokenPair, passwordSession]

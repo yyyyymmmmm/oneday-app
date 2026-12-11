@@ -1145,6 +1145,14 @@ final class AppState {
         if let storedSession {
             passwordSession = storedSession
             sessionAPIKey = storedSession.accessToken
+            // 双存清理（S4）：已采纳密码会话，旧 api.key
+            // 与 adopt 同口径删净，防直读 api.key 的属主
+            // 计算继续用旧值。仅 username 在场时删——
+            // 属主按 username 计才稳定；无 username 时
+            // 属主按钥哈希，删钥会换格子孤儿化本地数据
+            if !storedUsername.isEmpty, !storedKey.isEmpty {
+                KeychainStore.delete(account: CredentialKey.apiKey)
+            }
         }
         if !storedPassword.isEmpty { sessionPassword = storedPassword }
         if UserDefaults.standard.string(forKey: Self.legacyChatOwnerKey) == nil {
@@ -1186,6 +1194,10 @@ final class AppState {
         return false
     }
 
+    /// 当前 Bearer 钥（S3 口径）：密钥模式＝长期网关
+    /// 钥，密码模式＝AT 镜像，两者同槽不同物。只许
+    /// 当场打网关面；落盘/回填密钥框前先判
+    /// hasPasswordSession，AT 绝不冒充长期钥。
     var apiKey: String? {
         // 演示假值：只会被递给 DemoHermesClient，不出设备
         if isDemo { return "demo-api-key" }
@@ -1380,6 +1392,15 @@ final class AppState {
         return false
     }
 
+    /// 当前是否持有密码会话（AT/RT）：此时 apiKey 计算
+    /// 属性回的是 AT 镜像，不是长期网关钥——凡要落盘
+    /// 或回填「API 密钥」处都须先过本判定（S3/S5）。
+    var hasPasswordSession: Bool {
+        guard !isDemo else { return false }
+        return passwordSession != nil
+            || KeychainStore.readPasswordSession() != nil
+    }
+
     /// Dashboard 鉴权是否在场（密码会话或可静默重登的已存密码）：
     /// WS 聊天与插件/dashboard 产品面只认它，不需要网关钥匙。
     var hasDashboardAuth: Bool {
@@ -1513,7 +1534,10 @@ final class AppState {
             // 密码登录只认 Dashboard 会话（上游 basic provider 原生）：
             // 聊天走 WS 票据、产品面走插件/dashboard 鉴权，整链不再
             // 静默 reveal API_SERVER_KEY（0008/0009 退役口径）。
-            // 网关 Bearer 面（/v1/*）只认用户自备密钥登录的钥匙。
+            // AT 镜像进 sessionAPIKey 供 performGateway 打
+            // 网关 Bearer 面（/v1/*），401 走换票重试；服务
+            // 端是否接受 AT 作 /v1 Bearer 未实测验证（S3），
+            // 不许把 AT 当长期网关钥落盘或回填密钥框。
             guard isDemo || sessionTokens != nil else {
                 throw OnboardingFailure(
                     step: .serviceInfo, kind: .keyUnavailable
@@ -1896,9 +1920,13 @@ final class AppState {
         shortLivedTokenPair = nil
         sessionAPIKey = nil
         sessionPassword = nil
+        // 密码会话同批清（S4）：不清则 apiKey 计算属性
+        // 还能从旧 AT 复活，熔断等于没熔
+        passwordSession = nil
         credentialsGraceUntil = nil
         KeychainStore.delete(account: CredentialKey.password)
         KeychainStore.delete(account: CredentialKey.apiKey)
+        KeychainStore.deletePasswordSession()
         KeychainStore.deleteShortLivedTokenPair()
         resetSessionScope()
         leaveChatAccount()

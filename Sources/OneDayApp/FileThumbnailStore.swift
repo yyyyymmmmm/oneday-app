@@ -76,9 +76,9 @@ final class FileThumbnailStore {
         )
     }
 
-    /// 取字节通道组（§144）：原图走宿主 performAdmin
-    /// 文件下载、变体走桥 rendition 端点（Bearer 经
-    /// BridgeCredential 统一读，宽度固定 360 档）——FileThumbnailView／
+    /// 取字节通道组（§144）：原图与变体同走宿主
+    /// performAdmin 纯 cookie 文件下载（无 Bearer、
+    /// 无桥 rendition）——FileThumbnailView／
     /// 文件卡／影音预取三处同源，不各拼一份
     ///
     /// 失败收敛（2026-12-02 卡顿卡死批）：本工厂是文

@@ -354,7 +354,8 @@ struct ServerDetailView: View {
         if usernameText.isEmpty {
             usernameText = appState.resolvedDashboardUsername()
         }
-        if apiKeyText.isEmpty {
+        // 密码会话下 apiKey 是 AT 镜像，不回填密钥框（S3）
+        if apiKeyText.isEmpty, !appState.hasPasswordSession {
             apiKeyText = appState.apiKey ?? ""
         }
     }
@@ -395,7 +396,8 @@ struct ServerDetailView: View {
             serverText = config.baseString
             usernameText = user
             passwordText = ""
-            apiKeyText = appState.apiKey ?? apiKeyText
+            // 密码登录后 apiKey 是 AT，不进密钥框（S3）
+            apiKeyText = ""
             // 验证成功后立刻本地复检：登录对接必须完成，否则不算成功
             guard let synced = appState.apiKey, !synced.isEmpty else {
                 saveFailed = true

@@ -1600,6 +1600,26 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         return components.url ?? base
     }
 
+    /// Bearer 面校验（鉴权横扫 S7）：dashboard/plugin
+    /// 面见 Bearer 只验 Bearer、不回落 cookie，旧 AT/
+    /// 网关钥打过去会连带判死新鲜 cookie（feed 同病
+    /// 出处）。通用 helper 在此单点把关：只有网关面
+    /// 路径（/v1/*、/health*）或显式 gatewaySurface
+    /// 才许带 Bearer，其余一律丢弃走纯 cookie——
+    /// 调用方传错也不复发。
+    static func gatewayBearer(
+        _ bearer: String?, path: String, gatewaySurface: Bool = false
+    ) -> String? {
+        guard let bearer, !bearer.isEmpty else { return nil }
+        let clean = path.hasPrefix("/") ? path : "/" + path
+        let isGatewayPath = clean == "/v1" || clean.hasPrefix("/v1/")
+            || clean == "/health" || clean.hasPrefix("/health/")
+        guard gatewaySurface || isGatewayPath else {
+            return nil
+        }
+        return bearer
+    }
+
     func getJSON<T: Decodable>(
         config: ServerConfig, path: String, endpoint: String,
         query: [URLQueryItem] = [], bearer: String? = nil,
@@ -1609,7 +1629,7 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         if let timeout {
             request.timeoutInterval = timeout
         }
-        if let bearer {
+        if let bearer = Self.gatewayBearer(bearer, path: path) {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         let (data, http) = try await dataRequest(request)
@@ -1635,45 +1655,15 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         config: ServerConfig, apiKey: String, path: String,
         endpoint: String
     ) async throws -> T {
+        guard let bearer = Self.gatewayBearer(apiKey, path: path) else {
+            throw HermesError.apiKeyRejected
+        }
         var request = URLRequest(url: config.endpoint(path))
         request.setValue(
-            "Bearer \(apiKey)", forHTTPHeaderField: "Authorization"
+            "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
         )
         let (data, http) = try await dataRequest(request)
         guard http.statusCode == 200 else {
-            if http.statusCode == 401 || http.statusCode == 403 {
-                OneDayNetworkTransport.shared.notifyGatewayAuthRejected(endpoint: endpoint)
-                throw HermesError.apiKeyRejected
-            }
-            throw HermesError.fromHTTPResponse(
-                endpoint: endpoint,
-                status: http.statusCode,
-                data: data,
-                retryAfterSeconds: Self.retryAfterSeconds(from: http)
-            )
-        }
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            throw HermesError.decodingFailed(endpoint: endpoint)
-        }
-    }
-
-    /// Bearer POST＋编码请求体＋解码响应：401/403 → apiKeyRejected；
-    /// 其余非 2xx 统一经 HermesError.fromHTTPResponse 拦截
-    func bearerPostJSON<T: Decodable, B: Encodable>(
-        config: ServerConfig, apiKey: String, path: String,
-        body: B, endpoint: String
-    ) async throws -> T {
-        var request = URLRequest(url: config.endpoint(path))
-        request.httpMethod = "POST"
-        request.setValue(
-            "Bearer \(apiKey)", forHTTPHeaderField: "Authorization"
-        )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try encoder.encode(body)
-        let (data, http) = try await dataRequest(request)
-        guard (200...299).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
                 OneDayNetworkTransport.shared.notifyGatewayAuthRejected(endpoint: endpoint)
                 throw HermesError.apiKeyRejected
@@ -1715,7 +1705,9 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         if let timeout {
             request.timeoutInterval = timeout
         }
-        if let bearer, !bearer.isEmpty {
+        if let bearer = Self.gatewayBearer(
+            bearer, path: path, gatewaySurface: gatewaySurface
+        ) {
             request.setValue(
                 "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
             )
@@ -1744,7 +1736,7 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         var request = URLRequest(url: config.endpoint(path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let bearer {
+        if let bearer = Self.gatewayBearer(bearer, path: path) {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try encoder.encode(body)

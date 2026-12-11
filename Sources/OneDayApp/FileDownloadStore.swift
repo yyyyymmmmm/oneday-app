@@ -192,9 +192,10 @@ final class FileDownloadStore: NSObject {
 
     /// 开始或续传：同 file_id 单飞；已落盘直接回
     /// downloaded；有续传数据走 `withResumeData`，
-    /// 否则新起任务。票据 URL 本身即凭证，一般不
-    /// 需 Bearer；服务端另有要求时调用方传 token。
-    func start(_ file: FilePart, bearerToken: String? = nil) {
+    /// 否则新起任务。票据 URL 本身即凭证、纯票据
+    /// ＋cookie 下载，不带 Bearer（S8：旧 bearerToken
+    /// 参数零调用方已删，防 dashboard 面 Bearer 同病）。
+    func start(_ file: FilePart) {
         if let ready = localURL(for: file) {
             states[file.fileID] = .downloaded(ready)
             return
@@ -228,13 +229,7 @@ final class FileDownloadStore: NSObject {
                 states[file.fileID] = .failed
                 return
             }
-            var request = URLRequest(url: url)
-            if let bearerToken, !bearerToken.isEmpty {
-                request.setValue(
-                    "Bearer \(bearerToken)",
-                    forHTTPHeaderField: "Authorization"
-                )
-            }
+            let request = URLRequest(url: url)
             task = session.downloadTask(with: request)
         }
         task.taskDescription = owner + "/" + file.fileID
@@ -293,7 +288,11 @@ final class FileDownloadStore: NSObject {
     }
 
     static func resumeURL(for file: FilePart) -> URL {
-        directory(for: file).appendingPathComponent("resume.data")
+        // v2 换名（S8）：旧 resume.data 可能内嵌带
+        // Bearer 的原请求，续传会原样重放旧头打票据
+        // URL；换名即弃旧续传、全新下载，旧文件成孤儿
+        // 随缓存清理，不再被读
+        directory(for: file).appendingPathComponent("resume-v2.data")
     }
 
     static func metaURL(for file: FilePart) -> URL {

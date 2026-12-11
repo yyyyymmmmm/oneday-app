@@ -37,14 +37,47 @@ final class MultiGatewayStore {
         load()
     }
 
-    func ensureCurrentRecorded(config: ServerConfig?, apiKey: String?) {
+    /// 记录当前网关（鉴权横扫 S5）：密码会话的 AT 不是
+    /// 长期 apiKey，绝不落盘进 savedGateway.*，更不许
+    /// 覆盖实例原有真网关钥——密码模式（有密码会话或
+    /// config 带 username）只记地址＋username、apiKey
+    /// 留空/保旧；仅密钥模式才记录 apiKey。存量已被
+    /// AT 污染的实例（apiKey 与当前 AT 全等）顺手清掉，
+    /// 防日后 switchTo 拿旧 AT 当直连钥。
+    func ensureCurrentRecorded(
+        config: ServerConfig?, apiKey: String?,
+        isPasswordSession: Bool = false
+    ) {
         guard let config else { return }
         let normalized = config.baseString
-        let key = apiKey ?? ""
-        let owner = config.localAccountID(gatewayKey: key)
-        if let idx = instances.firstIndex(where: { $0.accountID == owner }) {
+        let username = config.username?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let recordedUsername = (username?.isEmpty == false) ? username : nil
+        let passwordMode = isPasswordSession || recordedUsername != nil
+        let key = passwordMode ? "" : (apiKey ?? "")
+        var ownerConfig = config
+        ownerConfig.username = recordedUsername
+        let owner = ownerConfig.localAccountID(gatewayKey: key)
+        // 密码模式属主按 username 计（无 username 时按
+        // 空钥计），与存量实例的 accountID 口径可能不
+        // 一致——再按地址＋username 兜底匹配，防每轮
+        // 刷新 AT 都新增一条重复实例
+        let idx = instances.firstIndex(where: { $0.accountID == owner })
+            ?? instances.firstIndex(where: { item in
+                passwordMode
+                    && item.username == recordedUsername
+                    && (ServerConfig(rawInput: item.serverAddress)?.baseString
+                        ?? item.serverAddress) == normalized
+            })
+        if let idx {
             instances[idx].lastConnectedAt = Date()
-            if let apiKey, !apiKey.isEmpty {
+            if let recordedUsername {
+                instances[idx].username = recordedUsername
+            }
+            if isPasswordSession, let apiKey, !apiKey.isEmpty,
+               instances[idx].apiKey == apiKey {
+                instances[idx].apiKey = ""
+            } else if !passwordMode, let apiKey, !apiKey.isEmpty {
                 instances[idx].apiKey = apiKey
             }
         } else {
@@ -53,7 +86,7 @@ final class MultiGatewayStore {
                     name: config.host,
                     serverAddress: normalized,
                     apiKey: key,
-                    username: config.username,
+                    username: recordedUsername,
                     note: "当前主网关",
                     lastConnectedAt: Date()
                 ),
@@ -106,6 +139,10 @@ final class MultiGatewayStore {
                     KeychainStore.save(item.apiKey, account: name)
                     guard KeychainStore.read(account: name) == item.apiKey else { return false }
                 }
+            } else {
+                // 钥已清（AT 污染清理/用户清空）：钥匙串
+                // 残项同批删净，防下次 load 把旧钥复活
+                KeychainStore.delete(account: Self.keyName(item.id))
             }
             metadata[index].apiKey = ""
         }
@@ -208,7 +245,10 @@ struct MultiGatewaySection: View {
         .listRowInsets(OneDayMetrics.settingsRowInsets)
         .onAppear {
             guard !appState.isDemo else { return }
-            store.ensureCurrentRecorded(config: appState.config, apiKey: appState.apiKey)
+            store.ensureCurrentRecorded(
+                config: appState.config, apiKey: appState.apiKey,
+                isPasswordSession: appState.hasPasswordSession
+            )
         }
         .sheet(item: $loginTarget, onDismiss: { loginPassword = "" }) { item in
             NavigationStack {
@@ -234,7 +274,8 @@ struct MultiGatewaySection: View {
                                 do {
                                     _ = try await appState.connectWithPassword(config: config, username: name, password: password)
                                     appState.activatePreparedConnection()
-                                    onSwitched(config.baseString, appState.apiKey ?? "")
+                                    // 密码会话 AT 不是 API 密钥，不回填密钥框（S3/S5）
+                                    onSwitched(config.baseString, "")
                                 } catch {
                                     switchError = (error as? OnboardingFailure)?.advice() ?? error.localizedDescription
                                 }
@@ -312,7 +353,11 @@ struct MultiGatewaySection: View {
             Haptics.error()
             return
         }
-        if item.username != nil || item.apiKey.isEmpty {
+        // 存量污染兜底：apiKey 与当前密码会话 AT 全等
+        // 者是被误落盘的 AT，不是直连钥——改走密码登录
+        let isStoredAccessToken = !item.apiKey.isEmpty
+            && item.apiKey == KeychainStore.readPasswordSession()?.accessToken
+        if item.username != nil || item.apiKey.isEmpty || isStoredAccessToken {
             loginName = item.username ?? ""
             loginPassword = ""
             loginTarget = item

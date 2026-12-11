@@ -64,12 +64,6 @@ protocol WriteGateClientProtocol: Sendable {
     func activity(config: ServerConfig, limit: Int) async throws -> WriteGateActivityResponse
 }
 
-/// URLSession 实现：Base＝<服务器>/api/write-gate（nginx
-/// 单前缀转发到桥的 127.0.0.1:8643）。钥匙从 Keychain
-/// 读（BridgeCredential 统一读，0.33.1：聊天同一份
-/// Hermes 登录令牌，桥面直接验令牌）——
-/// 读不到钥匙一律以 noKey 落「通道未接通」诚实态，
-/// 不发任何请求、不冒充已接通。
 /// 纯原生 Hermes 模式占位实现：旧私有伴生写闸桥 `/api/write-gate` 已废除，
 /// 不再发起任何网络请求；实时工具审批走 canonical `approval.respond`，
 /// 平台配对审批走官方 `/api/pairing`。

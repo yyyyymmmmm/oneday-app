@@ -7,23 +7,25 @@ final class DeliveryResourceClientLegacyTests: XCTestCase {
     private let config = ServerConfig(rawInput: "https://hermes.example.test")!
     private let validID = "dlv_0123456789abcdef0123"
 
-    func testMissingKeyMakesNoRequest() async {
-        let probe = LegacyRequestProbe(outcomes: [])
+    func testMissingKeyUsesPureCookieOnly() async throws {
+        let probe = LegacyRequestProbe(outcomes: [
+            .status(200, body: Data("file".utf8)),
+        ])
 
-        do {
-            _ = try await readLegacy(key: "", id: validID, probe: probe)
-            XCTFail("Expected no-key error")
-        } catch let error as OneDayBridgeError {
-            XCTAssertEqual(error, .noKey)
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
-        XCTAssertTrue(probe.requests.isEmpty)
+        let data = try await readLegacy(key: "", id: validID, probe: probe)
+
+        XCTAssertEqual(data, Data("file".utf8))
+        XCTAssertEqual(probe.requests.count, 1)
+        XCTAssertNil(
+            probe.requests[0].value(forHTTPHeaderField: "Authorization"),
+            "无钥时纯 cookie，不带 Bearer"
+        )
     }
 
-    func testOnlyDashboard404FallsBackToGateway() async throws {
+    func testDashboard404FallsBackThroughCookieToGateway() async throws {
         let probe = LegacyRequestProbe(outcomes: [
-            .status(404), .status(200, body: Data("file".utf8)),
+            .status(404), .status(404),
+            .status(200, body: Data("file".utf8)),
         ])
 
         let data = try await readLegacy(key: "test-key", id: validID, probe: probe)
@@ -31,18 +33,56 @@ final class DeliveryResourceClientLegacyTests: XCTestCase {
         XCTAssertEqual(data, Data("file".utf8))
         XCTAssertEqual(probe.requests.compactMap(\.url), [
             config.endpoint("/api/oneday-bridge/deliveries/" + validID),
+            config.endpoint("/api/oneday-bridge/deliveries/" + validID),
             config.gatewayEndpoint("/v1/oneday/deliveries/" + validID),
         ])
+        XCTAssertNotNil(probe.requests[0].value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(
+            probe.requests[1].value(forHTTPHeaderField: "Authorization"),
+            "第二路纯 cookie"
+        )
+        XCTAssertNotNil(probe.requests[2].value(forHTTPHeaderField: "Authorization"))
     }
 
-    func testAuthenticationAndServerErrorsDoNotFallBack() async {
-        for status in [401, 403, 500] {
+    func testBearer401FallsBackToPureCookie() async throws {
+        // S1 同病：dashboard 见旧 Bearer 判 401，新鲜
+        // cookie 不许连带判死——同路去 Bearer 再试
+        let probe = LegacyRequestProbe(outcomes: [
+            .status(401), .status(200, body: Data("file".utf8)),
+        ])
+
+        let data = try await readLegacy(key: "stale-key", id: validID, probe: probe)
+
+        XCTAssertEqual(data, Data("file".utf8))
+        XCTAssertEqual(probe.requests.count, 2)
+        XCTAssertNil(probe.requests[1].value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(probe.requests[0].url, probe.requests[1].url)
+    }
+
+    func testCookie401FallsBackToGatewayBearer() async throws {
+        let probe = LegacyRequestProbe(outcomes: [
+            .status(401), .status(401),
+            .status(200, body: Data("file".utf8)),
+        ])
+
+        let data = try await readLegacy(key: "test-key", id: validID, probe: probe)
+
+        XCTAssertEqual(data, Data("file".utf8))
+        XCTAssertEqual(probe.requests.count, 3)
+        XCTAssertEqual(
+            probe.requests[2].url,
+            config.gatewayEndpoint("/v1/oneday/deliveries/" + validID)
+        )
+    }
+
+    func testForbiddenAndServerErrorsDoNotFallBack() async {
+        for status in [403, 500] {
             let probe = LegacyRequestProbe(outcomes: [.status(status)])
             do {
                 _ = try await readLegacy(key: "test-key", id: validID, probe: probe)
                 XCTFail("Expected HTTP \(status) to fail")
             } catch {
-                XCTAssertEqual(probe.requests.count, 1, "HTTP \(status) must not try the gateway")
+                XCTAssertEqual(probe.requests.count, 1, "HTTP \(status) must not fall back")
             }
         }
     }

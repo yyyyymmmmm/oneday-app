@@ -106,10 +106,15 @@ extension AppState {
                 .reduce(0) { $0 + $1.models.count }
         }
         var aliases = Set<String>()
-        if let apiKey,
-           let ids = try? await performAdmin({ client, config in
-               try await client.models(config: config, apiKey: apiKey)
-           }) {
+        // 闭包内现读钥匙（S6）：performAdmin 静默重登
+        // 重试时会重跑闭包，捕获旧 Bearer 会让重试仍
+        // 打旧 AT、别名集恒空一轮
+        if let ids = try? await performAdmin({ client, config in
+            guard let freshKey = self.apiKey, !freshKey.isEmpty else {
+                throw HermesError.apiKeyRejected
+            }
+            return try await client.models(config: config, apiKey: freshKey)
+        }) {
             aliases = Set(ids)
         }
         gatewayAliases = aliases

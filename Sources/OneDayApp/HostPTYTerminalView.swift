@@ -321,7 +321,8 @@ struct HostPTYTerminalView: View {
             // 预热面板会话＋临拨铸票（2026-12-02）：performAdmin 在 401 时静默
             // 重登，铸票口 POST /api/auth/ws-ticket 以会话换一次性票据（30 秒、
             // 单次有效）；票不落任何存储，本次拨号用完即弃，重连必重铸。
-            // gated 门只认 ?ticket=，Cookie/Bearer 不再附带（均不在认可之列）。
+            // gated 门只认 ?ticket=；不写 Bearer，cookie
+            // 经共享存储可能自动附带但不作鉴权依据。
             let ticket: String
             do {
                 ticket = try await appState.performAdmin { client, cfg in
