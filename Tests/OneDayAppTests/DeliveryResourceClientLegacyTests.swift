@@ -81,7 +81,7 @@ final class DeliveryResourceClientLegacyTests: XCTestCase {
 
     private func readLegacy(key: String, id: String, probe: LegacyRequestProbe) async throws -> Data {
         try await DeliveryResourceClient.readLegacy(
-            config: config, key: key, id: id,
+            config: config, key: key, id: id, suffix: "",
             send: { request in try await probe.send(request) }
         )
     }
