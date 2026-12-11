@@ -21,11 +21,11 @@ final class ThinkingFoldInlineUITests: XCTestCase {
         XCTAssertTrue(capsule.waitForExistence(timeout: 30), "演示装配顶簇未出现")
 
         let fold = app.buttons["chat.turnSteps"]
-        for _ in 0..<4 { app.swipeDown(); Thread.sleep(forTimeInterval: 0.4) }
+        for _ in 0..<4 { drag(app, up: false); Thread.sleep(forTimeInterval: 0.4) }
         for round in 0..<12 where !fold.isHittable {
             print("FOLDPROBE round=\(round) exists=\(fold.exists) buttons="
                 + app.buttons.allElementsBoundByIndex.map { $0.label }.joined(separator: "|"))
-            app.swipeUp()
+            drag(app, up: true)
             Thread.sleep(forTimeInterval: 0.6)
         }
         XCTAssertTrue(fold.waitForExistence(timeout: 10), "思考折叠行未出现")
@@ -42,6 +42,12 @@ final class ThinkingFoldInlineUITests: XCTestCase {
             reasoning.waitForExistence(timeout: 10),
             "展开后思考原文未行内可见"
         )
+    }
+
+    private func drag(_ app: XCUIApplication, up: Bool) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.75 : 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.35 : 0.75))
+        start.press(forDuration: 0.05, thenDragTo: end)
     }
 
     private func shot(_ app: XCUIApplication, name: String) {
