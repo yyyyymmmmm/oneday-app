@@ -2,7 +2,6 @@ import Foundation
 
 /// 服务健康统一派生（复杂化全清·第 9 项，2026-11-11）：
 /// 「服务好不好」此前三套探测三种状态枚举各说各话——
-/// 伴生探测（CompanionProbe 的 /api/companion/info）、
 /// 本地服务目录探测（LocalServices 的 LocalService-
 /// ProbeState）、提供商直连探针（存前验钥，目的不同、
 /// 客户端保持独立），再加 HermesClient /health 被多处
@@ -22,7 +21,7 @@ public enum ServiceHealth: Equatable, Sendable {
     case degraded
     /// 本次检查失败／服务不可用
     case down
-    /// 服务面不存在（伴生 info 面 404）
+    /// 服务面不存在（管理面 404）
     case absent
     /// 登录信息未配置（客户端根本没发请求，不算异常）
     case notConfigured
@@ -70,32 +69,6 @@ extension ServiceHealth {
         case .up: return .up
         case .down: return .down
         case .notConfigured: return .notConfigured
-        }
-    }
-}
-
-// MARK: - 伴生探测 → 统一词表
-
-extension ServiceHealth {
-    /// CompanionStatus 入表口径（逐项钉测）：
-    /// - absent（info 面 404）→ absent；unknown → unknown
-    /// - present 但来自缓存 → stale（不拿旧健康冒充现况，
-    ///   与 CompanionStatus.isStale 同口径）
-    /// - present 现读：健康 → up；只有降级模块 → degraded；
-    ///   有不可用模块或 Hermes 联系不上 → down
-    public static func from(
-        companion status: CompanionStatus
-    ) -> ServiceHealth {
-        switch status.presence {
-        case .absent: return .absent
-        case .unknown: return .unknown
-        case .present:
-            if status.isStale { return .stale }
-            if status.hermesUp == false { return .down }
-            guard let health = status.health else { return .unknown }
-            if !health.impairedModules.isEmpty { return .down }
-            if !health.degradedModules.isEmpty { return .degraded }
-            return .up
         }
     }
 }

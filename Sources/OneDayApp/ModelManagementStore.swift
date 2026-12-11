@@ -26,9 +26,6 @@ final class ModelManagementStore {
     @ObservationIgnored private var latestAccountRead: UUID?
     var notice: String?
 
-    // 渠道只读面（初始 loading，load 时落定）
-    private(set) var channelsFace: GatewayChannelsFace = .loading
-
     // 预设（本地存储，第 5 项起）：comboDocument 是
     // PresetStore 本地文档的镜像，呈现只读本面
     private(set) var comboDocument: ModelComboDocument?
@@ -44,7 +41,6 @@ final class ModelManagementStore {
     // nil，呈现回落 §119 旧形态（主卡默认、无具名徽）
     private(set) var defaultAssignment: MainModelAssignment?
 
-    private let frontClient = CompanionFrontClient()
     private let presetStore = PresetStore()
     private let legacyComboReader = LegacyComboReader()
 
@@ -208,9 +204,6 @@ final class ModelManagementStore {
             if let fetched {
                 defaultAssignment = fetched
             }
-            let face = await frontClient.gatewayChannels(config: config)
-            guard isCurrent() else { return }
-            channelsFace = face
         }
         await loadPresets(config: config, isCurrent: isCurrent)
         guard isCurrent() else { return }

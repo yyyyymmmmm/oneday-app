@@ -103,8 +103,7 @@ final class BridgeClientBase<Failure: Error>: @unchecked Sendable {
         )
     }
 
-    /// 服务器根下绝对路径请求（跨面调用：伴生探测
-    /// /api/companion/info 等）
+    /// 服务器根下绝对路径请求（跨面调用）
     func makeRequest(
         config: ServerConfig, fullPath: String, method: String,
         cachePolicy: URLRequest.CachePolicy? = nil

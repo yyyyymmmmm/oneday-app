@@ -737,51 +737,6 @@ public enum LedgerThreading {
     }
 }
 
-// MARK: - 伴生探测（/api/companion/info）
-
-public struct CompanionModuleInfo: Equatable, Sendable {
-    /// 模块状态原文（up／down／degraded 等，面板口径）
-    public let state: String
-    public let detail: String?
-    public let degraded: Bool?
-
-    public init(state: String, detail: String?, degraded: Bool?) {
-        self.state = state
-        self.detail = detail
-        self.degraded = degraded
-    }
-}
-
-/// 伴生信息面（front 的 build_info）：版本对齐两行
-/// 口径的数据源；App 侧只读探测，读不到不臆断
-public struct CompanionInfo: Equatable, Sendable {
-    public let companionVersion: String?
-    public let apiLevel: Int?
-    public let minAppVersion: String?
-    public let hermesUp: Bool?
-    public let modules: [String: CompanionModuleInfo]
-    public let generatedAt: String?
-
-    public init(
-        companionVersion: String?, apiLevel: Int?,
-        minAppVersion: String?, hermesUp: Bool?,
-        modules: [String: CompanionModuleInfo],
-        generatedAt: String?
-    ) {
-        self.companionVersion = companionVersion
-        self.apiLevel = apiLevel
-        self.minAppVersion = minAppVersion
-        self.hermesUp = hermesUp
-        self.modules = modules
-        self.generatedAt = generatedAt
-    }
-
-    /// oneday 模块（台账读面宿主）的状态原文
-    public var onedayModuleState: String? {
-        modules["oneday"]?.state
-    }
-}
-
 // MARK: - 上报请求体（POST /ledger/report）
 
 /// App 主通道上报体（规格 §2.1，桥 apply_app_report
@@ -1235,28 +1190,3 @@ extension LedgerListResponse: Decodable {
     }
 }
 
-extension CompanionModuleInfo: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        state = ledgerString(container, ["state"]) ?? ""
-        detail = ledgerString(container, ["detail"])
-        degraded = ledgerBool(container, ["degraded"])
-    }
-}
-
-extension CompanionInfo: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        companionVersion = ledgerString(
-            container, ["companionVersion", "version"]
-        )
-        apiLevel = ledgerInt(container, ["apiLevel"])
-        minAppVersion = ledgerString(container, ["minAppVersion"])
-        hermesUp = ledgerBool(container, ["hermesUp"])
-        modules = (try? container.decode(
-            [String: CompanionModuleInfo].self,
-            forKey: LedgerAnyKey("modules")
-        )) ?? [:]
-        generatedAt = ledgerString(container, ["generatedAt"])
-    }
-}

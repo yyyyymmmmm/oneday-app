@@ -516,7 +516,7 @@ struct SettingsView: View {
                 .init(title: L10n.string("本地模型"), symbol: "cpu", route: .agent(.localModels)),
                 .init(title: "Git", symbol: "arrow.triangle.pull", route: .agent(.gitWorkbench)),
                 .init(title: L10n.string("工作区"), symbol: "folder", route: .agent(.workspaceFiles)),
-                .init(title: L10n.string("桌面与事件"), symbol: "display", route: .agent(.nativeDisplayEvents))
+                .init(title: L10n.string("实时桌面"), symbol: "display", route: .agent(.nativeDisplayEvents))
             ]
         }
     }

@@ -1403,122 +1403,9 @@ private extension OpsDiagnosticResult {
     }
 }
 
-// MARK: - 原生实时事件总线 (/api/events WebSocket) & 原生屏幕流 (/api/display/ws)
-
-struct HermesLiveEvent: Identifiable, Hashable, Sendable {
-    let id = UUID()
-    let timestamp: Date
-    let topic: String
-    let summary: String
-}
-
-/// Hermes 原生实时事件流客户端（直连 /api/events WebSocket，带票据认证与退避重连）
-@MainActor
-@Observable
-final class HermesRealtimeEventBus {
-    static let shared = HermesRealtimeEventBus()
-
-    private(set) var isConnected = false
-    private(set) var lastError: String?
-    private(set) var recentEvents: [HermesLiveEvent] = []
-
-    private var socketTask: URLSessionWebSocketTask?
-    private var listenTask: Task<Void, Never>?
-    private var connectedBaseString: String?
-
-    func connect(appState: AppState) {
-        guard let config = appState.config else { return }
-        if isConnected && connectedBaseString == config.baseString { return }
-        disconnect()
-        connectedBaseString = config.baseString
-        listenTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runLoop(appState: appState, config: config)
-        }
-    }
-
-    func disconnect() {
-        listenTask?.cancel()
-        listenTask = nil
-        socketTask?.cancel(with: .goingAway, reason: nil)
-        socketTask = nil
-        isConnected = false
-        connectedBaseString = nil
-    }
-
-    private func runLoop(appState: AppState, config: ServerConfig) async {
-        var backoffSeconds: Double = 2
-        while !Task.isCancelled {
-            do {
-                let ticket = try await appState.performAdmin { client, cfg in
-                    try await client.issueWebSocketTicket(config: cfg)
-                }
-                guard let wsURL = Self.webSocketURL(base: config.endpoint("/api/events"), query: [
-                    URLQueryItem(name: "ticket", value: ticket),
-                ]) else { return }
-                let task = URLSession.shared.webSocketTask(with: wsURL)
-                self.socketTask = task
-                task.resume()
-                self.isConnected = true
-                self.lastError = nil
-                backoffSeconds = 2
-
-                while !Task.isCancelled {
-                    let message = try await task.receive()
-                    switch message {
-                    case .string(let text):
-                        self.ingest(rawText: text)
-                    case .data(let data):
-                        if let text = String(data: data, encoding: .utf8) {
-                            self.ingest(rawText: text)
-                        }
-                    @unknown default:
-                        break
-                    }
-                }
-            } catch {
-                self.isConnected = false
-                self.lastError = error.localizedDescription
-                if Task.isCancelled { break }
-                try? await Task.sleep(for: .seconds(backoffSeconds))
-                backoffSeconds = min(backoffSeconds * 1.8, 30)
-            }
-        }
-        self.isConnected = false
-    }
-
-    private func ingest(rawText: String) {
-        var topic = "event"
-        var summary = rawText
-        if let data = rawText.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            topic = (obj["type"] as? String)
-                ?? (obj["event"] as? String)
-                ?? (obj["topic"] as? String)
-                ?? "event"
-            if let msg = obj["message"] as? String ?? obj["summary"] as? String ?? obj["status"] as? String {
-                summary = msg
-            } else {
-                summary = String(rawText.prefix(160))
-            }
-        }
-        let item = HermesLiveEvent(timestamp: Date(), topic: topic, summary: summary)
-        recentEvents.insert(item, at: 0)
-        if recentEvents.count > 80 {
-            recentEvents.removeLast(recentEvents.count - 80)
-        }
-    }
-
-    static func webSocketURL(base: URL, query: [URLQueryItem]) -> URL? {
-        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        if comps.scheme == "https" { comps.scheme = "wss" }
-        else if comps.scheme == "http" { comps.scheme = "ws" }
-        var items = comps.queryItems ?? []
-        items.append(contentsOf: query)
-        comps.queryItems = items
-        return comps.url
-    }
-}
+// MARK: - 原生屏幕流 (/api/display/ws)
+// 实时事件总线演示面已删（一期第 4 条）：真同步走
+// GatewaySyncClient（/api/ws canonical + sessions.changed）。
 
 /// Hermes 原生屏幕流桥接（经 /api/ws 调用 display.observe 拿一次性 display_ticket，直连 /api/display/ws）
 @MainActor
@@ -1536,7 +1423,7 @@ enum HermesNativeDisplayBridge {
         let wsTicket = try await appState.performAdmin { client, cfg in
             try await client.issueWebSocketTicket(config: cfg)
         }
-        guard let controlURL = HermesRealtimeEventBus.webSocketURL(
+        guard let controlURL = Self.webSocketURL(
             base: config.endpoint("/api/ws"),
             query: [URLQueryItem(name: "ticket", value: wsTicket)]
         ) else {
@@ -1563,7 +1450,7 @@ enum HermesNativeDisplayBridge {
             let resultObj = (json["result"] as? [String: Any]) ?? json
             if let displayTicket = (resultObj["display_ticket"] as? String) ?? (resultObj["ticket"] as? String),
                !displayTicket.isEmpty,
-               let displayURL = HermesRealtimeEventBus.webSocketURL(
+               let displayURL = Self.webSocketURL(
                    base: config.endpoint("/api/display/ws"),
                    query: [URLQueryItem(name: "display_ticket", value: displayTicket)]
                ) {
@@ -1579,5 +1466,15 @@ enum HermesNativeDisplayBridge {
             }
         }
         throw HermesError.decodingFailed(endpoint: "原生屏幕流")
+    }
+
+    static func webSocketURL(base: URL, query: [URLQueryItem]) -> URL? {
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        if comps.scheme == "https" { comps.scheme = "wss" }
+        else if comps.scheme == "http" { comps.scheme = "ws" }
+        var items = comps.queryItems ?? []
+        items.append(contentsOf: query)
+        comps.queryItems = items
+        return comps.url
     }
 }

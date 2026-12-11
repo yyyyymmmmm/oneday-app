@@ -648,6 +648,10 @@ struct RootView: View {
         // （有 identity-bridge 则跟 Hermes；无桥静默保本地）
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                // 回前台：WS 重挂重读（hello 水位补帧），
+                // 历史为准走既有对账
+                appState.startGatewaySyncIfNeeded()
+                appState.gatewaySync.enterForeground()
                 Task {
                     await appState.runLifecycleOrchestrationPass(
                         trigger: "sceneActive",
@@ -657,10 +661,12 @@ struct RootView: View {
                     }
                 }
             } else if newPhase == .background {
+                // 切后台：立即 flush 落盘 + WS grace 保连接
                 ChatSaveCoalescer.shared.flushNow(
                     context: modelContext,
                     reason: "sceneBackground"
                 )
+                appState.gatewaySync.enterBackground()
             }
         }
         .onChange(of: appState.credentialsRecoveredEpoch) { _, _ in
@@ -688,6 +694,9 @@ struct RootView: View {
             }
         }
         .task(id: appState.phase == .connected ? workspaceIdentity : nil) {
+            // 冷启 cache-first：本地 transcript 先挂、输入
+            // 不阻塞；WS 同步后台握手补帧
+            appState.startGatewaySyncIfNeeded()
             await appState.runLifecycleOrchestrationPass(
                 trigger: "coldLaunch",
                 modelContext: modelContext
