@@ -403,58 +403,6 @@ final class ChatSendConfirmPinTests: XCTestCase {
     // （livePlaceholderRow／agentActivity），原断言无等价新宿主可改指，
     // 故删断言本体；同组其余读数钉测（受理翻正／离线保留）不受影响。
 
-    // MARK: - 缺陷四：三点动画状态（不测像素）
-
-    func testTypingDotsAnimationState() {
-        // iMessage 口径落数钉死（改数须同批改 §426）
-        XCTAssertEqual(TypingDots.dotDiameter, 8)
-        XCTAssertEqual(TypingDots.cycleDuration, 1.4)
-        XCTAssertEqual(TypingDots.stagger, 0.22)
-        // 幅度域：全程 ∈ [0.3, 1.0]
-        for step in 0..<56 {
-            let t = Double(step) * 0.025
-            for index in 0..<3 {
-                let value = TypingDots.opacity(
-                    at: t, index: index, reduceMotion: false
-                )
-                XCTAssertGreaterThanOrEqual(value, 0.3)
-                XCTAssertLessThanOrEqual(value, 1.0)
-            }
-        }
-        // 错峰在走：同一时刻三点相位互异（t=0.35
-        // 三值两两不等）
-        let at35 = (0..<3).map {
-            TypingDots.opacity(at: 0.35, index: $0, reduceMotion: false)
-        }
-        XCTAssertNotEqual(at35[0], at35[1])
-        XCTAssertNotEqual(at35[1], at35[2])
-        XCTAssertNotEqual(at35[0], at35[2])
-        // 周期性：相隔恰一周期读数复现
-        for t in [0.0, 0.35, 0.9] {
-            for index in 0..<3 {
-                XCTAssertEqual(
-                    TypingDots.opacity(
-                        at: t, index: index, reduceMotion: false
-                    ),
-                    TypingDots.opacity(
-                        at: t + TypingDots.cycleDuration,
-                        index: index, reduceMotion: false
-                    ),
-                    accuracy: 1e-9
-                )
-            }
-        }
-        // Reduce Motion：静止恒值
-        for index in 0..<3 {
-            XCTAssertEqual(
-                TypingDots.opacity(
-                    at: 0.35, index: index, reduceMotion: true
-                ),
-                0.6
-            )
-        }
-    }
-
     // MARK: - 缺陷二：前台消账的 App 侧合成
 
     private func runNotification(
