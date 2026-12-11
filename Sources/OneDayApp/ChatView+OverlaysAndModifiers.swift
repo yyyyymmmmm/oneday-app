@@ -638,66 +638,6 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// 三点指示：已受理未出字时的等待信号（iMessage
-/// 输入指示器形态，§426 缺陷四按参照口径落数：
-/// 点径 8、点距 4、周期 1.4s、错峰 0.22s、透明
-/// 度 0.3↔1.0 正弦脉动；Reduce Motion 时静止）。
-/// 0.2.5 起随助手消息一同入泡。相位函数为钉测
-/// 读口（测动画状态、不测像素）
-struct TypingDots: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulsing = false
-
-    static let dotDiameter: CGFloat = 8
-    static let dotSpacing: CGFloat = 4
-    static let cycleDuration: Double = 1.4
-    static let stagger: Double = 0.22
-
-    var body: some View {
-        HStack(spacing: Self.dotSpacing) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(DesignTokens.tertiaryText)
-                    .frame(
-                        width: Self.dotDiameter,
-                        height: Self.dotDiameter
-                    )
-                    .opacity(reduceMotion ? 0.6 : (pulsing ? 1.0 : 0.3))
-                    .animation(
-                        reduceMotion
-                            ? nil
-                            : .easeInOut(duration: Self.cycleDuration / 2)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * Self.stagger),
-                        value: pulsing
-                    )
-            }
-        }
-        .onAppear {
-            guard !reduceMotion, !pulsing else { return }
-            pulsing = true
-        }
-        .onChange(of: reduceMotion) { _, newValue in
-            pulsing = !newValue
-        }
-        .accessibilityLabel("正在生成")
-    }
-
-    /// 逐点透明度：正弦波错峰——第 i 点相位滞后
-    /// i×stagger 秒，波形平方收峰（亮段短、暗段
-    /// 长，与参照指示器的呼吸感同族）
-    static func opacity(
-        at t: TimeInterval, index: Int, reduceMotion: Bool
-    ) -> Double {
-        if reduceMotion { return 0.6 }
-        let speed = 2 * Double.pi / cycleDuration
-        let wave = sin(
-            t * speed - Double(index) * stagger * speed
-        )
-        return 0.3 + 0.7 * max(0, wave) * max(0, wave)
-    }
-}
-
 /// 流式光标与渐显已并入块级流式呈现（正文由
 /// StreamingLiveText 承载，入场计划在 Core 裁定）。
 

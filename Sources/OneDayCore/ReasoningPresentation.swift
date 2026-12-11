@@ -30,7 +30,10 @@ public enum ReasoningPresentation {
     /// 默认收起——0.20.0 钉死，单测把守（用户截图：
     /// 旧会话一打开满屏思考原文即此条要防的形态）
     public static func defaultExpanded(phase: ReasoningPhase) -> Bool {
-        phase == .streaming
+        // 2026-12-12 先生令：思考过程不要卡片、改为折叠行
+        // （大厂式）——全相位默认折叠，只出动态文案行，
+        // 点击才自然展开详情。
+        false
     }
 
     /// 思考正文区高度上限（pt）：主流聊天 App 的思考

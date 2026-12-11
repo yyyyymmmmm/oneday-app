@@ -28,7 +28,8 @@ final class ReasoningPresentationTests: XCTestCase {
     // ／历史载入（finished）恒默认收起（截图里旧会话
     // 满屏思考原文即此条钉死的形态，不许回归）
     func testPhaseDefaultExpandedOnlyWhilePureThinking() {
-        XCTAssertTrue(
+        // 2026-12-12 先生令：全相位默认折叠行，点击展开
+        XCTAssertFalse(
             ReasoningPresentation.defaultExpanded(phase: .streaming)
         )
         XCTAssertFalse(

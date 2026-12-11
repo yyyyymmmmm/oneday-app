@@ -103,7 +103,15 @@ struct BotCharacterAvatarView: View {
         .frame(width: diameter, height: diameter)
     }
 
+    private var motionShouldAnimate: Bool {
+        motion == .working || motion == .creating
+    }
+
     private func startGPUAnimation() {
+        guard motionShouldAnimate else {
+            motionActive = false
+            return
+        }
         // 静帧场合（设置预览）：恒休止帧、不启动动画
         guard !avatarStaticFrame else {
             motionActive = false
@@ -120,7 +128,7 @@ struct BotCharacterAvatarView: View {
 
     private func restartGPUAnimation() {
         motionActive = false
-        guard !avatarStaticFrame, !reduceMotion else { return }
+        guard motionShouldAnimate, !avatarStaticFrame, !reduceMotion else { return }
         DispatchQueue.main.async {
             motionActive = true
         }
@@ -781,7 +789,6 @@ enum BotAvatarMotion {
             || phrase.contains("成功") {
             return .milestone
         }
-        if phrase == "正在同步进度" { return .connecting }
         if phrase.contains("等待")
             || phrase.contains("确认")
             || phrase.contains("选择")
@@ -889,6 +896,11 @@ private struct GPUContinuousAvatarPlate<Content: View>: View {
     }
 
     private func startAnimation() {
+        // 2026-12-12 先生令：静止态必须静止，只许真干活时动
+        guard motion == .working || motion == .creating else {
+            animating = false
+            return
+        }
         // 静帧场合（设置预览）：恒休止帧、不启动动画
         guard !avatarStaticFrame else {
             animating = false
@@ -905,7 +917,8 @@ private struct GPUContinuousAvatarPlate<Content: View>: View {
 
     private func restartAnimation() {
         animating = false
-        guard !avatarStaticFrame, !reduceMotion else { return }
+        guard motion == .working || motion == .creating,
+              !avatarStaticFrame, !reduceMotion else { return }
         DispatchQueue.main.async {
             animating = true
         }

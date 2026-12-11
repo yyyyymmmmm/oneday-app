@@ -56,7 +56,7 @@ struct HubIdentityCapsule: View {
 
     static func isUrgentPhrase(_ phrase: String?) -> Bool {
         guard let phrase, !phrase.isEmpty else { return true }
-        return phrase == "需要批准" || phrase == "停止中" || phrase == "正在同步进度"
+        return phrase == "需要批准" || phrase == "停止中"
             || phrase.contains("等待")
             || phrase.contains("确认")
             || phrase.contains("选择")
@@ -69,7 +69,6 @@ struct HubIdentityCapsule: View {
         guard let phrase, !phrase.isEmpty else {
             return DesignTokens.secondaryText
         }
-        if phrase == "正在同步进度" { return DesignTokens.accent }
         if phrase == "需要批准" || phrase.contains("等待")
             || phrase.contains("确认")
             || phrase.contains("选择") {
@@ -223,7 +222,7 @@ struct HubIdentityCapsule: View {
             if activityText == "思考中", let start = thinkingStartedAt {
                 TimelineView(.periodic(from: .now, by: 1.0)) { context in
                     let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
-                    Text(elapsed >= 2 ? "思考中 · \(elapsed)s" : "思考中")
+                    Text(elapsed >= 2 ? "思考中… · \(elapsed)s" : "思考中…")
                         .font(.system(size: statusPointSize).monospacedDigit())
                         .foregroundStyle(DesignTokens.secondaryText)
                         .lineLimit(1)

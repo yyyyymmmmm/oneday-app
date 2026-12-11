@@ -954,7 +954,7 @@ struct ChatView: View {
             || activeRunThreadID == currentThread?.id
         guard inFlight else { return nil }
         // 1. 本机已进入生成（思考已起或正文已在流）时，
-        //    活动文案必须反映生成——「正在同步进度」
+        //    活动文案必须反映生成——同步类中间态
         //    「排队中」这类中间态短语只在还没拿到本轮
         //    流的那段窗口有效，不许盖住生成态
         //    （2026-12-04 修：此前粘性短语优先级最高，
@@ -963,7 +963,7 @@ struct ChatView: View {
             || streamingText?.isEmpty == false
         let isTransientPhrase = {
             switch appState.liveActivityPhrase {
-            case "正在同步进度", "排队中",
+            case "排队中",
                  "处理中", "正在努力工作中":
                 return true
             default:
@@ -992,7 +992,7 @@ struct ChatView: View {
         }
         // 6. 对账中
         if case .reconciling = runMachine.phase {
-            return "正在同步进度"
+            return "思考中"
         }
         // 7. 空闲（finished或无活动）
         return nil
@@ -5910,14 +5910,12 @@ struct ChatView: View {
     enum AgentActivity: Equatable {
         case sending
         case thinking
-        case syncing
         case outbox(String)
 
         var label: String {
             switch self {
             case .sending: return "发送中"
             case .thinking: return "思考中"
-            case .syncing: return "正在同步"
             case .outbox(let text): return text
             }
         }
@@ -5956,10 +5954,10 @@ struct ChatView: View {
             return nil
         }
         if lastUser.sendState == .sending { return .sending }
-        // 「正在同步」只许在没有**任何生成信号**时出现。
+        // 同步类文案已删（2026-12-12 先生令：常动焦虑），
         // 旧实现里 runMachine.phase 停在 reconciling/unknown
         // 就一直报同步，哪怕思考计时已经在跑、正文已经在
-        // 流——用户看到的就是「都在思考了还显示正在同步」。
+        // 流——对账/未知相位统一报思考折叠行动态文案。
         // 与 OpenBot 同序：有内容信号就压过协调态
         let hasGenerationSignal =
             reasoningStartedAt != nil
@@ -5971,7 +5969,7 @@ struct ChatView: View {
         case .generating(stopping: false):
             return .thinking
         case .reconciling, .unknown:
-            return hasGenerationSignal ? .thinking : .syncing
+            return .thinking
         default:
             return nil
         }

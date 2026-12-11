@@ -1068,7 +1068,7 @@ extension ChatView {
             // 统一离线停泊交提交泵带钟重试。旧口径
             // 有旧账本时静默 .accepted，消费环对账再
             // 被 waitReady 挡回、无重试触发＝无限
-            // 「正在同步进度/等待发送」
+            // 「等待发送」
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
             return .offlineParked
@@ -2303,7 +2303,7 @@ extension ChatView {
             flushStreamPublish()
             persistRunPartials(thread: thread)
             if activeRunApproval == nil, activeRunClarify == nil {
-                appState.liveActivityPhrase = "正在同步进度"
+                appState.liveActivityPhrase = nil
             }
         }
         return received ? .received : .endedIdle

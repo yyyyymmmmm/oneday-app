@@ -292,13 +292,9 @@ struct ProcessInlineContentView: View {
                 followLatest(using: proxy, animated: false)
             }
         }
-        .padding(.leading, OneDayMetrics.spacingSM + 1)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(DesignTokens.separator)
-                .frame(width: 1)
-        }
-        .padding(.leading, OneDayMetrics.bubblePaddingH)
+        // 2026-12-12 先生令：展开区不要卡片/边框，
+        // 层级靠间距（DESIGN-PRINCIPLES §3）
+        .padding(.leading, OneDayMetrics.bubblePaddingH + OneDayMetrics.spacingSM)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
     }
@@ -623,6 +619,14 @@ struct LiveActivityRowView: View {
         }
     }
 
+    /// 动态状态文案（2026-12-12 先生令）：随动作变化——
+    /// 正在搜索…／正在读取文件…／正在调用 xx 工具…，
+    /// 省略号+微光给若隐若现的加载感。
+    static func dynamicPhrase(_ phrase: String) -> String {
+        let base = phrase.hasPrefix("正在") ? phrase : "正在" + phrase
+        return base.hasSuffix("…") ? base : base + "…"
+    }
+
     private var hasProcess: Bool {
         // 过程代次触碰：思考原文增长只抬它，展开区
         // 据此重绘（部件本体不进观察面）
@@ -651,9 +655,10 @@ struct LiveActivityRowView: View {
                     height: contentHeight,
                     clipped: contentClipped
                 )
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(MotionTokens.disclosure, value: expanded)
     }
 
     /// 表头：思考期显示思考状态，运行工具时显示工具
@@ -708,7 +713,8 @@ struct LiveActivityRowView: View {
                     Text(settledLabel)
                 case .tool(let phrase):
                     LiveShimmerText(
-                        text: phrase, bandColor: DesignTokens.tertiaryText
+                        text: Self.dynamicPhrase(phrase),
+                        bandColor: DesignTokens.tertiaryText
                     )
                 case .title(let title):
                     // 动态标题微光表进行中（开源通行口径），
@@ -721,7 +727,7 @@ struct LiveActivityRowView: View {
                     .animation(MotionTokens.swap, value: title)
                 case .thinking:
                     LiveShimmerText(
-                        text: L10n.string("思考中"),
+                        text: L10n.string("思考中…"),
                         bandColor: DesignTokens.tertiaryText
                     )
                 case .phase:
