@@ -555,18 +555,25 @@ public enum GatewayHandshake {
         return params
     }
 
+    /// 出帧一律 JSON 文本：官方 gateway 只收文本帧，
+    /// 二进制帧（.data）会让服务端 receive_text 崩
+    /// KeyError:'text' 静默关连接（2026-12-12 真机
+    /// 故障实锤）。返回 String 从类型上杜绝再发
+    /// 二进制帧，调用方只能 send(.string(frame))。
     public static func requestFrame(
         id: Int,
         method: String,
         params: [String: Any]
-    ) -> Data? {
+    ) -> String? {
         let frame: [String: Any] = [
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         ]
-        return try? JSONSerialization.data(withJSONObject: frame)
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: frame) else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// events.since 补帧请求（gap repair / 恢复①③段）。

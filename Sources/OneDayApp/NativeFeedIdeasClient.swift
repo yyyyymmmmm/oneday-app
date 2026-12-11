@@ -7,8 +7,11 @@ import OneDayCore
 /// bridgeMissing，不拿旧文件冒充现值。探活以
 /// /api/plugins/oneday/feed/status 为准（404=插件未装，隐藏入口不崩）并按服务器缓存。目标只认
 /// kanban 板（GoalsStore），不在本客户端范围内。
-/// 鉴权：密码会话 AT 作 Bearer（新服），无会话时
-/// cookie 仍随 URLSession 共享存储同行。
+/// 鉴权：纯 cookie（与 ws-ticket 同口径）。不带
+/// Authorization: Bearer——服务端见 bearer 只验
+/// bearer 不回落 cookie，钥匙串旧 AT / 网关 apiKey
+/// 冒充 bearer 会让刚登录的新鲜 cookie 也被判
+/// invalid_or_expired_session（2026-12-12 实锤）。
 final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendable {
     private let hermes: HermesClient
     private let lock = NSLock()
@@ -17,16 +20,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
 
     init(hermes: HermesClient = HermesClient()) {
         self.hermes = hermes
-    }
-
-    private var bearer: String? {
-        if let session = KeychainStore.readPasswordSession(),
-           !session.accessToken.isEmpty {
-            return session.accessToken
-        }
-        let key = KeychainStore.read(account: CredentialKey.apiKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (key?.isEmpty == false) ? key : nil
     }
 
     private func contentAPI(config: ServerConfig) async throws -> ContentAPI {
@@ -38,7 +31,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         do {
             let status: NativeFeedStatus = try await hermes.getJSON(
                 config: config, path: "/api/plugins/oneday/feed/status",
-                endpoint: L10n.string("动态状态"), bearer: bearer
+                endpoint: L10n.string("动态状态")
             )
             api = status.manualIdeaCapture ? .structuredIdeas : .feed
         } catch HermesError.unexpectedStatus(_, let code) where code == 404 || code == 405 {
@@ -84,7 +77,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 config: config, path: "/api/plugins/oneday/feed/units",
                 endpoint: L10n.string("动态列表"),
                 query: [URLQueryItem(name: "limit", value: "50")],
-                bearer: bearer
             )
             return response.units.map(\.bridgePost)
         }
@@ -96,7 +88,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
                 config: config, path: "/api/plugins/oneday/feed/status",
-                endpoint: L10n.string("动态状态"), bearer: bearer
+                endpoint: L10n.string("动态状态")
             )
             return status.bridgeFeedGeneration
         }
@@ -106,7 +98,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         try await native(config) {
             let brief: NativeFeedBrief = try await hermes.getJSON(
                 config: config, path: "/api/plugins/oneday/feed/brief",
-                endpoint: L10n.string("动态提示词"), bearer: bearer
+                endpoint: L10n.string("动态提示词")
             )
             return brief.bridgeDoc()
         }
@@ -117,7 +109,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             try await hermes.sendJSON(
                 config: config, path: "/api/plugins/oneday/feed/regenerate",
                 method: "POST", endpoint: L10n.string("生成动态"),
-                bearer: bearer
             )
         }
     }
@@ -130,7 +121,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 try await hermes.sendJSONDecoding(
                     config: config, path: "/api/plugins/oneday/feed/brief",
                     method: "PUT", endpoint: L10n.string("保存动态提示词"),
-                    body: ["text": .string(text)], bearer: bearer
+                    body: ["text": .string(text)]
                 )
             return receipt.brief?.bridgeDoc()
                 ?? BridgeBriefDoc(brief: text, interest: text, text: text)
@@ -147,7 +138,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             try await hermes.sendJSON(
                 config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/seen",
                 method: "POST", endpoint: L10n.string("动态已读"),
-                bearer: bearer
             )
             return try await fetchUnit(config: config, unitID: unitID)
         }
@@ -163,7 +153,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             try await hermes.sendJSON(
                 config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/love",
                 method: "POST", endpoint: L10n.string("动态喜欢"),
-                body: ["loved": .bool(liked)], bearer: bearer
+                body: ["loved": .bool(liked)]
             )
             return try await fetchUnit(config: config, unitID: unitID)
         }
@@ -174,7 +164,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     ) async throws -> BridgeFeedPost {
         let unit: NativeFeedUnit = try await hermes.getJSON(
             config: config, path: "/api/plugins/oneday/feed/units/\(unitID)",
-            endpoint: L10n.string("动态详情"), bearer: bearer
+            endpoint: L10n.string("动态详情")
         )
         return unit.bridgePost
     }
@@ -197,7 +187,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                     config: config,
                     path: "/api/plugins/oneday/feed/units/\(unitID)/discuss",
                     method: "POST", endpoint: L10n.string("讨论动态"),
-                    body: [:], bearer: bearer
+                    body: [:]
                 )
             return receipt
         } catch {
@@ -216,7 +206,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             try await hermes.sendJSON(
                 config: config, path: "/api/plugins/oneday/feed/units/\(unitID)",
                 method: "DELETE", endpoint: L10n.string("删除动态"),
-                bearer: bearer
             )
         } catch {
             throw mapError(error)
@@ -231,7 +220,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         do {
             let why: NativeFeedWhyResponse = try await hermes.getJSON(
                 config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/why",
-                endpoint: L10n.string("动态理由"), bearer: bearer
+                endpoint: L10n.string("动态理由")
             )
             return post.withWhy(
                 why.why, links: why.sources.compactMap(\.bridgeLink)
@@ -261,7 +250,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             config: config, path: "/api/plugins/oneday/ideas", endpoint: L10n.string("点子列表"),
             query: [URLQueryItem(name: "include_done", value: "true"),
                     URLQueryItem(name: "include_archive", value: includeArchive ? "true" : "false")],
-            bearer: bearer
         )
         return response.ideas
     }
@@ -280,7 +268,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             try await hermes.sendJSON(
                 config: config, path: "/api/plugins/oneday/feed/regenerate",
                 method: "POST", endpoint: L10n.string("生成点子"),
-                bearer: bearer
             )
         }
     }
@@ -302,7 +289,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         do {
             let record: NativeIdea = try await hermes.sendJSONDecoding(
                 config: config, path: "/api/plugins/oneday/ideas", method: "POST", endpoint: L10n.string("新建点子"),
-                body: fields, bearer: bearer
+                body: fields
             )
             return record.bridgeIdea
         } catch { throw mapError(error) }
@@ -318,7 +305,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 throw OneDayBridgeError.failed(L10n.string("请更新服务器后删除这条点子。"))
             }
             try await hermes.sendJSON(config: config, path: "/api/plugins/oneday/ideas/\(number)",
-                                      method: "DELETE", endpoint: L10n.string("删除点子"), bearer: bearer)
+                                      method: "DELETE", endpoint: L10n.string("删除点子"))
         } catch { throw mapError(error) }
     }
 
@@ -335,7 +322,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                     throw OneDayBridgeError.failed(L10n.string("请更新服务器后修改这条点子。"))
                 }
                 try await hermes.sendJSON(config: config, path: "/api/plugins/oneday/ideas/\(number)/dismiss",
-                                          method: "POST", endpoint: L10n.string("忽略点子"), bearer: bearer)
+                                          method: "POST", endpoint: L10n.string("忽略点子"))
                 let records = try await fetchIdeas(config: config, includeArchive: false)
                 guard let record = records.first(where: { $0.id == number }) else { throw OneDayBridgeError.recordGone }
                 return record.bridgeIdea
@@ -354,7 +341,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             if let reason = body.dismissReason { fields["dismiss_reason"] = .string(reason) }
             let result: NativeIdea = try await hermes.sendJSONDecoding(
                 config: config, path: "/api/plugins/oneday/ideas/\(number)", method: "PATCH",
-                endpoint: L10n.string("更新点子"), body: fields, bearer: bearer
+                endpoint: L10n.string("更新点子"), body: fields
             )
             return result.bridgeIdea
         } catch { throw mapError(error) }
@@ -366,7 +353,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
                 config: config, path: "/api/plugins/oneday/feed/status",
-                endpoint: L10n.string("动态状态"), bearer: bearer
+                endpoint: L10n.string("动态状态")
             )
             return status.generationInfo
         }
@@ -382,7 +369,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 try await hermes.sendJSONDecoding(
                     config: config, path: "/api/plugins/oneday/ideas/\(ideaID)/run",
                     method: "POST", endpoint: L10n.string("运行点子"),
-                    body: [:], bearer: bearer
+                    body: [:]
                 )
             return receipt
         } catch {

@@ -11,8 +11,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class GatewaySyncClient {
+    /// socket 活着（可收 sessions.changed 等广播）。
+    private(set) var isConnected = false
+    /// canonical 可发：hello 成功且服务端 session
+    /// authority 为真才置位。发送门（waitReady /
+    /// rpcOutcome / attach）只认这一旗；旧后端降级
+    /// 只收同步时 isConnected=true 而本旗保持 false，
+    /// 发送走离线停泊，不冲进 attach 吃 unknown。
     private(set) var isReady = false
     private(set) var sessionAuthority = false
+    /// 最近一次断线/降级原因（界面常驻呈现用，
+    /// 不许只写不读）。
     private(set) var lastError: String?
 
     /// sessions.changed 去重后的同步信号（名单重拉）。
@@ -64,7 +73,7 @@ final class GatewaySyncClient {
     private var bookKey: String?
     private var nextID = 1
     /// 等回帧的请求：id → 续体（hello / events.since）。
-    private var pending: [Int: CheckedContinuation<GatewayRPCResultBox, Never>] = [:]
+    private var pending: [Int: CheckedContinuation<GatewayRPCResultBox?, Never>] = [:]
     /// 回帧先于续体登记到达时的暂存（id → result，nil=error 帧）
     private var earlyResults: [Int: GatewayRPCResultBox] = [:]
     private var backgroundGraceTask: Task<Void, Never>?
@@ -104,7 +113,9 @@ final class GatewaySyncClient {
         backgroundGraceTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        isConnected = false
         isReady = false
+        sessionAuthority = false
         attached = [:]
         failAllPending()
     }
@@ -135,7 +146,10 @@ final class GatewaySyncClient {
             ) == .disconnect {
                 self.socket?.cancel(with: .goingAway, reason: nil)
                 self.socket = nil
+                self.isConnected = false
                 self.isReady = false
+                self.sessionAuthority = false
+                self.failAllPending()
             }
         }
     }
@@ -147,7 +161,7 @@ final class GatewaySyncClient {
         backgroundGraceTask = nil
         guard let config = lastConfig, let ticket = ticketProvider
         else { return }
-        if loopTask == nil || !isReady {
+        if loopTask == nil || !isConnected {
             // 旧循环可能卡在退避睡眠：停掉重起，立即重挂
             let savedConfig = config
             let savedTicket = ticket
@@ -169,9 +183,16 @@ final class GatewaySyncClient {
                 attempt = 0
             } catch {
                 if Task.isCancelled { break }
-                lastError = error.localizedDescription
+                // 泵退出已写明人话原因时不覆盖成系统英文
+                if lastError == nil
+                    || (error as? URLError)?.code
+                        != .networkConnectionLost {
+                    lastError = error.localizedDescription
+                }
             }
+            isConnected = false
             isReady = false
+            sessionAuthority = false
             socket = nil
             attached = [:]
             failAllPending()
@@ -230,7 +251,7 @@ final class GatewaySyncClient {
                 appVersion: Self.appVersion
             )
         ) {
-            try await task.send(.data(frame))
+            try await task.send(.string(frame))
         }
         let helloFrame = GatewayHandshake.requestFrame(
             id: helloID,
@@ -241,26 +262,42 @@ final class GatewaySyncClient {
                 replayEpoch: ready.replayEpoch
             )
         )
-        // 先起等待任务再发帧；回帧抢先由 earlyResults 暂存
-        let helloTask = Task { await awaitResult(id: helloID) }
-        if let helloFrame {
-            try await task.send(.data(helloFrame))
-        }
-
-        // 接收泵与 hello 等待并发：泵处理直播帧并分发回帧
+        // 接收泵先起：处理直播帧并分发回帧；泵退出
+        // 即唤醒全部等待者（见 receivePump），hello
+        // 等待不再可能死锁。回帧抢先由 earlyResults
+        // 暂存，故先发帧再等也安全。
         let pump = Task { [weak self] in
             await self?.receivePump(task)
         }
         defer { pump.cancel() }
+        isConnected = true
+        if let helloFrame {
+            try await task.send(.string(helloFrame))
+        }
 
-        if let box = await awaitWithTimeout(helloTask, seconds: 10),
-           let result = box.dict,
+        let helloBox = await awaitResult(id: helloID, timeout: 10)
+        var helloOK = false
+        if let result = helloBox?.dict,
            let hello = GatewayHelloResult.parse(result: result) {
             await applyHello(hello, task: task)
+            helloOK = true
         }
-        isReady = true
-        lastError = nil
-        onReady?()
+        if helloOK, sessionAuthority, isConnected {
+            // canonical 可发：hello 成功 + authority
+            isReady = true
+            lastError = nil
+            onReady?()
+        } else if isConnected, !sessionAuthority {
+            // 旧后端降级：socket 活着只收同步广播，
+            // 发送门不开，原因常驻呈现（不假装就绪）
+            isReady = false
+            lastError = "服务器不支持新版发送协议，消息将排队等待"
+        } else {
+            // authority 在但 hello 失败/超时，或等待
+            // 期间 socket 已死：抛错进重连梯，不许
+            // 坐在半死连接上无限转圈
+            throw URLError(.networkConnectionLost)
+        }
         await pump.value
         throw URLError(.networkConnectionLost)
     }
@@ -271,9 +308,20 @@ final class GatewaySyncClient {
                 let data = try await receiveData(task)
                 handleFrame(data)
             } catch {
-                return
+                break
             }
         }
+        // close（哪怕 code=1000）也算断：立即唤醒全部
+        // 等待者（hello/RPC 秒级判失败，不等超时）、
+        // 关发送门、写明原因供界面呈现；runLoop 随即
+        // 进重连梯。旧泵退出不许清新连接的旗。
+        guard socket === task else { return }
+        isConnected = false
+        isReady = false
+        if !Task.isCancelled {
+            lastError = "与服务器的连接已断开，正在重连"
+        }
+        failAllPending()
     }
 
     private func handleFrame(_ data: Data) {
@@ -459,7 +507,6 @@ final class GatewaySyncClient {
     ) async -> GatewayReplayDecision {
         let mark = book.marks[sessionID]
         let id = claimID()
-        let resultTask = Task { await awaitResult(id: id) }
         if let frame = GatewayHandshake.requestFrame(
             id: id,
             method: "session.events.since",
@@ -469,9 +516,9 @@ final class GatewaySyncClient {
                 epoch: mark?.epoch ?? ""
             )
         ) {
-            try? await task.send(.data(frame))
+            try? await task.send(.string(frame))
         }
-        guard let box = await awaitWithTimeout(resultTask, seconds: 10),
+        guard let box = await awaitResult(id: id, timeout: 10),
               let result = box.dict else {
             return .keepCursor(reason: "events-since-no-reply")
         }
@@ -521,11 +568,10 @@ final class GatewaySyncClient {
         }
         guard let socket, isReady else { return .unknown }
         let id = claimID()
-        let resultTask = Task { await awaitResult(id: id) }
         guard let frame = GatewayHandshake.requestFrame(
             id: id, method: method, params: params) else { return .unknown }
-        do { try await socket.send(.data(frame)) } catch { return .unknown }
-        guard let box = await awaitWithTimeout(resultTask, seconds: timeout)
+        do { try await socket.send(.string(frame)) } catch { return .unknown }
+        guard let box = await awaitResult(id: id, timeout: timeout)
         else { return .unknown }
         if let refusal = box.refusal { return .refused(refusal) }
         guard let dict = box.dict else { return .unknown }
@@ -742,7 +788,15 @@ final class GatewaySyncClient {
         return nextID
     }
 
-    private func awaitResult(id: Int) async -> GatewayRPCResultBox {
+    /// 有界等待回帧：回帧、超时、断线（failAllPending）
+    /// 三路任一先到即返回，后两路传 nil。超时由独立
+    /// 任务摘续体唤醒——旧实现用任务组竞速，组作用域
+    /// 要等全部子任务结束，取消又唤不醒 checked
+    /// continuation，socket 一死即三方互等死锁、
+    /// 界面无限转圈（2026-12-12 真机故障）。
+    private func awaitResult(
+        id: Int, timeout: Double
+    ) async -> GatewayRPCResultBox? {
         if let early = earlyResults.removeValue(forKey: id) {
             return early
         }
@@ -751,8 +805,16 @@ final class GatewaySyncClient {
                 cont.resume(returning: early)
             } else {
                 pending[id] = cont
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    await self?.expirePending(id: id)
+                }
             }
         }
+    }
+
+    private func expirePending(id: Int) {
+        pending.removeValue(forKey: id)?.resume(returning: nil)
     }
 
     private func failAllPending() {
@@ -760,7 +822,7 @@ final class GatewaySyncClient {
         pending = [:]
         earlyResults = [:]
         for cont in all.values {
-            cont.resume(returning: GatewayRPCResultBox(dict: nil, refusal: nil))
+            cont.resume(returning: nil)
         }
     }
 
@@ -774,23 +836,6 @@ final class GatewaySyncClient {
             return Data(text.utf8)
         @unknown default:
             return Data()
-        }
-    }
-
-    /// 有界等待回帧：超时返回 nil（降级继续，不卡死连接层）。
-    private func awaitWithTimeout(
-        _ task: Task<GatewayRPCResultBox, Never>,
-        seconds: Double
-    ) async -> GatewayRPCResultBox? {
-        await withTaskGroup(of: GatewayRPCResultBox?.self) { group in
-            group.addTask { await task.value }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(seconds))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 

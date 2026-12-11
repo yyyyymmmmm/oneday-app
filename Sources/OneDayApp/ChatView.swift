@@ -8117,13 +8117,30 @@ struct ChatView: View {
             let queued = thread.sortedEntries.filter {
                 $0.sendState == .queued
             }
-            if !queued.isEmpty {
+            // 离线停泊（.pending，自动重试中）同样常驻
+            // 呈现：只弹首投文案会让长期停泊看起来像
+            // 无限转圈无报错（2026-12-12 真机故障）。
+            // 25 秒退回输入框仍只认 .queued（下方）。
+            let parked = thread.sortedEntries.filter {
+                $0.sendState == .pending
+            }
+            if !queued.isEmpty || !parked.isEmpty {
                 HStack(spacing: OneDayMetrics.spacingS) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("排队发送中… \(queued.count) 条")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(parked.isEmpty
+                            ? "排队发送中… \(queued.count) 条"
+                            : "未连上服务器，\(queued.count + parked.count) 条消息排队等待发送")
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.secondaryText)
+                        if !parked.isEmpty,
+                           let reason = appState.gatewaySync.lastError {
+                            Text(reason)
+                                .font(.caption2)
+                                .foregroundStyle(DesignTokens.secondaryText)
+                        }
+                    }
                     Spacer()
                 }
                 .padding(.horizontal, OneDayMetrics.pageGutter)

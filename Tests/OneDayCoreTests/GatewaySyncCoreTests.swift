@@ -119,8 +119,14 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertNotNil(hello["capabilities"])
         let frame = try XCTUnwrap(GatewayHandshake.requestFrame(
             id: 2, method: "client.hello", params: hello))
+        // 出帧必须是文本：官方 gateway 只收文本帧，
+        // 二进制帧让服务端 receive_text 崩
+        // KeyError:'text' 静默关连接（2026-12-12
+        // 真机故障）。requestFrame 返回 String，
+        // 调用方只能 send(.string(frame))。
         let obj = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: frame) as? [String: Any])
+            JSONSerialization.jsonObject(
+                with: Data(frame.utf8)) as? [String: Any])
         XCTAssertEqual(obj["method"] as? String, "client.hello")
         XCTAssertEqual(obj["jsonrpc"] as? String, "2.0")
     }
