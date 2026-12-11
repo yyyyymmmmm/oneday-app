@@ -35,6 +35,7 @@ SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`�
 | POST /cards/validate | cards.validate | cards |
 | GET/POST/DELETE /memory、POST /memory/import | memory.* | memory |
 | POST/GET /device/requests、GET/POST /device/requests/{id}/claim、POST /device/requests/{id}/result | device.* | device |
+| POST /sessions/{id}/chat/stream | sessions.firstTurn | sessions |
 
 口径明说：analytics 读 stock `sessions` 表只读聚合
 （`basis:"estimate"`、session_started_at 归因，aux 用量可能漏计），
@@ -55,3 +56,13 @@ App 轮询 waiting 列表 claim 后执行回执，首回执胜。
 
 测试：`python3 -m unittest discover -s plugin/oneday/tests -v`（纯标准库，
 不依赖宿主）。
+
+sessions.firstTurn：只读存量会话（canonical 吃 `session_read_only`）的
+API 边首轮代理。dashboard 不代理网关 `/api/sessions/{id}/chat/stream`
+（cookie 打过去 405，2026-12-12 NAS 实测），App 的 cookie/AT 也不是网关
+Bearer；本路由在 dashboard 鉴权门之后收 App 的 cookie，服务端持
+`$HERMES_HOME/.env` 的 `API_SERVER_KEY`（profile secret，容器 env 的
+同名值可能陈旧、实测 401）打 loopback 网关 api_server（`ONEDAY_GATEWAY_API_URL`
+/`API_SERVER_PORT` 可改址），SSE 原样透传。`submission_id` 幂等：完成
+后重试回放终文、在跑重试 409、失败释放重试；App 断开不取消上游轮次。
+首轮落 binding 后 App 回 canonical 同 id 继续，不新开会话。

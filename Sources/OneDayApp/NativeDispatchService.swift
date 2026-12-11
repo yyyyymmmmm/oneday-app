@@ -51,11 +51,12 @@ enum NativeDispatchService {
     }
 
     /// 派活入口。existingThread＝已关联的讨论/点子
-    /// 线程（去重复用）：绑定真会话则直投该会话；
-    /// 绑定虚构/只读存量 id 或无绑定则真建 canonical
-    /// 会话改绑（本地历史以种子上下文带入首轮，与
-    /// performSubmit 只读切换同口径）。无关联线程时
-    /// 受理后才建线程——失败不留空线程。
+    /// 线程（去重复用）：绑定真会话（含 oneday-* 存
+    /// 量）直投该会话，吃 session_read_only 走 API
+    /// 边同 id 首轮补 binding（2026-12-12 主线续用
+    /// 治本，不新开）；绑定虚构 id 或无绑定才真建
+    /// canonical 会话。无关联线程时受理后才建线程
+    /// ——失败不留空线程。
     static func dispatch(
         appState: AppState,
         modelContext: ModelContext,
@@ -83,8 +84,7 @@ enum NativeDispatchService {
         let existingID = existingThread?.serverSessionID
         let usableID: String? = {
             guard let existingID, !existingID.isEmpty,
-                  !NativeDispatchReceipt.isFabricatedSessionID(existingID),
-                  !existingID.hasPrefix("oneday-")
+                  !NativeDispatchReceipt.isFabricatedSessionID(existingID)
             else { return nil }
             return existingID
         }()
@@ -164,6 +164,60 @@ enum NativeDispatchService {
             try? modelContext.save()
             appState.markThreadRunning(thread.id)
             return Outcome(thread: thread, sessionID: sessionID, admitted: true)
+        case .refused(let refusal)
+            where refusal.code == "session_read_only":
+            // 只读存量同 id 首轮（API 边补 binding）：
+            // 收终文后落线程/条目，之后 canonical 同 id
+            guard let config = appState.config,
+                  let client = appState.client as? HermesClient
+            else { throw DispatchError.notConnected }
+            var finalContent: String?
+            var failure: String?
+            do {
+                for try await event in client.apiFirstTurnStream(
+                    config: config, sessionID: sessionID,
+                    submissionID: intent.submissionID,
+                    message: .string(intent.text),
+                    model: modelName,
+                    provider: choice.providerField)
+                {
+                    switch event {
+                    case .completed(let content, _):
+                        finalContent = content
+                    case .failed(let message):
+                        failure = message
+                    default:
+                        break
+                    }
+                }
+            } catch {
+                failure = error.localizedDescription
+            }
+            guard let finalContent else {
+                throw DispatchError.refused(
+                    failure ?? refusal.code)
+            }
+            let thread = materializeThread(
+                existingThread, title: title, sessionID: sessionID,
+                modelName: modelName, modelContext: modelContext
+            )
+            let entry = ChatEntry(
+                role: "user", content: intent.text, thread: thread)
+            entry.clientMessageID = intent.submissionID
+            modelContext.insert(entry)
+            entry.markSendState(.delivered, in: modelContext)
+            if !finalContent.isEmpty {
+                let assistant = ChatEntry(
+                    role: "assistant", content: finalContent,
+                    thread: thread)
+                assistant.turnOwnerID = entry.id
+                assistant.turnPartRole = "answer"
+                modelContext.insert(assistant)
+            }
+            thread.updatedAt = Date()
+            try? modelContext.save()
+            return Outcome(
+                thread: thread, sessionID: sessionID, admitted: true)
         case .refused(let refusal):
             // 存量虚构绑定顺手清掉，不许继续冒充真会话
             if let existingThread,
@@ -208,8 +262,8 @@ enum NativeDispatchService {
         return thread
     }
 
-    /// 改绑真会话时本地历史种子（与只读切换同口径：
-    /// 最近 40 条、16k 截断、仅作上下文）。
+    /// 无真绑定新建会话时本地历史种子（最近 40 条、
+    /// 16k 截断、仅作上下文）；存量真 id 不走此路。
     private static func historySeed(_ thread: ChatThread) -> String? {
         let history = thread.sortedEntries
             .filter { !$0.isPendingSend }

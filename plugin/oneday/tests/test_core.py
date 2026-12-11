@@ -109,6 +109,8 @@ class PluginApiImportTest(unittest.TestCase):
             {"__init__": lambda s, code, msg="": setattr(s, "code", code)})
         responses = types.ModuleType("fastapi.responses")
         responses.FileResponse = object
+        responses.JSONResponse = object
+        responses.StreamingResponse = object
         fastapi.responses = responses
         sys.modules["fastapi"] = fastapi
         sys.modules["fastapi.responses"] = responses
@@ -117,9 +119,10 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 48)
+        self.assertEqual(len(routes), 49)
         self.assertIn(("GET", "/context"), routes)
         self.assertIn(("POST", "/push/send"), routes)
+        self.assertIn(("POST", "/sessions/{session_id}/chat/stream"), routes)
 
 # --- phase 2 feed/ideas/activity ---
 import feed_ideas  # noqa: E402
@@ -236,3 +239,40 @@ class Route3ProducerTest(unittest.TestCase):
         out = core.push_send(self.db, "标题", "正文")
         self.assertFalse(out["sent"]); self.assertTrue(out["recorded"])
         self.assertEqual(core.list_notifications(self.db)["unread"], before + 1)
+
+class FirstTurnTest(unittest.TestCase):
+    def setUp(self): self.db = core.connect()
+    def test_claim_lifecycle(self):
+        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
+                         ("claimed", None))
+        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
+                         ("running", None))
+        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "other"),
+                         ("conflict", None))
+        core.first_turn_finish(self.db, "sub-1", "pong")
+        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
+                         ("completed", "pong"))
+    def test_failed_claim_frees_retry(self):
+        core.first_turn_claim(self.db, "sub-2", "oneday-main-y")
+        core.first_turn_fail(self.db, "sub-2")
+        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "oneday-main-y"),
+                         ("claimed", None))
+    def test_gateway_target_reads_profile_env(self):
+        home = Path(tempfile.mkdtemp())
+        (home / ".env").write_text("API_SERVER_KEY=profile-secret\n")
+        old = {k: os.environ.get(k) for k in
+               ("HERMES_HOME", "ONEDAY_GATEWAY_API_KEY", "ONEDAY_GATEWAY_API_URL",
+                "API_SERVER_PORT", "API_SERVER_KEY")}
+        try:
+            os.environ["HERMES_HOME"] = str(home)
+            for k in ("ONEDAY_GATEWAY_API_KEY", "ONEDAY_GATEWAY_API_URL",
+                      "API_SERVER_PORT"):
+                os.environ.pop(k, None)
+            os.environ["API_SERVER_KEY"] = "stale-container-env"
+            base, key = core.gateway_api_target()
+            self.assertEqual(base, "http://127.0.0.1:8642")
+            self.assertEqual(key, "profile-secret")
+        finally:
+            for k, v in old.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v

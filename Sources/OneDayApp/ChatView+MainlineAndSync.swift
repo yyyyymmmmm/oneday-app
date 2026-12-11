@@ -317,6 +317,36 @@ extension ChatView {
                 appState: appState
             )
         }
+        // 主线误切改绑对账（2026-12-12）：现任 local-*
+        // 且服务端恰有一条 oneday-main-* 有历史者，钦
+        // 定账与线程绑定同拍改回原主线，本地历史条目
+        // 原样保留、服务端历史走后台回补；多候选不乱
+        // 绑（账本已明说留痕）。对账不拦发送
+        if store.mainServerSessionID?.hasPrefix("local-") == true {
+            let outcome = await store.rebindMisroutedMainline(
+                appState: appState)
+            if case .rebound(
+                let previousID, let sessionID, let messageCount
+            ) = outcome,
+               let mainThread = store.mainThreadID.flatMap({ id in
+                   threads.first { $0.id == id }
+               }) {
+                appState.migrateSessionModelChoice(
+                    fromServerSessionID: previousID,
+                    toServerSessionID: sessionID)
+                mainThread.serverSessionID = sessionID
+                if messageCount > mainThread.entries.count {
+                    mainThread.historyUnsynced = true
+                    mainThread.historyServerCount = messageCount
+                    mainThread.historyLoadedCount =
+                        mainThread.entries.count
+                }
+                try? modelContext.save()
+                showNotice(
+                    L10n.string("已切回原来的主线会话继续"),
+                    tier: .brief)
+            }
+        }
         // §331 快路：id 已知（认领落存/此前铸造）即已
         // 链——种子与历史回补都是后台义务、不再作进
         // 页与发送的闸（旧「confirmed && seeded 双位

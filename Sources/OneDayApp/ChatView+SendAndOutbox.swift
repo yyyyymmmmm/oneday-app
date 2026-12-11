@@ -840,50 +840,154 @@ extension ChatView {
     }
 
 
-    /// 只读存量会话切换：canonical 新建可写会话、改绑
-    /// 线程（主线同步钦定账）、迁模型选择，本地历史拍
-    /// 成种子上下文供首轮 api_text 带入（服务端旧行只
-    /// 读留档、不删）。建失败回 nil，调用方按原路报错
-    /// 带真因，不静默。
-    func rolloverReadOnlySession(
-        thread: ChatThread, oldID: String,
+
+    /// API 边首轮（2026-12-12 主线续用治本，先生令
+    /// 主线不新开）：只读存量会话吃 session_read_only
+    /// 时，用户本条消息经插件代理走已鉴权 HTTP API
+    /// 边同 id 发首轮——服务端先绑 api binding 再
+    /// admit，之后 canonical 同 id 继续。账本幂等：
+    /// submissionID 同键，插件侧完成回放终文、在跑
+    /// 409 停泊重试、失败释放；本端流式呈现 delta，
+    /// 终文落助手条目、用户条目标送达、账本摘除。
+    /// 附件核清：图片多模态 data URL 直带、非图片
+    /// 文件 @file: 引用进文本（与 canonical api_text
+    /// 同口径）、instructions 前置——不静默丢附件。
+    func performAPIFirstTurn(
+        thread: ChatThread, tail: ChatMessage,
+        sessionID: String, userEntry: ChatEntry,
+        submissionID: String, instructions: String?,
         model: String, provider: String?,
-        excluding entryID: UUID
-    ) async -> (session: GatewaySyncClient.AttachedSession,
-                seedContext: String?)? {
-        guard let created = await appState.gatewaySync
-            .createCanonicalSession(
-                title: thread.title, model: model,
-                provider: provider)
-        else { return nil }
-        let newID = created.storedID
-        appState.migrateSessionModelChoice(
-            fromServerSessionID: oldID, toServerSessionID: newID)
-        thread.serverSessionID = newID
-        if thread.id == appState.sessionLedger.mainThreadID {
-            appState.sessionLedger.setMainServerSessionID(newID)
-            appState.sessionLedger.confirmMainServer()
+        images: [Data], filePaths: [String]
+    ) async -> SubmissionOutcome {
+        guard let config = appState.config,
+              let client = appState.client as? HermesClient
+        else {
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            markTurnFailed(
+                entry: userEntry, failureKind: .authRejected)
+            presentSendFailure(kind: .authRejected)
+            return .rejected
         }
-        try? modelContext.save()
-        ChatDiagTrace.record(
-            "只读会话切换 old=\(oldID) new=\(newID)")
-        showNotice(
-            L10n.string("旧会话在服务器上是只读的，已切到新会话继续"),
-            tier: .brief)
-        let history = thread.sortedEntries
-            .filter { $0.id != entryID && !$0.isPendingSend }
-            .suffix(40)
-        var seed: String?
-        if !history.isEmpty {
-            var text = history.map {
-                "\($0.role == "user" ? "用户" : "助手")：\($0.content)"
-            }.joined(separator: "\n")
-            if text.count > 16000 {
-                text = String(text.suffix(16000))
+        var textParts = [instructions]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        textParts.append(tail.content)
+        if !filePaths.isEmpty {
+            textParts.append(
+                filePaths.map { "@file:\($0)" }
+                    .joined(separator: "\n"))
+        }
+        let messageText = textParts.joined(separator: "\n\n")
+        let message: JSONValue
+        if images.isEmpty {
+            message = .string(messageText)
+        } else {
+            var parts: [JSONValue] = [
+                .object([
+                    "type": .string("text"),
+                    "text": .string(messageText),
+                ])
+            ]
+            for image in images {
+                parts.append(.object([
+                    "type": .string("image_url"),
+                    "image_url": .object([
+                        "url": .string(
+                            "data:image/jpeg;base64,"
+                                + image.base64EncodedString()),
+                    ]),
+                ]))
             }
-            seed = "以下是切换会话前的对话历史（仅作上下文）：\n" + text
+            message = .array(parts)
         }
-        return (created, seed)
+        ChatDiagTrace.record(
+            "API 边首轮 session=\(sessionID) "
+                + "submission=\(submissionID)")
+        liveTurnStore = ChatLiveTurnStore()
+        resetStreamPresentation()
+        streamingText = ""
+        activeRunUserEntryID = userEntry.id.uuidString
+        activeRunThreadID = thread.id
+        appState.markThreadRunning(thread.id)
+        let ticker = startPublishTicker()
+        defer { ticker.cancel() }
+        var finalContent: String?
+        var failureMessage: String?
+        do {
+            for try await event in client.apiFirstTurnStream(
+                config: config, sessionID: sessionID,
+                submissionID: submissionID, message: message,
+                model: model, provider: provider)
+            {
+                if Task.isCancelled {
+                    markLedgerStopRequested(
+                        userEntryID: userEntry.id)
+                    finishRunPresentation(
+                        failed: false, cancelled: true)
+                    return .stopped
+                }
+                switch event {
+                case .delta(let delta):
+                    liveTurnStore.appendTextDelta(
+                        delta, now: Self.liveNow)
+                    offerStreamPublish()
+                case .commentary(let text):
+                    liveTurnStore.appendTextDelta(
+                        text, now: Self.liveNow)
+                    offerStreamPublish()
+                case .toolProgress:
+                    appState.liveActivityPhrase = "处理中"
+                case .completed(let content, _):
+                    finalContent = content
+                case .failed(let message):
+                    failureMessage = message
+                case .done, .ignored:
+                    break
+                }
+            }
+        } catch let error as HermesError {
+            if case .serverError(_, _, let code) = error,
+               code == "duplicate_in_flight" {
+                // 同键首轮还在服务端跑：停泊带钟重试，
+                // 完成后再投同键回放终文，不双跑
+                appState.runLedger.remove(
+                    userEntryID: userEntry.id)
+                userEntry.markPendingSend(in: modelContext)
+                finishRunPresentation(
+                    failed: false, cancelled: true)
+                return .offlineParked
+            }
+            failureMessage = error.userMessage
+        } catch {
+            failureMessage = error.localizedDescription
+        }
+        if let finalContent {
+            liveTurnStore.settle(now: Self.liveNow)
+            flushStreamPublish()
+            if !finalContent.isEmpty {
+                let assistantEntry = ChatEntry(
+                    role: "assistant", content: finalContent,
+                    thread: thread)
+                assistantEntry.turnOwnerID = userEntry.id
+                assistantEntry.turnPartRole = "answer"
+                modelContext.insert(assistantEntry)
+            }
+            thread.updatedAt = Date()
+            userEntry.markSendState(.delivered, in: modelContext)
+            optimisticAttachments.removeValue(forKey: userEntry.id)
+            appState.outboxRetry.clear(entryID: userEntry.id)
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            try? modelContext.save()
+            finishRunPresentation(failed: false)
+            return .accepted
+        }
+        appState.runLedger.remove(userEntryID: userEntry.id)
+        markTurnFailed(
+            entry: userEntry, failureKind: .businessRejected)
+        presentSendFailure(
+            kind: .businessRejected,
+            detail: failureMessage ?? "API 边首轮没能完成")
+        finishRunPresentation(failed: true)
+        return .rejected
     }
 
     /// Canonical 提交段：账本先落、prompt.submit 投递
@@ -979,10 +1083,10 @@ extension ChatView {
         // 拒 session_read_only。旧口径见 oneday- 就
         // 预切换，把可写主线无故换新会话、上下文截断
         // 成 16000 字种子。现行：先投原会话，吃
-        // session_read_only 拒绝再切换同键续投（下方
-        // refused 分支）；附件暂存失败同理切换重试。
-        var rolloverSeed: String?
-        var didRollover = false
+        // session_read_only 拒绝再走 API 边同 id 首轮
+        // （下方 refused 分支，先生令主线不新开）；
+        // 附件暂存失败同理走 API 边原始带入。
+        var didAPIFirstTurn = false
         var attached: GatewaySyncClient.AttachedSession
         // 忙闲/代次/held 必须新鲜：attach 缓存不随
         // 事件更新，旧 running 会让 steer 误判、
@@ -1025,9 +1129,8 @@ extension ChatView {
         var attachments: [CanonicalAttachment] = []
         var fileRefs: [String] = []
         // 暂存失败先判只读存量：file.attach 在只读
-        // 会话必拒 session_read_only（实测），切换
-        // canonical 新会话后重暂存一次；仍失败才
-        // 有声停发，不静默丢附件
+        // 会话必拒 session_read_only（实测），走 API
+        // 边同 id 首轮原始带入，不切新会话、不丢附件
         while true {
             attachments = []
             fileRefs = []
@@ -1047,27 +1150,17 @@ extension ChatView {
                 } else { stageFailed = true }
             }
             if !stageFailed { break }
-            if !didRollover,
-               let rolled = await rolloverReadOnlySession(
-                thread: thread, oldID: sessionID,
+            // 暂存失败（只读存量必拒 session_read_only，
+            // 实测）：不切新会话，用户本条连同原始附件
+            // 走 API 边同 id 首轮（图片多模态直带、文件
+            // @file: 引用进文本，见 performAPIFirstTurn）
+            return await performAPIFirstTurn(
+                thread: thread, tail: tail,
+                sessionID: sessionID, userEntry: userEntry,
+                submissionID: submissionID,
+                instructions: instructions,
                 model: modelName, provider: choice.providerField,
-                excluding: userEntry.id) {
-                didRollover = true
-                sessionID = rolled.session.storedID
-                rolloverSeed = rolled.seedContext
-                attached = rolled.session
-                ledger.sessionID = sessionID
-                ledger.executionGeneration = rolled.session.generation
-                appState.runLedger.upsert(ledger)
-                continue
-            }
-            appState.runLedger.remove(userEntryID: userEntry.id)
-            markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
-            presentSendFailure(
-                kind: .prepareFailed,
-                message: "附件没能暂存到会话，这条还没发出去。处理后点这条消息旁的感叹号重新发送。"
-            )
-            return .prepareFailed
+                images: images, filePaths: filePaths)
         }
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
@@ -1124,7 +1217,7 @@ extension ChatView {
         var attempt = 0
         while true {
             attempt += 1
-            let apiTextParts = [instructions, rolloverSeed]
+            let apiTextParts = [instructions]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             var apiTextOrNil = apiTextParts.isEmpty ? nil
                 : apiTextParts.joined(separator: "\n\n")
@@ -1176,53 +1269,20 @@ extension ChatView {
                 clearPendingDeliveryMark(entry: userEntry)
                 return .accepted
             case .refused(let refusal):
-                // 只读会话兜底切换（非 oneday- 前缀的存量
-                // 行）：切 canonical 新会话同键续投一次，
-                // 图片附件按新会话重传
-                if refusal.code == "session_read_only", !didRollover,
-                   let rolled = await rolloverReadOnlySession(
-                    thread: thread, oldID: sessionID,
-                    model: modelName, provider: choice.providerField,
-                    excluding: userEntry.id) {
-                    didRollover = true
-                    sessionID = rolled.session.storedID
-                    rolloverSeed = rolled.seedContext
-                    ledger.sessionID = sessionID
-                    ledger.executionGeneration = rolled.session.generation
-                    appState.runLedger.upsert(ledger)
-                    // 新会话重暂存文件与图片；任一失败有声
-                    // 停发，不许静默丢附件续投
-                    attachments = []
-                    fileRefs = []
-                    var restageFailed = false
-                    for path in filePaths {
-                        if let ref = await appState.gatewaySync
-                            .attachFile(
-                                storedSessionID: sessionID, path: path) {
-                            fileRefs.append(ref)
-                        } else { restageFailed = true }
-                    }
-                    for image in images {
-                        if let uploaded = await appState.gatewaySync
-                            .attachImageBytes(
-                                storedSessionID: sessionID,
-                                base64: image.base64EncodedString()) {
-                            attachments.append(uploaded)
-                        } else { restageFailed = true }
-                    }
-                    if restageFailed {
-                        appState.runLedger.remove(
-                            userEntryID: userEntry.id)
-                        markTurnFailed(
-                            entry: userEntry,
-                            failureKind: .prepareFailed)
-                        presentSendFailure(
-                            kind: .prepareFailed,
-                            message: "附件没能重新暂存到新会话，这条还没发出去。处理后点这条消息旁的感叹号重新发送。"
-                        )
-                        return .prepareFailed
-                    }
-                    continue
+                // 只读存量同 id 续用（先生令主线不新开）：
+                // 用户本条走 API 边首轮补 binding，之后
+                // canonical 同 id；附件原始带入不重暂存
+                if refusal.code == "session_read_only",
+                   !didAPIFirstTurn {
+                    didAPIFirstTurn = true
+                    return await performAPIFirstTurn(
+                        thread: thread, tail: tail,
+                        sessionID: sessionID, userEntry: userEntry,
+                        submissionID: submissionID,
+                        instructions: instructions,
+                        model: modelName,
+                        provider: choice.providerField,
+                        images: images, filePaths: filePaths)
                 }
                 // 同键异载荷冲突：原提交其实已被受理
                 // （编辑/换模型重发），快照 pending 按

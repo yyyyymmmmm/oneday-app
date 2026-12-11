@@ -35,6 +35,7 @@ OPERATIONS = {
     "device.get": "device",
     "device.claim": "device", "device.result": "device",
     "device.cancel": "device",
+    "sessions.firstTurn": "sessions",
 }
 
 def _env(name): return os.environ.get(name, "").strip()
@@ -89,6 +90,9 @@ def connect() -> sqlite3.Connection:
     CREATE TABLE IF NOT EXISTS push_devices(
       installation TEXT PRIMARY KEY, device_token TEXT, environment TEXT,
       bundle_id TEXT, app_version TEXT, revoked INTEGER DEFAULT 0, updated_at REAL);
+    CREATE TABLE IF NOT EXISTS api_first_turns(
+      submission_id TEXT PRIMARY KEY, session_id TEXT, status TEXT,
+      content TEXT, created_at REAL, updated_at REAL);
     CREATE TABLE IF NOT EXISTS file_catalog(
       file_id TEXT PRIMARY KEY, path TEXT, name TEXT, size INTEGER,
       sha256 TEXT, source TEXT, created_at REAL, hidden INTEGER DEFAULT 0);
@@ -562,3 +566,86 @@ def push_send(db, title, body, installation=None):
                             "relay_status": resp.status})
     return {"sent": bool(results), "results": results,
             "notification_id": nid, "recorded": True}
+
+
+# ---- API-edge first turn (read-only stock sessions) -------------------------
+# Canonical prompt.submit refuses import/stock rows that have no api binding
+# (session_read_only). The official way to create that binding is one
+# authenticated HTTP API turn: POST /api/sessions/{id}/chat/stream on the
+# gateway api_server (bind first, then admit); afterwards canonical submit
+# works on the same id. The App holds only a dashboard cookie session: the
+# dashboard does not proxy that route (405, measured 2026-12-12) and the
+# cookie/AT is not a gateway Bearer. This plugin route is mounted behind
+# dashboard auth, so the App reaches it with its cookie; the gateway key
+# stays server-side (profile .env) and never leaves the machine -- the same
+# shape as the host's own /api/peer proxy.
+
+def gateway_api_target():
+    """(base_url, api_key) for the gateway api_server on loopback.
+
+    Key source order: explicit plugin override, then the profile secret in
+    $HERMES_HOME/.env (the value the gateway actually checks; a stale
+    container-env API_SERVER_KEY measured 401 on NAS 2026-12-12), then the
+    process env. Returns key="" when none is configured (caller fails loud).
+    """
+    base = _env("ONEDAY_GATEWAY_API_URL").rstrip("/")
+    if not base:
+        port = _env("API_SERVER_PORT") or "8642"
+        base = f"http://127.0.0.1:{port}"
+    key = _env("ONEDAY_GATEWAY_API_KEY")
+    if not key and _env("HERMES_HOME"):
+        try:
+            for line in (Path(_env("HERMES_HOME")) / ".env").read_text(
+                    errors="ignore").splitlines():
+                if line.startswith("API_SERVER_KEY="):
+                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+        except OSError:
+            key = ""
+    if not key:
+        key = _env("API_SERVER_KEY")
+    return base, key
+
+def first_turn_claim(db, submission_id, session_id):
+    """Idempotency claim for one API-edge first turn.
+
+    Returns ("claimed", None) for the first caller, ("running", None) while
+    that turn is in flight, ("completed", content) for a replay of the
+    finished turn, ("conflict", None) when the submission id was already
+    spent on a different session. A failed turn frees the id for retry.
+    """
+    now = time.time()
+    row = db.execute(
+        "SELECT session_id, status, content FROM api_first_turns "
+        "WHERE submission_id=?", (submission_id,)).fetchone()
+    if row is not None:
+        if row["session_id"] != session_id:
+            return "conflict", None
+        if row["status"] == "completed":
+            return "completed", row["content"] or ""
+        if row["status"] == "running":
+            return "running", None
+        db.execute(
+            "UPDATE api_first_turns SET status='running', content=NULL, "
+            "updated_at=? WHERE submission_id=?", (now, submission_id))
+        db.commit()
+        return "claimed", None
+    db.execute(
+        "INSERT INTO api_first_turns VALUES(?,?, 'running', NULL, ?, ?)",
+        (submission_id, session_id, now, now))
+    db.commit()
+    return "claimed", None
+
+def first_turn_finish(db, submission_id, content):
+    db.execute(
+        "UPDATE api_first_turns SET status='completed', content=?, "
+        "updated_at=? WHERE submission_id=?",
+        (content, time.time(), submission_id))
+    db.commit()
+
+def first_turn_fail(db, submission_id):
+    db.execute(
+        "UPDATE api_first_turns SET status='failed', updated_at=? "
+        "WHERE submission_id=? AND status='running'",
+        (time.time(), submission_id))
+    db.commit()

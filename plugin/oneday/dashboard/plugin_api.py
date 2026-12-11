@@ -7,7 +7,7 @@ import core  # noqa: E402
 import feed_ideas  # noqa: E402
 import phase3  # noqa: E402
 from fastapi import APIRouter, Body, HTTPException, Query  # noqa: E402
-from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
 
 router = APIRouter()
 _db = None
@@ -207,3 +207,128 @@ async def device_cancel(request_id: str):
     r = phase3.device_request_cancel(db(), request_id)
     if r is None: raise HTTPException(404, "no such request")
     return r
+
+
+# ---- API-edge first turn proxy (operation sessions.firstTurn) ----
+# POST /sessions/{id}/chat/stream: cookie-authenticated (host mounts this
+# router behind dashboard auth), forwards one turn to the gateway
+# api_server with the server-side key so a read-only stock session gains
+# its api binding in place; the App then continues canonical on the same
+# id. submission_id is the idempotency key (core.first_turn_claim): a
+# retry after completion replays the stored final text, a retry while
+# running gets 409, and the upstream turn keeps running to completion
+# even if the App disconnects mid-stream.
+import asyncio as _asyncio
+import json as _json
+import re as _re
+
+_SESSION_ID_RE = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+def _sse(event, payload):
+    return f"event: {event}\ndata: {_json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+
+@router.post("/sessions/{session_id}/chat/stream")
+async def session_first_turn(session_id: str, body: dict = Body(...)):
+    if not _SESSION_ID_RE.match(session_id):
+        raise HTTPException(400, "bad session id")
+    submission_id = str(body.get("submission_id") or "").strip()
+    message = body.get("message")
+    if not submission_id:
+        raise HTTPException(400, "submission_id required")
+    if message is None or (isinstance(message, str) and not message.strip()):
+        raise HTTPException(400, "message required")
+    base, key = core.gateway_api_target()
+    if not key:
+        return JSONResponse(
+            {"error": {"code": "gateway_key_unconfigured",
+                       "message": "gateway API key is not configured server-side"}},
+            status_code=503)
+    state, content = core.first_turn_claim(db(), submission_id, session_id)
+    if state == "conflict":
+        return JSONResponse(
+            {"error": {"code": "submission_conflict",
+                       "message": "submission_id already used for another session"}},
+            status_code=409)
+    if state == "running":
+        return JSONResponse(
+            {"error": {"code": "duplicate_in_flight",
+                       "message": "this submission is already running"}},
+            status_code=409)
+    if state == "completed":
+        replay = b"".join([
+            _sse("assistant.completed",
+                 {"session_id": session_id, "content": content,
+                  "completed": True, "replayed": True}),
+            _sse("done", {"session_id": session_id}),
+        ])
+        return StreamingResponse(iter([replay]),
+                                 media_type="text/event-stream",
+                                 headers={"X-OneDay-Replayed": "1"})
+    upstream_body = {"message": message}
+    for field in ("model", "provider"):
+        if body.get(field):
+            upstream_body[field] = body[field]
+    queue = _asyncio.Queue()
+
+    async def pump():
+        final = None
+        failed = False
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=900)) as client:
+                async with client.stream(
+                        "POST", f"{base}/api/sessions/{session_id}/chat/stream",
+                        json=upstream_body,
+                        headers={"Authorization": f"Bearer {key}",
+                                 "Content-Type": "application/json"}) as resp:
+                    if resp.status_code != 200:
+                        raw = await resp.aread()
+                        failed = True
+                        await queue.put(("error", resp.status_code, raw))
+                    else:
+                        buf = b""
+                        async for chunk in resp.aiter_bytes():
+                            await queue.put(("chunk", chunk))
+                            buf += chunk
+                            while b"\n\n" in buf:
+                                frame, buf = buf.split(b"\n\n", 1)
+                                for line in frame.split(b"\n"):
+                                    if line.startswith(b"data:"):
+                                        try:
+                                            payload = _json.loads(line[5:])
+                                        except Exception:
+                                            continue
+                                        if isinstance(payload, dict) and \
+                                                payload.get("content") is not None and \
+                                                payload.get("completed"):
+                                            final = payload["content"]
+        except Exception as exc:  # upstream unreachable: fail loud, free the id
+            failed = True
+            await queue.put(("error", 502, _json.dumps(
+                {"error": {"code": "gateway_unreachable",
+                           "message": type(exc).__name__}}).encode()))
+        finally:
+            if failed or final is None:
+                core.first_turn_fail(db(), submission_id)
+            else:
+                core.first_turn_finish(db(), submission_id, final)
+            await queue.put(("end", None))
+
+    task = _asyncio.create_task(pump())
+
+    async def gen():
+        while True:
+            item = await queue.get()
+            if item[0] == "chunk":
+                yield item[1]
+            elif item[0] == "error":
+                yield _sse("error", {"session_id": session_id,
+                                     "status": item[1],
+                                     "upstream": item[2].decode("utf-8", "replace")[:500]})
+            else:
+                break
+        await task
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})

@@ -122,6 +122,18 @@ enum MainlineClaimOutcome: Equatable {
     case directoryUnavailable
 }
 
+/// 主线误切改绑一轮的结局（2026-12-12）：现任 local-*
+/// 且服务端恰有一条 oneday-main-* 有历史者才改绑；
+/// 多候选不乱绑、明说待裁，现任绑定原样保留
+enum MainlineRebindOutcome: Equatable {
+    case notMisrouted
+    case noCandidate
+    case rebound(
+        previousID: String, sessionID: String, messageCount: Int)
+    case ambiguous(candidateCount: Int)
+    case directoryUnavailable
+}
+
 /// 会话账本（第 67 条收口包一，2026-11-15）：「我有
 /// 哪些会话」的单店——全 App 唯一拉取者＋合并名单
 /// 持有者。底层存储零迁移：SwiftData ChatThread（本
@@ -630,6 +642,63 @@ final class SessionLedger {
         guard let rows = await claimSessions(appState: appState)
         else { return .directoryUnavailable }
         return applyMainlineClaim(rows: rows)
+    }
+
+    /// 主线误切存量改绑（2026-12-12，先生令主线不
+    /// 新开）：345 把主线误切 local-* 新会话，原
+    /// oneday-main-* 有历史本可续写。启动/登录对账
+    /// （ensureMainLink 入口）调用：现任是 local-* 时
+    /// 拉目录过 Core 纯判定——恰一候选改绑钦定账
+    /// （线程绑定由调用方同拍对齐、本地历史不丢）；
+    /// 多候选不乱绑，原因落 mainLinkLastError 明说；
+    /// 零候选/目录不可达不动现任。本进程只对账一轮，
+    /// 不许每进主线都重拉目录
+    private var misroutedMainlineChecked = false
+
+    @discardableResult
+    func rebindMisroutedMainline(
+        appState: AppState
+    ) async -> MainlineRebindOutcome {
+        guard let current = mainServerSessionID,
+              current.hasPrefix("local-")
+        else { return .notMisrouted }
+        guard !misroutedMainlineChecked else {
+            return .notMisrouted
+        }
+        guard appState.config != nil,
+              let rows = await claimSessions(appState: appState)
+        else { return .directoryUnavailable }
+        misroutedMainlineChecked = true
+        switch MainlineRebindDirective.directive(
+            currentSessionID: current,
+            candidates: rows.map {
+                (id: $0.session.id,
+                 messageCount: $0.session.messageCount)
+            },
+            excludedIDs: deletions.queue.sessionIDs
+        ) {
+        case .notMisrouted:
+            return .notMisrouted
+        case .noCandidate:
+            return .noCandidate
+        case .ambiguous(let count):
+            noteMainLinkError(
+                "服务器上有 \(count) 条带历史的原主线会话，"
+                    + "无法确定哪条是你的主线——已保留当前绑定，"
+                    + "请在全部对话里确认后手动切换")
+            ChatDiagTrace.record(
+                "主线改绑多候选不乱绑 count=\(count) 现任=\(current)")
+            return .ambiguous(candidateCount: count)
+        case .rebind(let sessionID, let messageCount):
+            setMainServerSessionID(sessionID)
+            confirmMainServer()
+            ChatDiagTrace.record(
+                "主线改绑回原主线 \(current) -> \(sessionID)"
+                    + "（服务端历史 \(messageCount) 条）")
+            return .rebound(
+                previousID: current, sessionID: sessionID,
+                messageCount: messageCount)
+        }
     }
 
     /// 设置页手动重新发现（§330）：不短路现任 id——
