@@ -1,5 +1,8 @@
 import Foundation
 import OneDayCore
+
+/// 统一传输层别名（桥基类整删后迁此）
+typealias OneDayNetworkTransport = OneDayHTTPTransport
 #if canImport(EventSource)
 import EventSource
 #endif
@@ -612,45 +615,11 @@ protocol HermesClientProtocol: Sendable {
     /// 见 VoiceSpeech 头注）
     func elevenLabsVoices(config: ServerConfig) async throws -> ElevenLabsVoicesResponse
 
-    // MARK: 设备认领（配对一期，台账 153/160）
-
-    /// POST /v1/enrollment/codes（Bearer）：已登录侧
-    /// 出码——领一次性认领码（5 分钟、待领上限 3），
-    /// 给新设备扫码入驻（设置「添加设备」面）
-    func issueEnrollmentCode(
-        config: ServerConfig, apiKey: String
-    ) async throws -> EnrollmentIssue
-    /// POST /v1/enrollment/claim（免鉴权，码即凭据）：
-    /// 扫码侧认领——成功回登录密钥＋服务器指纹；失
-    /// 败按网关错误码分型（无效/过期/锁定）
-    func claimEnrollment(
-        config: ServerConfig, code: String
-    ) async throws -> EnrollmentClaim
     /// 原生 Dashboard 负责当前登录用户的设备登记。
     func registerPushToken(
         config: ServerConfig, body: PushTokenRegistrationBody
     ) async throws -> PushTokenRegisteredResponse
     func removePushDevice(config: ServerConfig, installation: UUID) async throws
-
-    // MARK: 短时票据与会话管理（#1 短时票据）
-
-    /// POST /v1/auth/token（Bearer 长期登录钥）：换取 24h 短时访问票据＋30d 滑动换票凭据
-    func exchangeShortLivedToken(
-        config: ServerConfig, apiKey: String,
-        deviceName: String?, appVersion: String?
-    ) async throws -> ShortLivedTokenPair
-    /// POST /v1/auth/refresh（免 Bearer，凭 refresh_token 轮换）：返回新票据对
-    func refreshShortLivedToken(
-        config: ServerConfig, refreshToken: String
-    ) async throws -> ShortLivedTokenPair
-    /// GET /v1/auth/sessions（Bearer）：列出当前已签发的设备会话
-    func listAuthSessions(
-        config: ServerConfig, apiKey: String
-    ) async throws -> [AuthSessionSummary]
-    /// DELETE /v1/auth/sessions/{session_id}（Bearer）：立即撤销指定设备会话
-    func revokeAuthSession(
-        config: ServerConfig, apiKey: String, sessionID: String
-    ) async throws -> AuthRevokeReceipt
 
     /// 只读路由探针（连接自检专用）：GET 指定路径，
     /// 只回状态码＋服务端错误码、永不抛错——传输失
@@ -666,7 +635,7 @@ protocol HermesClientProtocol: Sendable {
 
     /// GET /api/pairing（cookie）：消息平台用户配对
     /// 两列——待批（永不回码本体、只回 request_id）
-    /// ＋已批准白名单。与设备 enrollment 是两物（见
+    /// ＋已批准白名单（见
     /// PairingModels 头注）。401 由 performAdmin 自动
     /// 重登兜底、终局 sessionExpired
     func pairingList(
@@ -999,7 +968,6 @@ extension HermesClientProtocol {
         throw HermesError.pushEndpointNotReady
     }
 
-
     func createPluginMemory(config: ServerConfig, target: MemoryTarget, content: String, id: String?) async throws {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("新增记忆"), status: 501)
     }
@@ -1009,7 +977,6 @@ extension HermesClientProtocol {
     func deletePluginMemory(config: ServerConfig, id: String) async throws {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("记忆节点删除"), status: 501)
     }
-
 
     func inboxReceipts(config: ServerConfig, lookup: [String], read: [String], removed: [String]) async throws -> InboxReceipts {
         throw HermesError.unexpectedStatus(endpoint: "通知同步", status: 501)
@@ -1151,31 +1118,6 @@ extension HermesClientProtocol {
         let data = try await fileData(config: config, path: path)
         onProgress(Int64(data.count), Int64(data.count))
         return data
-    }
-
-    func exchangeShortLivedToken(
-        config: ServerConfig, apiKey: String,
-        deviceName: String?, appVersion: String?
-    ) async throws -> ShortLivedTokenPair {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("短时票据签发"), status: 501)
-    }
-
-    func refreshShortLivedToken(
-        config: ServerConfig, refreshToken: String
-    ) async throws -> ShortLivedTokenPair {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("短时票据刷新"), status: 501)
-    }
-
-    func listAuthSessions(
-        config: ServerConfig, apiKey: String
-    ) async throws -> [AuthSessionSummary] {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("登录会话列表"), status: 501)
-    }
-
-    func revokeAuthSession(
-        config: ServerConfig, apiKey: String, sessionID: String
-    ) async throws -> AuthRevokeReceipt {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("撤销登录会话"), status: 501)
     }
 
     func addMCPServer(
@@ -2112,7 +2054,6 @@ enum RewindError: Error {
 
 /// 空响应类型：用于无返回体的 POST 端点（如发送邮件）
 struct EmptyResponse: Decodable {}
-
 
 /// 密码会话默认实现：Demo 与测试假客户端只走旧
 /// login，清 cookie 即登出；真客户端在

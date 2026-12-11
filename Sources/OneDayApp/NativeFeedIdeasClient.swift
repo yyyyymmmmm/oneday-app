@@ -124,30 +124,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         }
     }
 
-    /// regenerate 只在插件里记账（queued_cron），不触发
-    /// 生成——真生成是官方 cron 任务 oneday-feed-daily。
-    /// 记账后必须走官方 trigger 口立即跑，否则点了生成
-    /// 要等次日定时、界面看似没反应（2026-12-12 实锤）。
-    private func triggerFeedGeneration(config: ServerConfig) async throws {
-        let jobs = try await hermes.cronJobs(config: config)
-        guard let job = jobs.first(where: { $0.name == "oneday-feed-daily" }) else {
-            throw OneDayBridgeError.failed(
-                L10n.string("服务器未开通动态生成任务。")
-            )
-        }
-        try await hermes.triggerCronJob(config: config, id: job.id)
-    }
-
-    func generateFeed(config: ServerConfig) async throws {
-        try await native(config) {
-            try await hermes.sendJSON(
-                config: config, path: "/api/plugins/oneday/feed/regenerate",
-                method: "POST", endpoint: L10n.string("生成动态"),
-            )
-            try await triggerFeedGeneration(config: config)
-        }
-    }
-
     func saveFeedText(
         config: ServerConfig, text: String
     ) async throws -> BridgeBriefDoc {
@@ -284,16 +260,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         let records = try await fetchIdeas(config: config, includeArchive: true)
         guard let record = records.first(where: { $0.legacyID == id }) else { throw OneDayBridgeError.recordGone }
         return record.id
-    }
-
-    func generateIdeas(config: ServerConfig) async throws {
-        try await native(config) {
-            try await hermes.sendJSON(
-                config: config, path: "/api/plugins/oneday/feed/regenerate",
-                method: "POST", endpoint: L10n.string("生成点子"),
-            )
-            try await triggerFeedGeneration(config: config)
-        }
     }
 
     func createIdea(

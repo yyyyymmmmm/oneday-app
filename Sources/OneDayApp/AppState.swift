@@ -1175,15 +1175,6 @@ final class AppState {
     /// 套存量凭据，有则一并恢复（管理面自动重登要用），
     /// 缺失不挡直登成立——直登连接的管理面 401 时没有
     /// 静默重登兜底、按会话过期报错（performAdmin 口径）。
-    /// 当前设备已签发的短时票据对（Keychain 持久化，内存镜像）
-    private(set) var shortLivedTokenPair: ShortLivedTokenPair?
-    /// 并发换票单飞句柄，避免多请求同时触发 refresh 撞窗
-    private var tokenRefreshTask: Task<ShortLivedTokenPair?, Never>?
-
-    var shortLivedTokenActive: Bool {
-        shortLivedTokenPair != nil
-    }
-
     private func restore() {
         guard let base = KeychainStore.read(account: CredentialKey.baseURL),
               var config = ServerConfig(rawInput: base) else {
@@ -1232,7 +1223,6 @@ final class AppState {
                 forKey: "oneday.lastConnectedBaseURL"
             )
         }
-        self.shortLivedTokenPair = KeychainStore.readShortLivedTokenPair()
         phase = .connected
         // 冷启：恢复 Dashboard 会话（refresh/静默重登），不 reveal 网关钥匙。
         Task { await bootstrapSessionCredentialsIfNeeded() }
@@ -1338,104 +1328,6 @@ final class AppState {
             KeychainStore.save(trimmedKey, account: CredentialKey.apiKey)
         }
         if !isDemo { MultiGatewayStore.shared.ensureCurrentRecorded(config: config, apiKey: trimmedKey) }
-    }
-
-    /// #1 短时票据自动换票入口：优先返回有效的 odt1.* 短时票据；
-    /// 距过期不足 2 小时自动单飞刷新；旧服务端未部署或无票据时无感回退长期钥。
-    func effectiveBearerToken(preferShortLived: Bool = true) async -> String? {
-        if isDemo { return "demo-api-key" }
-        guard preferShortLived, let config else {
-            return apiKey
-        }
-        if let current = shortLivedTokenPair ?? KeychainStore.readShortLivedTokenPair() {
-            if shortLivedTokenPair == nil {
-                shortLivedTokenPair = current
-            }
-            if !ShortLivedTokenLifecycle.needsRefresh(expiresAt: current.accessExpiresAt) {
-                return current.accessToken
-            }
-            if let refreshed = await refreshShortLivedTokenSingleFlight(config: config, pair: current) {
-                return refreshed.accessToken
-            }
-        }
-        return apiKey
-    }
-
-    private func refreshShortLivedTokenSingleFlight(
-        config: ServerConfig,
-        pair: ShortLivedTokenPair
-    ) async -> ShortLivedTokenPair? {
-        if let existing = tokenRefreshTask {
-            return await existing.value
-        }
-        let generation = accountGeneration
-        let task = Task<ShortLivedTokenPair?, Never> { @MainActor in
-            guard self.accountGeneration == generation else { return nil }
-            do {
-                let next = try await self.client.refreshShortLivedToken(
-                    config: config,
-                    refreshToken: pair.refreshToken
-                )
-                guard self.accountGeneration == generation else { return nil }
-                self.shortLivedTokenPair = next
-                KeychainStore.saveShortLivedTokenPair(next)
-                return next
-            } catch let error as HermesError {
-                guard self.accountGeneration == generation else { return nil }
-                if case .serverError(_, let status, let code) = error,
-                   status == 401,
-                   (code == "session_revoked" || code == "refresh_token_reused" || code == "refresh_token_expired") {
-                    self.clearShortLivedToken()
-                } else if case .apiKeyRejected = error {
-                    self.clearShortLivedToken()
-                }
-                return nil
-            } catch {
-                return nil
-            }
-        }
-        tokenRefreshTask = task
-        let result = await task.value
-        guard accountGeneration == generation else { return nil }
-        tokenRefreshTask = nil
-        return result
-    }
-
-    /// 主动以当前长期登录钥换取一对短时票据并持久化到 Keychain
-    @discardableResult
-    func enableShortLivedToken() async throws -> ShortLivedTokenPair {
-        let generation = accountGeneration
-        guard let config, let key = apiKey else {
-            throw HermesError.sessionExpired
-        }
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-        let pair = try await client.exchangeShortLivedToken(
-            config: config,
-            apiKey: key,
-            deviceName: UIDevice.current.name,
-            appVersion: version
-        )
-        guard self.config == config, generation == accountGeneration else { throw CancellationError() }
-        if !isDemo {
-            shortLivedTokenPair = pair
-            KeychainStore.saveShortLivedTokenPair(pair)
-        }
-        return pair
-    }
-
-    /// 能力协商自动升级：服务端广告 short_lived_tokens=true 且本机未持票时自动换票
-    func exchangeShortLivedTokenIfSupported() async {
-        guard !isDemo, shortLivedTokenPair == nil, let config, let key = apiKey else { return }
-        guard let caps = try? await client.capabilities(config: config, apiKey: key),
-              caps.shortLivedTokensSupported == true else { return }
-        _ = try? await enableShortLivedToken()
-    }
-
-    func clearShortLivedToken() {
-        shortLivedTokenPair = nil
-        if !isDemo {
-            KeychainStore.deleteShortLivedTokenPair()
-        }
     }
 
     private var password: String? {
@@ -1829,8 +1721,6 @@ final class AppState {
         silentGatewayKeyRefreshTask = nil
         silentReloginTask?.cancel()
         silentReloginTask = nil
-        tokenRefreshTask?.cancel()
-        tokenRefreshTask = nil
         sessionLedger = SessionLedger(defaults: defaults, identityStore: defaults == nil ? MemoryIdentityValueStore() : KeychainIdentityValueStore(prefix: keyPrefix))
         sideChats = SideChatStore(defaults: defaults)
         runLedger = RunLedgerStore(defaults: defaults)
@@ -1850,7 +1740,6 @@ final class AppState {
             let oldNamespace = ServerStorageScope.shared.activeHash
             activateChatAccount(newConfig, key: key)
             if oldNamespace != ServerStorageScope.shared.activeHash {
-                clearShortLivedToken()
                 purgePreviousServerState()
             }
         }
@@ -1981,7 +1870,6 @@ final class AppState {
             client.clearCookies(config: currentConfig)
         }
         authExpiredNotice = reason
-        shortLivedTokenPair = nil
         sessionAPIKey = nil
         sessionPassword = nil
         // 密码会话同批清（S4）：不清则 apiKey 计算属性
@@ -1991,7 +1879,6 @@ final class AppState {
         KeychainStore.delete(account: CredentialKey.password)
         KeychainStore.delete(account: CredentialKey.apiKey)
         KeychainStore.deletePasswordSession()
-        KeychainStore.deleteShortLivedTokenPair()
         resetSessionScope()
         leaveChatAccount()
         config = nil
@@ -2098,10 +1985,6 @@ final class AppState {
     /// 并递增恢复代次通知 ChatView 立即自动排空之前卡住的待发消息。
     func noteCredentialsRecovered() {
         gatewayAuthIssueMessage = nil
-        shortLivedTokenPair = nil
-        if !isDemo {
-            KeychainStore.deleteShortLivedTokenPair()
-        }
         outboxRetry.clearAuthRejectedRecords()
         credentialsRecoveredEpoch += 1
     }
@@ -2337,7 +2220,6 @@ final class AppState {
         }
     }
 
-
     /// §368 载入时刻＋配置键（CronStore 的 hasLoaded/
     /// loadedForConfig 范本再加时刻件，凑成新鲜判定三
     /// 件套）；internal 供钉测拨时刻模拟过期
@@ -2437,7 +2319,6 @@ final class AppState {
         }
         passwordSession = nil
         resetSessionScope()
-        shortLivedTokenPair = nil
         sessionAPIKey = nil
         sessionPassword = nil
         credentialsGraceUntil = nil

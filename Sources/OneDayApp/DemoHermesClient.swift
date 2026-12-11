@@ -737,9 +737,6 @@ struct DemoHermesClient: HermesClientProtocol {
 
     func speak(config: ServerConfig, text: String) async throws -> SpeakResponse { throw HermesError.demoLimitReached }
 
-    func issueEnrollmentCode(config: ServerConfig, apiKey: String) async throws -> EnrollmentIssue { throw HermesError.demoLimitReached }
-
-    func claimEnrollment(config: ServerConfig, code: String) async throws -> EnrollmentClaim { throw HermesError.demoLimitReached }
     func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse { throw HermesError.demoLimitReached }
     func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? { nil }
     func pairingList(config: ServerConfig) async throws -> PairingListResponse { throw HermesError.demoLimitReached }

@@ -25,9 +25,6 @@ final class ChatRowStateLedger {
     private(set) var expansionOverrides: [String: Bool] = [:]
     /// 审批详情四态：记录 id→状态
     private(set) var approvalDetails: [String: ApprovalDetailState] = [:]
-    /// 思考摘要态：过程行键→摘要取数状态（展开区
-    /// 高度与内容同源，摘要到达即重渲换高）
-    private(set) var thinkingSummaries: [String: ThinkingSummaryState] = [:]
     /// 思考原文查看态（322）：过程行键→用户是否点开
     /// 「查看原文」——影响行高，入 §329 账本纪律
     private(set) var rawThoughtShown: [String: Bool] = [:]
@@ -38,16 +35,6 @@ final class ChatRowStateLedger {
 
     func setRawThought(_ shown: Bool, for key: String) {
         rawThoughtShown[key] = shown
-    }
-
-    func thinkingSummary(for key: String) -> ThinkingSummaryState? {
-        thinkingSummaries[key]
-    }
-
-    func setThinkingSummary(
-        _ state: ThinkingSummaryState, for key: String
-    ) {
-        thinkingSummaries[key] = state
     }
 
     func expansionOverride(for key: String) -> Bool? {
@@ -143,28 +130,6 @@ struct ApprovalDetailState {
     var detail: WriteGateDetail?
     var error: String?
     var loading = false
-}
-
-/// 思考摘要取数态（2026-12-05 原地展开）：身份
-/// (sessionID, replyMessageID) 与行绑定，身份不符
-/// 的旧态不消费；phase 决定展开区显整理稿还是原文
-struct ThinkingSummaryState {
-    enum Phase: String {
-        case loading
-        case ready
-        case generating
-        case failed
-        case notApplicable
-        case absent
-        /// 取数失败（网络/解码/演示）：显原文，下次
-        /// 展开可重试
-        case unavailable
-    }
-
-    let sessionID: String
-    let replyMessageID: Int
-    var phase: Phase
-    var sections: [ThinkingSummarySection]
 }
 
 /// 行状态键单点派生（§329）：视图构造点与高度合

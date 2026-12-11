@@ -326,7 +326,6 @@ final class FullscreenPopBridgeTests: XCTestCase {
             "VaultRequestCardView.swift",
             "AsyncDelegationResultCardView.swift",
             "CustomEndpointsAndPoolView.swift",
-            "ProactiveSettingsView.swift",
         ]
         var offenders: [String] = []
         for file in files where !modalSheetAllowlist.contains(file) {

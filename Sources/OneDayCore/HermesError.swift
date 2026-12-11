@@ -64,21 +64,6 @@ public enum HermesError: Error, Sendable {
     /// 用性精修为「未开通」并收起入口，文案不许把
     /// 「还没开通」说成「朗读失败」
     case speechProviderUnavailable
-    /// 认领码无效（配对一期，网关 401 enrollment_
-    /// code_invalid）：码不对、已被认领过、或出码太
-    /// 久已被清——服务端同码回应，客户端不许替用户
-    /// 猜是哪一种
-    case enrollmentCodeInvalid
-    /// 认领码过期（配对一期，网关 410 enrollment_
-    /// code_expired）：码还在但过了 5 分钟有效期，
-    /// 与「无效」分开说文案
-    case enrollmentCodeExpired
-    /// 认领被锁定（配对一期，网关 429 enrollment_
-    /// locked）：错码试太多次，服务端锁 10 分钟
-    case enrollmentLocked
-    /// 出码超限（配对一期，网关 429 enrollment_too_
-    /// many_pending）：未被认领的码已达上限（3 个）
-    case enrollmentTooManyPending
     /// 推送登记端点未开通（总表 138，DESIGN §397）：网关
     /// 404——部署包批 4b 的登记端点还没装机；与一般 404
     /// 分开，登记状态机据此记 serverNotReady 如实呈现
@@ -200,22 +185,18 @@ public enum HermesError: Error, Sendable {
             return L10n.string(
                 "这台服务器还没开通朗读。", locale: locale
             )
-        case .enrollmentCodeInvalid:
             return L10n.string(
                 "这个认领码不对，或者已经被用过了。在出码的那台设备上重新生成一个，再扫一次。",
                 locale: locale
             )
-        case .enrollmentCodeExpired:
             return L10n.string(
                 "这个认领码过期了，只管用 5 分钟。在出码的那台设备上重新生成一个，再扫一次。",
                 locale: locale
             )
-        case .enrollmentLocked:
             return L10n.string(
                 "认领试错太多次，这台服务器先锁一会儿。过几分钟再试。",
                 locale: locale
             )
-        case .enrollmentTooManyPending:
             return L10n.string(
                 "等着被认领的码已经满了。等几分钟让旧码过期，或者先用掉一个再生成。",
                 locale: locale
@@ -349,9 +330,7 @@ public enum HermesError: Error, Sendable {
         retryAfterSeconds: Double? = nil
     ) -> HermesError {
         let code = HermesErrorCodeCatalog.extractCode(from: data)
-        if status == 429,
-           code != "enrollment_locked",
-           code != "enrollment_too_many_pending" {
+        if status == 429 {
             return .rateLimited(retryAfterSeconds: retryAfterSeconds)
         }
         if let code, !code.isEmpty {
@@ -509,8 +488,8 @@ extension HermesError {
     /// 本错误归入的横幅大类（§389 映射表）：
     /// - network：连不上/瞬断/run 网络中断——路径抖
     ///   动优先归因，不许甩锅地址；
-    /// - authentication：登录/密钥/会话/认领码家族
-    ///   ——用户的下一步是重新登录或重新出码；
+    /// - authentication：登录/密钥/会话家族
+    ///   ——用户的下一步是重新登录；
     /// - server：服务端明确回错或其能力信号（健康
     ///   检查/状态码/解码/欠费/超时/未开通等）；
     /// - unknown：客户端校验与判不出的一律落此，
@@ -521,9 +500,7 @@ extension HermesError {
              .runNetworkInterrupted:
             return .network
         case .loginRejected, .loginRateLimited, .loginFailed,
-             .apiKeyRejected, .sessionExpired,
-             .enrollmentCodeInvalid, .enrollmentCodeExpired,
-             .enrollmentLocked, .enrollmentTooManyPending:
+             .apiKeyRejected, .sessionExpired:
             return .authentication
         case .healthCheckFailed, .unexpectedStatus, .serverError,
              .rateLimited, .decodingFailed, .sessionBusy,

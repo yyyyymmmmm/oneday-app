@@ -59,7 +59,6 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         store.startPullRefresh(appState: makeAppState())
         await store.refreshFeedback.waitUntilSettled()
         XCTAssertEqual(script.feedPostsCount, 1)
-        XCTAssertEqual(script.generateFeedCount, 0)
         XCTAssertEqual(store.refreshFeedback.phase, .finished(0))
     }
 

@@ -13,7 +13,6 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
         config: ServerConfig
     ) async throws -> BridgeFeedGeneration
     func feedBrief(config: ServerConfig) async throws -> BridgeBriefDoc
-    func generateFeed(config: ServerConfig) async throws
     func saveFeedText(
         config: ServerConfig, text: String
     ) async throws -> BridgeBriefDoc
@@ -37,7 +36,6 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     // MARK: - 点子
 
     func ideas(config: ServerConfig) async throws -> [BridgeIdea]
-    func generateIdeas(config: ServerConfig) async throws
     func createIdea(
         config: ServerConfig, request body: BridgeIdeaCreateRequest
     ) async throws -> BridgeIdea

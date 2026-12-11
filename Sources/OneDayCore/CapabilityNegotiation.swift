@@ -51,19 +51,6 @@ public enum CapabilityNegotiation {
 
     // MARK: - 逐项判定（单源原语，自检合成与功能面共用）
 
-    /// #1 设备配对认领：GET 打 claim 路由，405＝在位、
-    /// 404＝不在位，其余回码无法确认
-    public static func enrollmentAvailability(
-        _ probe: RouteProbeResult?
-    ) -> CapabilityAvailability {
-        guard let probe else { return .unknown }
-        switch probe.status {
-        case 405: return .available
-        case 404: return .unavailable
-        default: return .unknown
-        }
-    }
-
     /// #2 消息反应写入：405/200＝在位；404 且错误码
     /// message_not_found 是「路由在位、目标消息不存
     /// 在」的实证（CAPABILITIES 探针法明载），同判在位
@@ -147,15 +134,9 @@ public enum CapabilityNegotiation {
     /// 本账四项的整表结论（注册表序）
     public static func verdicts(
         capabilities: CapabilitiesResponse?,
-        enrollmentProbe: RouteProbeResult?,
         reactionsProbe: RouteProbeResult?
     ) -> [NegotiatedCapability] {
         [
-            NegotiatedCapability(
-                id: "enrollment", title: "设备配对认领",
-                availability: enrollmentAvailability(enrollmentProbe),
-                absenceText: "扫码配对不可用，退回手填连接信息"
-            ),
             NegotiatedCapability(
                 id: "reactionsWrite", title: "消息反应写入",
                 availability: reactionsAvailability(reactionsProbe),

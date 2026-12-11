@@ -12,8 +12,6 @@ final class BridgeScript: @unchecked Sendable {
     var feedPostsCount = 0
     var feedGenerationCount = 0
     var feedBriefCount = 0
-    var generateFeedCount = 0
-    var generateIdeasCount = 0
     var markReadCount = 0
     var setLikedCount = 0
 
@@ -23,7 +21,6 @@ final class BridgeScript: @unchecked Sendable {
     var deleteIdeaCount = 0
     var patchIdeaCount = 0
     var generationInfoCount = 0
-
 
     var feedPostsResult: [BridgeFeedPost] = []
     /// 简报脚本值（§473 件一）：设了才出演 feedBrief，
@@ -84,15 +81,6 @@ struct ScriptedBridgeClient: OneDayBridgeClientProtocol {
     func feedBrief(config: ServerConfig) async throws -> BridgeBriefDoc {
         script.feedBriefCount += 1
         if let doc = script.feedBriefResult { return doc }
-        throw stub
-    }
-
-    func generateFeed(config: ServerConfig) async throws {
-        script.generateFeedCount += 1
-        throw stub
-    }
-    func generateIdeas(config: ServerConfig) async throws {
-        script.generateIdeasCount += 1
         throw stub
     }
 

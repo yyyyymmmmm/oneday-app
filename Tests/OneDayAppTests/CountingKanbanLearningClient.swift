@@ -80,7 +80,6 @@ struct CountingKanbanLearningClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-
     func clearCookies(config: ServerConfig) {}
 
     func memoryStatus(config: ServerConfig) async throws -> MemoryStatus {
@@ -538,24 +537,13 @@ struct CountingKanbanLearningClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func issueEnrollmentCode(config: ServerConfig, apiKey: String) async throws -> EnrollmentIssue {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func claimEnrollment(config: ServerConfig, code: String) async throws -> EnrollmentClaim {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
         throw HermesError.unreachable("离线桩")
     }
 
-
-
     func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
         nil
     }
-
 
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")
