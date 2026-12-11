@@ -509,21 +509,12 @@ struct FailingHermesClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func listGrants(config: ServerConfig, apiKey: String) async throws -> GrantsListResponse {
-        throw HermesError.unreachable("离线桩")
-    }
 
-    func listApprovals(config: ServerConfig, apiKey: String) async throws -> ApprovalsListResponse {
-        throw HermesError.unreachable("离线桩")
-    }
 
     func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
         nil
     }
 
-    func revokeGrant(config: ServerConfig, apiKey: String, patternKey: String) async throws -> GrantRevocationReceipt {
-        throw HermesError.unreachable("离线桩")
-    }
 
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")
@@ -759,16 +750,3 @@ extension FailingHermesClient {
     }
 }
 
-// MARK: - 协议对齐补桩（2026-11-30 修过期单测批）
-// resolveApproval（官方 Hermes 内联审批口）是协议后
-// 加的要求、五桩同缺此一条致整目标编译不过。按各桩
-// 既有口径恒抛 unreachable 只同步签名、不长行为
-// （FailingHermesClient 的 C-13 冻结口径同守）。
-extension FailingHermesClient {
-    func resolveApproval(
-        config: ServerConfig, apiKey: String,
-        requestID: String, choice: String, reason: String?
-    ) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-}

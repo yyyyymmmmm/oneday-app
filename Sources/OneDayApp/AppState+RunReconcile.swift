@@ -756,9 +756,8 @@ extension AppState {
 
 extension AppState {
     /// 对话流里抛出的待确认工具审批（中枢「审核」段
-    /// 聚合用）：本机当前见过的 pending；与可选的
-    /// GET /v1/approvals 投影合并去重。裁决后或终态
-    /// 清掉对应 requestID。
+    /// 聚合用）：本机 run 账本的 pending。裁决后或
+    /// 终态清掉对应 requestID。
     var hubLiveToolApprovals: [ExecApprovalRecord] {
         runLedger.entries.flatMap { entry in
             entry.pendingApprovals.map { pending in
@@ -771,8 +770,7 @@ extension AppState {
         }
     }
     func submitToolApproval(
-        _ record: ExecApprovalRecord, choice: String,
-        serverListed: Bool = false
+        _ record: ExecApprovalRecord, choice: String
     ) async -> ApprovalSendOutcome {
         let ledger = runLedger
         guard record.isPending, record.answerable,
@@ -825,20 +823,11 @@ extension AppState {
                     originalError: URLError(.networkConnectionLost))
             }
         } else {
-            guard serverListed else {
-                return .unconfirmed(originalError: CancellationError())
-            }
-            do {
-                try await performGateway { client, config, key in
-                    try await client.resolveApproval(
-                        config: config, apiKey: key,
-                        requestID: record.id, choice: choice,
-                        reason: nil)
-                }
-                outcome = .sent
-            } catch {
-                outcome = .unconfirmed(originalError: error)
-            }
+            // 本机账本无此 pending（已终态/异设备）：
+            // 无 canonical 裁决路，如实未确认，不走已
+            // 废 /v1/approvals 活调。
+            outcome = .unconfirmed(
+                originalError: CancellationError())
         }
         guard owner == accountGeneration else {
             return .unconfirmed(originalError: CancellationError())

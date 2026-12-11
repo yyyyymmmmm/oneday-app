@@ -6,24 +6,7 @@ import os
 // MARK: - HermesClient 反应、工作区文件与 Kanban 域（#37 模块化拆分）
 
 extension HermesClient {
-    // MARK: - 跨会话待批与消息反应（纯原生 Hermes 适配，零 /v1/approvals、零 /v1/reactions 404）
-
-    func listApprovals(
-        config: ServerConfig, apiKey: String
-    ) async throws -> ApprovalsListResponse {
-        try await getJSON(config: config, path: "/v1/approvals", endpoint: "审批记录", bearer: apiKey)
-    }
-
-    func resolveApproval(
-        config: ServerConfig, apiKey: String,
-        requestID: String, choice: String, reason: String?
-    ) async throws {
-        var body: [String: JSONValue] = ["choice": .string(choice)]
-        if let reason { body["reason"] = .string(reason) }
-        let id = requestID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? requestID
-        try await sendJSON(config: config, path: "/v1/approvals/\(id)", method: "POST",
-                           endpoint: "提交审批", body: body, bearer: apiKey)
-    }
+    // MARK: - 路由探针与消息反应（纯原生 Hermes 适配）
 
     func routeProbe(
         config: ServerConfig, apiKey: String?, path: String

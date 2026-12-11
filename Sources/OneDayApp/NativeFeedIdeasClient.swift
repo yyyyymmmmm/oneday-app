@@ -184,13 +184,6 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         return unit.bridgePost
     }
 
-    func sendFeedDiscussSignal(
-        config: ServerConfig, id: String, note: String?
-    ) async throws {
-        // 原生面由 discuss/love 端点记账；旧口味文件
-        // 账随工作区回落路一并退役，本口无操作。
-    }
-
     func discussFeedPost(
         config: ServerConfig, id: String
     ) async throws -> NativeDispatchReceipt? {

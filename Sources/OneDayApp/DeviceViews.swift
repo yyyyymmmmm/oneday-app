@@ -10,12 +10,10 @@ import UIKit
 /// 本机连接器详情页组（0.34.0 批一，设计档 §6.2 通
 /// 用骨架）：状态头 → 内容区（逐件形态）。被拒/
 /// 未授权时内容区换降级说明、不留空白页；每次进
-/// 页重读系统权限（不缓存上次的绿）。0.36.18 起
-/// 记录型五件的状态头只剩领头段（大图标＋名称＋
-/// 一句副题）——权限开关/状态字/日志在同步区
-/// （DeviceSyncViews），授权区、通道状态区与页尾
-/// 口径脚注整组退役；健康/家庭保持原双层状态头
-/// （权限开关＋允许调用＋通道状态）不动。
+/// 页重读系统权限（不缓存上次的绿）。设备同步副
+/// 本面已整删（假动作扫查 1.4：桥全桩＋假成功回
+/// 执）——数据现读现回，状态头统一领头段＋授权区
+/// ＋通道状态区。
 /// 0.36.3（详情页语法重做，用户 18:05 点名）：状
 /// 态头按五段式模板重排——瓷砖＋名称＋一句话能力
 /// 领头（居中）、系统权限行带可操作控件（S4）、
@@ -239,13 +237,6 @@ struct DeviceStatusHeader: View {
     private var permission: DevicePermissionState {
         controller.permissions[source] ?? .notDetermined
     }
-    /// 五件记录型数据集走「权限即同步」终形态
-    /// （0.36.18）：状态头只出领头段；健康/家庭不
-    /// 在此列、保持原双层呈现不动
-    private var syncDataset: DeviceSyncDataset? {
-        DeviceSyncDataset.fromSource(source)
-    }
-
     /// 通道脚注（0.36.10，只剩健康/家庭用）：只由
     /// 本地可验事实拼——系统权限、调用开关、设备
     /// 会话在线三件，与目录行状态字同源同口径，不
@@ -276,10 +267,6 @@ struct DeviceStatusHeader: View {
             // 居中大真图标（苹果画法瓷砖 64）→名称→
             // 一句话说明。旧设置式分组头＋居中导航
             // 标题退役（对照授权页参考图）。
-            // 0.36.18：记录型五件的副题换成副本口径
-            // 一句（Core detailSubtitle）——副本在
-            // 哪、谁来查、授权后自动同步，一句说清，
-            // 本页不再出现第二段口径文字
             Section {
                 VStack(spacing: OneDayMetrics.spacingS) {
                     DeviceAppIconView(source: source, size: 64)
@@ -287,11 +274,7 @@ struct DeviceStatusHeader: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(DesignTokens.primaryText)
                         .multilineTextAlignment(.center)
-                    Text(
-                        syncDataset != nil
-                            ? DeviceSyncPresentation.detailSubtitle
-                            : descriptor.blurb
-                    )
+                    Text(descriptor.blurb)
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .multilineTextAlignment(.center)
@@ -302,12 +285,9 @@ struct DeviceStatusHeader: View {
             }
             .listRowBackground(Color.clear)
 
-            if syncDataset == nil {
-                // 健康/家庭（批二）保持原双层呈现不
-                // 动：权限开关＋允许调用＋通道状态。
-                // 剪贴板/文件（扩容批一）无系统权限：
-                // 不画假的「系统权限」行，只剩调用开
-                // 关这一个门，卡内一句说清区别
+            // 授权区＋通道状态区（全件统一）：剪贴板/
+            // 文件无系统权限时不画假的「系统权限」行，
+            // 只剩调用开关这一个门，卡内一句说清区别
                 Section {
                     if permission != .notApplicable {
                         permissionRow
@@ -372,11 +352,6 @@ struct DeviceStatusHeader: View {
                     Text(channelNote)
                 }
                 .listRowBackground(DesignTokens.rowBackground)
-            }
-            // 记录型五件：本组件到领头段为止——权限
-            // 开关、状态字与日志由 DeviceSyncSection
-            // 承接，授权区/通道状态区整组退役（用户
-            // 00:03 定版：只剩一个开关）
         }
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
@@ -599,7 +574,6 @@ struct CalendarDetailView: View {
     var body: some View {
         List {
             DeviceStatusHeader(source: .calendar)
-            DeviceSyncSection(source: .calendar)
             if permission.isUsable {
                 agendaSections
             } else {
@@ -799,7 +773,6 @@ struct RemindersDetailView: View {
     var body: some View {
         List {
             DeviceStatusHeader(source: .reminders)
-            DeviceSyncSection(source: .reminders)
             if permission.isUsable {
                 reminderSections
             } else {
@@ -1005,16 +978,13 @@ private struct AddReminderView: View {
 // MARK: - 设备与权限总览（设置页入口，设计档 §6.3）
 
 /// 设备与权限页（台账 198 收敛 S1 后）：只管本页的
-/// 授权/数据切面——等你确认的授权卡镜像、通道状态、
-/// 数据同步总览（五件副本状态与删除入口，行点进各
-/// 件详情走共用 DeviceDetailDestination）。「你的设
+/// 授权/数据切面——等你确认的授权卡镜像、通道状态
+/// （行点进各件详情走共用 DeviceDetailDestination）。「你的设
 /// 备」名单不在本页复刻：名单正主是连接器页（同一
 /// 份 DeviceSourceDirectory 名单数据、详情同源），
 /// 本页旧名单段（第二张列表页）已撤除
 struct DevicePermissionsView: View {
     @Environment(AppState.self) private var appState
-    @State private var showDeleteAllConfirm = false
-    @State private var deleteAllNote: String?
 
     private var controller: DeviceSessionController { appState.deviceSession }
 
@@ -1087,117 +1057,12 @@ struct DevicePermissionsView: View {
         .settingsListLayout()
         .navigationTitle("设备与权限")
         .modifier(SettingsDetailTitle())
-        .confirmAlert(
-            isPresented: $showDeleteAllConfirm,
-            title: "删掉服务器上的全部同步副本？",
-            message: "删的是你服务器上的五份副本；手机上的数据、系统权限都不动。删完智能体就查不到这些清单了。",
-            actionTitle: "删除"
-        ) {
-            Task {
-                let ok = await appState.deviceSync
-                    .deleteAllCopies(config: appState.config)
-                deleteAllNote = ok
-                    ? "已删除。权限还开着的件，下次打开 App 会自动重新同步回来。"
-                    : "没删成，检查服务器连接后再试。"
-            }
-        }
         .task {
             controller.refreshPermissions()
-            await appState.deviceSync.refreshStatus(
-                config: appState.config
-            )
-        }
-    }
-
-    private func syncSegment(_ dataset: DeviceSyncDataset) -> String {
-        DeviceSyncPresentation.segment(
-            dataset: dataset,
-            status: appState.deviceSync.statuses[dataset],
-            authorized: DeviceSyncControl.agentCanQuery(
-                permission: controller.permissions[dataset.sourceID]
-                    ?? .notDetermined
-            ),
-            now: Date()
-        )
-    }
-
-    // MARK: 健康面（§468，规格 A-1/A-4/A-5）
-
-    /// 健康级取数：时刻以服务端副本回读为准（桥
-    /// 状态优先、本地回执兜底，两者同源于桥回执），
-    /// 权限以系统现读为准
-    private func healthLevel(
-        _ dataset: DeviceSyncDataset
-    ) -> SyncHealthLevel {
-        let sync = appState.deviceSync
-        let syncedAt = sync.statuses[dataset]?.syncedAt
-            ?? sync.receipts[dataset].map {
-                Date(timeIntervalSince1970: $0.syncedAt)
-            }
-        let permission = controller.permissions[dataset.sourceID]
-            ?? .notDetermined
-        return DeviceSyncHealth.level(
-            syncedAt: syncedAt,
-            permissionUsable: permission.isUsable, now: Date()
-        )
-    }
-
-    private func healthDot(_ dataset: DeviceSyncDataset) -> some View {
-        let color: Color = switch healthLevel(dataset) {
-        case .green: DesignTokens.success
-        case .yellow: DesignTokens.warning
-        case .red: DesignTokens.dangerFill
-        }
-        return Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .accessibilityHidden(true)
-    }
-
-    /// 行尾文案：最近失败的人话原因优先（规格
-    /// A-1），没有失败才回状态字
-    private func healthLine(_ dataset: DeviceSyncDataset) -> String {
-        if let error = appState.deviceSync.lastErrors[dataset],
-           !error.isEmpty
-        {
-            return error
-        }
-        return syncSegment(dataset)
-    }
-
-    private func healthLineColor(
-        _ dataset: DeviceSyncDataset
-    ) -> Color {
-        appState.deviceSync.lastErrors[dataset] != nil
-            ? DesignTokens.danger : DesignTokens.secondaryText
-    }
-
-    /// 行内「立即同步」（规格 A-4）：只推这一件；
-    /// 同步中转圈，完成回读时刻判成败、失败原因
-    /// 落本行红字（manualSync 内落账）
-    @ViewBuilder
-    private func manualSyncButton(
-        _ dataset: DeviceSyncDataset
-    ) -> some View {
-        if appState.deviceSync.isRunning(dataset) {
-            ProgressView()
-        } else {
-            Button {
-                Task {
-                    await appState.deviceSync.manualSync(
-                        dataset, config: appState.config
-                    )
-                }
-            } label: {
-                Text("立即同步")
-                    .font(.footnote)
-            }
-            .buttonStyle(.borderless)
         }
     }
 
 }
-
 // MARK: - 定位详情（设备扩容批四）
 
 /// 定位详情：状态头（真系统权限、权限开关终形态）

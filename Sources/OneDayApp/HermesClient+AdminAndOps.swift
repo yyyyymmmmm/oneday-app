@@ -1180,28 +1180,6 @@ extension HermesClient {
         )
     }
 
-    // MARK: - 命令授权（纯原生 Hermes 改走对话内原生 run 审批，零 404）
-
-    func listGrants(
-        config: ServerConfig, apiKey: String
-    ) async throws -> GrantsListResponse {
-        GrantsListResponse(
-            grants: [],
-            execCount: 0,
-            writegateCount: 0
-        )
-    }
-
-    func revokeGrant(
-        config: ServerConfig, apiKey: String, patternKey: String
-    ) async throws -> GrantRevocationReceipt {
-        throw HermesError.serverError(
-            endpoint: L10n.string("撤销授权"),
-            status: 404,
-            code: "native_hermes_unsupported"
-        )
-    }
-
     // MARK: - 平台用户配对（H5，DESIGN §359）
 
     func pairingList(

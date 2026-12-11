@@ -43,60 +43,49 @@ public enum HubSegmentID: String, CaseIterable, Identifiable, Sendable {
 
 /// 注册表输入（判定单源纪律同 CapabilityNegotia-
 /// tion：只收真回读/真状态，没证据按否处理，不
-/// 往好处猜——僵尸禁令）。
+/// 往好处猜——僵尸禁令）。审核格曾靠硬编码
+/// approvalsReadbackOK＋恒空 grants 假活（假动作
+/// 扫查 2.1/1.6），两旗标整删：审核内容是本机
+/// run 账本待批/已决＋官方配对，恒为真源，审核
+/// 格改锚格随连通在位。
 public struct HubSegmentInputs: Equatable, Sendable {
     /// 枢纽已连通（共享 store 就绪）：未连通时一格
     /// 不长，呈现层只显加载/断连态
     public var connected: Bool
-    /// 授权账本回读成功（GET /v1/grants，能力 #12
-    /// 的活证：端点在位且清单读回）
-    public var grantsReadbackOK: Bool
-    /// 审批账可用（待批聚合回读就绪，能力 #10）
-    public var approvalsReadbackOK: Bool
-    /// 云电脑通道在位（Box 钥匙在本机钥匙串——
-    /// Box 是第三方直连通道、不经 Hermes 能力位，
-    /// 其注册输入为本地通道状态，如实区别）
+    /// 云电脑通道在位（原生宿主机桌面流/文件/终
+    /// 端，不经 Hermes 能力位，其注册输入为本地
+    /// 通道状态，如实区别）
     public var boxConfigured: Bool
 
     public init(
         connected: Bool,
-        grantsReadbackOK: Bool,
-        approvalsReadbackOK: Bool,
         boxConfigured: Bool
     ) {
         self.connected = connected
-        self.grantsReadbackOK = grantsReadbackOK
-        self.approvalsReadbackOK = approvalsReadbackOK
         self.boxConfigured = boxConfigured
     }
 
     /// 未连通缺省（呈现层任务回读前的初值）
     public static let disconnected = HubSegmentInputs(
         connected: false,
-        grantsReadbackOK: false,
-        approvalsReadbackOK: false,
         boxConfigured: false
     )
 }
 
 public enum HubSegmentRegistry {
     /// 格集裁决（纯函数，钉测单源）：锚格＝工作＋
-    /// 身份（随连通在位——台账与人设是枢纽的底
-    /// 盘，两面各自有断源降级态、格本身不假）；
-    /// 审核格须授权账本或审批账任一回读成功；
-    /// 电脑格须 Box 通道在位。输出恒按 HubSegmentID
-    /// 声明序（＝参照胶囊序）。
+    /// 审核＋身份（随连通在位——台账、本机审批账
+    /// 与人设是枢纽的底盘，各自有断源降级态、格
+    /// 本身不假）；电脑格须通道在位。输出恒按
+    /// HubSegmentID 声明序（＝参照胶囊序）。
     public static func resolve(
         _ inputs: HubSegmentInputs
     ) -> [HubSegmentID] {
         guard inputs.connected else { return [] }
         return HubSegmentID.allCases.filter { segment in
             switch segment {
-            case .work, .identity:
+            case .work, .audit, .identity:
                 return true
-            case .audit:
-                return inputs.grantsReadbackOK
-                    || inputs.approvalsReadbackOK
             case .computer:
                 return inputs.boxConfigured
             }

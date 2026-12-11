@@ -21,7 +21,7 @@ import OneDayCore
 /// 成功（均沿旧页语义原文搬运）。频道状态不在本面
 /// （ChannelStatusStore 于 §256 已改直连、归频道
 /// 面）；设备权限/同步状态读 AppState 既有单实例
-/// （deviceSession/deviceSync），本类只协调读数、
+/// （deviceSession），本类只协调读数、
 /// 不另立第二份。
 @MainActor
 @Observable
@@ -552,7 +552,7 @@ final class ConnectorsFacade {
         async let hermes = probeHermes(appState: appState, config: config)
         async let gate = probeWriteGate(appState: appState, config: config)
         async let goals = probeOneDayBridge(config: config)
-        async let overview = probeOverviewBridge(config: config)
+        async let overview = probeOverviewBridge(appState: appState, config: config)
         localStates[.hermes] = LocalServiceProbeMapping.state(
             from: await hermes
         )
@@ -604,9 +604,11 @@ final class ConnectorsFacade {
             parts.append("记忆 \(provider)")
         }
         if let skillCount { parts.append("技能 \(skillCount)") }
-        return .success(
-            metric: parts.isEmpty ? "官方原生就绪" : parts.joined(separator: " · ")
-        )
+        // 双路皆败不许假绿（假动作扫查 1.17）
+        guard !parts.isEmpty else {
+            return .failure("记忆与技能都读不到")
+        }
+        return .success(metric: parts.joined(separator: " · "))
     }
 
     /// 使用点子页的同一读取路径（目标只认 kanban 板，
@@ -622,12 +624,23 @@ final class ConnectorsFacade {
         }
     }
 
-    /// 总览数据：纯原生读取官方 /api/sessions 会话数
+    /// 总览数据：纯原生读取官方 /api/sessions 会话
+    /// 数（真发请求，失败如实报，不无条件假绿——
+    /// 假动作扫查 1.17）
     private func probeOverviewBridge(
-        config: ServerConfig
+        appState: AppState, config: ServerConfig
     ) async -> LocalServiceProbeOutcome {
-        overviewGeneratedAt = SharedFormatterPool.shared.formatISO8601()
-        return .success(metric: "官方原生模式")
+        do {
+            let page = try await appState.performAdmin { client, config in
+                try await client.serverSessions(config: config, limit: 1, includeChildren: false)
+            }
+            overviewGeneratedAt = SharedFormatterPool.shared.formatISO8601()
+            return .success(metric: "会话 \(page.total ?? page.sessions.count)")
+        } catch {
+            return .failure(
+                (error as? HermesError)?.userMessage ?? "会话列表读不到"
+            )
+        }
     }
 
     // MARK: - 设备读数（本地现读，进页/下拉时算）
@@ -635,7 +648,7 @@ final class ConnectorsFacade {
     /// 日历＝今天日程数、提醒＝未完成数；定位无一行
     /// 计数要整表枚举、不为一行读数付这个成本，取
     /// 不到就不拼。权限/同步状态本体在 AppState 的
-    /// deviceSession/deviceSync 单实例，本处只触发
+    /// deviceSession 单实例，本处只触发
     /// 刷新与读数、不记第二份账
     func probeDevices(appState: AppState) async {
         appState.deviceSession.refreshPermissions()
@@ -651,9 +664,5 @@ final class ConnectorsFacade {
             metrics[.reminders] = "\(open) 项未完成"
         }
         deviceMetrics = metrics
-        // 同步状态同拍刷新（目录行同步段的数据源）
-        await appState.deviceSync.refreshStatus(
-            config: appState.config
-        )
     }
 }

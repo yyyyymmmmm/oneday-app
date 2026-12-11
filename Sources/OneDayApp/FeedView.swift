@@ -120,6 +120,9 @@ struct FeedView: View {
     /// §208 回跳查无此帖的诚实提示（帖已过期/删除；
     /// 引用块里的快照仍可读，提示只管原帖不在）
     @State private var feedPostGoneNotice = false
+    /// 讨论派活失败真因（假动作扫查 1.1：派活失败
+    /// 如实报，不开空线程冒充已讨论）
+    @State private var discussError: String?
     @State private var swipeRemoval = SpringSwipeRemoval()
 
     /// 页顶浮层的实测重叠高度（§126）：顶距改条件
@@ -266,6 +269,15 @@ struct FeedView: View {
             isPresented: $feedPostGoneNotice
         ) {
             Button("好", role: .cancel) {}
+        }
+        .blurScaleAlert(
+            Text(discussError ?? ""),
+            isPresented: Binding(
+                get: { discussError != nil },
+                set: { if !$0 { discussError = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) { discussError = nil }
         }
         // §233：点赞乐观翻心被后台否掉的轻提醒
         // （心已恢复原状，这里只告知一声；此通道
@@ -983,30 +995,44 @@ struct FeedView: View {
     /// 再堆空会话；复用不覆盖其草稿（本路根本不
     /// 写草稿账），关联在但线程已删则补建并改写
     /// 关联（与点子流 openIdeaChat 同形）
-    /// FA-1：建聊同时登记待发信号关联——该线程
-    /// 第一条用户消息发出后，ChatView 据此发一记
-    /// discuss 信号（契约 rev2 §1.9；本钮仍不代
-    /// 发消息）
+    /// 原生帖走真派活（见 discuss 本体）；本地回落
+    /// 路（非原生帖/插件未装）仍是引用卡＋亲笔。
     private func discuss(_ post: BridgeFeedPost) {
         markRead(post)
-        // 新本体：服务端建会话派 run 后直接打开该
-        // 会话线程；旧工作区回 nil 走本地引用线程。
+        // 真派活（假动作扫查 1.1 根治）：插件只回
+        // canonical 意图，客户端真建 canonical 会话
+        // 并 prompt.submit，受理后开该线程看回复；
+        // 虚构会话 id 永不落盘。非原生帖/插件未装回
+        // 本地引用线程（亲笔发送），其余失败如实报。
         Task {
-            if let receipt = try? await store.discussNative(
-                appState: appState, post: post
-            ) {
-                let thread = ChatThread()
-                thread.serverSessionID = receipt.sessionID
-                modelContext.insert(thread)
-                try? modelContext.save()
-                appState.sessionLedger.linkFeedDiscussThread(
-                    thread.id, postID: post.id
+            do {
+                guard let receipt = try await store.discussNative(
+                    appState: appState, post: post
+                ) else {
+                    discussLocally(post)
+                    return
+                }
+                let existing = appState.sessionLedger
+                    .threadID(forFeedDiscussPostID: post.id)
+                    .flatMap { fetchThread($0) }
+                let outcome = try await NativeDispatchService.dispatch(
+                    appState: appState, modelContext: modelContext,
+                    receipt: receipt,
+                    title: post.title.isEmpty
+                        ? L10n.string("讨论动态") : post.title,
+                    existingThread: existing
                 )
-                appState.router.drawerThreadSelection = thread.id
+                appState.sessionLedger.linkFeedDiscussThread(
+                    outcome.thread.id, postID: post.id
+                )
+                appState.router.drawerThreadSelection = outcome.thread.id
                 appState.router.mainTabSwitchRequest = .chat
-                return
+            } catch OneDayBridgeError.bridgeMissing {
+                discussLocally(post)
+            } catch {
+                discussError = (error as? LocalizedError)?
+                    .errorDescription ?? error.localizedDescription
             }
-            discussLocally(post)
         }
     }
 

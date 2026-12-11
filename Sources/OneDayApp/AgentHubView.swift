@@ -155,14 +155,12 @@ struct AgentHubView: View {
     @State private var showNameEditor = false
 
     /// 注册表初值输入：连通先行（枢纽开页即连通
-    /// 语境，store 未就绪时内容区本就只显加载态）；
-    /// Box 在位走钥匙串同步判（box.mcp.key，与
-    /// BoxMCPClient 同键同源）
+    /// 语境，store 未就绪时内容区本就只显加载态）。
+    /// 审核格是锚格（本机审批账真源），不再靠硬编
+    /// 码回读旗标假活（假动作扫查 2.1）。
     static func initialSegmentInputs() -> HubSegmentInputs {
         HubSegmentInputs(
             connected: true,
-            grantsReadbackOK: false,
-            approvalsReadbackOK: true,
             // 纯原生 Hermes 宿主机默认自带原生桌面流 (/api/display/ws)、工作区文件 (/api/fs/*)
             // 与实时终端 (/api/pty)，不再被旧 Simular Box 密钥门控挡住。
             boxConfigured: true
@@ -173,31 +171,18 @@ struct AgentHubView: View {
     @State private var shareSheetPayload: HubShareSheetPayload?
 
     /// 可见段（§434 注册表驱动）：格集＝注册表按
-    /// 当前输入的裁决（工作/审核/电脑/身份按真
-    /// 能力生长），不再写死全集。初值输入下恒含
-    /// 锚格（工作/身份），回读刷新后审核/电脑格
-    /// 按活证长入
+    /// 当前输入的裁决，不再写死全集。锚格＝工作/
+    /// 审核/身份，电脑格按通道在位长入
     var availableSegments: [HubSegmentID] {
         HubSegmentRegistry.resolve(segmentInputs)
     }
 
-    /// 有效段集（§449 第 4 条）：注册表输入叠加共
-    /// 享 store 的现行回读态——同会话内聊天页或上
-    /// 一次开枢纽已把审批/授权拉成 .ready 时，本
-    /// 次开页第一帧即全格，不等本页 .task 回读；
-    /// 纯输入版 availableSegments 仍是注册表裁决
-    /// 的单源（单测可直读、无环境依赖，口径不变）
+    /// 有效段集：注册表裁决单源（审核格锚格化后
+    /// 不再叠加 store 回读态）
     private func effectiveSegments(
         considering store: AgentHubStore
     ) -> [HubSegmentID] {
-        var inputs = segmentInputs
-        if case .ready = store.grantsState {
-            inputs.grantsReadbackOK = true
-        }
-        if case .ready = store.approvalState {
-            inputs.approvalsReadbackOK = true
-        }
-        return HubSegmentRegistry.resolve(inputs)
+        HubSegmentRegistry.resolve(segmentInputs)
     }
 
     /// 通知落点的段位改道（§217 立、§434 沿用）：
@@ -294,9 +279,7 @@ struct AgentHubView: View {
             // 阶段 2：非必需后台请求延后到入场弹簧（≈0.38s）结束后再并发拉取
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            async let identity: Void = appState.refreshIdentitySurfaces(force: true)
-            async let grants: Void = hubStore.loadGrants()
-            _ = await (identity, grants)
+            await appState.refreshIdentitySurfaces(force: true)
             hubStore.syncIdentityNameFromAppState()
             refreshSegmentInputs()
         }
@@ -322,19 +305,9 @@ struct AgentHubView: View {
         appState.hideProviderGroup(key: key)
     }
 
-    /// 回读后刷新注册表输入（§434）：旗标只认真回
-    /// 读结果——grants 或审批任一 ready，审核格长
-    /// 入；当前段若被新格集落下（仅回读翻转时理
-    /// 论可能），回落首格不留空段
+    /// 段集回落守卫：当前段若被格集落下，回落首
+    /// 格不留空段
     private func refreshSegmentInputs() {
-        var inputs = segmentInputs
-        if case .ready = hubStore.grantsState {
-            inputs.grantsReadbackOK = true
-        }
-        if case .ready = hubStore.approvalState {
-            inputs.approvalsReadbackOK = true
-        }
-        segmentInputs = inputs
         if !availableSegments.contains(segment) {
             segment = availableSegments.first ?? .work
         }
@@ -411,7 +384,7 @@ struct AgentHubView: View {
         case .work:
             break // 工作段自持 LedgerStore（段内 .task 驱动）；审批数据由开枢纽时的强制重拉保鲜（见 body .task）
         case .audit:
-            await store.loadGrants() // 审核段内 .task 亦拉，双路同守卫不重复发
+            break // 审核段读本机账本＋段内 .task 拉配对，无预拉
         case .computer:
             break // 电脑面自带盒桥轮询（面内 .task 驱动）
         case .identity:

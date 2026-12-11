@@ -1072,7 +1072,7 @@ extension GatewaySyncClient.RPCOutcome {
 
 /// continuation 一次性 resume 盒：回调/超时两路竞速
 /// 先到者赢、后到者丢弃（重复 resume 是致命错误）
-private final class GatewayResumeOnceBox<Value>: @unchecked Sendable {
+private final class GatewayResumeOnceBox<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
 

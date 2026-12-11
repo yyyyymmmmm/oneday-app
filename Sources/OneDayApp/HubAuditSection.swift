@@ -3,11 +3,12 @@ import OneDayDesign
 import SwiftUI
 
 /// 中枢页「审核」段（对齐 Muse Approvals 收件箱口径）：
-/// 1) 待你确认的工具审批——本机对话流抛出的 pending
-///    ＋可选 GET /v1/approvals 投影；点行跳回对应对话；
-///    投影可裁决时就地一次/拒绝。
+/// 1) 待你确认的工具审批——本机 run 账本的 pending
+///    （canonical approval.respond 就地裁决，或跳回
+///    对应对话）。已废 /v1/approvals 投影活调与 demo
+///    钥匙整删（假动作扫查 3.2），不再假装跨会话聚合。
 /// 2) 消息平台配对待批——官方 `/api/pairing`。
-/// 3) 近期已决——服务端投影已决 ∪ 本机刚批过的回落。
+/// 3) 近期已决——本机已决记录。
 /// 说明卡不再当唯一内容；没有待办时才给一句轻提示。
 struct HubAuditSection: View {
     @Environment(AppState.self) private var appState
@@ -15,8 +16,6 @@ struct HubAuditSection: View {
 
     @State private var isLoading = false
     @State private var pairing: PairingListResponse?
-    @State private var remoteApprovals: ApprovalsListResponse?
-    @State private var approvalsAvailable = true
     @State private var errorText: String?
     @State private var notice: String?
     @State private var actingIDs: Set<String> = []
@@ -125,35 +124,25 @@ struct HubAuditSection: View {
     // MARK: - 待确认工具审批
 
     private var mergedPendingTools: [ExecApprovalRecord] {
-        var byID: [String: ExecApprovalRecord] = [:]
-        for record in remoteApprovals?.pending ?? [] {
-            byID[record.runRequestKey] = record
-        }
-        // 本机对话流优先（人话描述更新、可跳会话）
-        let decidedIDs = Set((remoteApprovals?.decided ?? []).map(\.runRequestKey) + appState.hubRecentToolDecisions.map(\.runRequestKey))
-        for record in appState.hubLiveToolApprovals where byID[record.runRequestKey] == nil && !decidedIDs.contains(record.runRequestKey) {
-            byID[record.runRequestKey] = record
-        }
-        return byID.values.filter { !decidedIDs.contains($0.runRequestKey) }.sorted {
-            ($0.createdAt ?? 0) > ($1.createdAt ?? 0)
-        }
+        let decidedIDs = Set(
+            appState.hubRecentToolDecisions.map(\.runRequestKey)
+        )
+        return appState.hubLiveToolApprovals
+            .filter { !decidedIDs.contains($0.runRequestKey) }
+            .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
     }
 
     @ViewBuilder
     private var pendingToolSection: some View {
         let pending = mergedPendingTools
         Section {
-            if isLoading && remoteApprovals == nil && pending.isEmpty {
+            if isLoading && pending.isEmpty {
                 ProgressView()
                     .listRowSeparator(.hidden)
                     .listRowInsets(rowInsets)
                     .listRowBackground(Color.clear)
             } else if pending.isEmpty {
-                quietRow(
-                    approvalsAvailable
-                        ? "当前没有待你确认的工具审批"
-                        : "工具审批会在对话里弹出；跨会话列表暂不可用"
-                )
+                quietRow("当前没有待你确认的工具审批")
             } else {
                 ForEach(pending, id: \.runRequestKey) { record in
                     toolApprovalRow(record, pending: true)
@@ -170,14 +159,7 @@ struct HubAuditSection: View {
     // MARK: - 近期已决
 
     private var mergedDecided: [ExecApprovalRecord] {
-        var byID: [String: ExecApprovalRecord] = [:]
-        for record in remoteApprovals?.decided ?? [] {
-            byID[record.runRequestKey] = record
-        }
-        for record in appState.hubRecentToolDecisions {
-            byID[record.runRequestKey] = record
-        }
-        return byID.values.sorted {
+        appState.hubRecentToolDecisions.sorted {
             ($0.decidedAt ?? $0.createdAt ?? 0)
                 > ($1.decidedAt ?? $1.createdAt ?? 0)
         }
@@ -253,7 +235,7 @@ struct HubAuditSection: View {
                     ForEach(primaryChoices(record.choices), id: \.self) { choice in
                         if let title = ExecApprovalChoiceCopy.title(for: choice) {
                             Button {
-                                Task { await decideRemote(record, choice: choice) }
+                                Task { await decide(record, choice: choice) }
                             } label: {
                                 Text(busy ? "处理中" : title)
                                     .font(.body.weight(.semibold))
@@ -411,9 +393,7 @@ struct HubAuditSection: View {
     private func refreshAll() async {
         isLoading = true
         defer { isLoading = false }
-        async let pairingTask: Void = loadPairing()
-        async let approvalsTask: Void = loadApprovals()
-        _ = await (pairingTask, approvalsTask)
+        await loadPairing()
     }
 
     private func loadPairing() async {
@@ -427,39 +407,13 @@ struct HubAuditSection: View {
         }
     }
 
-    private func loadApprovals() async {
-        guard appState.phase == .connected,
-              appState.config != nil
-        else { return }
-        if appState.isDemo, let config = appState.config {
-            remoteApprovals = try? await appState.client.listApprovals(config: config, apiKey: "demo")
-            return
-        }
-        do {
-            let originalConfig = appState.config
-            let response = try await appState.performGateway { client, config, apiKey in
-                try await client.listApprovals(config: config, apiKey: apiKey)
-            }
-            guard appState.config == originalConfig else { return }
-            remoteApprovals = response
-            appState.mergeApprovalHistory(response.decided)
-            approvalsAvailable = true
-        } catch {
-            // 官方原生可能无此投影面——静默降级，本机
-            // 对话流 pending / 近期已决仍可用
-            approvalsAvailable = false
-            remoteApprovals = nil
-        }
-    }
-
-    private func decideRemote(
+    private func decide(
         _ record: ExecApprovalRecord, choice: String
     ) async {
         let owner = appState.accountGeneration
         notice = nil
         errorText = nil
-        let serverListed = remoteApprovals?.pending.contains { $0.runRequestKey == record.runRequestKey && $0.answerable && $0.choices.contains(choice) } == true
-        let outcome = await appState.submitToolApproval(record, choice: choice, serverListed: serverListed)
+        let outcome = await appState.submitToolApproval(record, choice: choice)
         guard owner == appState.accountGeneration else { return }
         switch outcome {
         case .sent:
@@ -471,7 +425,6 @@ struct HubAuditSection: View {
             errorText = (error as? HermesError)?.userMessage ?? L10n.string("审批响应尚未确认，请刷新后重试")
             Haptics.error()
         }
-        await loadApprovals()
     }
 
     private func approve(_ req: PairingPendingEntry) async {

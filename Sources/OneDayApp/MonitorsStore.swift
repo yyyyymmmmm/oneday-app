@@ -227,10 +227,30 @@ final class MonitorsStore {
         }
         let prompt = "请检查并汇报以下监测目标的最新变化：\(target)"
         do {
-            _ = try await appState.performAdmin { client, config in
+            let job = try await appState.performAdmin { client, config in
                 try await client.createCronJob(
                     config: config, name: name, prompt: prompt, schedule: schedule, deliver: "local"
                 )
+            }
+            if frequency == .manual {
+                // 手动档不许自己跑（假动作扫查 1.13：
+                // 旧实现与每日同 schedule 自动跑）：建
+                // 后立即暂停，只留 checkNow 手动触发；
+                // 暂停失败删任务报错，不留自动跑的尾巴
+                do {
+                    try await appState.performAdmin { client, config in
+                        try await client.pauseCronJob(
+                            config: config, id: job.id
+                        )
+                    }
+                } catch {
+                    try? await appState.performAdmin { client, config in
+                        try await client.deleteCronJob(
+                            config: config, id: job.id
+                        )
+                    }
+                    throw error
+                }
             }
             await refetch(appState: appState)
             return true

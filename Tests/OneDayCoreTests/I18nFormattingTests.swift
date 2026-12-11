@@ -92,10 +92,6 @@ final class I18nFormattingTests: XCTestCase {
             SlotChoice.auto.providerLabel(locale: en), "自动"
         )
         XCTAssertEqual(
-            DeviceSyncPresentation.detailSubtitle(locale: en),
-            "副本在你自己的服务器上，智能体查副本；开着权限就自动同步"
-        )
-        XCTAssertEqual(
             HermesError.transientNetwork.userMessage(locale: en),
             HermesError.transientNetwork.userMessage(locale: zhHans)
         )

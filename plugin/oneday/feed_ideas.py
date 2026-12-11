@@ -4,8 +4,11 @@ Generation is agent-driven: a native cron job prompts an agent session which
 calls the oneday_feed_publish / oneday_idea_propose tools; deterministic
 link filtering lives here, not in the prompt. Storage is the plugin sqlite.
 Discuss/run do NOT dispatch runs: they return a canonical intent
-(session_id + submission_id + text) the client submits via prompt.submit,
-so submission_id idempotency replaces the old reserved-session trick.
+(submission_id + text, session_id null -- never a fabricated id) the
+client submits via prompt.submit into a real canonical session it
+creates; submission_id idempotency replaces the reserved-session trick.
+Idea status flips to built only after the client confirms admission
+(PATCH from the client), never at intent time.
 """
 from __future__ import annotations
 import json, re, time, uuid
@@ -141,9 +144,11 @@ def feed_regenerate(db):
             "note": "native cron agent job publishes via oneday_feed_publish"}
 
 def _intent(kind, ref_id, text):
-    sid = f"oneday-{kind}-{ref_id}"
-    return {"session_id": sid, "run_id": None,
-            "canonical": {"method": "prompt.submit", "session_id": sid,
+    # No session exists yet: session_id stays null. The client creates a
+    # real canonical session and prompt.submits this text into it; a
+    # fabricated id here used to be persisted client-side as if real.
+    return {"session_id": None, "run_id": None,
+            "canonical": {"method": "prompt.submit",
                           "submission_id": f"oneday-{kind}-{ref_id}-{uuid.uuid4().hex[:12]}",
                           "text": text}}
 
@@ -202,7 +207,8 @@ def idea_run(db, iid):
     ensure(db)
     r = db.execute("SELECT * FROM ideas WHERE id=?", (iid,)).fetchone()
     if not r: return None
-    idea_patch(db, iid, {"status": "built"})
+    # built is marked by the client only after prompt.submit admission;
+    # marking it here left failed dispatches looking done forever.
     return _intent("idea", iid, f"开工这个点子：{r['title']}\n\n{r['body'] or ''}")
 
 # ---- approximate activity (0007 downgrade, labelled) -----------------------

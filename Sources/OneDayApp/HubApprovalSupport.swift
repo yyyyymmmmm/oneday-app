@@ -97,7 +97,7 @@ struct ApprovalRulesView: View {
 /// 审批规则页（§244 曾归设置页「偏好与权限」组；
 /// §493 迁中枢审核段，用户 2026-11-24 亲批改判）：
 /// 入口＝中枢审核段「审批规则」行（HubAuditSection
-/// 直推本页），与授权账本/审批记录同家。数据与枢
+/// 直推本页），与审批记录同家。数据与枢
 /// 纽/聊天卡同源（AppState 共享
 /// AgentHubStore、同拉取同撤销路）；未就绪态在此
 /// 如实呈现（加载中/通道未接通/未启用/失败），不
@@ -105,9 +105,6 @@ struct ApprovalRulesView: View {
 struct ApprovalRulesSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var revokeTarget: WriteGateRule?
-    /// 命令授权区数据（§355）：与桥规则面分工——真源
-    /// 在网关 grants 面，随本页同 task/同下拉刷新拉取
-    @State private var grantsStore = GrantsLedgerStore()
     /// 设置注册表（§450）：写入审批两条 config-
     /// backed 记录的呈现原料，与设置根页同拉法
     @State private var settingsRegistry: SettingsRegistryResponse?
@@ -125,21 +122,16 @@ struct ApprovalRulesSettingsView: View {
             ApprovalRulesView(store: store) { rule in
                 revokeTarget = rule
             }
-            CommandGrantsSection(
-                store: grantsStore, appState: appState
-            )
             writeApprovalSection
         }
         .navigationTitle("审批规则")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await store.loadApproval()
-            await grantsStore.load(appState: appState)
             await loadSettingsRegistry()
         }
         .refreshable {
             await store.loadApproval(force: true)
-            await grantsStore.load(appState: appState)
             await loadSettingsRegistry()
         }
         .confirmAlert(

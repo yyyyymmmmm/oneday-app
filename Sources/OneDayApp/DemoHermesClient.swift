@@ -740,20 +740,7 @@ struct DemoHermesClient: HermesClientProtocol {
 
     func claimEnrollment(config: ServerConfig, code: String) async throws -> EnrollmentClaim { throw HermesError.demoLimitReached }
     func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse { throw HermesError.demoLimitReached }
-    func listGrants(config: ServerConfig, apiKey: String) async throws -> GrantsListResponse { throw HermesError.demoLimitReached }
-    func listApprovals(config: ServerConfig, apiKey: String) async throws -> ApprovalsListResponse {
-        ApprovalsListResponse(approvals: [
-            ExecApprovalRecord(requestID: "demo-review", answerable: false, description: "演示文件审核"),
-            ExecApprovalRecord(requestID: "demo-history", answerable: false, description: "演示审批记录",
-                               status: "denied", choice: "deny")
-        ])
-    }
-    func resolveApproval(
-        config: ServerConfig, apiKey: String,
-        requestID: String, choice: String, reason: String?
-    ) async throws { throw HermesError.demoLimitReached }
     func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? { nil }
-    func revokeGrant(config: ServerConfig, apiKey: String, patternKey: String) async throws -> GrantRevocationReceipt { throw HermesError.demoLimitReached }
     func pairingList(config: ServerConfig) async throws -> PairingListResponse { throw HermesError.demoLimitReached }
     func pairingApprove(config: ServerConfig, platform: String, requestID: String) async throws -> PairingApproveReceipt { throw HermesError.demoLimitReached }
     func pairingRevoke(config: ServerConfig, platform: String, userID: String) async throws { throw HermesError.demoLimitReached }

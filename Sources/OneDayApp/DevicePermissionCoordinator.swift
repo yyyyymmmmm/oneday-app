@@ -16,27 +16,12 @@ import Observation
 /// 卡持久化在本机（UserDefaults JSON），App 重启后
 /// 未终态卡按 24h 口径翻过期或继续可续办——续办凭
 /// 的是桥侧 park，同 token、同原参数。续办前若是同
-/// 步副本类查询，先经 syncProvider 补一次同步
-/// （P-5：授权与同步是同一件事的两面）。
 ///
 /// §261 收敛：卡真相在桥侧——过期以桥 park 的
 /// expiresAt 为单源（落卡即随载荷带入、回前台再经
 /// park-state 读面对账），本地账本只是展示缓存；
 /// ask 超时「未答」由桥显性记账、对账时翻卡标记，
 /// 不与用户主动「先不」混同。
-/// 同步补课执行口（§261 ④）：授权卡续办前补同步的
-/// 唯一执行面。实现＝DeviceSyncController（见
-/// DeviceSyncStore.swift 的遵循声明），来源恒 .chat。
-/// 协议本身钉在主隔离上——持有与调用方（协调器）同
-/// 为 @MainActor，existential 不跨隔离发送（首轮 CI
-/// 实证：不标则 Swift 6 按 non-Sendable 发送判红）
-@MainActor
-protocol PermissionSyncPerforming: AnyObject {
-    func performPermissionSync(
-        dataset: DeviceSyncDataset, config: ServerConfig
-    ) async
-}
-
 @MainActor
 @Observable
 final class DevicePermissionCoordinator {
@@ -57,13 +42,6 @@ final class DevicePermissionCoordinator {
     /// 续办在途集合（防重入：回前台扫描与手动点按并发）
     @ObservationIgnored
     private var resuming: Set<String> = []
-
-    /// 同步补课执行口（§261 ④收编）：由此前 AppState
-    /// 注入的无名闭包改为具名协议——协调器只认这一
-    /// 口，AppState 启动时把 DeviceSyncController 挂
-    /// 上即完，接线点与实现同名可查
-    @ObservationIgnored
-    weak var syncProvider: (any PermissionSyncPerforming)?
 
     private static let storageKey = "device.permissionCards.v1"
 
@@ -222,7 +200,8 @@ final class DevicePermissionCoordinator {
         await resume(cardID: cardID, host: host)
     }
 
-    /// 续办本体：同步副本类先补同步，再 POST resume；
+    /// 续办本体：POST resume（同步副本面已退役，
+    /// 设备数据现读现回、无补同步一步）；
     /// 会话刚回前台未稳时 offline 有限重试（3 次）
     func resume(cardID: String, host: DeviceSessionController) async {
         guard let card = card(cardID), !card.phase.isTerminal,
@@ -230,14 +209,6 @@ final class DevicePermissionCoordinator {
         resuming.insert(cardID)
         defer { resuming.remove(cardID) }
         setPhase(cardID, .resuming) { $0.failureNote = nil }
-        if card.isSyncQuery,
-           let dataset = DeviceSyncDataset.fromSource(card.source),
-           let config = host.activeConfig,
-           let syncProvider {
-            await syncProvider.performPermissionSync(
-                dataset: dataset, config: config
-            )
-        }
         for attempt in 0..<3 {
             do {
                 let outcome = try await host.resumeParkedCall(

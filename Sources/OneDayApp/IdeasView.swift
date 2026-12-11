@@ -998,33 +998,7 @@ struct IdeaDetailView: View {
         switch idea.kind {
         case .chat:
             Button {
-                Task {
-                    // 新本体点子：服务端建会话派 run；
-                    // 回 nil（旧工作区）才走看板转任务。
-                    if (try? await store.runNative(
-                        appState: appState, idea: idea
-                    )) != nil {
-                        if let fresh = store.ideas.first(
-                            where: { $0.id == idea.id }
-                        ) {
-                            openIdeaChat(fresh)
-                        }
-                        return
-                    }
-                    await store.convertToTask(
-                        appState: appState, idea: idea,
-                        kanban: kanban
-                    )
-                    // 采纳落定判据与 store 内回读确认
-                    // 同口径：任务 id 已落字且无失败留
-                    // 痕才开旁聊；未落定留在本页看原因
-                    if let fresh = store.ideas.first(
-                        where: { $0.id == idea.id }
-                    ), fresh.taskId != nil,
-                       store.notes[idea.id] == nil {
-                        openIdeaChat(fresh)
-                    }
-                }
+                Task { await startIdeaChat(idea) }
             } label: {
                 primaryButtonLabel(
                     icon: "sparkles",
@@ -1121,6 +1095,70 @@ struct IdeaDetailView: View {
     /// （定性见 §208），本包堵死；回既有线程的旧
     /// 「不覆盖草稿」顾虑随之消解：引用与草稿分属
     /// 两道，挂引用不动该线程已有的亲笔草稿
+    /// 「开始吧」真派活（假动作扫查 1.2 根治）：取
+    /// 插件 canonical 意图→真建 canonical 会话并
+    /// prompt.submit→受理后才标 built→开线程看回
+    /// 复。派活失败点子保持待阅＋行内真因；非原生
+    /// 点子/插件未装回落看板转任务旧路。
+    private func startIdeaChat(_ idea: BridgeIdea) async {
+        let receipt: NativeDispatchReceipt?
+        do {
+            receipt = try await store.runNative(
+                appState: appState, idea: idea
+            )
+        } catch OneDayBridgeError.bridgeMissing {
+            receipt = nil
+        } catch {
+            store.noteDispatchFailure(
+                ideaID: idea.id,
+                message: (error as? LocalizedError)?
+                    .errorDescription ?? error.localizedDescription
+            )
+            return
+        }
+        guard let receipt else {
+            await store.convertToTask(
+                appState: appState, idea: idea, kanban: kanban
+            )
+            if let fresh = store.ideas.first(
+                where: { $0.id == idea.id }
+            ), fresh.taskId != nil, store.notes[idea.id] == nil {
+                openIdeaChat(fresh)
+            }
+            return
+        }
+        do {
+            let existing = appState.sessionLedger
+                .threadID(forIdeaID: idea.id)
+                .flatMap { fetchThread($0) }
+            let outcome = try await NativeDispatchService.dispatch(
+                appState: appState, modelContext: modelContext,
+                receipt: receipt,
+                title: idea.title.isEmpty
+                    ? L10n.string("点子") : idea.title,
+                existingThread: existing
+            )
+            if outcome.admitted {
+                await store.confirmBuilt(
+                    appState: appState, idea: idea,
+                    sessionID: outcome.sessionID
+                )
+            }
+            appState.sessionLedger.linkThread(
+                outcome.thread.id, forIdeaID: idea.id
+            )
+            appState.router.drawerThreadSelection = outcome.thread.id
+            appState.router.mainTabSwitchRequest = .chat
+            dismiss()
+        } catch {
+            store.noteDispatchFailure(
+                ideaID: idea.id,
+                message: (error as? LocalizedError)?
+                    .errorDescription ?? error.localizedDescription
+            )
+        }
+    }
+
     private func openIdeaChat(_ idea: BridgeIdea) {
         let thread: ChatThread
         if let linkedID = appState.sessionLedger.threadID(

@@ -648,43 +648,6 @@ protocol HermesClientProtocol: Sendable {
         config: ServerConfig, apiKey: String, sessionID: String
     ) async throws -> AuthRevokeReceipt
 
-    // MARK: 命令授权（批 5，DESIGN §355；网关 Bearer 面）
-
-    /// GET /v1/grants（Bearer）：统一授权清单——exec
-    /// 命令授权＋写闸规则只读投影两源拼合（部署包
-    /// 1.3.0）；双源皆败服务端回 503（不回假空清单），
-    /// 单源败回 partial＋失败半边计数 null，模型如实
-    /// 承接（GrantsListResponse）
-    func listGrants(
-        config: ServerConfig, apiKey: String
-    ) async throws -> GrantsListResponse
-    /// POST /v1/grants/revoke（Bearer）{source:"exec",
-    /// pattern_key}：撤销一条 exec 命令授权（服务端
-    /// 连别名一并删、端点内双自检）；写闸条目不走本
-    /// 端点（服务端 400 wrong_channel，客户端结构上
-    /// 不发）。非 2xx 以 serverError 连码上行供
-    /// GrantRevokeDirective 分型；成败终局以事后清
-    /// 单回读为准、不认回执自报
-    func revokeGrant(
-        config: ServerConfig, apiKey: String, patternKey: String
-    ) async throws -> GrantRevocationReceipt
-
-    // MARK: 待批聚合与只读探针（部署包批 2；DESIGN §357 连接自检）
-
-    /// GET /v1/approvals（Bearer）：跨会话待批聚合
-    /// ——待批计数＋账本降级旗＋逐条记录（部署包）；
-    /// 投影模块不可用回 503 approval_projection_
-    /// unavailable，连码上行供呈现层分型
-    func listApprovals(
-        config: ServerConfig, apiKey: String
-    ) async throws -> ApprovalsListResponse
-    /// POST /v1/approvals/{request_id} {choice, reason?}：
-    /// 跨会话执行批准裁决（中枢审核段用；对话内仍走
-    /// approval.respond）
-    func resolveApproval(
-        config: ServerConfig, apiKey: String,
-        requestID: String, choice: String, reason: String?
-    ) async throws
     /// 只读路由探针（连接自检专用）：GET 指定路径，
     /// 只回状态码＋服务端错误码、永不抛错——传输失
     /// 败回 nil（呈现层据此显「未探」，不下结论）。

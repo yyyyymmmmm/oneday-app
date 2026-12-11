@@ -18021,3 +18021,10 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - 残量回读（多行感知）：全树字面量 13 处＝登记保留 9＋第一波已处置 4（AgentHubView/SkillHubViews/HubAuditSection iconBox＋DrawerView 置顶钉）。目标达成：残量仅剩已登记的光学/定点类，新写字面量自此无处可藏（IconTokens 二期节头注已立规矩）。
 - 验收（专属模拟器 HigFontPhone＋专属 DerivedData、未占共享测试通道、Xcode 27.2）：全量双靶超集（OneDayAppTests＋OneDayCoreTests 全靶，非发布集子集）3468 项：3432 过／31 败／5 跳。31 败逐项归因——28 败经 pristine rel-05115 同机同选集对照逐套同数同形（基线红：ChatNativeListAssembly 5／R2 4／R3 3／R4 1／FollowSource 1／RowHeightProductionChain 2／SelectionProtection 1／SearchFocus 3／Quote332 3／QuoteDock195 1／LibraryOrdering 1／BasicsStopgap 1／HitArea44 1／#13 Markdown 性能门 1；其中 ChatNative 装配族系独立模拟器口径基线红、发布通道口径见 §481；HitArea44 的 Feed 来源钮锚点 `sourcesPost = post` 在基线源码已不存在、属既存测试腐坏非本线所致）；2 败（TextPipelineRunLayer、TraceEchoMaterialization）为满载絮乱，双边隔离复跑皆绿；1 败为本线禁词撞名（上条），改名后复跑绿。发布集口径内唯一红仍为 #13（已裁可接受）。本线零净回归。
 - 真机门：无新增（等值收编）；唯一行为变化（反应菜单项题跟随 AX 放大）随下版真机门顺带一瞥，不单独占门。
+
+## §511 假动作横扫线B（2026-12-12，分支 phase2-canonical-20261211）
+
+- **discuss/点子真派活（扫查 1.1/1.2/4.3）**：插件 discuss/run 只回 canonical 意图（text＋submission_id，session_id 恒 null，不再虚构 `oneday-feed-{id}`）；客户端 NativeDispatchService 复用发送主链 canonical 段——真建 canonical 会话（session.create）→ prompt.submit（意图 submission_id 幂等）→ 受理后才落线程/条目/run 账本，消费环据账驱动回复。明确拒绝不建空线程、如实报错；受理未知条目待发停泊真会话、泵同键续投。点子 built 只在受理后由客户端 PATCH 确认（status=built＋task_id=native-session:真会话），插件 intent 时不再先标 built。存量虚构绑定在派活/发送两路改绑真会话。
+- **设备同步假面整删（1.4）**：DeviceBridgeClient 全桩＋假成功回执的同步面整删——DeviceSyncViews/DeviceSyncStore/DeviceChangeWatcher、桥 sync* 方法、EventKit 同步读法、Core 同步类型（只留数据集名册＋权限映射）、总览删副本确认与健康假行、日历/提醒详情同步段。设备数据现读现回（插件 device lease＋本机上下文），状态头统一授权区＋通道状态区。授权卡续办的补同步口随删。
+- **审核格改真（2.1/3.2/1.5/1.6 部分）**：硬编码 approvalsReadbackOK 与恒空 grants 旗标整删，审核格改锚格（内容＝本机 run 账本待批/已决＋官方 /api/pairing，恒真源）；/v1/approvals 活调与 apiKey "demo" 整删（协议/实现/demo/测试替身全清），裁决只走 canonical approval.respond；grants 面整删（AgentHubStore grants 段、GrantsSettingsSection、listGrants/revokeGrant 全链、HubAuditText）。WriteGate 桩面与自检假探针行另批排期（呈现为诚实 unavailable/off，不撑假面）。
+- **小修同批**：连接器探活假绿改真（1.17，记忆/技能双败报失败、总览真读 /api/sessions）；监测手动档建后立即暂停、暂停失败删任务（1.13）；sendFeedDiscussSignal 空实现口整删（1.14）；Scripts/hermes-inbox 旧补丁脚本整删（3.8）。

@@ -133,4 +133,30 @@ final class NativeAdaptTests: XCTestCase {
             )
         )
     }
+
+    func testDispatchReceiptDecodesCanonicalIntent() throws {
+        let json = #"{"session_id":null,"run_id":null,"canonical":{"method":"prompt.submit","submission_id":"oneday-feed-7-abc","text":"讨论这条动态：t"}}"#
+        let receipt = try JSONDecoder().decode(
+            NativeDispatchReceipt.self, from: Data(json.utf8)
+        )
+        XCTAssertEqual(receipt.dispatchIntent?.submissionID, "oneday-feed-7-abc")
+        XCTAssertEqual(receipt.dispatchIntent?.text, "讨论这条动态：t")
+        // 旧插件虚构 session_id 不再被当真会话消费；
+        // 无 canonical 意图即不可派活
+        let legacy = #"{"session_id":"oneday-feed-7","run_id":null}"#
+        let legacyReceipt = try JSONDecoder().decode(
+            NativeDispatchReceipt.self, from: Data(legacy.utf8)
+        )
+        XCTAssertNil(legacyReceipt.dispatchIntent)
+        XCTAssertTrue(
+            NativeDispatchReceipt.isFabricatedSessionID("oneday-feed-7")
+        )
+        XCTAssertTrue(
+            NativeDispatchReceipt.isFabricatedSessionID("oneday-idea-3")
+        )
+        XCTAssertFalse(
+            NativeDispatchReceipt.isFabricatedSessionID("local-abc")
+        )
+        XCTAssertFalse(NativeDispatchReceipt.isFabricatedSessionID(nil))
+    }
 }

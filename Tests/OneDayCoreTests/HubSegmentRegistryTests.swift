@@ -1,20 +1,18 @@
 import XCTest
 @testable import OneDayCore
 
-/// §434 分格注册表钉测：格集只由真回读输入决定
-/// （有真能力才长格），顺序恒为参照胶囊序。
+/// §434 分格注册表钉测：锚格＝工作/审核/身份（审
+/// 核内容是本机审批账真源，假回读旗标已整删，假
+/// 动作扫查 2.1），电脑格按通道在位，顺序恒为参
+/// 照胶囊序。
 final class HubSegmentRegistryTests: XCTestCase {
 
     private func inputs(
         connected: Bool = true,
-        grants: Bool = false,
-        approvals: Bool = false,
         box: Bool = false
     ) -> HubSegmentInputs {
         HubSegmentInputs(
             connected: connected,
-            grantsReadbackOK: grants,
-            approvalsReadbackOK: approvals,
             boxConfigured: box
         )
     }
@@ -25,26 +23,15 @@ final class HubSegmentRegistryTests: XCTestCase {
         )
         XCTAssertEqual(
             HubSegmentRegistry.resolve(
-                inputs(connected: false, grants: true, box: true)
+                inputs(connected: false, box: true)
             ),
             []
         )
     }
 
-    func testAnchorsOnlyWhenBareConnected() {
+    func testAnchorsWhenBareConnected() {
         XCTAssertEqual(
             HubSegmentRegistry.resolve(inputs()),
-            [.work, .identity]
-        )
-    }
-
-    func testAuditGrowsOnEitherReadback() {
-        XCTAssertEqual(
-            HubSegmentRegistry.resolve(inputs(grants: true)),
-            [.work, .audit, .identity]
-        )
-        XCTAssertEqual(
-            HubSegmentRegistry.resolve(inputs(approvals: true)),
             [.work, .audit, .identity]
         )
     }
@@ -52,15 +39,6 @@ final class HubSegmentRegistryTests: XCTestCase {
     func testComputerGrowsOnBoxConfigured() {
         XCTAssertEqual(
             HubSegmentRegistry.resolve(inputs(box: true)),
-            [.work, .computer, .identity]
-        )
-    }
-
-    func testFullHouseInReferenceOrder() {
-        XCTAssertEqual(
-            HubSegmentRegistry.resolve(
-                inputs(grants: true, approvals: true, box: true)
-            ),
             [.work, .audit, .computer, .identity]
         )
     }

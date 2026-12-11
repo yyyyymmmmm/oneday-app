@@ -135,12 +135,17 @@ class FeedIdeasTest(unittest.TestCase):
         assert feed_ideas.feed_get(db, u["id"])["loved"] is True
         d = feed_ideas.feed_discuss(db, u["id"])
         assert d["canonical"]["method"] == "prompt.submit" and d["run_id"] is None
+        assert d["session_id"] is None and "session_id" not in d["canonical"]
+        assert d["canonical"]["text"] and d["canonical"]["submission_id"]
         i1 = feed_ideas.idea_create(db, {"request_id": "r1", "title": "idea", "body": "b"})
         i2 = feed_ideas.idea_create(db, {"request_id": "r1", "title": "idea", "body": "b"})
         assert i1["id"] == i2["id"]  # idempotent
-        assert feed_ideas.idea_patch(db, i1["id"], {"status": "built"})["status"] == "built"
         run = feed_ideas.idea_run(db, i1["id"])
         assert run["canonical"]["submission_id"].startswith("oneday-idea-")
+        assert run["session_id"] is None
+        # intent alone must not mark built; client confirms after admission
+        assert feed_ideas.ideas_list(db)["ideas"][0]["status"] == "active"
+        assert feed_ideas.idea_patch(db, i1["id"], {"status": "built"})["status"] == "built"
         feed_ideas.activity_record(db, "tool", "s1", "search")
         act = feed_ideas.activity_list(db)
         assert act["basis"] == "approximate" and act["events"]

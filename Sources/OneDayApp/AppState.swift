@@ -879,11 +879,6 @@ final class AppState {
     let deviceSession: DeviceSessionController
     /// Device-tool plugin lease poller (grant on phone)
     let deviceLeasePoller = DeviceLeasePoller()
-    /// 同步控制器（0.36.14，同步制）：五数据集的副
-    /// 本同步（授权→最小化副本→自有伴生服务）；与
-    /// 设备会话共用同一分发器的引擎读本地数据，前
-    /// 台检查由 RootView 与设备会话同拍驱动
-    let deviceSync: DeviceSyncController
 
     /// 本人裁决集（0.36.5，审批联动 C 部）：本人在
     /// App 内批准/驳回过的 write-gate 记录 id——其裁
@@ -1104,19 +1099,9 @@ final class AppState {
             isPersisted: false
         )
         deviceSession = DeviceSessionController()
-        deviceSync = DeviceSyncController()
-        deviceSync.dispatcher = deviceSession.dispatcher
         // 第 67 条包二：删除协调器壳接线账本引擎——
         // 删除自此走账本单管线
         sessionDeletions.ledger = sessionLedger
-        // §244 P-5／§261 ④：授权卡续办前的补同步接线
-        // 收编为具名协议口——把同步控制器挂上即完，
-        // 不再有无名闭包接线点
-        deviceSession.permissionFlow.syncProvider = deviceSync
-        // 供给收敛（0.36.18）：五件记录型的「允许调
-        // 用」不再有独立开关与镜像——会话每次重读权
-        // 限时一律对齐真实权限（refreshPermissions
-        // 内落），本处不再接线
         switch demoMode {
         case .connected:
             // 演示会话：地址只是展示数据，密钥由假客户端消化
@@ -1882,7 +1867,6 @@ final class AppState {
         FileMetadataStore.shared.resetForServerSwitch()
         MCPBudgetStore.shared.resetForServerSwitch()
         FilePinStore.shared.resetForServerSwitch()
-        deviceSync.resetForServerSwitch()
         sessionTitles.resetForServerSwitch()
         router.resetForServerSwitch()
         AgentAvatarSync.resetForServerSwitch()

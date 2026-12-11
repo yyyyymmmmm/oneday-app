@@ -45,18 +45,65 @@ public enum NativeFeedIdeasID {
     }
 }
 
+/// 讨论/点子派活意图（插件 discuss/run 回执）：插件
+/// 不派活、不建会话，只回 canonical 意图——客户端
+/// 须真建 canonical 会话并 prompt.submit 本 text
+/// （submission_id 幂等键随意图下发）。session_id
+/// 恒 null：旧插件曾回虚构 `oneday-feed-{id}` 并被
+/// 客户端落盘冒充真会话（假动作扫查 1.1/4.3），
+/// 本类型不再把任何 session_id 当真会话消费。
 public struct NativeDispatchReceipt: Decodable, Equatable, Sendable {
-    public let sessionID: String
+    public struct Canonical: Decodable, Equatable, Sendable {
+        public let method: String
+        public let submissionID: String
+        public let text: String
+
+        private enum CodingKeys: String, CodingKey {
+            case method, text
+            case submissionID = "submission_id"
+        }
+
+        public init(method: String, submissionID: String, text: String) {
+            self.method = method
+            self.submissionID = submissionID
+            self.text = text
+        }
+    }
+
     public let runID: String?
+    public let canonical: Canonical?
 
     private enum CodingKeys: String, CodingKey {
-        case sessionID = "session_id"
+        case canonical
         case runID = "run_id"
     }
 
-    public init(sessionID: String, runID: String? = nil) {
-        self.sessionID = sessionID
+    public init(runID: String? = nil, canonical: Canonical? = nil) {
         self.runID = runID
+        self.canonical = canonical
+    }
+
+    /// 可派活意图：method 须 prompt.submit 且 text
+    /// 非空；缺意图（旧插件/形态漂移）回 nil，调用
+    /// 方如实报错、不许开空线程冒充已派活。
+    public var dispatchIntent: Canonical? {
+        guard let canonical,
+              canonical.method == "prompt.submit",
+              !canonical.text.trimmingCharacters(
+                  in: .whitespacesAndNewlines
+              ).isEmpty,
+              !canonical.submissionID.isEmpty
+        else { return nil }
+        return canonical
+    }
+
+    /// 存量虚构会话 id（旧 discuss/run 落盘）：服务端
+    /// 查无此会话，绑定须清扫/改绑真 canonical 会话，
+    /// 不许继续当真会话发送或对账。
+    public static func isFabricatedSessionID(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return id.hasPrefix("oneday-feed-")
+            || id.hasPrefix("oneday-idea-")
     }
 }
 

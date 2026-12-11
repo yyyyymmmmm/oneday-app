@@ -38,20 +38,18 @@ final class HubSegmentsConsolidationTests: XCTestCase {
             segments.contains(.identity),
             "身份锚格恒在：\(segments)"
         )
-        // initialSegmentInputs 默认 approvalsReadbackOK=true，审核格初态即在列
+        // 审核格是锚格（本机审批账真源），初态即在列
         XCTAssertTrue(
             segments.contains(.audit),
-            "初态输入 approvalsReadbackOK=true 时审核格应在列：\(segments)"
+            "审核锚格恒在：\(segments)"
         )
     }
 
-    /// 注册表初值输入：Box 在位只认钥匙串真状态；
-    /// grants 回读旗初值为 false（回读后由
-    /// refreshSegmentInputs 刷新）
+    /// 注册表初值输入：连通＋原生通道在位，无假回
+    /// 读旗标（假动作扫查 2.1）
     func testInitialSegmentInputsAreHonest() {
         let inputs = AgentHubView.initialSegmentInputs()
         XCTAssertTrue(inputs.connected)
-        XCTAssertFalse(inputs.grantsReadbackOK)
         XCTAssertTrue(inputs.boxConfigured, "原生工作区入口不依赖外部 Box 密钥")
     }
 

@@ -884,8 +884,7 @@ public struct WriteGateActivityMember: Decodable, Equatable, Identifiable, Senda
         )
     }
 
-    /// 说明行：与 HubAuditText.decisionDescription 逐字
-    /// 同口径（内容预览优先、英文运维串宁缺勿漏；头条
+    /// 说明行（内容预览优先、英文运维串宁缺勿漏；头条
     /// 已内嵌同一预览时不重复呈一遍）
     public var previewLine: String? {
         guard let line = ApprovalHeadline.previewLine(

@@ -23,13 +23,9 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     func setFeedPostLiked(
         config: ServerConfig, id: String, liked: Bool
     ) async throws -> BridgeFeedPost
-    /// 讨论信号：原生面由 discuss/love 端点记账，
-    /// 本口保留为无操作兼容面
-    func sendFeedDiscussSignal(
-        config: ServerConfig, id: String, note: String?
-    ) async throws
-    /// 原生动态讨论：服务端建会话派 run；非原生帖
-    /// 回 nil，调用方走本地引用线程。
+    /// 原生动态讨论意图：插件回 canonical 意图，
+    /// 客户端真建会话派活；非原生帖回 nil，调用方
+    /// 走本地引用线程。
     func discussFeedPost(
         config: ServerConfig, id: String
     ) async throws -> NativeDispatchReceipt?
@@ -53,8 +49,9 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     func generationInfo(
         config: ServerConfig
     ) async throws -> BridgeGenerationInfo
-    /// 原生点子运行：服务端建会话派 run；非原生
-    /// 点子回 nil。
+    /// 原生点子派活意图：插件回 canonical 意图且
+    /// 不标 built，客户端受理后确认；非原生点子
+    /// 回 nil。
     func runIdea(
         config: ServerConfig, id: String
     ) async throws -> NativeDispatchReceipt?
@@ -66,11 +63,8 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     ) async throws -> BridgeDelivery
 }
 
-/// 默认实现：未接讨论信号的客户端（如测试假客户端）静默不记
+/// 默认实现：未接原生面的客户端（如测试假客户端）回 nil/如实报错
 extension OneDayBridgeClientProtocol {
-    func sendFeedDiscussSignal(
-        config: ServerConfig, id: String, note: String?
-    ) async throws {}
 
     func discussFeedPost(
         config: ServerConfig, id: String

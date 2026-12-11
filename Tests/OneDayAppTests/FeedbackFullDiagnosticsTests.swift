@@ -216,7 +216,7 @@ final class FeedbackFullDiagnosticsTests: XCTestCase {
 
     /// 扩面通则结构钉（2026-12-02 用户亲定）：凡产出
     /// 诊断类文本的面一律有文件分享出口——体检、自
-    /// 检、部署日志、设备同步诊断、底栏诊断、服务端
+    /// 检、部署日志、底栏诊断、服务端
     /// 日志逐面钉住文件名与分享件，防任一面回退到
     /// 只能看屏/只能复制
     func testAllDiagnosticSurfacesHaveFileExport() throws {
@@ -236,10 +236,6 @@ final class FeedbackFullDiagnosticsTests: XCTestCase {
         )
         XCTAssertTrue(deploy.contains("deploy-log.txt"))
 
-        let deviceSync = try source(
-            "Sources/OneDayApp/DeviceSyncViews.swift"
-        )
-        XCTAssertTrue(deviceSync.contains("device-sync-diagnostics.txt"))
 
         let tabBar = try source("Sources/OneDayApp/TabBarDiag.swift")
         XCTAssertTrue(tabBar.contains("tabbar-diagnostics.txt"))
