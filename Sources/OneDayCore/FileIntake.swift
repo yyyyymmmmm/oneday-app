@@ -181,7 +181,8 @@ public enum FileIntake {
         let ext = (fileName as NSString).pathExtension.lowercased()
         if binaryExtensions.contains(ext) { return true }
         if textExtensions.contains(ext)
-            || imageExtensions.contains(ext) { return false }
+            || imageExtensions.contains(ext)
+            || ext == "pdf" { return false }
         return data.prefix(8192).contains(0)
     }
 

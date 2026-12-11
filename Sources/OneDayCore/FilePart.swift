@@ -106,10 +106,15 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
     /// 器；非此形态的地址不成下载卡、只退文字链接
     /// 卡（点按走浏览器，不进后台下载器）。
     public var isFirstPartyTicketURL: Bool {
-        guard let url = downloadURL,
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https"
-        else { return false }
+        guard let url = downloadURL else { return false }
+        // 服务端 catalog 票据现行形态是相对地址
+        // （/api/plugins/oneday/files/download?...），
+        // 无 scheme 即相对本服地址；带 scheme 时只认
+        // http/https，防其它 scheme 冒充票据
+        if let scheme = url.scheme?.lowercased(),
+           scheme != "http" && scheme != "https" {
+            return false
+        }
         let path = url.path
         guard path == "/api/files/download"
                 || path == "/api/files/stream"
