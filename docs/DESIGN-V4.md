@@ -1,5 +1,11 @@
 # DESIGN-V4 —— iOS 26 Liquid Glass 设计定版（0.2.3）
 
+> **历史台账（2026-12-11 标注）**：本文是设计决策档案，文中旧版
+> 服务端版本与已删 OpenAPI 快照的引用是当时记录、已退役，不作现行
+> 接口依据；现行口径见 [API-SURFACE.md](API-SURFACE.md)（官方原装
+> v1.0.2 + OneDay 插件）与 `spec/`。
+
+
 > 0.2.3 前置产出：先读 skill、出定版、再写码。依据的 skill：
 > `local-swiftui-liquid-glass`（下称 LG）、`local-swiftui-design`（SD）、
 > `local-impeccable`（IM）、`local-hallmark`（HA）。每条决定标注出处；

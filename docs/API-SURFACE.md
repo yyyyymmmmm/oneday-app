@@ -1,73 +1,79 @@
-# Hermes 接口面对接清单（服务端 v0.23.0）
+# Hermes 接口面对接清单（官方原装 v1.0.2 + OneDay 插件）
 
-基准部署：https://your-hermes.example.com（2026-11-08 实测）。
-API Server（:8642）与 Dashboard（:9119）由 nginx 同域反代：
-API 走 /v1/ 与 /health，Dashboard 走 / 与 /api/*。
-鉴权分两个面：**Dashboard 会话 cookie** 管管理面，
-**Bearer API 密钥** 管对话面（/v1/*）。App 两样都要存（Keychain）。
+> 口径定版（2026-12-11 治本施工图一期第 10 条）：官方原装钉 release tag
+> **v1.0.2**（`750c82d8c6ea`）+ 一个 OneDay 插件，**不动官方源码**。
+> 自创产品面一律收进插件命名空间 `/api/plugins/oneday/…`（Dashboard
+> 鉴权门之后）；聊天迁 canonical authority 方言。实例现跑 v1.0.0，
+> 升 v1.0.2 与插件安装在一期同批验收，未验收前不得把下表「一期」
+> 行读作线上已通。旧版 OpenAPI 快照已整删，不再作为接口依据；
+> 上游契约以 parity 台账 + 审计脚本对目标 tag 的实跑清单为准。
 
-## 已实测接口（里程碑 1 已对接）
+## 鉴权与通道
 
-### GET /health — 健康（免鉴权）
-- 200：`{"status": "ok", "platform": "hermes-agent", "version": "0.23.0"}`
-- 用途：三步探活第一步；非 200 或 status≠ok 视为不通过。
+| 面 | 通道 | 鉴权 | 状态 |
+|---|---|---|---|
+| 管理/产品面 | Dashboard REST `/api/…` | Dashboard 会话（basic provider 上游原生） | 现行 |
+| 聊天/同步 | WS `/api/ws`（canonical authority） | 同 Dashboard 鉴权门 | 一期连接层+增量同步施工中；发送二期迁入，一期发送仍走 runs |
+| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 一期迁移中 |
+| 看板 | 上游 kanban 插件 `/api/plugins/kanban/…` + WS `/events` | 同上 | 一期去轮询施工中，不做自家插件 |
 
-### POST /auth/password-login — 面板登录（Dashboard）
-- 请求：JSON `{"provider": "basic", "username": "…", "password": "…", "next": "/"}`
-  - 缺 provider 字段返回 422（FastAPI 校验错误），四字段缺一不可。
-- 成功：200 + Set-Cookie 会话（URLSession 共享 cookie 存储持有）。
-- 失败口径：401/403/422 → 账号或密码不对。
-- 会话过期后 /api/* 返回 401；App 用已存密码静默重登一次兜底。
+判 authority 只认 WS ready 帧（`session_authority:true`、
+`resumed_handshake:true`，零期在 v1.0.0 真实例实抓）；`/api/status`
+的 gateway 状态是误导信号，不作判定依据。
 
-### GET /api/status — 状态总览（免登录）
-- 200 节选：`{"version": "0.23.0", "release_date": "2026.9.24",
-  "config_version": 52, "gateway_running": true,
-  "gateway_state": "running",
-  "gateway_platforms": {"api_server": {"state": "connected",
-  "error_code": null, "error_message": null, "updated_at": "…"}}}`
-- 解码口径：字段全宽容（可选＋默认），小版本增减字段不许打死总览页。
+## OneDay 插件面（`/api/plugins/oneday/…`）
 
-### GET /api/config — 配置摘要（需会话）
-- 200 节选：`{"model": "anthropic/claude-opus-4.6", "providers": {…},
-  "toolsets": ["hermes-cli"], …}`
-- 未登录：401 `{"error": "unauthenticated", "reason": "no_cookie",
-  "login_url": "/login"}`
-- 里程碑 1 只取 model / providers 键名 / toolsets 做总览摘要。
+每条 operation 绑一个 feature 能力串，请求前预检；插件未装/能力
+缺失时 App 隐藏入口不崩，404 映射为 pluginRequired 提示装/升级
+插件（体例见 [spec/04-plugin-capabilities.md](spec/04-plugin-capabilities.md)）。
+存储用官方 plugin-data SQLite（`plugin_db()`），不改核心表。
 
-### GET /v1/models — 模型列表（Bearer）
-- 200：`{"object": "list", "data": [{"id": "hermes-agent", …}]}`
-- 用途：三步探活第三步（401/403 → 密钥被拒）；对话模型 id 取首项。
+| 能力 | 路径（命名空间下） | 所属期 | 状态 |
+|---|---|---|---|
+| 能力串 context | `native/context` 一次返回 pluginVersion+features+unavailable 原因码表 | 一期 | 施工中，验收以原装 v1.0.2 实返为准 |
+| inbox 回执 | 插件路由（原回执面迁入） | 一期 | 施工中 |
+| analytics | 插件路由（原产品面迁入） | 一期 | 施工中 |
+| 头像 | 插件路由+存储 | 一期 | 施工中 |
+| 文件库列举/下载 | 插件路由；入站改 WS `file.attach` 原生 | 一期 | 施工中 |
+| 推送登记+发送端 | 插件路由；APNs 钥匙在自营 relay，插件只交 sealed 信封 | 一期 | 施工中，不留发送端桩 |
+| 动态 feed | `feed…`（生成管线进插件 Python，周期靠原生 cron） | 二期 | 未实现；一期不动旧面 |
+| 点子 ideas | 插件 SQLite+REST+agent 工具，派发改 WS canonical | 二期 | 未实现；一期不动旧面 |
+| 活动账（降级版） | hook + `sessions.changed` 近似记账，页面标注近似口径 | 二期 | 未实现；权威性降级明说 |
+| 月用量（降级版） | 读 sessions 聚合估算，页面标注估算口径，或整删该面 | 二期 | 未实现；精确口径不冒充 |
+| 记忆 CRUD 补面 | 切上游 learning 原生 + 插件补 CRUD，存量迁移 | 三期 | 未实现 |
+| 设备工具 | plugin.request + 双通道兜底，四件不扩，wait-v1 等待语义 | 三期 | 设计定版，未落地 |
 
-### POST /v1/chat/completions — 对话（Bearer，OpenAI 兼容）
-- 请求：`{"model": "hermes-agent", "stream": true, "messages": [{role, content}…]}`
-- 流式响应：SSE 逐行 `data: {…choices[0].delta.content…}`，
-  以 `data: [DONE]` 结束；未发 [DONE] 收尾也按完成处理。
-- 注意：后端未接模型时，回复是提示文本而非报错（HTTP 200），
-  App 侧照常呈现，不做特殊分支。
+插件纪律：只用文档化 PluginContext，不 monkey-patch 核心、
+不 import 内部路径；插件是同进程全权 Python，信任靠官方安全
+扫描 + 用户同意，安全扫描拦截不许绕过。
 
-## 已实测存在、里程碑 2 对接
+## 官方原生面（不自创、不包一层）
 
-| 接口 | 方法 | 鉴权 | 实测 | 用途 |
-|---|---|---|---|---|
-| /api/sessions | GET | 会话 | 200（sessions[]，含 id/source/session_key） | 会话管理 |
-| /api/skills | GET | 会话 | 200 | 技能管理 |
-| /api/profiles | GET | 会话 | 200 | 档案管理 |
+会话、技能、档案、配置、定时（cron jobs/blueprints）、看板
+（kanban）、learning 记忆、模型目录等一律走上游原生 REST/WS；
+忙时 steer/stop/resolve-unknown、文件入站 `file.attach`、
+basic 登录均为上游原生，不再有自家等价实现。逐项覆盖与判定
+见 parity 台账（仓外 `parity/upstream-parity.md`），本文件不复制
+上游全量路由表——全量清单由审计脚本对目标 tag 机器生成。
 
-## 待摸排（里程碑 2 开工先行）
+## 旧补丁面退役表（标注退役期，不许新代码引用）
 
-- **定时任务**：/api/cron 返回 404，真实路径未知。候选：/api/jobs、
-  /api/cron/jobs、/api/schedules。摸排法：登录 Dashboard 网页后
-  看 Network 请求，或抓 Dashboard 前端 JS 包 grep "/api/"。
-- **记忆管理**：路径未知，同上摸排（候选 /api/memory、/api/memories、
-  配置内的 memory 段）。
-- **配置写入**：/api/config 的 PUT/PATCH/POST 方法与字段口径
-  （模型切换、提供商增删都在此面），需逐方法试探并留档。
-- **模型管理**：Dashboard 侧 /api/models 返回 404；模型切换
-  疑经配置写入完成，摸排后定。
-- **技能开关**：/api/skills 的写方法（POST/PATCH）与参数。
-- **会话操作**：/api/sessions 的 DELETE / 单条详情路径。
-- **日志**：网关日志接口路径未知，同上摸排。
-- **档案写操作**：/api/profiles 的增删改方法。
+| 旧面 | 去向 | 退役期 |
+|---|---|---|
+| 11 个补丁整体（改官方本体） | 产品面进插件、平台面删改原生、僵尸整删 | 一至四期分批，四期补丁集整删 |
+| password_session 网关放行 | WS 走 Dashboard 鉴权门 + basic 原生 | 二期 |
+| busy 三选 / dead-epoch | steer/stop/resolve-unknown 原生，发送恒 queue intent | 二期 |
+| 自家 webui 本体与视觉层 | 官方 Webapp 为 Web 入口 | 二期 |
+| 文件入站 transfer tier、票据 TTL 改核心部 | WS `file.attach` 原生 | 二期 |
+| env reveal（含收窄逻辑） | 删；WS 鉴权后不再需要静默取密钥 | 二期 |
+| `POST /v1/runs` 投递及 runs 事件/状态/steer | WS canonical `prompt.submit` + `submission_id` 幂等 | 二期删投递，四期整套清仓 |
+| `/api/feed`、点子补丁面 | 插件命名空间（见上表） | 二期 |
+| 文本标记族（卡片/交付/凭据标记） | 声明式围栏块 + clarify/connection.request 分流 | 三期 |
+| Box 自家实现 | 上游插件目录原生 | 二至三期随文件面收口 |
 
-摸排纪律：只在自有服务器上试探；每个确认的接口补进本文件
-（方法、路径、鉴权、请求/响应样本、失败口径）后再写 UI。
+## 契约 spec 索引
+
+- [spec/01-ws-connection-handshake.md](spec/01-ws-connection-handshake.md) — WS 连接与握手
+- [spec/02-incremental-sync.md](spec/02-incremental-sync.md) — 增量同步
+- [spec/03-segmentation.md](spec/03-segmentation.md) — 分段
+- [spec/04-plugin-capabilities.md](spec/04-plugin-capabilities.md) — 插件能力串

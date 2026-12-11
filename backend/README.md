@@ -1,17 +1,24 @@
 # OneDay 的 Hermes 后端
 
-上游为 NousResearch/hermes-agent 的 v0.23.5，固定提交为 `a428f5344f777ccafe389c79d5b09384abef1437`。本目录与 Swift 项目同仓。日常后端开发在 `backend/hermes/` 下进行，该目录有独立 Git 历史。父仓库通过 [patches](patches/) 保存可重放差异。
+> 口径定版（2026-12-11 治本施工图）：**官方原装钉 tag v1.0.2
+> （`750c82d8c6ea`）+ 一个 OneDay 插件**，不动官方源码；自创产品面
+> 收进插件命名空间 `/api/plugins/oneday/…`，推送走自营 sealed relay。
+> 实例现跑 v1.0.0，升 v1.0.2 与插件安装在一期同批验收。11 个旧补丁
+> 分期整删（产品面进插件、平台面删改上游原生），补丁集与自建镜像
+> 四期整删；在此之前 `patches/` 仅为退役中的存量，不许新增补丁、
+> 不许按旧口径扩面。接口清单见 [../docs/API-SURFACE.md](../docs/API-SURFACE.md)，
+> 契约 spec 见 `../docs/spec/`。
 
-从项目根目录在新检出中还原工作副本：
+安装形态：原装 Hermes（官方镜像/官方安装，钉 release tag、不钉
+main 漂移头）+ OneDay 插件（独立目录/仓，`hermes plugins install
+… --enable` 或 App 内 `plugins.manage` 代装、能力串预检）+ App +
+推送 relay。每用户一实例可保留为托管形态，但实例内是原装+插件。
+升级 = 换官方 tag + 跑 parity 审计脚本看契约 diff + 插件能力串
+降级；不再整树自建镜像。快速部署包（技能/模板）保留，与插件
+分工不变。
 
-```sh
-git clone --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git backend/hermes
-test "$(git -C backend/hermes rev-parse HEAD)" = a428f5344f777ccafe389c79d5b09384abef1437
-git -C backend/hermes switch -c codex/oneday-backend
-(cd backend/hermes && git am --whitespace=nowarn ../patches/*.patch)
-```
-
-第一份补丁是从 NAS 运行源码提取的 30 个变更文件，包含面板本地化、网关、文件和收件箱等历史改动。部署端提交历史源自打包镜像，哈希与官方仓库不同。后续补丁按序保存本次整改。在子仓用 `git diff v0.23.5 --stat` 查看全量差异，在 `git log --oneline v0.23.5..HEAD` 查看每一批。iOS 仓库内历史补丁不能当作运行版本再次叠加。
+下文 compose、实例隔离与业务归属段落描述的是迁移期存量形态，
+与上文定版冲突处以上文为准；四期随补丁集整删同批重写本文件。
 
 每位用户分配独立实例、私有数据卷、服务凭据和路由。在该用户的实例内，Dashboard 管配置和管理操作，Gateway 管会话执行，iOS 管系统授权与展示。SQLite、配置和工作区归实例所有。生产数据、环境文件和凭据不进入补丁。
 
