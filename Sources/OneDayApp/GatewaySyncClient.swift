@@ -94,9 +94,13 @@ final class GatewaySyncClient {
     /// 连上后启动（幂等：同账号已在跑不重起）。
     func start(
         config: ServerConfig,
+        accountID: String = "",
         ticket: @escaping () async throws -> String
     ) {
+        // 水位按实例+账号隔离：同服切号不许共用
+        // hello 水位（旧号 seq 会让新号回放误判截断）
         let key = "gatewayWatermarks.\(config.canonicalAddress)"
+            + ".\(accountID)"
         lastConfig = config
         ticketProvider = ticket
         if loopTask != nil, bookKey == key { return }
@@ -121,6 +125,11 @@ final class GatewaySyncClient {
         isReady = false
         sessionAuthority = false
         attached = [:]
+        // 切号/切实例隔离：上一实例的事件缓冲不许
+        // 带进新连接——存量 id 同形（oneday-main-*）
+        // 时旧帧会被回放进新账号的轮次
+        eventBuffer = []
+        earlyResults = [:]
         failAllPending()
         finishAllStreams()
     }
@@ -863,8 +872,14 @@ final class GatewaySyncClient {
     /// nil＝未知（不许冒充未注入诱导重发）。
     func steer(storedSessionID: String, text: String,
                generation: Int?) async -> String? {
-        guard let session = await attach(storedSessionID: storedSessionID),
-              let gen = generation ?? session.generation,
+        // 代次必须新鲜：attach 缓存的 generation 不随
+        // 事件更新，旧代次 steer 必吃 stale_generation
+        let fresh = await refreshSnapshot(
+            storedSessionID: storedSessionID)
+        guard let session = fresh
+                ?? attach(storedSessionID: storedSessionID),
+              let gen = fresh?.generation ?? generation
+                ?? session.generation,
               let r = await rpcResult(.steer, params: CanonicalWire.params(
                 .steer, sessionID: session.runtimeID,
                 text: text, generation: gen))
@@ -874,20 +889,32 @@ final class GatewaySyncClient {
 
     func interrupt(storedSessionID: String, generation: Int?,
                    holdQueue: Bool = true) async -> Bool {
-        guard let session = await attach(storedSessionID: storedSessionID),
-              let gen = generation ?? session.generation
+        let fresh = await refreshSnapshot(
+            storedSessionID: storedSessionID)
+        guard let session = fresh
+                ?? attach(storedSessionID: storedSessionID),
+              let gen = fresh?.generation ?? generation
+                ?? session.generation
         else { return false }
         return await rpcResult(.interrupt, params: CanonicalWire.params(
             .interrupt, sessionID: session.runtimeID,
             generation: gen, holdQueue: holdQueue)) != nil
     }
 
+    /// 取消排队：只认终局 cancelled。真服对已开跑的
+    /// admission 回 status=started（不取消），旧口径
+    /// 只看 RPC 有回执即 true，撤回会假删本地条目
+    /// 而服务端照跑（2026-12-12 实测）
     func cancelQueued(storedSessionID: String, admissionID: String) async -> Bool {
-        guard let session = await attach(storedSessionID: storedSessionID)
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let r = await rpcResult(.cancel, params: CanonicalWire.params(
+                .cancel, sessionID: session.runtimeID,
+                admissionID: admissionID))
         else { return false }
-        return await rpcResult(.cancel, params: CanonicalWire.params(
-            .cancel, sessionID: session.runtimeID,
-            admissionID: admissionID)) != nil
+        guard let admission = CanonicalAdmission.parse(r)
+        else { return false }
+        return admission.status == .cancelled
+            || admission.outcome == "cancelled"
     }
 
     func resumeQueue(storedSessionID: String) async -> Bool {

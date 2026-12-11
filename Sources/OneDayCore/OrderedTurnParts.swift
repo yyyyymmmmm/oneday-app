@@ -294,17 +294,30 @@ public struct OrderedTurnParts: Equatable, Sendable {
     /// run.completed 的 output（不带该前缀）对不上。
     @discardableResult
     public mutating func appendTextDelta(
-        _ delta: String, now: TimeInterval, phase: TurnPartKind? = nil
+        _ delta: String, now: TimeInterval,
+        phase: TurnPartKind? = nil, offset: Int? = nil
     ) -> String? {
         if let index = parts.lastIndex(where: {
             $0.kind.isText && $0.status == .running
         }), (phase == nil || parts[index].kind == phase), !parts[(index + 1)...].contains(where: {
             $0.kind.isProcess
         }) {
+            // offset＝服务端段内已流字符数：重放/回填
+            // 重叠部分剪掉，全重叠丢弃，不许正文翻倍
+            var text = delta
+            if let offset, !parts[index].text.isEmpty {
+                let overlap = parts[index].text.count - offset
+                if overlap >= text.count {
+                    return parts[index].id
+                }
+                if overlap > 0 {
+                    text = String(text.dropFirst(overlap))
+                }
+            }
             if parts[index].text.isEmpty {
-                parts[index].text = Self.trimLeadingNewlines(delta)
-            } else if !delta.isEmpty {
-                parts[index].text += delta
+                parts[index].text = Self.trimLeadingNewlines(text)
+            } else if !text.isEmpty {
+                parts[index].text += text
             }
             return parts[index].id
         }

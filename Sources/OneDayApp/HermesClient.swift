@@ -1743,14 +1743,16 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
     }
 
     /// 查询官方 /api/auth/providers 提取密码认证 provider 标识；
-    /// 服务端未开启认证或探测失败时回落默认 "local"。
+    /// 探测失败时回落 "basic"（v1.0.2 真服 providers
+    /// 实测 name=basic；旧回落 "local" 会让正确密码
+    /// 被拒且文案误报密码错）
     func resolvePasswordAuthProvider(config: ServerConfig) async -> String {
         var request = URLRequest(url: config.endpoint("/api/auth/providers"))
         request.timeoutInterval = 10
         guard let (data, http) = try? await dataRequest(request),
               http.statusCode == 200,
               let root = try? JSONSerialization.jsonObject(with: data) else {
-            return "local"
+            return "basic"
         }
         let items: [[String: Any]]
         if let arr = root as? [[String: Any]] {
@@ -1759,7 +1761,7 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
                   let arr = dict["providers"] as? [[String: Any]] {
             items = arr
         } else {
-            return "local"
+            return "basic"
         }
         if let passwordProvider = items.first(where: { item in
             let kind = (item["type"] as? String ?? item["kind"] as? String ?? "").lowercased()
@@ -1773,7 +1775,7 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         if let fallbackName = items.first?["name"] as? String, !fallbackName.isEmpty {
             return fallbackName
         }
-        return "local"
+        return "basic"
     }
 
     func status(config: ServerConfig) async throws -> ServerStatus {

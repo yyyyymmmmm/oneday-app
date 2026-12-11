@@ -280,4 +280,47 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertEqual(snapshot.pending.first?.controls,
                        ["steer", "replace"])
     }
+
+    /// 路1实测（2026-12-12 NAS）：未知 admission 状态
+    /// 词不许冒充终局；tool.complete 失败标记
+    /// is_error；空 thinking.delta 不触发思考呈现；
+    /// delta offset/segment 必须透传给 fold 去重。
+    func testRoute1AdmissionAndFrameShapes() {
+        let weird = CanonicalAdmission.parse(
+            ["admission_id": "a", "status": "brand_new_state"])!
+        XCTAssertEqual(weird.status, .unknown)
+        let terminal = CanonicalAdmission.parse(
+            ["admission_id": "a", "status": "terminal",
+             "outcome": "completed"])!
+        XCTAssertEqual(terminal.status, .terminal)
+        func parse(
+            _ type: String, _ payload: [String: Any]
+        ) -> CanonicalLiveEvent? {
+            CanonicalEventParser.parse([
+                "method": "event",
+                "params": [
+                    "type": type, "session_id": "s", "seq": 7,
+                    "admission_id": "a1", "payload": payload,
+                ],
+            ])
+        }
+        let delta = parse("message.delta", [
+            "text": "令", "offset": 3, "segment": 1,
+        ])
+        XCTAssertEqual(delta?.envelope?.deltaOffset, 3)
+        XCTAssertEqual(delta?.envelope?.deltaSegment, 1)
+        XCTAssertEqual(
+            parse("thinking.delta", ["text": ""])?
+                .envelope?.event,
+            .other(name: "thinking.delta"))
+        XCTAssertEqual(
+            parse("tool.complete", [
+                "tool_id": "t", "name": "terminal",
+                "is_error": true, "result": "boom",
+            ])?.envelope?.event,
+            .toolCompleted(
+                id: "t", name: "terminal", preview: "",
+                failed: true))
+    }
+
 }

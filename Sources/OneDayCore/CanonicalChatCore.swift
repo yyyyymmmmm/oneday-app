@@ -135,10 +135,17 @@ public struct CanonicalAdmission: Equatable, Sendable {
         switch raw.lowercased() {
         case "queued", "pending": status = .queued
         case "started", "running", "streaming": status = .started
-        case "unknown": status = .unknown
         case "cancelled", "canceled": status = .cancelled
         case "steered": status = .steered
-        default: status = .terminal
+        case "terminal", "completed", "complete",
+             "failed", "error", "interrupted":
+            status = .terminal
+        default:
+            // 未知状态词不许冒充终局（旧口径 default
+            // terminal：服务端新增状态即被误判落定、
+            // 半截当成品）。落 unknown 交对账续查，
+            // 真终局必有 terminal/cancelled 明示
+            status = .unknown
         }
         let result = dict["result"] as? [String: Any]
         let outcome = dict["outcome"] as? String
@@ -186,7 +193,8 @@ public enum CanonicalFailure {
     public static let provenNotAcceptedCodes: Set<String> = [
         "admission_conflict", "queue_full", "stale_generation",
         "session_busy", "invalid_submission", "attachment_rejected",
-        "session_read_only",
+        "session_read_only", "not_found", "permission_denied",
+        "invalid_params",
     ]
     public static func kind(code: String?) -> SendFailureKind {
         switch code {
@@ -371,6 +379,10 @@ public enum CanonicalEventParser {
             } else if let text = str("text") {
                 event.segment = .messageDelta(text)
                 envelope(.contentDelta(text))
+                event.envelope?.deltaOffset =
+                    (payload["offset"] as? NSNumber)?.intValue
+                event.envelope?.deltaSegment =
+                    (payload["segment"] as? NSNumber)?.intValue
                 event.envelope?.textPhase = switch str("phase") {
                 case "commentary": .narration
                 case "final_answer": .final
@@ -405,13 +417,23 @@ public enum CanonicalEventParser {
             }
             envelope(.terminal(kind: kind, output: text))
         case "reasoning.delta", "thinking.delta":
+            // 真服每步首尾发空 thinking.delta：空帧
+            // 不许触发「思考中」短语与思考计时起点
             let text = str("text") ?? ""
-            event.segment = .reasoningDelta(text)
-            envelope(.reasoningPreview(text))
+            if text.isEmpty {
+                envelope(.other(name: type))
+            } else {
+                event.segment = .reasoningDelta(text)
+                envelope(.reasoningPreview(text))
+            }
         case "reasoning.available":
             let text = str("text") ?? ""
-            event.segment = .reasoningAvailable(text)
-            envelope(.reasoningPreview(text))
+            if text.isEmpty {
+                envelope(.other(name: type))
+            } else {
+                event.segment = .reasoningAvailable(text)
+                envelope(.reasoningPreview(text))
+            }
         case "tool.start":
             let id = str("tool_id") ?? ""
             let name = str("name") ?? ""
@@ -424,7 +446,11 @@ public enum CanonicalEventParser {
             let id = str("tool_id") ?? ""
             let name = str("name") ?? ""
             let preview = str("summary") ?? str("result_text") ?? ""
-            let failed = (payload["result"] as? [String: Any])?["error"] != nil
+            // 真服 tool.complete 失败标记是 is_error
+            // （2026-12-12 实测字段表），旧口径只认
+            // result.error/error，失败工具恒显成功
+            let failed = (payload["is_error"] as? Bool) == true
+                || (payload["result"] as? [String: Any])?["error"] != nil
                 || (payload["error"] as? Bool) == true
             event.segment = .toolComplete(
                 id: id, failed: failed, summary: preview)

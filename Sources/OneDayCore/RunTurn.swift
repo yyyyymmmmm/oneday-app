@@ -152,6 +152,13 @@ public struct RunEventEnvelope: Sendable, Equatable {
     /// 认领；解析器宽容提取保留——本体将来在任一
     /// 事件带上 turn_id 时可切回 /live 精确键
     public var turnID: String?
+    /// canonical message.delta 的段内偏移/段号
+    /// （真服实测：offset 为本段已流字符数、segment
+    /// 跨 interim/工具递增且 offset 归零）。重放/补帧
+    /// 去重靠它，不许只靠 seq——缓冲回放与半截回填
+    /// 叠加时 seq 游标已重置，offset 是唯一重叠证据
+    public var deltaOffset: Int?
+    public var deltaSegment: Int?
 
     public init(seq: Int?, event: RunStreamEvent) {
         self.seq = seq

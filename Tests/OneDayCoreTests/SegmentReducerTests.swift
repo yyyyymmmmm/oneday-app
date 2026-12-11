@@ -191,4 +191,27 @@ final class SegmentReducerTests: XCTestCase {
             rows.map(\.sourceOrder), [0, 1, 2]
         )
     }
+
+    /// 路1实测：start 前无 admission 的
+    /// session.info running=false 不误落定空 turn；
+    /// delta offset 重放去重；complete 重放不重复轮。
+    func testRoute1PreStartIdleAndReplayDedupe() {
+        var reducer = SegmentReducer()
+        reducer.apply(.messageStart(turnID: "t1"), now: 0)
+        reducer.apply(.sessionInfo(running: false), now: 0)
+        XCTAssertEqual(reducer.currentTurn?.isSettled, false)
+        reducer.applyDelta("命令", offset: 0, now: 1)
+        reducer.applyDelta("命令", offset: 0, now: 2)
+        reducer.applyDelta("令行", offset: 1, now: 3)
+        XCTAssertEqual(
+            reducer.currentTurn?.segments.last?.text, "命令令行")
+        reducer.apply(.messageComplete(fullText: "命令令行"), now: 4)
+        reducer.apply(.sessionInfo(running: true), now: 4)
+        reducer.apply(.sessionInfo(running: false), now: 5)
+        XCTAssertEqual(reducer.currentTurn?.isSettled, true)
+        let turnCount = reducer.turns.count
+        reducer.apply(.messageComplete(fullText: "命令令行"), now: 6)
+        XCTAssertEqual(reducer.turns.count, turnCount)
+    }
+
 }

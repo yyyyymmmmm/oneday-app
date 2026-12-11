@@ -258,4 +258,15 @@ final class OrderedTurnPartsLegacySemanticsTests: XCTestCase {
         XCTAssertEqual(id, "thinking-1")
     }
 
+
+    /// 路1实测：delta offset 重放/回填重叠剪除，
+    /// 正文不翻倍。
+    func testRoute1DeltaOffsetDedupe() {
+        var turn = OrderedTurnParts()
+        turn.appendTextDelta("命令", now: 0, offset: 0)
+        turn.appendTextDelta("命令", now: 1, offset: 0)
+        turn.appendTextDelta("令行", now: 2, offset: 1)
+        XCTAssertEqual(turn.currentText, "命令令行")
+    }
+
 }

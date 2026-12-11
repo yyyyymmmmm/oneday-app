@@ -485,7 +485,11 @@ final class AppState {
             self?.recordCanonicalServerRequest(
                 method: method, storedSessionID: sessionID, params: params)
         }
-        gatewaySync.start(config: config) { [weak self] in
+        gatewaySync.start(
+            config: config,
+            accountID: config.localAccountID(
+                gatewayKey: apiKey ?? "")
+        ) { [weak self] in
             guard let self else { throw HermesError.sessionExpired }
             return try await self.performAdmin { client, cfg in
                 try await client.issueWebSocketTicket(config: cfg)

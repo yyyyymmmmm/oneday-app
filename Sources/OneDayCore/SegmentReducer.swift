@@ -249,6 +249,41 @@ public struct SegmentReducer: Equatable, Sendable {
         }
     }
 
+    /// 正文增量（offset 为服务端段内已流字符数）：
+    /// 重放/缓冲回放与半截回填叠加时，按 offset 剪
+    /// 掉与打开段已显示文本的重叠部分，全重叠直接
+    /// 丢弃——旧口径无条件拼接，重连即正文翻倍
+    public mutating func applyDelta(
+        _ delta: String, offset: Int?, now: TimeInterval
+    ) {
+        guard !delta.isEmpty else { return }
+        let turnIndex = ensureTurn()
+        turns[turnIndex].isRunning = true
+        if let index = turns[turnIndex].segments.lastIndex(
+            where: { $0.kind == .text && $0.isOpen }
+        ), !turns[turnIndex].segments[(index + 1)...]
+            .contains(where: { $0.isVisibleActivity }) {
+            var text = delta
+            if let offset {
+                let overlap = turns[turnIndex].segments[index]
+                    .text.count - offset
+                if overlap >= text.count { return }
+                if overlap > 0 {
+                    text = String(text.dropFirst(overlap))
+                }
+            }
+            turns[turnIndex].segments[index].text += text
+            return
+        }
+        sealOpen(kinds: [.text, .reasoning],
+                 turnIndex: turnIndex, now: now)
+        clearEndsTurn(turnIndex: turnIndex)
+        appendSegment(Segment(
+            id: makeID(.text), sourceOrder: nextSourceOrder,
+            kind: .text, text: delta, startedAt: now
+        ), turnIndex: turnIndex)
+    }
+
     public mutating func apply(
         _ event: SegmentEvent, now: TimeInterval
     ) {
@@ -266,23 +301,7 @@ public struct SegmentReducer: Equatable, Sendable {
             turns.append(turn)
 
         case .messageDelta(let delta):
-            guard !delta.isEmpty else { return }
-            let turnIndex = ensureTurn()
-            turns[turnIndex].isRunning = true
-            if let index = turns[turnIndex].segments.lastIndex(
-                where: { $0.kind == .text && $0.isOpen }
-            ), !turns[turnIndex].segments[(index + 1)...]
-                .contains(where: { $0.isVisibleActivity }) {
-                turns[turnIndex].segments[index].text += delta
-                return
-            }
-            sealOpen(kinds: [.text, .reasoning],
-                     turnIndex: turnIndex, now: now)
-            clearEndsTurn(turnIndex: turnIndex)
-            appendSegment(Segment(
-                id: makeID(.text), sourceOrder: nextSourceOrder,
-                kind: .text, text: delta, startedAt: now
-            ), turnIndex: turnIndex)
+            applyDelta(delta, offset: nil, now: now)
 
         case .messageInterim(let fullText):
             let visible = fullText.trimmingCharacters(
@@ -309,6 +328,14 @@ public struct SegmentReducer: Equatable, Sendable {
             }
 
         case .messageComplete(let fullText):
+            // 已落定 turn 的 complete 重放不新开重复轮：
+            // 全文与末段相同即幂等丢弃
+            if let last = turns.last, last.isSettled,
+               let fullText,
+               last.segments.last(where: { $0.kind == .text })?
+                   .text == fullText {
+                return
+            }
             let turnIndex = ensureTurn()
             if let index = turns[turnIndex].segments.lastIndex(
                 where: { $0.kind == .text && $0.isOpen }
@@ -419,6 +446,14 @@ public struct SegmentReducer: Equatable, Sendable {
                 return
             }
             let turnIndex = turns.count - 1
+            // 真服每轮 start 前先发一帧无 admission 的
+            // session.info running=false：未跑过的空
+            // turn 不许被它误落定（下一轮 start 会被
+            // 当新轮、半截段被封尸）
+            if !running, !turns[turnIndex].isRunning,
+               turns[turnIndex].segments.isEmpty {
+                return
+            }
             turns[turnIndex].isRunning = running
             if !running {
                 sealOpen(kinds: [.text, .reasoning, .tool],
