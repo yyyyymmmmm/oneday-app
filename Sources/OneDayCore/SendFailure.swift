@@ -54,6 +54,9 @@ public enum SendFailureKind: String, Codable, CaseIterable,
     case gatewayDraining
     /// 其余 4xx 业务明确拒绝（含 session_busy）
     case businessRejected
+    /// 存量会话只读（session_read_only：api_server/import
+    /// 落行无 binding，上游挂只读历史，须切新会话）
+    case sessionReadOnly
     /// 准备段失败（上传/链接，离线停泊不走此路）
     case prepareFailed
     // MARK: 运行面（生成失败：run 已落定失败）
@@ -77,7 +80,7 @@ public enum SendFailureKind: String, Codable, CaseIterable,
         case .offlineNotSent, .transportInterrupted,
              .hostUnreachable:
             return true
-        case .rateLimited, .queueFull, .sendConflict, .authRejected,
+        case .rateLimited, .queueFull, .sendConflict, .authRejected, .sessionReadOnly,
              .billingRejected, .modelRejected,
              .serverRejected, .gatewayDraining, .businessRejected,
              .prepareFailed,
@@ -301,6 +304,11 @@ public enum SendFailureCopy {
         case .businessRejected:
             return L10n.string(
                 "服务器拒绝了这条请求，这条还没发出去。改一下内容再试，或稍后再试。",
+                locale: locale
+            )
+        case .sessionReadOnly:
+            return L10n.string(
+                "这个会话在服务器上是只读的旧会话，这条没发出去。新建会话后重发。",
                 locale: locale
             )
         case .prepareFailed:

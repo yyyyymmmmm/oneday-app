@@ -32,6 +32,12 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertFalse(CanonicalFailure.provesNotAccepted(code: "weird"))
         XCTAssertEqual(CanonicalFailure.kind(code: "admission_conflict"), .sendConflict)
         XCTAssertEqual(CanonicalFailure.kind(code: nil), .unknown)
+        XCTAssertEqual(
+            CanonicalFailure.kind(code: "session_read_only"),
+            .sessionReadOnly)
+        XCTAssertTrue(
+            CanonicalFailure.provesNotAccepted(
+                code: "session_read_only"))
     }
     func testStopEpochParkExtendOnly() {
         var c = CanonicalStopController()

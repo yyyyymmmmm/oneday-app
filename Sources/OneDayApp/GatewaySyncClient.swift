@@ -673,6 +673,39 @@ final class GatewaySyncClient {
         attached[storedSessionID]
     }
 
+    /// canonical 建会话（session.create，服务端铸 local- id
+    /// 并订阅）：存量 api_server/import 落行无 binding，
+    /// 上游只挂只读历史、prompt.submit 必拒
+    /// session_read_only（2026-12-12 真机+探针实锤）——
+    /// 可写会话只能由此口新建，不许再 import 落行冒充。
+    func createCanonicalSession(
+        title: String?, model: String?, provider: String?
+    ) async -> AttachedSession? {
+        guard isReady || rpcResponderOverride != nil else { return nil }
+        var params: [String: Any] = ["source": "gui"]
+        if let title, !title.isEmpty { params["title"] = title }
+        if let model, !model.isEmpty { params["model"] = model }
+        if let provider, !provider.isEmpty {
+            params["provider"] = provider
+        }
+        guard case .result(let r) = await rpcOutcome(
+            method: "session.create", params: params)
+        else { return nil }
+        let snapshot = CanonicalSessionSnapshot.parse(r)
+        guard let storedID = snapshot.storedID ?? snapshot.runtimeID
+        else { return nil }
+        let session = AttachedSession(
+            storedID: storedID,
+            runtimeID: snapshot.runtimeID ?? storedID,
+            generation: snapshot.generation,
+            running: snapshot.running,
+            queueHeld: snapshot.queueHeld,
+            pending: snapshot.pending,
+            lastSequence: snapshot.lastSequence)
+        attached[storedID] = session
+        return session
+    }
+
     enum SubmitOutcome {
         case admission(CanonicalAdmission)
         case refused(CanonicalRPCRefusal)

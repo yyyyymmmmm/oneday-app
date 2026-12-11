@@ -8323,7 +8323,12 @@ struct ChatView: View {
             errorOccurredAt = Date()
             errorDetailExpanded = false
         } else {
-            showNotice(copy, tier: .persistent)
+            // 真因不许吞：detail 与文案不同源时拼上
+            // （session_read_only 等拒绝码原文可见）
+            let shown = detail.flatMap {
+                $0.isEmpty || copy.contains($0) ? nil : $0
+            }.map { copy + "（" + $0 + "）" } ?? copy
+            showNotice(shown, tier: .persistent)
         }
     }
 

@@ -186,6 +186,7 @@ public enum CanonicalFailure {
     public static let provenNotAcceptedCodes: Set<String> = [
         "admission_conflict", "queue_full", "stale_generation",
         "session_busy", "invalid_submission", "attachment_rejected",
+        "session_read_only",
     ]
     public static func kind(code: String?) -> SendFailureKind {
         switch code {
@@ -196,6 +197,7 @@ public enum CanonicalFailure {
         case "billing_rejected": return .billingRejected
         case "model_rejected": return .modelRejected
         case "gateway_draining": return .gatewayDraining
+        case "session_read_only": return .sessionReadOnly
         case .some: return .businessRejected
         case .none: return .unknown
         }

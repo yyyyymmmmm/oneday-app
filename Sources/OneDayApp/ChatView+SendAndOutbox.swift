@@ -749,6 +749,53 @@ extension ChatView {
         )
     }
 
+
+    /// 只读存量会话切换：canonical 新建可写会话、改绑
+    /// 线程（主线同步钦定账）、迁模型选择，本地历史拍
+    /// 成种子上下文供首轮 api_text 带入（服务端旧行只
+    /// 读留档、不删）。建失败回 nil，调用方按原路报错
+    /// 带真因，不静默。
+    func rolloverReadOnlySession(
+        thread: ChatThread, oldID: String,
+        model: String, provider: String?,
+        excluding entryID: UUID
+    ) async -> (session: GatewaySyncClient.AttachedSession,
+                seedContext: String?)? {
+        guard let created = await appState.gatewaySync
+            .createCanonicalSession(
+                title: thread.title, model: model,
+                provider: provider)
+        else { return nil }
+        let newID = created.storedID
+        appState.migrateSessionModelChoice(
+            fromServerSessionID: oldID, toServerSessionID: newID)
+        thread.serverSessionID = newID
+        if thread.id == appState.sessionLedger.mainThreadID {
+            appState.sessionLedger.setMainServerSessionID(newID)
+            appState.sessionLedger.confirmMainServer()
+        }
+        try? modelContext.save()
+        ChatDiagTrace.record(
+            "只读会话切换 old=\(oldID) new=\(newID)")
+        showNotice(
+            L10n.string("旧会话在服务器上是只读的，已切到新会话继续"),
+            tier: .brief)
+        let history = thread.sortedEntries
+            .filter { $0.id != entryID && !$0.isPendingSend }
+            .suffix(40)
+        var seed: String?
+        if !history.isEmpty {
+            var text = history.map {
+                "\($0.role == "user" ? "用户" : "助手")：\($0.content)"
+            }.joined(separator: "\n")
+            if text.count > 16000 {
+                text = String(text.suffix(16000))
+            }
+            seed = "以下是切换会话前的对话历史（仅作上下文）：\n" + text
+        }
+        return (created, seed)
+    }
+
     /// Canonical 提交段：账本先落、prompt.submit 投递
     /// （submission_id=clientMessageID，同键重发只回同
     /// 一 admission）；受理三分呈现（bound 钉 user_row_id /
@@ -764,13 +811,15 @@ extension ChatView {
         images: [Data] = [],
         filePaths: [String] = []
     ) async -> SubmissionOutcome {
-        guard appState.config != nil, let sessionID, !sessionID.isEmpty else {
+        guard appState.config != nil, let initialSessionID = sessionID,
+              !initialSessionID.isEmpty else {
             markTurnFailed(
                 entry: userEntry, failureKind: .authRejected
             )
             presentSendFailure(kind: .authRejected)
             return .rejected
         }
+        var sessionID = initialSessionID
         let owner = appState.accountGeneration
         let protection = await TokenBudgetPolicy.check(appState)
         guard !Task.isCancelled, owner == appState.accountGeneration else { return .stopped }
@@ -834,7 +883,26 @@ extension ChatView {
             markLedgerStopRequested(userEntryID: userEntry.id)
             return .stopped
         }
-        let attached: GatewaySyncClient.AttachedSession
+        // 存量只读会话切换（2026-12-12 真机 session_read_only
+        // 实锤）：oneday-* 是 import/api_server 落行、无
+        // binding，上游只挂只读历史、submit 必拒。发送前
+        // 预检切换到 canonical 新会话（本地历史以种子
+        // 上下文带入首轮 api_text），不让先生先吃一拒。
+        var rolloverSeed: String?
+        var didRollover = false
+        if sessionID.hasPrefix("oneday-") {
+            if let rolled = await rolloverReadOnlySession(
+                thread: thread, oldID: sessionID,
+                model: modelName, provider: choice.providerField,
+                excluding: userEntry.id) {
+                sessionID = rolled.session.storedID
+                rolloverSeed = rolled.seedContext
+                didRollover = true
+                ledger.sessionID = sessionID
+                appState.runLedger.upsert(ledger)
+            }
+        }
+        var attached: GatewaySyncClient.AttachedSession
         switch await appState.gatewaySync.attachOutcome(
             storedSessionID: sessionID) {
         case .attached(let session):
@@ -908,14 +976,18 @@ extension ChatView {
             BusyModeStore.setBadge(.interrupted, for: userEntry.id)
             showNotice(L10n.string("已打断上一轮"), tier: .brief)
         }
-        let apiText = instructions.map { $0 + "\n\n" + tail.content }
         var attempt = 0
         while true {
             attempt += 1
+            let apiTextParts = [instructions, rolloverSeed]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+            let apiTextOrNil = apiTextParts.isEmpty ? nil
+                : apiTextParts.joined(separator: "\n\n")
+                    + "\n\n" + tail.content
             let outcome = await appState.gatewaySync.submit(
                 storedSessionID: sessionID,
                 submissionID: submissionID,
-                text: tail.content, apiText: apiText,
+                text: tail.content, apiText: apiTextOrNil,
                 model: modelName, provider: choice.providerField,
                 queued: busy, attachments: attachments)
             if Task.isCancelled {
@@ -952,6 +1024,36 @@ extension ChatView {
                 clearPendingDeliveryMark(entry: userEntry)
                 return .accepted
             case .refused(let refusal):
+                // 只读会话兜底切换（非 oneday- 前缀的存量
+                // 行）：切 canonical 新会话同键续投一次，
+                // 图片附件按新会话重传
+                if refusal.code == "session_read_only", !didRollover,
+                   let rolled = await rolloverReadOnlySession(
+                    thread: thread, oldID: sessionID,
+                    model: modelName, provider: choice.providerField,
+                    excluding: userEntry.id) {
+                    didRollover = true
+                    sessionID = rolled.session.storedID
+                    rolloverSeed = rolled.seedContext
+                    ledger.sessionID = sessionID
+                    ledger.executionGeneration = rolled.session.generation
+                    appState.runLedger.upsert(ledger)
+                    attachments = filePaths.map {
+                        CanonicalAttachment(
+                            path: $0,
+                            mime: FileBrowserLogic.mimeType(
+                                forFileName: $0))
+                    }
+                    for image in images {
+                        if let uploaded = await appState.gatewaySync
+                            .attachImageBytes(
+                                storedSessionID: sessionID,
+                                base64: image.base64EncodedString()) {
+                            attachments.append(uploaded)
+                        }
+                    }
+                    continue
+                }
                 // 4009 busy 是受理前拒绝：有界重试同键
                 if refusal.code == "4009", attempt <= 3 {
                     try? await Task.sleep(for: .milliseconds(300))
