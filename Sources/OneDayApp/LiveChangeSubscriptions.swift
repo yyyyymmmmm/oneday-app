@@ -73,7 +73,7 @@ final class LiveChangeSubscription {
                 }
                 var items = query
                 items.append(URLQueryItem(name: "ticket", value: ticket))
-                guard let wsURL = HermesRealtimeEventBus.webSocketURL(
+                guard let wsURL = HermesNativeDisplayBridge.webSocketURL(
                     base: config.endpoint(path), query: items
                 ) else { return }
                 let socket = URLSession.shared.webSocketTask(with: wsURL)
