@@ -619,6 +619,35 @@ final class SessionClassificationTests: XCTestCase {
         XCTAssertFalse(SessionSources.isNonUserChannel(nil))
     }
 
+    // canonical 本地会话（2026-12-12 真机「主线和
+    // 旁聊没有跟上」）：session.create 铸 local-、
+    // 出生 gui、首轮 submit 后 source 改写 local。
+    // 关联旁聊须升 .mine、未关联归 Hermes 频道，
+    // 不许落系统层；kanban 形态不借此放宽
+    func testCanonicalLocalSessionClassification() {
+        let id = "local-99a3c397c625e3f9529fa43e1e730d631099518560d34433faa9c05d0c0dff1e"
+        XCTAssertEqual(
+            classify(session(id: id, source: "local"), linked: [id]),
+            .mine
+        )
+        XCTAssertEqual(
+            classify(session(id: id, source: "gui"), linked: [id]),
+            .mine
+        )
+        XCTAssertEqual(
+            classify(session(id: id, source: "local")),
+            .channel(ChannelRegistry.hermesChannelID)
+        )
+        XCTAssertEqual(
+            classify(session(id: "local-k", source: "kanban")),
+            .system
+        )
+        XCTAssertTrue(SessionSources.isCanonicalLocalSession(
+            id: id, source: "local"))
+        XCTAssertFalse(SessionSources.isCanonicalLocalSession(
+            id: "agent:main:local:dm:1", source: "local"))
+    }
+
     // MARK: - 分筐与频道成员
 
     func testPartitionKeepsOrderAndBuckets() {
