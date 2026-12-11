@@ -8,8 +8,8 @@ let project = Project(
     settings: .settings(base: [
         "SWIFT_VERSION": "6.0",
         "TARGETED_DEVICE_FAMILY": "1",
-        "MARKETING_VERSION": "1.0.18",
-        "CURRENT_PROJECT_VERSION": "353",
+        "MARKETING_VERSION": "1.0.19",
+        "CURRENT_PROJECT_VERSION": "354",
     ]),
     targets: [
         .target(
@@ -47,8 +47,8 @@ let project = Project(
                 // 版本号直写 Info.plist（沿礼记 v4.4 实证口径）：Tuist 默认
                 // 模板不把工程设置的 MARKETING_VERSION 展开进 plist，
                 // 只写字面量才进包。
-                "CFBundleShortVersionString": "1.0.18",
-                "CFBundleVersion": "353",
+                "CFBundleShortVersionString": "1.0.19",
+                "CFBundleVersion": "354",
                 "ITSAppUsesNonExemptEncryption": false,
                 // 2026-12-02：反馈端点改走自有域名（inkroot.cn 在 Cloudflare，
                 // 自定义域直绑同一 Worker），改善国内可达性；提交与状态查询同源。
@@ -158,8 +158,8 @@ let project = Project(
             bundleId: "site.didichou.oneday.widgets",
             deploymentTargets: iOS26,
             infoPlist: .extendingDefault(with: [
-                "CFBundleShortVersionString": "1.0.18",
-                "CFBundleVersion": "353",
+                "CFBundleShortVersionString": "1.0.19",
+                "CFBundleVersion": "354",
                 "NSExtension": [
                     "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
                 ],

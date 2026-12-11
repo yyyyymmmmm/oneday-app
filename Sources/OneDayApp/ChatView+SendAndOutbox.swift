@@ -2730,6 +2730,21 @@ extension ChatView {
         if activeRunUserEntryID == entry.userEntryID {
             complete.retainObservedPrefix(liveTurnStore.fullTextSegments, fallbackDate: Date())
         }
+        // 空落定守卫（2026-12-12 回复消失专项）：段只
+        // 有思考/空行、直播却已上屏正文时，落定等于
+        // 清直播＋删半截＋摘账且不插条目，回复当场
+        // 消失。回未落定由对账重试，终局证据在席时
+        // 状态 output 路以直播段落定，不丢已见正文。
+        if !complete.failed, !complete.hasVisibleContent,
+           activeRunUserEntryID == entry.userEntryID,
+           !liveTurnStore.fullTextSegments.isEmpty {
+            ChatDiagTrace.record(
+                "空落定守卫 transcript无可见内容但直播有正文"
+                    + " run=\(entry.runID ?? "-")"
+            )
+            runMachine.apply(.transcriptPending)
+            return false
+        }
         applySettledTurn(
             thread: thread, entry: entry, settled: complete
         )
@@ -2897,7 +2912,35 @@ extension ChatView {
         }
         runMachine.apply(.transcriptSettled)
         let phase = runMachine.phase
-        deleteTurnPartialEntries(thread: thread, entry: entry)
+        // 空落定最后一道门：成功落定却无任何可见内
+        // 容时不许删半截——半截是已上屏回复的唯一副
+        // 本，原地晋升为正式条目，尾对账再与服务端
+        // 行收敛。删了不插＝回复消失（2026-12-12）。
+        if !settled.failed, !settled.hasVisibleContent {
+            for row in thread.entries
+            where row.turnOwnerID?.uuidString
+                == entry.userEntryID {
+                switch row.turnPartRole {
+                case "partialText":
+                    row.turnPartRole = "narration"
+                case "partialAnswer":
+                    row.turnPartRole = "answer"
+                case "partialTool":
+                    row.turnPartRole = "tool"
+                case "partialFile":
+                    row.turnPartRole = "file"
+                default:
+                    break
+                }
+            }
+            ChatDiagTrace.record(
+                "空落定晋升半截 run=\(entry.runID ?? "-")"
+            )
+        } else {
+            deleteTurnPartialEntries(
+                thread: thread, entry: entry
+            )
+        }
         let userStopped = runMachine.stopRequested || entry.stopRequested
         if !appState.isDemo, let config = appState.config {
             let status: LedgerStatus = userStopped || runMachine.terminalKind == .interrupted ? .other("interrupted") : runMachine.terminalKind == .cancelled ? .cancelled
@@ -3046,6 +3089,23 @@ extension ChatView {
         for (textIndex, text) in texts.enumerated() {
             let isFirst = textIndex == 0
             let isLast = textIndex == texts.count - 1
+            // 双落定幂等：同服务端行已入账不重复插——
+            // 重复钉桩条目后续被收敛删一留一，留错那
+            // 份（无 owner 的历史份）位置/归属会漂，
+            // 看着像回复消失。
+            let origin = settled.textOrigins.indices
+                .contains(textIndex)
+                ? settled.textOrigins[textIndex] : nil
+            let settledRowID = origin?.rowID
+                ?? (texts.count == 1
+                    ? settled.assistantRowID : nil)
+            if let settledRowID,
+               thread.entries.contains(where: {
+                   $0.role == "assistant"
+                       && $0.serverRowID == settledRowID
+               }) {
+                continue
+            }
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
@@ -3057,8 +3117,7 @@ extension ChatView {
             }
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
             assistantEntry.turnPartRole = isLast ? "answer" : "narration"
-            let origin = settled.textOrigins.indices.contains(textIndex) ? settled.textOrigins[textIndex] : nil
-            assistantEntry.serverRowID = origin?.rowID ?? (texts.count == 1 ? settled.assistantRowID : nil)
+            assistantEntry.serverRowID = settledRowID
             // 选择框 / 凭据块挂末段（段末行落点）
             if isLast {
                 if assistantEntry.serverRowID == nil,
@@ -3180,6 +3239,16 @@ extension ChatView {
             // 停止按钮已提供即时视觉与触感反馈，不再弹多余文字提示
         }
         finishRunPresentation(failed: false)
+        // 落定后尾对账兜底（2026-12-12 回复消失专
+        // 项）：isStreaming 下降沿的 syncTailIfIdle
+        // 常因 isDrivingRun 未复位被守卫跳过，落定
+        // 若漏插条目要等切线程/回前台才补回。延迟
+        // 一拍强制拉尾，服务端行缺本地即补插——回
+        // 复刷新/重连仍在的最后一道保险。
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            syncTailIfIdle(force: true)
+        }
         // 大厂口径：回合落定后强制跟一次 Hermes 身份
         // （AI 可能在 SOUL／头像仓改过名或形象）
         Task {

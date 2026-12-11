@@ -685,7 +685,34 @@ public struct SettledRunTurn: Sendable, Equatable {
     /// Some terminal snapshots begin at the last model step. Preserve proven
     /// earlier segments without assigning them the server ID of that step.
     public mutating func retainObservedPrefix(_ observed: [String], fallbackDate: Date, finalStepOnly: Bool = false) {
-        guard !failed, let first = displayTexts.first, !observed.isEmpty else { return }
+        guard !failed, !observed.isEmpty else { return }
+        // 段无可见正文（只有思考/工具/空行）而直播已
+        // 上屏正文：整段采纳直播段作落定正文。否则落
+        // 定删半截、清直播却不插条目，回复当场消失
+        // （2026-12-12 真机报）。行 id 不冒认，尾对账
+        // 后补钉/收敛。
+        if displayTexts.isEmpty {
+            let adopted = observed.filter {
+                !$0.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                ).isEmpty
+            }
+            guard !adopted.isEmpty else { return }
+            finalTexts = adopted
+            finalText = adopted.joined(separator: "\n\n")
+            let base = assistantRowDate ?? fallbackDate
+            textOrigins = adopted.indices.map {
+                .init(
+                    rowID: nil,
+                    date: base.addingTimeInterval(
+                        Double($0) * 0.001
+                    )
+                )
+            }
+            assistantRowID = nil
+            return
+        }
+        guard let first = displayTexts.first else { return }
         let match = observed.firstIndex { !$0.isEmpty && first.hasPrefix($0) }
         let count = match ?? (finalStepOnly ? max(0, observed.count - 1) : 0)
         guard count > 0 else { return }
@@ -700,6 +727,17 @@ public struct SettledRunTurn: Sendable, Equatable {
         textOrigins = prefix.indices.map { .init(rowID: nil, date: base.addingTimeInterval(Double($0 - count) * 0.001)) } + textOrigins
         assistantRowID = nil
     }
+    /// 落定后用户能看见的内容（正文/工具卡/附件任一）。
+    /// 只有思考的段 found=true 但无可见内容：拿它落定
+    /// 会清直播区、删半截、摘账本却不插任何条目——已
+    /// 上屏的回复就此消失（2026-12-12 真机报）。落定
+    /// 方须以此为门：无可见内容且直播已有正文时不许
+    /// 落定，回对账等 transcript/状态 output 补齐。
+    public var hasVisibleContent: Bool {
+        !displayTexts.isEmpty || !toolCards.isEmpty
+            || !attachments.isEmpty
+    }
+
     public var displayTexts: [String] {
         let parts = finalTexts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if parts.isEmpty, let finalText, !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

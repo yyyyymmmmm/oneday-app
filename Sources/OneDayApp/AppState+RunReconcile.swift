@@ -277,6 +277,19 @@ extension AppState {
             messages: messages, anchorRowID: anchorRowID
         )
         guard settled.found else { return false }
+        // 空落定守卫（与前台同口径）：段无可见内容
+        // 而本轮半截条目有正文时不许落定——整段替
+        // 换会删掉唯一副本且不插新条目，回复消失。
+        if !settled.failed, !settled.hasVisibleContent,
+           thread.entries.contains(where: {
+               $0.turnOwnerID?.uuidString == entry.userEntryID
+                   && ($0.turnPartRole == "partialText"
+                       || $0.turnPartRole == "partialAnswer")
+                   && !$0.content.trimmingCharacters(
+                       in: .whitespacesAndNewlines).isEmpty
+           }) {
+            return false
+        }
         if settled.failed, entry.stopRequested || statusHint?.status == .interrupted || statusHint?.status == .cancelled {
             return false // A failed-turn marker contains no answer. Keep the local partials via the status path.
         }
@@ -405,10 +418,33 @@ extension AppState {
             row.turnOwnerID?.uuidString == entry.userEntryID && (row.turnPartRole == "partialText" || row.turnPartRole == "partialAnswer")
         }.map(\.content)
         settled.retainObservedPrefix(observed, fallbackDate: Date(), finalStepOnly: incoming.textOrigins.isEmpty && statusHint?.output == incoming.finalText)
-        deleteTurnPartialsAtAppLevel(
-            thread: thread, entry: entry,
-            context: context
-        )
+        // 空落定最后一道门（与前台同口径）：成功落
+        // 定无可见内容时半截原地晋升、不删——唯一副
+        // 本删了不插＝回复消失（2026-12-12）。
+        if !settled.failed, !settled.hasVisibleContent {
+            for row in thread.entries
+            where row.turnOwnerID?.uuidString
+                == entry.userEntryID {
+                switch row.turnPartRole {
+                case "partialText":
+                    row.turnPartRole = "narration"
+                case "partialAnswer":
+                    row.turnPartRole = "answer"
+                case "partialTool":
+                    row.turnPartRole = "tool"
+                case "partialFile":
+                    row.turnPartRole = "file"
+                default:
+                    break
+                }
+            }
+            try? context.save()
+        } else {
+            deleteTurnPartialsAtAppLevel(
+                thread: thread, entry: entry,
+                context: context
+            )
+        }
         let userStopped = entry.stopRequested
         if !isDemo, let config = config {
             let status: LedgerStatus = userStopped || statusHint?.status == .interrupted ? .other("interrupted") : statusHint?.status == .cancelled ? .cancelled
@@ -489,16 +525,30 @@ extension AppState {
         for (textIndex, text) in texts.enumerated() {
             let isFirst = textIndex == 0
             let isLast = textIndex == texts.count - 1
+            // 双落定幂等（与前台同口径）：同服务端行
+            // 已入账不重复插，防收敛删重留错份。
+            let origin = settled.textOrigins.indices
+                .contains(textIndex)
+                ? settled.textOrigins[textIndex] : nil
+            let settledRowID = origin?.rowID
+                ?? (texts.count == 1
+                    ? settled.assistantRowID : nil)
+            if let settledRowID,
+               thread.entries.contains(where: {
+                   $0.role == "assistant"
+                       && $0.serverRowID == settledRowID
+               }) {
+                continue
+            }
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
                 reasoning: isFirst ? settled.reasoning : nil,
                 reasoningSeconds: nil
             )
-            let origin = settled.textOrigins.indices.contains(textIndex) ? settled.textOrigins[textIndex] : nil
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
             assistantEntry.turnPartRole = isLast ? "answer" : "narration"
-            assistantEntry.serverRowID = origin?.rowID ?? (texts.count == 1 ? settled.assistantRowID : nil)
+            assistantEntry.serverRowID = settledRowID
             // 选择框 / 凭据块挂末段（段末行落点）
             if isLast {
                 if assistantEntry.serverRowID == nil,
@@ -629,6 +679,14 @@ extension AppState {
         ) else { return nil }
         if let pinned = userEntry.serverRowID {
             return pinned
+        }
+        // 回执/persisted_turn 给的 user 行 id 是本轮
+        // 精确坐标，优先于内容配对——重复短句（你好
+        // ×N）配对可能锚到旧轮，段取旧回复、新回复
+        // 被整段替换后又被收敛删重，等于消失。
+        if let raw = entry.userRowID,
+           let receiptRowID = Int(raw) {
+            return receiptRowID
         }
         let localUsers = thread.entries.filter {
             $0.role == "user"

@@ -498,6 +498,57 @@ final class RunTurnTests: XCTestCase {
         XCTAssertLessThan(cardDate, settled.textOrigins[1].date)
     }
 
+    func testSettledTurnVisibleContentGate() {
+        // 只有思考的段：found 但无可见内容，落定方
+        // 须以 hasVisibleContent 为门防空落定清直播
+        let reasoningOnly = SettledRunTurn(
+            found: true, toolCards: [], reasoning: "想",
+            finalText: nil, failed: false, failureText: nil
+        )
+        XCTAssertFalse(reasoningOnly.hasVisibleContent)
+        let withText = SettledRunTurn(
+            found: true, toolCards: [], reasoning: nil,
+            finalText: "你好。", failed: false,
+            failureText: nil
+        )
+        XCTAssertTrue(withText.hasVisibleContent)
+    }
+
+    func testRetainObservedAdoptsLiveTextWhenSegmentHasNoVisibleText() {
+        // 回复消失治本：transcript 段只有思考（正文
+        // 行未 flush/被隐藏），直播已上屏「Hello.」。
+        // 落定必须采纳直播段作正文，不许删半截清直
+        // 播后不插条目。
+        var settled = RunTranscriptSettle.settle(messages: [
+            message(role: "user", content: "hello"),
+            message(
+                role: "assistant", content: nil,
+                reasoningContent: "想了想"
+            )
+        ])
+        XCTAssertTrue(settled.found)
+        XCTAssertFalse(settled.hasVisibleContent)
+        settled.retainObservedPrefix(
+            ["Hello."], fallbackDate: Date()
+        )
+        XCTAssertEqual(settled.displayTexts, ["Hello."])
+        XCTAssertTrue(settled.hasVisibleContent)
+        XCTAssertNil(settled.textOrigins.first?.rowID)
+    }
+
+    func testRetainObservedIgnoresBlankLiveSegments() {
+        var settled = SettledRunTurn(
+            found: true, toolCards: [], reasoning: "想",
+            finalText: nil, failed: false,
+            failureText: nil
+        )
+        settled.retainObservedPrefix(
+            ["  ", ""], fallbackDate: Date()
+        )
+        XCTAssertTrue(settled.displayTexts.isEmpty)
+        XCTAssertFalse(settled.hasVisibleContent)
+    }
+
     func testSettleJoinsMultiPartAssistantText() {
         let settled = RunTranscriptSettle.settle(messages: [
             message(role: "user", content: "写长文"),
