@@ -1,4 +1,5 @@
 """OneDay agent plugin. Only documented PluginContext surface is used."""
+import json
 from . import core, feed_ideas, phase3
 
 def _db(): return core.connect()
@@ -14,10 +15,18 @@ def _activity(kind):
     return hook
 
 def _tool(name, desc, props, required, handler):
+    # Host tool-result contract: handlers must return str.
+    # Returning dict fails with tool_result_contract AFTER the
+    # side effect ran (2026-12-12 NAS: deliver_file landed in
+    # catalog/inbox while the agent was told it failed).
+    def wrapped(args, **kw):
+        out = handler(args, **kw)
+        return out if isinstance(out, str) else json.dumps(
+            out, ensure_ascii=False, default=str)
     return dict(name=name, toolset="oneday",
         schema={"name": name, "description": desc,
                 "parameters": {"type": "object", "properties": props, "required": required}},
-        handler=handler, description=desc)
+        handler=wrapped, description=desc)
 
 def _post_card(args, **_kw):
     try: return {"fence": phase3.card_fence(args)}
