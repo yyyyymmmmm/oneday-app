@@ -21,7 +21,10 @@ final class ThinkingFoldInlineUITests: XCTestCase {
         XCTAssertTrue(capsule.waitForExistence(timeout: 30), "演示装配顶簇未出现")
 
         let fold = app.buttons["chat.turnSteps"]
-        for _ in 0..<8 where !fold.isHittable {
+        for _ in 0..<4 { app.swipeDown(); Thread.sleep(forTimeInterval: 0.4) }
+        for round in 0..<12 where !fold.isHittable {
+            print("FOLDPROBE round=\(round) exists=\(fold.exists) buttons="
+                + app.buttons.allElementsBoundByIndex.map { $0.label }.joined(separator: "|"))
             app.swipeUp()
             Thread.sleep(forTimeInterval: 0.6)
         }
