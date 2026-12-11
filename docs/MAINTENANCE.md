@@ -1,15 +1,19 @@
 # OneDay 维护手册
 
-发版、验收与构建陷阱的唯一口径。回退见 [release-rollback-runbook.md](release-rollback-runbook.md)，生命周期旅程见 [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md)。
+发版、验收与构建陷阱的唯一口径。回退见 [release-rollback-runbook.md](release-rollback-runbook.md)，出包门真机路径清单见 [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md)。
 
-## 出包口径（2026-12-05 定版）
+## 出包口径（2026-12-12 改版，2026-12-05「构建即出」作废）
 
-**每包直接合＋构建即出，不跑全量测试门。** 全量测试定期跑（合 main 前或每周），不卡包。
+**真机路径清单逐项实测才许出包**（lifecycle-acceptance-checklist.md
+A–D，覆盖升级装包连真服逐项勾选留痕）；定向测试只跑改过套件
+（全限定名＋xcresult 项数对账），全量定期跑不卡包，但不许拿
+模拟器绿/定向绿替代真机清单。机器门
+`Scripts/ci/release_gate.py` 每包必绿，合 main 前 `--strict`。
 
 一包的固定动作：
 
 1. 各线分支合入整合树，冲突逐处说明；语义抽查（同文件多线改动时核关键接缝在位）。
-2. 注册表校验：`Scripts/ci/check_symbol_motion.py` 等 CI 校验脚本 EXIT=0。
+2. 机器门：`Scripts/ci/release_gate.py` 与 `check_symbol_motion.py` EXIT=0；真机清单 A–D 逐项勾选留痕。
 3. 构建：模拟器 Debug、Release（generic iOS 无签名），两构建绿。
 4. 升版单独一笔：`Project.swift` 四处版本号（`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 与两处 Info.plist 镜像值）同步改。
 5. 无签名 Release IPA 既定配方打包，**四点验读 IPA 本体**（不看日志打印）：
