@@ -22,10 +22,6 @@ async def get_context(): return core.context()
 @router.get("/notifications")
 async def notifications(limit: int = 50): return core.list_notifications(db(), limit)
 
-@router.post("/notifications/read")
-async def notifications_read(body: dict = Body(...)):
-    return core.mark_read(db(), body.get("ids", []))
-
 @router.post("/notifications/receipts")
 async def notifications_receipts(body: dict = Body(...)):
     return core.receipts(db(), body.get("lookup", []), body.get("read", []),
@@ -48,11 +44,6 @@ async def avatar_get():
 async def avatar_put(body: dict = Body(...)):
     try: return core.avatar_put(db(), body)
     except ValueError as e: raise HTTPException(400, str(e))
-
-@router.get("/files")
-async def files(path: str = ""):
-    try: return core.files_list(path)
-    except ValueError: raise HTTPException(400, "bad path")
 
 @router.get("/files/download")
 async def files_download(path: str = Query(...), ticket: str | None = None):
@@ -81,17 +72,8 @@ async def catalog_hide(file_id: str): return core.catalog_hide(db(), file_id)
 async def push_register(installation: str, body: dict = Body(...)):
     return core.push_register(db(), installation, body)
 
-@router.get("/push/devices/{installation}")
-async def push_status(installation: str): return core.push_status(db(), installation)
-
 @router.delete("/push/devices/{installation}")
 async def push_remove(installation: str): return core.push_remove(db(), installation)
-
-@router.post("/push/send")
-async def push_send(body: dict = Body(...)):
-    return core.push_send(db(), body.get("title", ""), body.get("body", ""),
-                          body.get("installation"))
-
 
 # ---- feed / ideas / activity (phase 2; canonical intent for discuss/run) ----
 @router.get("/feed/status")
@@ -110,11 +92,6 @@ async def feed_love(uid: int, body: dict = Body(...)):
     return feed_ideas.feed_love(db(), uid, body.get("loved", True))
 @router.delete("/feed/units/{uid}")
 async def feed_delete(uid: int): return feed_ideas.feed_delete(db(), uid)
-@router.get("/feed/units/{uid}/why")
-async def feed_why(uid: int):
-    u = feed_ideas.feed_get(db(), uid)
-    if u is None: raise HTTPException(404, "no such unit")
-    return {"why": u.get("why"), "sources": u.get("sources", [])}
 @router.post("/feed/units/{uid}/discuss")
 async def feed_discuss(uid: int):
     r = feed_ideas.feed_discuss(db(), uid)
@@ -137,9 +114,6 @@ async def idea_patch(iid: int, body: dict = Body(...)):
     r = feed_ideas.idea_patch(db(), iid, body)
     if r is None: raise HTTPException(404, "no such idea")
     return r
-@router.post("/ideas/{iid}/dismiss")
-async def idea_dismiss(iid: int, body: dict = Body(default={})):
-    return feed_ideas.idea_dismiss(db(), iid, body.get("dismiss_reason"))
 @router.delete("/ideas/{iid}")
 async def idea_delete(iid: int): return feed_ideas.idea_delete(db(), iid)
 @router.post("/ideas/{iid}/run")
@@ -147,8 +121,6 @@ async def idea_run(iid: int):
     r = feed_ideas.idea_run(db(), iid)
     if r is None: raise HTTPException(404, "no such idea")
     return r
-@router.get("/activity")
-async def activity(limit: int = 100): return feed_ideas.activity_list(db(), limit)
 @router.get("/activity/runs")
 async def activity_runs(cursor: str | None = None, limit: int = 100):
     return feed_ideas.activity_runs(db(), cursor, limit)
@@ -158,10 +130,6 @@ async def activity_run_detail(run_id: str):
     if r is None: raise HTTPException(404, "no such activity run")
     return r
 
-@router.post("/cards/validate")
-async def card_validate(body: dict = Body(...)):
-    try: return {"fence": phase3.card_fence(body)}
-    except ValueError as e: raise HTTPException(422, str(e))
 @router.get("/memory")
 async def memory_list(target: str | None = None):
     return phase3.memory_list(db(), target)
@@ -171,27 +139,12 @@ async def memory_create(body: dict = Body(...)):
         return phase3.memory_create(db(), body.get("target", "memory"),
                                     body.get("content", ""), body.get("id"))
     except ValueError as e: raise HTTPException(422, str(e))
-@router.post("/memory/import")
-async def memory_import(body: dict = Body(...)):
-    return phase3.memory_import(db(), body.get("entries", []))
 @router.delete("/memory/{entry_id}")
 async def memory_delete(entry_id: str):
     return phase3.memory_delete(db(), entry_id)
-@router.post("/device/requests")
-async def device_create(body: dict = Body(...)):
-    try:
-        return phase3.device_request_create(
-            db(), body.get("tool", ""), body.get("params"),
-            body.get("ttl_seconds", 300))
-    except ValueError as e: raise HTTPException(422, str(e))
 @router.get("/device/requests")
 async def device_list(status: str = "waiting"):
     return phase3.device_request_list(db(), status)
-@router.get("/device/requests/{request_id}")
-async def device_get(request_id: str):
-    r = phase3.device_request_get(db(), request_id)
-    if r is None: raise HTTPException(404, "no such request")
-    return r
 @router.post("/device/requests/{request_id}/claim")
 async def device_claim(request_id: str):
     r = phase3.device_request_claim(db(), request_id)
@@ -202,13 +155,6 @@ async def device_result(request_id: str, body: dict = Body(...)):
     r = phase3.device_request_result(db(), request_id, body)
     if r is None: raise HTTPException(404, "no such request")
     return r
-@router.post("/device/requests/{request_id}/cancel")
-async def device_cancel(request_id: str):
-    r = phase3.device_request_cancel(db(), request_id)
-    if r is None: raise HTTPException(404, "no such request")
-    return r
-
-
 # ---- API-edge first turn proxy (operation sessions.firstTurn) ----
 # POST /sessions/{id}/chat/stream: cookie-authenticated (host mounts this
 # router behind dashboard auth), forwards one turn to the gateway
@@ -216,7 +162,8 @@ async def device_cancel(request_id: str):
 # its api binding in place; the App then continues canonical on the same
 # id. submission_id is the idempotency key (core.first_turn_claim): a
 # retry after completion replays the stored final text, a retry while
-# running gets 409, and the upstream turn keeps running to completion
+# running or with an unproven outcome (unknown) gets 409 and never
+# re-runs the turn, and the upstream turn keeps running to completion
 # even if the App disconnects mid-stream.
 import asyncio as _asyncio
 import json as _json
@@ -248,6 +195,13 @@ async def session_first_turn(session_id: str, body: dict = Body(...)):
         return JSONResponse(
             {"error": {"code": "submission_conflict",
                        "message": "submission_id already used for another session"}},
+            status_code=409)
+    if state == "unknown":
+        return JSONResponse(
+            {"error": {"code": "submission_unknown",
+                       "message": "this submission's outcome is unproven; "
+                                  "reconcile with the same submission_id, "
+                                  "do not resubmit as a new turn"}},
             status_code=409)
     if state == "running":
         return JSONResponse(
@@ -302,14 +256,14 @@ async def session_first_turn(session_id: str, body: dict = Body(...)):
                                                 payload.get("content") is not None and \
                                                 payload.get("completed"):
                                             final = payload["content"]
-        except Exception as exc:  # upstream unreachable: fail loud, free the id
+        except Exception as exc:  # outcome unproven: fail loud, park unknown
             failed = True
             await queue.put(("error", 502, _json.dumps(
                 {"error": {"code": "gateway_unreachable",
                            "message": type(exc).__name__}}).encode()))
         finally:
             if failed or final is None:
-                core.first_turn_fail(db(), submission_id)
+                core.first_turn_unknown(db(), submission_id)
             else:
                 core.first_turn_finish(db(), submission_id, final)
             await queue.put(("end", None))

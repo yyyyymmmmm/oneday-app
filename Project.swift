@@ -114,13 +114,10 @@ let project = Project(
                 "LSApplicationQueriesSchemes": ["weixin", "alipay", "iosamap", "maps", "shortcuts"],
             ]),
             sources: ["Sources/OneDayApp/**"],
-            // 解压后的技能树只作打包素材。按文件名摊进 App 包会撞名
-            // （大量 SKILL.md / README.md）。进包的是 hermes-kit-cn zip。
+            // 进包的是 hermes-kit-cn zip（母本在仓根
+            // hermes-native-skills-cn/，App/Resources 下不留副本树）。
             resources: [
-                .glob(
-                    pattern: "App/Resources/**",
-                    excluding: ["App/Resources/hermes-native-skills-cn/**"]
-                ),
+                .glob(pattern: "App/Resources/**"),
             ],
             dependencies: [
                 .target(name: "OneDayCore"),

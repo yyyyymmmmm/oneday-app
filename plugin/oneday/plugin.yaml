@@ -10,6 +10,10 @@ provides_tools:
   - oneday_device_calendar
   - oneday_device_reminders
   - oneday_device_appearance
+  - oneday_memory_list
+  - oneday_memory_save
+  - oneday_deliver_file
+  - oneday_feed_brief
 provides_hooks:
   - on_session_start
   - on_session_end

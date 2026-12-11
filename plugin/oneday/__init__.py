@@ -1,5 +1,6 @@
 """OneDay agent plugin. Only documented PluginContext surface is used."""
-import json
+import json, logging
+log = logging.getLogger(__name__)
 from . import core, feed_ideas, phase3
 
 def _db(): return core.connect()
@@ -115,4 +116,7 @@ def register(ctx) -> None:
                     "in body_md) and propose at most 3 ideas with oneday_idea_propose."),
             schedule="0 8 * * *")
     except Exception:
-        pass  # host without cron plugin_api: feed stays manual, status says queued_cron
+        # Not swallowed: without the cron job feed generation never
+        # runs on schedule, and that must be visible in host logs.
+        log.exception("oneday: ensure_named_job('oneday-feed-daily') "
+                      "failed; scheduled feed generation is NOT armed")

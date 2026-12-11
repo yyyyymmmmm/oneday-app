@@ -19,12 +19,10 @@ final class ServerNotificationLedgerTests: XCTestCase {
         {"notifications":[
           {"id":7,"kind":"feed_failure","title":"动态生成失败",
            "body":"模型没响应","action_kind":"retry_feed",
-           "ref_id":42,"created_at":"2026-12-05T19:30:00Z",
-           "read_at":null},
+           "ref_id":42,"created_at":"2026-12-05T19:30:00Z"},
           {"id":8,"kind":"feed_success","title":"新动态已生成",
            "body":"已生成","action_kind":"open_feed",
-           "ref_id":9,"created_at":"2026-12-05T19:31:00Z",
-           "read_at":"2026-12-05T19:32:00Z"}
+           "ref_id":9,"created_at":"2026-12-05T19:31:00Z"}
         ],"unread":1}
         """)
         XCTAssertEqual(response.unread, 1)
@@ -35,7 +33,8 @@ final class ServerNotificationLedgerTests: XCTestCase {
         XCTAssertEqual(failure.actionKind, "retry_feed")
         XCTAssertFalse(failure.read)
         let success = response.notifications[1].overviewNotification
-        XCTAssertTrue(success.read)
+        // 已读只认 receipts 账，账本映射恒未读
+        XCTAssertFalse(success.read)
         XCTAssertEqual(success.actionKind, "open_feed")
     }
 

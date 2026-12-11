@@ -254,7 +254,6 @@ if [ "$SKILLS_ONLY" = false ]; then
     mkdir -p "$DATA_DIR" \
              "$TARGET_WORKSPACE/memory/people" \
              "$TARGET_WORKSPACE/memory/scenes" \
-             "$TARGET_WORKSPACE/ideas" \
              "$TARGET_WORKSPACE/briefings" \
              "$TARGET_WORKSPACE/deliverables"
   fi
@@ -274,7 +273,6 @@ if [ "$SKILLS_ONLY" = false ]; then
   copy_if_missing "$SRC_STANDING/memory/people/INDEX.md" "$TARGET_WORKSPACE/memory/people/INDEX.md"
   copy_if_missing "$SRC_STANDING/memory/people/_template.md" "$TARGET_WORKSPACE/memory/people/_template.md"
   copy_if_missing "$SRC_STANDING/memory/scenes/work.md" "$TARGET_WORKSPACE/memory/scenes/work.md"
-  copy_if_missing "$SRC_STANDING/ideas/INBOX.md" "$TARGET_WORKSPACE/ideas/INBOX.md"
   copy_if_missing "$SRC_STANDING/deliverables/README.md" "$TARGET_WORKSPACE/deliverables/README.md"
   copy_if_missing "$SRC_TEMPLATES/PROACTIVE_PREFERENCES.md" "$TARGET_WORKSPACE/PROACTIVE_PREFERENCES.md"
   copy_if_missing "$SRC_TEMPLATES/profiles-presets.json" "$TARGET_WORKSPACE/profiles-presets.json"

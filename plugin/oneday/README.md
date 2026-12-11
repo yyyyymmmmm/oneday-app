@@ -55,17 +55,16 @@ SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`�
 | 路由 | operation | feature |
 |---|---|---|
 | GET /context | context.get | context |
-| GET /notifications、POST /notifications/read、POST /notifications/receipts | notifications.* | inbox |
+| GET /notifications、POST /notifications/receipts | notifications.* | inbox |
 | GET /analytics/usage、GET /analytics/models | analytics.* | analytics |
 | GET/PUT /identity/avatar | avatar.* | avatar |
-| GET /files、GET /files/download、GET /files/catalog、POST /files/catalog/{id}/ticket、DELETE /files/catalog/{id} | files.* | files |
-| PUT/GET/DELETE /push/devices/{installation}、POST /push/send | push.* | push |
+| GET /files/download、GET /files/catalog、POST /files/catalog/{id}/ticket、DELETE /files/catalog/{id} | files.* | files |
+| PUT/DELETE /push/devices/{installation}（发送走 agent 工具 oneday_push_send） | push.* | push |
 | GET /feed/status、GET /feed/units、GET /feed/brief | feed.* | feed |
 | GET/POST /ideas | ideas.* | ideas |
-| GET /activity、GET /activity/runs、GET /activity/runs/{id} | activity.* | activity |
-| POST /cards/validate | cards.validate | cards |
-| GET/POST/DELETE /memory、POST /memory/import | memory.* | memory |
-| POST/GET /device/requests、GET/POST /device/requests/{id}/claim、POST /device/requests/{id}/result | device.* | device |
+| GET /activity/runs、GET /activity/runs/{id} | activity.* | activity |
+| GET/POST/DELETE /memory | memory.* | memory |
+| GET /device/requests、POST /device/requests/{id}/claim、POST /device/requests/{id}/result（建租约走 agent 设备工具） | device.* | device |
 | POST /sessions/{id}/chat/stream | sessions.firstTurn | sessions |
 
 口径明说：analytics 读 stock `sessions` 表只读聚合
@@ -75,10 +74,10 @@ SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`�
 下 `files/`），部署时须指向要暴露的工作区；官方原生 `/api/files`
 （列举/上传/删除）不在补丁面、App 继续直连原生，本插件只承接原补丁面的
 文件库 catalog 与其下载票据。activity/runs 由 sessions/messages
-派生（无库时 hook 事件兜底，`basis:"approximate"`），不冒充精确账。cards/validate 校验
-`oneday-card` 声明式围栏（kind 白名单，options/connect/html/
-vreq 拒绝）；文本标记族已删，旧历史降级纯文本。memory 为
-插件 CRUD（target=memory|user，import 按 id 幂等），App 记忆面
+派生（无库时 hook 事件兜底，`basis:"approximate"`），不冒充精确账。卡片围栏由 agent 工具
+`oneday_post_card` 校验（kind 白名单，options/connect/html/
+vreq 拒绝），无 REST 校验路由；文本标记族已删，旧历史降级纯文本。memory 为
+插件 CRUD（target=memory|user，按 id 幂等），App 记忆面
 已切此面。device 为 wait-v1 租约：grant 在手机端、默认关，
 App 轮询 waiting 列表 claim 后执行回执，首回执胜。
 
@@ -95,5 +94,12 @@ Bearer；本路由在 dashboard 鉴权门之后收 App 的 cookie，服务端持
 `$HERMES_HOME/.env` 的 `API_SERVER_KEY`（profile secret，容器 env 的
 同名值可能陈旧、实测 401）打 loopback 网关 api_server（`ONEDAY_GATEWAY_API_URL`
 /`API_SERVER_PORT` 可改址），SSE 原样透传。`submission_id` 幂等：完成
-后重试回放终文、在跑重试 409、失败释放重试；App 断开不取消上游轮次。
+后重试回放终文、在跑重试 409（duplicate_in_flight）；结果无法证明
+（上游断流/非 200/租约过期）驻留 unknown，同键重试恒 409
+（submission_unknown）只对账、永不重跑第二遍，泵迟到落终文后同键
+回放；claim 为 BEGIN IMMEDIATE 原子认领。App 断开不取消上游轮次。
+通知已读只认 receipts 账（hub:<id>），notifications 表无 read_at。
+feed brief 保存不触发任何生成（回执 generation.status=
+not_triggered），下一次 oneday-feed-daily 定时跑才读新 brief；
+ensure_named_job 注册失败打 ERROR 日志、不吞。
 首轮落 binding 后 App 回 canonical 同 id 继续，不新开会话。

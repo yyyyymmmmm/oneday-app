@@ -27,29 +27,25 @@ COMPATIBLE_HERMES = ">=1.0.2"
 # operation -> feature. Every route in dashboard/plugin_api.py binds one of these.
 OPERATIONS = {
     "context.get": "context",
-    "notifications.list": "inbox", "notifications.read": "inbox",
+    "notifications.list": "inbox",
     "notifications.receipts": "inbox",
     "analytics.usage": "analytics", "analytics.models": "analytics",
     "avatar.get": "avatar", "avatar.put": "avatar",
-    "files.list": "files", "files.download": "files",
+    "files.download": "files",
     "files.catalog": "files", "files.catalog.ticket": "files",
     "files.catalog.hide": "files",
-    "push.register": "push", "push.status": "push", "push.remove": "push",
-    "push.send": "push",
+    "push.register": "push", "push.remove": "push",
     "feed.status": "feed", "feed.list": "feed", "feed.get": "feed",
     "feed.seen": "feed", "feed.love": "feed", "feed.delete": "feed",
     "feed.brief": "feed", "feed.regenerate": "feed", "feed.discuss": "feed",
     "ideas.list": "ideas", "ideas.create": "ideas", "ideas.patch": "ideas",
-    "ideas.dismiss": "ideas", "ideas.delete": "ideas", "ideas.run": "ideas",
-    "activity.list": "activity", "activity.runs": "activity",
+    "ideas.delete": "ideas", "ideas.run": "ideas",
+    "activity.runs": "activity",
     "activity.detail": "activity",
-    "cards.validate": "cards",
     "memory.list": "memory", "memory.create": "memory",
-    "memory.import": "memory", "memory.delete": "memory",
-    "device.create": "device", "device.list": "device",
-    "device.get": "device",
+    "memory.delete": "memory",
+    "device.list": "device",
     "device.claim": "device", "device.result": "device",
-    "device.cancel": "device",
     "sessions.firstTurn": "sessions",
 }
 
@@ -99,10 +95,11 @@ def connect() -> sqlite3.Connection:
         root.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(root / "data.db", check_same_thread=False)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=5000")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS notifications(
       id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, title TEXT, body TEXT,
-      action_kind TEXT, ref_id INTEGER, created_at TEXT, read_at TEXT);
+      action_kind TEXT, ref_id INTEGER, created_at TEXT);
     CREATE TABLE IF NOT EXISTS receipts(
       item_id TEXT PRIMARY KEY, state TEXT, updated_at REAL);
     CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
@@ -116,6 +113,15 @@ def connect() -> sqlite3.Connection:
       file_id TEXT PRIMARY KEY, path TEXT, name TEXT, size INTEGER,
       sha256 TEXT, source TEXT, created_at REAL, hidden INTEGER DEFAULT 0);
     """)
+    # Read state lives only in receipts (hub:<id>); the old
+    # notifications.read_at ledger is dropped, not kept in parallel.
+    cols = {r[1] for r in db.execute("PRAGMA table_info(notifications)")}
+    if "read_at" in cols:
+        db.execute("ALTER TABLE notifications DROP COLUMN read_at")
+    # Pre-unknown rows: a failed first turn may have run upstream,
+    # so it parks as unknown, never as a free retry.
+    db.execute("UPDATE api_first_turns SET status='unknown' "
+               "WHERE status='failed'")
     db.commit()
     return db
 
@@ -124,14 +130,12 @@ def list_notifications(db, limit=50):
     rows = db.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT ?",
                       (max(1, min(limit, 200)),)).fetchall()
     items = [dict(r) for r in rows]
+    seen = {r[0] for r in db.execute(
+        "SELECT item_id FROM receipts WHERE state IN ('read','removed')")}
     return {"notifications": items,
-            "unread": sum(1 for i in items if not i["read_at"])}
+            "unread": sum(1 for i in items
+                          if f"hub:{i['id']}" not in seen)}
 
-def mark_read(db, ids):
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    db.executemany("UPDATE notifications SET read_at=? WHERE id=? AND read_at IS NULL",
-                   [(now, int(i)) for i in ids]); db.commit()
-    return {"ok": True}
 
 def notify(db, kind, title, body="", action_kind=None, ref_id=None):
     """Notification producer: the inbox table had no writer, so
@@ -140,7 +144,7 @@ def notify(db, kind, title, body="", action_kind=None, ref_id=None):
     here first; push delivery is best-effort on top."""
     cur = db.execute(
         "INSERT INTO notifications(kind,title,body,action_kind,ref_id,"
-        "created_at,read_at) VALUES(?,?,?,?,?,?,NULL)",
+        "created_at) VALUES(?,?,?,?,?,?)",
         (kind, title, body, action_kind, ref_id,
          time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
     db.commit()
@@ -362,13 +366,6 @@ def _safe_path(rel: str) -> Path:
         raise ValueError("path escapes files root")
     return p
 
-def files_list(rel=""):
-    p = _safe_path(rel)
-    entries = [{"name": c.name, "path": str(c.relative_to(files_root().resolve())),
-                "is_dir": c.is_dir(),
-                "size": c.stat().st_size if c.is_file() else None}
-               for c in sorted(p.iterdir())] if p.is_dir() else []
-    return {"path": rel, "entries": entries}
 
 def catalog_register(db, rel, source="agent"):
     p = _safe_path(rel); data = p.read_bytes()
@@ -452,11 +449,6 @@ def push_register(db, installation, body):
             "delivery_status": "sealed_relay" if "push" not in unavailable()
                                else unavailable()["push"]}
 
-def push_status(db, installation):
-    r = db.execute("SELECT revoked FROM push_devices WHERE installation=?",
-                   (installation,)).fetchone()
-    return {"registered": bool(r and not r["revoked"]),
-            "sender_available": "push" not in unavailable()}
 
 def push_remove(db, installation):
     db.execute("UPDATE push_devices SET revoked=1, device_token=NULL WHERE installation=?",
@@ -633,46 +625,77 @@ def gateway_api_target():
         key = _env("API_SERVER_KEY")
     return base, key
 
-def first_turn_claim(db, submission_id, session_id):
-    """Idempotency claim for one API-edge first turn.
+FIRST_TURN_LEASE_SECONDS = 1800
 
-    Returns ("claimed", None) for the first caller, ("running", None) while
-    that turn is in flight, ("completed", content) for a replay of the
-    finished turn, ("conflict", None) when the submission id was already
-    spent on a different session. A failed turn frees the id for retry.
+def first_turn_claim(db, submission_id, session_id):
+    """Atomic idempotency claim for one API-edge first turn.
+
+    Returns ("claimed", None) for the first caller, ("running", None)
+    while that turn is in flight, ("completed", content) for a replay
+    of the finished turn, ("unknown", None) when the outcome cannot
+    be proven either way, ("conflict", None) when the submission id
+    was already spent on a different session.
+
+    Unknown is terminal for this key: the upstream turn may have run,
+    so the same key only reconciles (completed replay if the pump
+    later lands the final text), never re-runs. A running claim past
+    its lease is marked unknown on next sight, not auto-released.
+    BEGIN IMMEDIATE makes check-and-claim one atomic step across
+    connections/processes sharing the plugin db.
     """
     now = time.time()
-    row = db.execute(
-        "SELECT session_id, status, content FROM api_first_turns "
-        "WHERE submission_id=?", (submission_id,)).fetchone()
-    if row is not None:
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        pass  # already in a transaction on this connection
+    try:
+        cur = db.execute(
+            "INSERT INTO api_first_turns VALUES(?,?, 'running', NULL, ?, ?) "
+            "ON CONFLICT(submission_id) DO NOTHING",
+            (submission_id, session_id, now, now))
+        if cur.rowcount == 1:
+            db.commit()
+            return "claimed", None
+        row = db.execute(
+            "SELECT session_id, status, content, updated_at "
+            "FROM api_first_turns WHERE submission_id=?",
+            (submission_id,)).fetchone()
         if row["session_id"] != session_id:
+            db.commit()
             return "conflict", None
         if row["status"] == "completed":
+            db.commit()
             return "completed", row["content"] or ""
-        if row["status"] == "running":
+        if row["status"] == "running" and \
+                now - (row["updated_at"] or now) <= FIRST_TURN_LEASE_SECONDS:
+            db.commit()
             return "running", None
-        db.execute(
-            "UPDATE api_first_turns SET status='running', content=NULL, "
-            "updated_at=? WHERE submission_id=?", (now, submission_id))
+        if row["status"] == "running":  # lease expired: park, never release
+            db.execute(
+                "UPDATE api_first_turns SET status='unknown', updated_at=? "
+                "WHERE submission_id=? AND status='running'",
+                (now, submission_id))
         db.commit()
-        return "claimed", None
-    db.execute(
-        "INSERT INTO api_first_turns VALUES(?,?, 'running', NULL, ?, ?)",
-        (submission_id, session_id, now, now))
-    db.commit()
-    return "claimed", None
+        return "unknown", None
+    except BaseException:
+        db.rollback()
+        raise
 
 def first_turn_finish(db, submission_id, content):
+    # A pump landing after lease expiry still settles unknown ->
+    # completed, so same-key reconciliation can replay the final text.
     db.execute(
         "UPDATE api_first_turns SET status='completed', content=?, "
-        "updated_at=? WHERE submission_id=?",
+        "updated_at=? WHERE submission_id=? "
+        "AND status IN ('running','unknown')",
         (content, time.time(), submission_id))
     db.commit()
 
-def first_turn_fail(db, submission_id):
+def first_turn_unknown(db, submission_id):
+    """Park a claimed turn whose outcome is unproven. No release:
+    freeing the key would let a retry run the turn a second time."""
     db.execute(
-        "UPDATE api_first_turns SET status='failed', updated_at=? "
+        "UPDATE api_first_turns SET status='unknown', updated_at=? "
         "WHERE submission_id=? AND status='running'",
         (time.time(), submission_id))
     db.commit()

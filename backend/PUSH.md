@@ -1,7 +1,7 @@
 # iOS 远程通知（sealed 信封口径）
 
 登记与发送端都在 OneDay 插件（`plugin/oneday/`），官方原装 Hermes 不打补丁。
-登记路由：`PUT/GET/DELETE /api/plugins/oneday/push/devices/{installation_uuid}`
+登记路由：`PUT/DELETE /api/plugins/oneday/push/devices/{installation_uuid}`
 （插件 SQLite 存储，DELETE 撤销并清令牌）。回执 `sender_available` 按真实
 配置返回：relay 与封缄钥匙都配齐才为 `true`，否则 `false` 且
 `delivery_status` 给原因码（`relay_not_configured` / `seal_key_missing`），
@@ -17,8 +17,7 @@
 - APNs 钥匙集中在 relay；relay 持 installation→device token 映射与封缄
   钥匙的解封端，解封后组 APNs payload 投递。Apple 与 relay 之间只有
   占位/密文口径以 relay 实现为准，插件侧不直连 APNs、不持 APNs 钥匙。
-- 插件内工具 `oneday_push_send` 与路由 `POST /api/plugins/oneday/push/send`
-  共用同一发送端。
+- 发送端只有插件内工具 `oneday_push_send`（无 REST 发送路由）。
 
 客户端登记时机、付费签名构建的 Push Notifications 能力与
 `ONEDAY_APNS_ENTITLEMENTS` / `ONEDAY_APNS_ENVIRONMENT` 设置不变（见 git

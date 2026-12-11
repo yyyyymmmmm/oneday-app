@@ -110,17 +110,6 @@ extension HermesClient {
         ])
     }
 
-    func markServerNotificationsRead(
-        config: ServerConfig, ids: [Int]
-    ) async throws {
-        guard !ids.isEmpty else { return }
-        try await sendJSON(
-            config: config, path: "/api/plugins/oneday/notifications/read",
-            method: "POST", endpoint: L10n.string("通知已读"),
-            body: ["ids": .array(ids.map { .number(Double($0)) })]
-        )
-    }
-
     func deleteFile(config: ServerConfig, path: String, recursive: Bool) async throws {
         try await sendJSON(
             config: config, path: "/api/files", method: "DELETE",
