@@ -33,14 +33,14 @@
 | inbox 回执 | `notifications` 插件路由 | 一期 | NAS 实通 |
 | analytics | `analytics/usage`、`analytics/models` | 一期 | 插件读 sessions 只读聚合（NAS 实返真实数），estimate 口径标注、aux 可能漏计 |
 | 头像 | `avatar` 插件路由+plugin_db 存储 | 一期 | NAS 实通（无状态时 404） |
-| 文件库列举/下载 | `files`、`files/catalog`；入站走结构化附件 | 一期 | NAS 实通 |
-| 推送登记+发送端 | `push/devices/{id}`；APNs 钥匙在自营 relay | 一期 | 路由实通，sender_available=false（relay 未配置） |
+| 文件库下载 | `files/download`、`files/catalog`（列举走官方原生 `/api/files`）；入站走结构化附件 | 一期 | NAS 实通 |
+| 推送登记+发送端 | `push/devices/{id}` 登记/注销，发送走 agent 工具 `oneday_push_send`；APNs 钥匙在自营 relay | 一期 | 路由实通，sender_available=false（relay 未配置） |
 | 动态 feed | `feed/status`、`feed/units`、`feed/brief` | 二期 | NAS 实通 |
 | 点子 ideas | `ideas` 插件 SQLite+REST+agent 工具 | 二期 | NAS 实通 |
-| 活动账（降级版） | `activity`、`activity/runs[/{id}]` sessions/messages 派生，basis=approximate | 二期 | NAS 实通真实记录；App 活动页已切插件面 |
+| 活动账（降级版） | `activity/runs[/{id}]` sessions/messages 派生，basis=approximate | 二期 | NAS 实通真实记录；App 活动页已切插件面 |
 | 月用量（降级版） | analytics 估算口径 | 二期 | sessions 聚合 month_to_date，session_started_at 归因标注 |
-| 记忆 CRUD | `memory` list/create/import/delete（target=memory\|user，import 按 id 幂等） | 三期 | NAS 实通；App 已切插件 CRUD，图谱/节点详情仍走上游 learning 原生 |
-| 设备工具 | `device/requests` wait-v1 租约（create/list/get/claim/result，首回执胜）+ 四件 agent 工具 | 三期 | NAS 实通；App grant/connect card+租约轮询已接线，真机续跑待真机验 |
+| 记忆 CRUD | `memory` list/create/delete（target=memory\|user，按 id 幂等） | 三期 | NAS 实通；App 已切插件 CRUD，图谱/节点详情仍走上游 learning 原生 |
+| 设备工具 | `device/requests` wait-v1 租约（list/claim/result，建租约走四件 agent 工具，首回执胜） | 三期 | NAS 实通；App grant/connect card+租约轮询已接线，真机续跑待真机验 |
 
 插件纪律：只用文档化 PluginContext，不 monkey-patch 核心、
 不 import 内部路径；插件是同进程全权 Python，信任靠官方安全

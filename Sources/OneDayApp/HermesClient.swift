@@ -861,11 +861,6 @@ protocol HermesClientProtocol: Sendable {
     func serverNotifications(
         config: ServerConfig
     ) async throws -> ServerNotificationListResponse
-    /// POST /api/notifications/read {ids:[Int]}：账本
-    /// 已读回写，网页与 App 同消。
-    func markServerNotificationsRead(
-        config: ServerConfig, ids: [Int]
-    ) async throws
     func inboxReceipts(config: ServerConfig, lookup: [String], read: [String], removed: [String]) async throws -> InboxReceipts
     /// DELETE /api/files {path, recursive}
     func deleteFile(config: ServerConfig, path: String, recursive: Bool) async throws
@@ -1027,13 +1022,6 @@ extension HermesClientProtocol {
         )
     }
 
-    func markServerNotificationsRead(
-        config: ServerConfig, ids: [Int]
-    ) async throws {
-        throw HermesError.unexpectedStatus(
-            endpoint: L10n.string("通知已读"), status: 501
-        )
-    }
 
     func thinkingSummary(
         config: ServerConfig, sessionID: String, replyMessageID: Int

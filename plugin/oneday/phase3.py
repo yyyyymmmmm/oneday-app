@@ -1,4 +1,4 @@
-"""Phase 3 plugin surfaces: card fence validation, memory CRUD,
+"""Phase 3 plugin surfaces: card fence (agent tool), memory CRUD,
 device-tool wait-v1 leases. Stdlib only, documented context only.
 """
 from __future__ import annotations
@@ -122,19 +122,6 @@ def memory_delete(db, entry_id):
     return {"ok": True}
 
 
-def memory_import(db, entries):
-    """Stock-memory migration: import exported structured entries
-    idempotently by id (or target+content hash when id absent)."""
-    import hashlib
-    imported = 0
-    for e in entries or []:
-        eid = e.get("id") or hashlib.sha256(
-            f"{e.get('target')}\0{e.get('content')}".encode()).hexdigest()
-        memory_create(db, e.get("target", "memory"),
-                      e.get("content", ""), entry_id=eid)
-        imported += 1
-    return {"imported": imported}
-
 
 # ---- device tools: wait-v1 leases -------------------------------------------
 def device_request_create(db, tool, params=None, ttl_seconds=300):
@@ -207,14 +194,6 @@ def device_request_result(db, request_id, result):
     return device_request_get(db, request_id)
 
 
-def device_request_cancel(db, request_id):
-    ensure(db)
-    db.execute("UPDATE device_requests SET status='cancelled' "
-               "WHERE request_id=? AND status IN ('waiting','claimed')",
-               (request_id,))
-    db.commit()
-    return device_request_get(db, request_id)
-
 
 def device_tool_call(db, tool, params=None, wait_seconds=0):
     """Create a lease and optionally wait for the phone. Grants live
@@ -224,7 +203,7 @@ def device_tool_call(db, tool, params=None, wait_seconds=0):
     deadline = time.time() + max(0, min(wait_seconds, 120))
     while time.time() < deadline:
         cur = device_request_get(db, req["request_id"])
-        if cur["status"] in ("done", "expired", "cancelled"):
+        if cur["status"] in ("done", "expired"):
             return cur
         time.sleep(0.5)
     return device_request_get(db, req["request_id"])

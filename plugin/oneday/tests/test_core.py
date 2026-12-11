@@ -50,7 +50,10 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(r["registered"]); self.assertFalse(r["sender_available"])
         self.assertEqual(r["delivery_status"], "relay_not_configured")
         core.push_remove(self.db, "inst-1")
-        self.assertFalse(core.push_status(self.db, "inst-1")["registered"])
+        row = self.db.execute(
+            "SELECT revoked, device_token FROM push_devices "
+            "WHERE installation='inst-1'").fetchone()
+        self.assertEqual((row["revoked"], row["device_token"]), (1, None))
     def test_catalog_and_path_guard(self):
         p = Path(os.environ["ONEDAY_FILES_ROOT"]) / "a.txt"; p.write_text("hi")
         fid = core.catalog_register(self.db, "a.txt")
@@ -133,10 +136,31 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 49)
+        self.assertEqual(len(routes), 37)
         self.assertIn(("GET", "/context"), routes)
-        self.assertIn(("POST", "/push/send"), routes)
         self.assertIn(("POST", "/sessions/{session_id}/chat/stream"), routes)
+        # 整删的零调用/重复路由不许回潮
+        for gone in (("GET", "/files"),
+                     ("GET", "/push/devices/{installation}"),
+                     ("POST", "/push/send"),
+                     ("GET", "/activity"),
+                     ("POST", "/cards/validate"),
+                     ("POST", "/memory/import"),
+                     ("POST", "/device/requests"),
+                     ("GET", "/device/requests/{request_id}"),
+                     ("POST", "/device/requests/{request_id}/cancel"),
+                     ("POST", "/notifications/read"),
+                     ("GET", "/feed/units/{uid}/why"),
+                     ("POST", "/ideas/{iid}/dismiss")):
+            self.assertNotIn(gone, routes)
+        ops = core.context()["operations"]
+        for gone_op in ("files.list", "push.status", "push.send",
+                        "activity.list", "cards.validate",
+                        "memory.import", "device.create", "device.get",
+                        "device.cancel", "notifications.read",
+                        "ideas.dismiss"):
+            self.assertNotIn(gone_op, ops)
+        self.assertNotIn("cards", core.context()["features"])
 
 # --- phase 2 feed/ideas/activity ---
 import feed_ideas  # noqa: E402
@@ -170,8 +194,12 @@ class FeedIdeasTest(unittest.TestCase):
         assert feed_ideas.ideas_list(db)["ideas"][0]["status"] == "active"
         assert feed_ideas.idea_patch(db, i1["id"], {"status": "built"})["status"] == "built"
         feed_ideas.activity_record(db, "tool", "s1", "search")
-        act = feed_ideas.activity_list(db)
-        assert act["basis"] == "approximate" and act["events"]
+        act = feed_ideas.activity_runs(db)
+        assert act["basis"] == "approximate" and act["items"]
+        # brief 保存不触发、不假报 queued
+        put = feed_ideas.feed_brief_put(db, "多看科技")
+        assert put["generation"]["status"] == "not_triggered"
+        assert feed_ideas.feed_brief_get(db)["text"] == "多看科技"
         assert "feed" in core.context()["features"] and "ideas" in core.context()["features"]
 
 class Phase3Test(unittest.TestCase):
@@ -202,14 +230,12 @@ class Phase3Test(unittest.TestCase):
                      "data": {"delivery_id": "A1" * 32}}):
             with self.assertRaises(ValueError):
                 self.p3.card_fence(bad)
-    def test_memory_crud_and_import_idempotent(self):
+    def test_memory_crud_idempotent_by_id(self):
         e = self.p3.memory_create(self.db, "memory", "likes tea")
         self.assertEqual(self.p3.memory_get(self.db, e["id"])["content"],
                          "likes tea")
-        self.p3.memory_import(self.db, [
-            {"id": "m1", "target": "user", "content": "name"}])
-        self.p3.memory_import(self.db, [
-            {"id": "m1", "target": "user", "content": "name"}])
+        self.p3.memory_create(self.db, "user", "name", entry_id="m1")
+        self.p3.memory_create(self.db, "user", "name", entry_id="m1")
         self.assertEqual(
             len(self.p3.memory_list(self.db, "user")["entries"]), 1)
         self.p3.memory_delete(self.db, e["id"])
@@ -291,11 +317,49 @@ class FirstTurnTest(unittest.TestCase):
         core.first_turn_finish(self.db, "sub-1", "pong")
         self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
                          ("completed", "pong"))
-    def test_failed_claim_frees_retry(self):
+    def test_unknown_claim_parks_never_releases(self):
         core.first_turn_claim(self.db, "sub-2", "oneday-main-y")
-        core.first_turn_fail(self.db, "sub-2")
+        core.first_turn_unknown(self.db, "sub-2")
+        # 同键只对账：恒 unknown，永不重新 claimed 跑第二遍
         self.assertEqual(core.first_turn_claim(self.db, "sub-2", "oneday-main-y"),
-                         ("claimed", None))
+                         ("unknown", None))
+        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "other"),
+                         ("conflict", None))
+        # 泵迟到落终文后同键回放
+        core.first_turn_finish(self.db, "sub-2", "late-pong")
+        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "oneday-main-y"),
+                         ("completed", "late-pong"))
+    def test_lease_expiry_marks_unknown_not_released(self):
+        import time as _t
+        core.first_turn_claim(self.db, "sub-3", "oneday-main-z")
+        self.db.execute(
+            "UPDATE api_first_turns SET updated_at=? WHERE submission_id='sub-3'",
+            (_t.time() - core.FIRST_TURN_LEASE_SECONDS - 1,))
+        self.db.commit()
+        self.assertEqual(core.first_turn_claim(self.db, "sub-3", "oneday-main-z"),
+                         ("unknown", None))
+        row = self.db.execute(
+            "SELECT status FROM api_first_turns WHERE submission_id='sub-3'"
+        ).fetchone()
+        self.assertEqual(row["status"], "unknown")
+    def test_claim_atomic_across_connections(self):
+        import sqlite3, threading
+        path = str(Path(tempfile.mkdtemp()) / "claim.db")
+        seed = sqlite3.connect(path); seed.row_factory = sqlite3.Row
+        seed.execute("CREATE TABLE api_first_turns(submission_id TEXT "
+                     "PRIMARY KEY, session_id TEXT, status TEXT, "
+                     "content TEXT, created_at REAL, updated_at REAL)")
+        seed.commit(); seed.close()
+        results = []
+        def claim():
+            conn = sqlite3.connect(path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            results.append(core.first_turn_claim(conn, "sub-race", "s1")[0])
+            conn.close()
+        threads = [threading.Thread(target=claim) for _ in range(8)]
+        for th in threads: th.start()
+        for th in threads: th.join()
+        self.assertEqual(sorted(results), ["claimed"] + ["running"] * 7)
     def test_gateway_target_reads_profile_env(self):
         home = Path(tempfile.mkdtemp())
         (home / ".env").write_text("API_SERVER_KEY=profile-secret\n")
@@ -315,3 +379,58 @@ class FirstTurnTest(unittest.TestCase):
             for k, v in old.items():
                 if v is None: os.environ.pop(k, None)
                 else: os.environ[k] = v
+
+
+class SweepDeleteTest(unittest.TestCase):
+    def setUp(self): self.db = core.connect()
+    def test_notifications_no_read_at_unread_via_receipts(self):
+        cols = {r[1] for r in self.db.execute(
+            "PRAGMA table_info(notifications)")}
+        self.assertNotIn("read_at", cols)
+        before = core.list_notifications(self.db)["unread"]
+        nid = core.notify(self.db, "push", "t", "b")
+        self.assertEqual(core.list_notifications(self.db)["unread"],
+                         before + 1)
+        core.receipts(self.db, [], [f"hub:{nid}"], [])
+        self.assertEqual(core.list_notifications(self.db)["unread"], before)
+    def test_plugin_yaml_declares_all_registered_tools(self):
+        yaml_text = (Path(__file__).resolve().parent.parent
+                     / "plugin.yaml").read_text()
+        for tool in ("oneday_push_send", "oneday_feed_publish",
+                     "oneday_idea_propose", "oneday_post_card",
+                     "oneday_device_location", "oneday_device_calendar",
+                     "oneday_device_reminders", "oneday_device_appearance",
+                     "oneday_memory_list", "oneday_memory_save",
+                     "oneday_deliver_file", "oneday_feed_brief"):
+            self.assertIn(f"- {tool}", yaml_text)
+    def test_ensure_named_job_failure_not_swallowed(self):
+        import importlib.util, types
+        base = Path(__file__).resolve().parent.parent
+        pkg = types.ModuleType("oneday_pkg")
+        pkg.__path__ = [str(base)]
+        sys.modules["oneday_pkg"] = pkg
+        for name in ("core", "feed_ideas", "phase3"):
+            spec = importlib.util.spec_from_file_location(
+                f"oneday_pkg.{name}", base / f"{name}.py")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[f"oneday_pkg.{name}"] = mod
+            spec.loader.exec_module(mod)
+            setattr(pkg, name, mod)
+        spec = importlib.util.spec_from_file_location(
+            "oneday_pkg.__init__", base / "__init__.py")
+        init = importlib.util.module_from_spec(spec)
+        sys.modules["oneday_pkg.__init__"] = init
+        spec.loader.exec_module(init)
+        cron = types.ModuleType("cron")
+        cron_api = types.ModuleType("cron.plugin_api")
+        def boom(*a, **k): raise RuntimeError("cron down")
+        cron_api.ensure_named_job = boom
+        cron.plugin_api = cron_api
+        sys.modules["cron"] = cron
+        sys.modules["cron.plugin_api"] = cron_api
+        class Ctx:
+            def register_tool(self, **kw): pass
+            def register_hook(self, *a): pass
+        with self.assertLogs(init.log, level="ERROR") as logs:
+            init.register(Ctx())
+        self.assertTrue(any("ensure_named_job" in m for m in logs.output))

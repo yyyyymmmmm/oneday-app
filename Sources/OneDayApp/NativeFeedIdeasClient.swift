@@ -246,13 +246,8 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         guard let unitID = NativeFeedIdeasID.feedID(post.id) else { return nil }
         _ = try await contentAPI(config: config)
         do {
-            let why: NativeFeedWhyResponse = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/why",
-                endpoint: L10n.string("动态理由")
-            )
-            return post.withWhy(
-                why.why, links: why.sources.compactMap(\.bridgeLink)
-            )
+            // why/sources ride the unit itself; no separate /why route.
+            return try await fetchUnit(config: config, unitID: unitID)
         } catch {
             throw mapError(error)
         }
@@ -346,15 +341,8 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             guard let number = try await ideaID(id, api: api, config: config) else {
                 throw OneDayBridgeError.recordGone
             }
-            if api != .structuredIdeas {
-                guard api == .feed, body.status == .dismissed, body.taskId == nil, body.resultGoalID == nil else {
-                    throw OneDayBridgeError.failed(L10n.string("请更新服务器后修改这条点子。"))
-                }
-                try await hermes.sendJSON(config: config, path: "/api/plugins/oneday/ideas/\(number)/dismiss",
-                                          method: "POST", endpoint: L10n.string("忽略点子"))
-                let records = try await fetchIdeas(config: config, includeArchive: false)
-                guard let record = records.first(where: { $0.id == number }) else { throw OneDayBridgeError.recordGone }
-                return record.bridgeIdea
+            guard api == .structuredIdeas else {
+                throw OneDayBridgeError.failed(L10n.string("请更新服务器后修改这条点子。"))
             }
             var fields: [String: JSONValue] = [:]
             if let status = body.status {

@@ -147,14 +147,12 @@ public struct ServerNotificationRecord: Decodable, Sendable, Equatable, Identifi
     public let actionKind: String?
     public let refId: Int?
     public let createdAt: String
-    public let readAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, body
         case actionKind = "action_kind"
         case refId = "ref_id"
         case createdAt = "created_at"
-        case readAt = "read_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,11 +164,11 @@ public struct ServerNotificationRecord: Decodable, Sendable, Equatable, Identifi
         actionKind = try c.decodeIfPresent(String.self, forKey: .actionKind)
         refId = try c.decodeIfPresent(Int.self, forKey: .refId)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        readAt = try c.decodeIfPresent(String.self, forKey: .readAt)
     }
 
     /// 转 App 通知条目。id 加 hub: 前缀，避免与简报
-    /// 文件名 id 相撞；已读状态只认服务端 read_at。
+    /// 文件名 id 相撞；已读状态只认 receipts 账，
+    /// 本映射恒未读、由 store 合并回执后置位。
     public var overviewNotification: OverviewNotification {
         OverviewNotification(
             id: "hub:\(id)",
@@ -178,7 +176,7 @@ public struct ServerNotificationRecord: Decodable, Sendable, Equatable, Identifi
             title: title,
             body: body,
             createdAt: createdAt,
-            read: readAt != nil,
+            read: false,
             refId: refId.map(String.init),
             actionKind: actionKind
         )
@@ -200,7 +198,7 @@ public struct ServerNotificationListResponse: Decodable, Sendable, Equatable {
             [ServerNotificationRecord].self, forKey: .notifications
         ) ?? []
         unread = try c.decodeIfPresent(Int.self, forKey: .unread)
-            ?? notifications.filter { $0.readAt == nil }.count
+            ?? notifications.count
     }
 }
 

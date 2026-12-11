@@ -241,21 +241,6 @@ public struct NativeFeedUnitsResponse: Decodable, Sendable {
     public let units: [NativeFeedUnit]
 }
 
-public struct NativeFeedWhyResponse: Decodable, Sendable {
-    public let why: String?
-    public let sources: [NativeFeedSource]
-
-    private enum CodingKeys: String, CodingKey { case why, sources }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        why = try c.decodeIfPresent(String.self, forKey: .why)
-        sources = try c.decodeIfPresent(
-            [NativeFeedSource].self, forKey: .sources
-        ) ?? []
-    }
-}
-
 public struct NativeFeedBrief: Decodable, Sendable {
     public let text: String
     public let edited: Bool

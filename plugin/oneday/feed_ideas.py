@@ -138,7 +138,12 @@ def feed_brief_put(db, text):
     v = {"text": text, "edited": True, "updated_at": _iso(time.time())}
     db.execute("INSERT INTO kv VALUES('feed_brief',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (json.dumps(v),)); db.commit()
-    return {"changed": True, "brief": v, "generation": {"status": "queued_cron"}}
+    # Saving a brief triggers nothing: the next scheduled
+    # oneday-feed-daily cron run reads it. Say so, don't fake a queue.
+    return {"changed": True, "brief": v,
+            "generation": {"status": "not_triggered",
+                           "note": "brief saved; applies to the next "
+                                   "scheduled oneday-feed-daily run"}}
 
 def feed_regenerate(db):
     """No in-plugin model call: generation is the native cron agent job.
@@ -202,8 +207,6 @@ def idea_patch(db, iid, body):
     r = db.execute("SELECT * FROM ideas WHERE id=?", (iid,)).fetchone()
     return _idea(r) if r else None
 
-def idea_dismiss(db, iid, reason=None):
-    return idea_patch(db, iid, {"status": "dismissed", "dismiss_reason": reason})
 
 def idea_delete(db, iid):
     ensure(db); db.execute("DELETE FROM ideas WHERE id=?", (iid,)); db.commit()
@@ -224,12 +227,6 @@ def activity_record(db, kind, session_id=None, detail=None):
                (kind, session_id, detail, time.time())); db.commit()
     return {"ok": True, "basis": "approximate"}
 
-def activity_list(db, limit=100):
-    ensure(db)
-    rows = db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return {"basis": "approximate",
-            "note": "hook-approximated ledger; a turn may be missing under abrupt disconnect",
-            "events": [dict(r) for r in rows]}
 
 # ---- activity runs face (0007 replacement, approximate basis) --------------
 # The exact per-run ledger needed run-lifecycle hooks in core (patch 0007).
