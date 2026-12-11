@@ -87,7 +87,8 @@ final class CanonicalChatCoreTests: XCTestCase {
             .submit, sessionID: "s", submissionID: "cm",
             text: "hi", attachments: [], queued: true,
             apiText: "ctx\n\nhi", model: "m", provider: "p")
-        XCTAssertEqual((empty["attachments"] as? [Any])?.count, 0)
+        // NAS v1.0.0 rejects explicit [] with 4001; omit the key.
+        XCTAssertNil(empty["attachments"])
         XCTAssertEqual(empty["queued"] as? Bool, true)
         XCTAssertEqual(empty["api_text"] as? String, "ctx\n\nhi")
         let override = empty["model_override"] as? [String: Any]
@@ -217,5 +218,60 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertEqual(
             cancelled.terminalHint(stopRequested: true)?.status,
             .cancelled)
+    }
+
+    func testEventGuardCrossTurnAndSnapshotPending() {
+        func event(_ type: String, admission: String?,
+                   seq: Int) -> CanonicalLiveEvent {
+            var params: [String: Any] = [
+                "type": type, "session_id": "s", "seq": seq,
+                "payload": ["text": "x", "running": false],
+            ]
+            if let admission { params["admission_id"] = admission }
+            return CanonicalEventParser.parse(
+                ["method": "event", "params": params])!
+        }
+        XCTAssertTrue(CanonicalEventGuard.admits(
+            event("message.delta", admission: "a1", seq: 5),
+            admissionID: "a1", cursor: 4))
+        XCTAssertFalse(CanonicalEventGuard.admits(
+            event("message.delta", admission: "a2", seq: 6),
+            admissionID: "a1", cursor: 4))
+        XCTAssertFalse(CanonicalEventGuard.admits(
+            event("message.delta", admission: nil, seq: 6),
+            admissionID: "a1", cursor: 4))
+        XCTAssertTrue(CanonicalEventGuard.admits(
+            event("session.info", admission: nil, seq: 6),
+            admissionID: "a1", cursor: 4))
+        XCTAssertFalse(CanonicalEventGuard.admits(
+            event("message.delta", admission: "a1", seq: 4),
+            admissionID: "a1", cursor: 4))
+        let cancelled = CanonicalEventParser.parse([
+            "method": "event",
+            "params": ["type": "message.complete",
+                       "session_id": "s", "seq": 9,
+                       "admission_id": "a1",
+                       "payload": ["text": "",
+                                   "outcome": "cancelled"]],
+        ])!
+        XCTAssertEqual(cancelled.envelope?.event,
+                       .terminal(kind: .cancelled, output: ""))
+        let snapshot = CanonicalSessionSnapshot.parse([
+            "session_id": "runtime", "stored_session_id": "stored",
+            "execution_generation": 1, "running": false,
+            "queue_held": true, "last_sequence": 15,
+            "pending": [[
+                "admission_id": "a9", "status": "queued",
+                "input_id": "cm-9", "text": "later",
+                "controls": ["steer", "replace"], "sequence": 16,
+            ]],
+        ])
+        XCTAssertTrue(snapshot.queueHeld)
+        XCTAssertEqual(snapshot.pending.count, 1)
+        XCTAssertEqual(snapshot.pending(
+            admissionID: nil, submissionID: "cm-9")?.admissionID,
+            "a9")
+        XCTAssertEqual(snapshot.pending.first?.controls,
+                       ["steer", "replace"])
     }
 }

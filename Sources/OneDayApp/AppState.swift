@@ -696,12 +696,10 @@ final class AppState {
                       self.runLedger.entries(forThreadID: threadID)
                           .contains(where: { $0.runID == admissionID })
                 else { return }
-                if let frameAdmission = event.admissionID,
-                   frameAdmission != admissionID { continue }
+                guard CanonicalEventGuard.admits(
+                    event, admissionID: admissionID,
+                    cursor: cursor) else { continue }
                 if let seq = event.seq {
-                    if seq <= cursor, event.admissionID == admissionID {
-                        continue
-                    }
                     cursor = max(cursor, seq)
                 }
                 if let envelope = event.envelope {

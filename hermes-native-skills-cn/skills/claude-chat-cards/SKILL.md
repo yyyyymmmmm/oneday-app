@@ -11,7 +11,7 @@ description: 在对话里发原生聊天卡片呈现地点、清单、日程与�
 - 不适用：纯文字问答与闲聊；审批、登录、密码场景（只能系统触发）。
 
 ## 依赖与开通条件
-- 依赖 有天 客户端识别 `[[card:<kind>|{json}]]` 标记并渲染原生模板；Hermes 侧零配置、无需 MCP，装上即用。
+- 新消息只发声明式围栏卡：先调 OneDay 插件工具 `oneday_post_card` 校验，拿到 ```oneday-card 围栏后原样放进回复；客户端复验后原生渲染，围栏随历史落盘。旧 `[[card:…]]`/`[[deliver:…]]`/`[[vreq:…]]` 标记新消息零产生（旧历史降级纯文本，见三期报告降级清单）。
 - 数据类卡依赖真实数据来源：坐标来自地点查询或用户给定，价格、余量、时刻来自对应查询结果；没有来源就不发这类卡（见失败与降级）。
 
 ## 执行流程
@@ -27,34 +27,29 @@ description: 在对话里发原生聊天卡片呈现地点、清单、日程与�
 
 | 场景 | 卡型 `kind` | 不要做什么 |
 | :--- | :--- | :--- |
-| 让用户在 2–6 个短选项里拍板 | `list`（用 reply 行承载选项，点选即回传） | 不要列成长文问卷 |
+| 让用户在 2–6 个短选项里拍板 | clarify（系统交互，不是卡） | 不要发 options 卡、不要列成长文问卷 |
 | 条目清单、可点链接、逐行回复 | `list` | 不要用无结构 bullet 冒充可点列表 |
 | 让用户从图里选一张 | `image_pick` | 点选回传「Option N」，模型对照序号 |
-| 引导连接外部账号 | `connect` | 卡上不收密码；只给真实授权 URL |
+| 引导连接外部账号 | connection.request（系统交互，不是卡） | 不发 connect 卡；卡上不收密码 |
 | 某一天的时间安排 | `schedule` | 示例日程标题加「示例」 |
 | 正式简报/通知长文 | `letter` | 日常碎嘴不要套信封 |
 | 地点、路线、导航 | `map` | **不要**默认开浏览器网页地图；有坐标就发卡 |
 | 商品展示 | `product` | 无真实价/图就别发商品卡 |
-| 购物车汇总 | `cart` | 结算 URL 须真实可点 |
+| 文件交付 | `file` | 文件先入插件 catalog，卡只带文件标识与真实元数据 |
 | 酒店房型与整段总价 | `hotel` | 标「整段总价」，不编造 |
 | 航班比选列表 | `flight` | 无真实查询勿编座位余量 |
-| 固定卡装不下的交互小页 | `html` | 体积可控；只作逃生舱 |
-| 图表/交互源超过标记长度的页面 | `html_ref` | 先保存为工作区独立 HTML 文件，消息只发短引用 |
+| 固定卡装不下的内容 | 文字或文件交付 | 不发 html 卡、无 JS/WebView |
+| 长文档/图表 | `file` 卡交付文件 | 不发 html_ref 标记 |
 
-**发卡格式（有天 已识别）**：在助手消息里单独成行写出（可与前后文字并存；客户端会摘掉标记只渲卡）：
+**发卡格式（治本三期定版）**：调 `oneday_post_card(id, kind, title, data)` 校验，返回的围栏原样单独成段放进回复：
 
-```text
-[[card:<kind>|{JSON}]]
+````text
+```oneday-card
+{"id":"map-1","kind":"map","data":{"places":[...]}}
 ```
+````
 
-或两行：
-
-```text
-[[card:<kind>]]
-{JSON}
-```
-
-字段字典见同目录 `references/schemas.md`，组装 JSON 前或字段拿不准时先读它，不要凭记忆猜字段。
+kind 只许 file/list/map/schedule/letter/image_pick/product/hotel/flight；id 全局唯一、按 id 去重。字段字典见同目录 `references/schemas.md`，组装 JSON 前或字段拿不准时先读它，不要凭记忆猜字段。
 
 **最小可用示例（照抄改字段）**
 
@@ -62,40 +57,46 @@ description: 在对话里发原生聊天卡片呈现地点、清单、日程与�
 
 ```text
 附近可选地点如下：
-[[card:map|{"places":[{"name":"上海虹桥国际机场","address":"上海市闵行区","lat":31.1979,"lng":121.3364}]}]]
+```oneday-card
+{"id": "map-1", "kind": "map", "data": {"places": [{"name": "上海虹桥国际机场", "address": "上海市闵行区", "lat": 31.1979, "lng": 121.3364}]}}
+```
 ```
 
 列表（带回复行）：
 
 ```text
-[[card:list|{"title":"接下来","rows":[{"kind":"reply","title":"先看路线","send_text":"先给我详细路线"},{"kind":"reply","title":"改去别处","send_text":"换个地点"}]}]]
+```oneday-card
+{"id": "list-1", "kind": "list", "data": {"title": "接下来", "rows": [{"kind": "reply", "title": "先看路线", "send_text": "先给我详细路线"}, {"kind": "reply", "title": "改去别处", "send_text": "换个地点"}]}}
+```
 ```
 
 日程：
 
 ```text
-[[card:schedule|{"date":"2026-12-01","title":"12月1日安排","events":[{"start":"09:00","end":"10:00","title":"站会","location":"线上"},{"start":"14:30","title":"客户拜访","location":"陆家嘴"}]}]]
+```oneday-card
+{"id": "schedule-1", "kind": "schedule", "data": {"date": "2026-12-01", "title": "12月1日安排", "events": [{"start": "09:00", "end": "10:00", "title": "站会", "location": "线上"}, {"start": "14:30", "title": "客户拜访", "location": "陆家嘴"}]}}
+```
 ```
 
 书信简报：
 
 ```text
-[[card:letter|{"subject":"本周简报","salutation":"你好，","body":"本周完成了卡片协议底盘与新手包发卡说明。\n下周重点：Hermes 地点查询与发卡联调。","signoff":"天天","date":"2026-11-30"}]]
+```oneday-card
+{"id": "letter-1", "kind": "letter", "data": {"subject": "本周简报", "salutation": "你好，", "body": "本周完成了卡片协议底盘与新手包发卡说明。\n下周重点：Hermes 地点查询与发卡联调。", "signoff": "天天", "date": "2026-11-30"}}
+```
 ```
 
 图片选择（用户点选后会发来 `Option 1` / `Option 2`……按发出时的顺序理解）：
 
 ```text
-[[card:image_pick|{"image_urls":["https://example.com/a.jpg","https://example.com/b.jpg"]}]]
+```oneday-card
+{"id": "image_pick-1", "kind": "image_pick", "data": {"image_urls": ["https://example.com/a.jpg", "https://example.com/b.jpg"]}}
+```
 ```
 
-连接：
+连接外部账号走 connection.request 系统交互，不发卡。
 
-```text
-[[card:connect|{"service":"Google 日历","service_key":"google_calendar","permission_summary":"读取与创建日历事件","auth_url":"https://...真实授权页...","icon":"calendar"}]]
-```
-
-商品 / 酒店 / 航班：仅在有真实查询字段时使用，JSON 形状见 `references/schemas.md`。HTML 逃生舱（少用）：小页面可使用 `html` 内联卡。内容较长时，先用现有文件工具将完整、自包含的 HTML 写入工作区 `cards/<短ID>.html`，确认写入成功，再发送 `[[card:html_ref|{"id":"短ID","path":"<绝对工作区路径>/cards/<短ID>.html"}]]`。有天 会通过已连接 Hermes 的工作区文件接口取回（最多 1 MiB），整卡加载后渲染；卡片上的「查看源码」可查看存档的原始 HTML。不可引用工作区以外的路径，不能把计划中的路径当已写入，也不要在消息正文重复粘贴完整代码。该方式复用 Hermes 文件接口，不需要修改 Hermes 源码或安装新服务端 API。
+商品 / 酒店 / 航班 / 文件：仅在有真实查询字段时使用，JSON 形状见 `references/schemas.md`，一律经 `oneday_post_card` 校验后发围栏。
 
 ## 输出规范
 - 一条消息里文字与卡分工：文字给结论，卡承载结构化内容；不要把卡里的内容再用文字重复一遍。

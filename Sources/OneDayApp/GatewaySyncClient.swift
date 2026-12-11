@@ -49,6 +49,8 @@ final class GatewaySyncClient {
         var generation: Int?
         var running: Bool
         var queueHeld: Bool
+        var pending: [CanonicalPendingAdmission] = []
+        var lastSequence: Int?
     }
     private var attached: [String: AttachedSession] = [:]
     private var eventBuffer: [CanonicalLiveEvent] = []
@@ -367,9 +369,16 @@ final class GatewaySyncClient {
                 }
             }
             eventSubscribers[key] = { event in
-                if event.sessionID == storedSessionID {
-                    continuation.yield(event)
+                guard event.sessionID == storedSessionID else { return }
+                // Cross-turn guard: another admission's frames and
+                // admission-less content frames never enter this
+                // turn's stream (session.info idle notices pass).
+                if let admissionID,
+                   !CanonicalEventGuard.admits(
+                       event, admissionID: admissionID) {
+                    return
                 }
+                continuation.yield(event)
             }
             continuation.onTermination = { [weak self] _ in
                 Task { @MainActor in
@@ -539,18 +548,32 @@ final class GatewaySyncClient {
     func attach(storedSessionID: String) async -> AttachedSession? {
         if let hit = attached[storedSessionID],
            isReady || rpcResponderOverride != nil { return hit }
+        return await refreshSnapshot(storedSessionID: storedSessionID)
+    }
+
+    /// Force a session.resume snapshot read (pending admissions,
+    /// queue-held, generation) and refresh the attach cache.
+    /// Recovery paths use this so a queued/held turn killed with
+    /// the app is re-bound from the server snapshot, not guessed.
+    @discardableResult
+    func refreshSnapshot(
+        storedSessionID: String
+    ) async -> AttachedSession? {
         guard isReady || rpcResponderOverride != nil else { return nil }
         let outcome = await rpcOutcome(
             method: "session.resume",
             params: ["session_id": storedSessionID,
                      "omit_messages": true])
         guard case .result(let r) = outcome else { return nil }
-        let runtime = r["session_id"] as? String ?? storedSessionID
+        let snapshot = CanonicalSessionSnapshot.parse(r)
         let session = AttachedSession(
-            storedID: storedSessionID, runtimeID: runtime,
-            generation: (r["execution_generation"] as? NSNumber)?.intValue,
-            running: r["running"] as? Bool ?? false,
-            queueHeld: r["queue_held"] as? Bool ?? false)
+            storedID: storedSessionID,
+            runtimeID: snapshot.runtimeID ?? storedSessionID,
+            generation: snapshot.generation,
+            running: snapshot.running,
+            queueHeld: snapshot.queueHeld,
+            pending: snapshot.pending,
+            lastSequence: snapshot.lastSequence)
         attached[storedSessionID] = session
         return session
     }
@@ -672,7 +695,6 @@ final class GatewaySyncClient {
         else { return .unknown }
         var params = CanonicalWire.params(
             .submit, sessionID: session.runtimeID, generation: gen)
-        params.removeValue(forKey: "attachments")
         params["prompt_id"] = promptID
         params["choice"] = choice
         return await rpcOutcome(method: "approval.respond", params: params)
@@ -692,7 +714,6 @@ final class GatewaySyncClient {
         else { return false }
         var params = CanonicalWire.params(
             .submit, sessionID: session.runtimeID, generation: gen)
-        params.removeValue(forKey: "attachments")
         params["prompt_id"] = promptID
         params["answer"] = answer
         return await rpcOutcome(method: "clarify.respond",

@@ -27,6 +27,12 @@ OPERATIONS = {
     "ideas.list": "ideas", "ideas.create": "ideas", "ideas.patch": "ideas",
     "ideas.dismiss": "ideas", "ideas.delete": "ideas", "ideas.run": "ideas",
     "activity.list": "activity",
+    "cards.validate": "cards",
+    "memory.list": "memory", "memory.create": "memory",
+    "memory.import": "memory", "memory.delete": "memory",
+    "device.create": "device", "device.get": "device",
+    "device.claim": "device", "device.result": "device",
+    "device.cancel": "device",
 }
 
 def _env(name): return os.environ.get(name, "").strip()

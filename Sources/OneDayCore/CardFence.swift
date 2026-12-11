@@ -1,0 +1,108 @@
+import Foundation
+
+/// Declarative static card fence (phase 3 item 1, D4).
+/// A card travels inside the reply text as a fenced block so it
+/// persists with history and renders identically live and on
+/// read-back; the plugin validates before emission and the
+/// client re-validates here before native rendering. No JS, no
+/// WebView. Interactive kinds are not cards: options go through
+/// clarify, connect through connection.request, and new kinds
+/// must be added to the allowlist, never as text markers.
+public struct CardFence: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var kind: String
+    public var title: String?
+    /// Canonical JSON of the card's data object.
+    public var dataJSON: String
+
+    public static let allowedKinds: Set<String> = [
+        "file", "list", "map", "schedule", "letter", "image_pick",
+        "product", "hotel", "flight",
+    ]
+    public static let maxBytes = 64 * 1024
+
+    public static func validate(
+        id: String, kind: String, data: [String: Any]
+    ) -> Bool {
+        guard !id.isEmpty, id.count <= 128,
+              allowedKinds.contains(kind),
+              JSONSerialization.isValidJSONObject(data),
+              let encoded = try? JSONSerialization.data(
+                  withJSONObject: data),
+              encoded.count <= maxBytes
+        else { return false }
+        return !containsUnsafeURL(data)
+    }
+
+    private static func containsUnsafeURL(_ value: Any) -> Bool {
+        switch value {
+        case let text as String:
+            let lower = text.lowercased()
+            return lower.hasPrefix("javascript:")
+                || lower.hasPrefix("data:text/html")
+        case let dict as [String: Any]:
+            return dict.values.contains(where: containsUnsafeURL)
+        case let list as [Any]:
+            return list.contains(where: containsUnsafeURL)
+        default:
+            return false
+        }
+    }
+
+    /// Extract every valid fence from reply text, de-duplicated
+    /// by card id (first wins), plus the text with valid fences
+    /// removed. Invalid fences stay as plain text (degrade, never
+    /// render), matching the old-history downgrade rule.
+    public static func extract(
+        from text: String
+    ) -> (cards: [CardFence], strippedText: String) {
+        var cards: [CardFence] = []
+        var seen: Set<String> = []
+        var out: [String] = []
+        let lines = text.components(separatedBy: "\n")
+        var i = 0
+        while i < lines.count {
+            guard lines[i].trimmingCharacters(in: .whitespaces)
+                    == "```oneday-card" else {
+                out.append(lines[i]); i += 1; continue
+            }
+            var j = i + 1
+            var body: [String] = []
+            while j < lines.count,
+                  lines[j].trimmingCharacters(in: .whitespaces)
+                      != "```" {
+                body.append(lines[j]); j += 1
+            }
+            guard j < lines.count,
+                  let card = parse(body.joined(separator: "\n"))
+            else {
+                out.append(lines[i]); i += 1; continue
+            }
+            if !seen.contains(card.id) {
+                seen.insert(card.id); cards.append(card)
+            }
+            i = j + 1
+        }
+        return (cards, out.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public static func parse(_ json: String) -> CardFence? {
+        guard json.utf8.count <= maxBytes,
+              let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data)
+                  as? [String: Any],
+              let id = root["id"] as? String,
+              let kind = root["kind"] as? String,
+              let payload = root["data"] as? [String: Any],
+              validate(id: id, kind: kind, data: payload),
+              let encoded = try? JSONSerialization.data(
+                  withJSONObject: payload,
+                  options: [.sortedKeys])
+        else { return nil }
+        return CardFence(
+            id: id, kind: kind,
+            title: root["title"] as? String,
+            dataJSON: String(decoding: encoded, as: UTF8.self))
+    }
+}

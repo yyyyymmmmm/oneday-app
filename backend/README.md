@@ -74,8 +74,28 @@ OneDay iOS（SwiftUI）
 不再需要时才删。混合补丁（平台面与未证明可替代面同文件）
 在 hunk 级归属与替代证明齐备前保留，不为清零冒险。
 
-本批已删：`0003-instance-ideas.patch`（ideas 已插件化，
-`plugin/oneday/feed_ideas.py`）、`0010-hermes-web-chat-shell.patch`
-与 `0011-hodie-webui-visual-pass.patch`（官方 Webapp 替代自研
-web shell/视觉面）。保留：`0001`、`0002`、`0004`–`0009`
-（混合面，含 feed 等未证明可由原装+插件替代的部分）。
+已删（4）：`0003`（ideas 插件化）、`0005`（推送登记插件化
+`plugin/oneday/core.py` push 面 + App 已走
+`/api/plugins/oneday/push/devices/…` + sealed relay 本体）、
+`0010`/`0011`（官方 Webapp 替代自研 web shell/视觉面）。
+
+保留（7）逐个判据（2026-12-12 续棒复核，删前替代证明未齐）：
+- `0001` 混合大补丁：feed/inbox/analytics 已插件化、webui 退役、
+  busy/stop canonical 原生，但 anthropic 转换/agent runtime/
+  password_session/file_send 等 hunk 归属与替代证明未逐块齐备。
+- `0002`：App 仍调 `POST /api/learning/memory`，上游原生只有
+  `GET /api/learning/graph`；插件 memory CRUD 已落地
+  （`plugin/oneday/phase3.py`）但原装实装未验、App 未切。
+- `0004`：头像/文件库已插件化，但 App 仍调
+  `/api/mcp/simular-box`（Box 自家实现），原生 Box 插件未实装证明。
+- `0006`：回执已插件化，但插件 analytics 仍是零值估算桩、
+  未读 sessions 聚合；精确月用量降级口径已定，替代实现未齐。
+- `0007`：插件活动账是 hook 近似面，App 活动页仍走
+  `/v1/activity/runs` 精确账形状，未迁移到插件面。
+- `0008`：结构化记忆改 MemoryStore 本体 + env reveal；记忆切
+  原生/插件 CRUD 与存量迁移未在原装实装证明。
+- `0009`：env reveal 收窄（上游原生有 `/api/env/reveal`，
+  本补丁是安全收窄，删之即放宽，随 0008 同批处置）。
+
+目标补丁集清零路径：原装 v1.0.2 + 插件实装证明后，按上表
+逐个删；在此之前保留理由如上，不为清零冒险。

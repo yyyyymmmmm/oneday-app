@@ -134,14 +134,42 @@ extension AppState {
         thread: ChatThread, entry: RunLedgerEntry,
         context: ModelContext
     ) async -> AppRunReconcileOutcome {
-        guard let admissionID = entry.runID else {
-            return .deferred
-        }
-        if entry.queueHeld { return .deferred }
         let generation = accountGeneration
         startGatewaySyncIfNeeded()
         _ = await gatewaySync.waitReady(seconds: 5)
         guard accountGeneration == generation else { return .deferred }
+        // session.resume snapshot is the pending/queue-held
+        // authority (receipt carries no queue_held on the real
+        // server): re-bind a receipt-lost entry by submission
+        // key (pending input_id) and refresh held/generation.
+        var entry = entry
+        if let snapshot = await gatewaySync.refreshSnapshot(
+            storedSessionID: entry.sessionID) {
+            let pending = snapshot.pending.first {
+                $0.admissionID == entry.runID
+                    || $0.submissionID == entry.idempotencyKey
+            }
+            var changed = false
+            if entry.runID == nil, let pending {
+                entry.runID = pending.admissionID; changed = true
+            }
+            if let gen = pending?.generation ?? snapshot.generation,
+               entry.executionGeneration != gen {
+                entry.executionGeneration = gen; changed = true
+            }
+            let held = snapshot.queueHeld
+                && pending?.status == .queued
+            if entry.queueHeld != held {
+                entry.queueHeld = held; changed = true
+            }
+            if changed { runLedger.upsert(entry) }
+            if held { return .deferred }
+        } else if entry.queueHeld {
+            return .deferred
+        }
+        guard let admissionID = entry.runID else {
+            return .deferred
+        }
         if entry.stopRequested {
             _ = await gatewaySync.interrupt(
                 storedSessionID: entry.sessionID,
@@ -168,7 +196,8 @@ extension AppState {
         updated.executionGeneration = receipt.generation
             ?? updated.executionGeneration
         updated.userRowID = receipt.userRowID ?? updated.userRowID
-        updated.queueHeld = receipt.queueHeld
+        // queueHeld stays snapshot-owned (see above); the
+        // receipt frame does not carry it on the real server.
         runLedger.upsert(updated)
         switch receipt.status {
         case .terminal, .cancelled:

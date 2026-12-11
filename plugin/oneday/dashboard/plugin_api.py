@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
 import feed_ideas  # noqa: E402
+import phase3  # noqa: E402
 from fastapi import APIRouter, Body, HTTPException, Query  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 
@@ -142,3 +143,50 @@ async def idea_run(iid: int):
     return r
 @router.get("/activity")
 async def activity(limit: int = 100): return feed_ideas.activity_list(db(), limit)
+
+@router.post("/cards/validate")
+async def card_validate(body: dict = Body(...)):
+    try: return {"fence": phase3.card_fence(body)}
+    except ValueError as e: raise HTTPException(422, str(e))
+@router.get("/memory")
+async def memory_list(target: str | None = None):
+    return phase3.memory_list(db(), target)
+@router.post("/memory")
+async def memory_create(body: dict = Body(...)):
+    try:
+        return phase3.memory_create(db(), body.get("target", "memory"),
+                                    body.get("content", ""), body.get("id"))
+    except ValueError as e: raise HTTPException(422, str(e))
+@router.post("/memory/import")
+async def memory_import(body: dict = Body(...)):
+    return phase3.memory_import(db(), body.get("entries", []))
+@router.delete("/memory/{entry_id}")
+async def memory_delete(entry_id: str):
+    return phase3.memory_delete(db(), entry_id)
+@router.post("/device/requests")
+async def device_create(body: dict = Body(...)):
+    try:
+        return phase3.device_request_create(
+            db(), body.get("tool", ""), body.get("params"),
+            body.get("ttl_seconds", 300))
+    except ValueError as e: raise HTTPException(422, str(e))
+@router.get("/device/requests/{request_id}")
+async def device_get(request_id: str):
+    r = phase3.device_request_get(db(), request_id)
+    if r is None: raise HTTPException(404, "no such request")
+    return r
+@router.post("/device/requests/{request_id}/claim")
+async def device_claim(request_id: str):
+    r = phase3.device_request_claim(db(), request_id)
+    if r is None: raise HTTPException(404, "no such request")
+    return r
+@router.post("/device/requests/{request_id}/result")
+async def device_result(request_id: str, body: dict = Body(...)):
+    r = phase3.device_request_result(db(), request_id, body)
+    if r is None: raise HTTPException(404, "no such request")
+    return r
+@router.post("/device/requests/{request_id}/cancel")
+async def device_cancel(request_id: str):
+    r = phase3.device_request_cancel(db(), request_id)
+    if r is None: raise HTTPException(404, "no such request")
+    return r

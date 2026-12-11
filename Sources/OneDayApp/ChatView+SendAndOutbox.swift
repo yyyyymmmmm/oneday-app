@@ -893,7 +893,7 @@ extension ChatView {
                 ledger.executionGeneration = admission.generation
                     ?? attached.generation
                 ledger.userRowID = admission.userRowID
-                ledger.queueHeld = admission.queueHeld
+                ledger.queueHeld = admission.queueHeld || (busy && attached.queueHeld)
                 appState.runLedger.upsert(ledger)
                 switch admission.presentation {
                 case .bound(let rowID):
@@ -1699,14 +1699,13 @@ extension ChatView {
             if Task.isCancelled || owner != appState.accountGeneration
                 || currentThreadID != thread.id
                 || activeRunUserEntryID != entry.userEntryID { break }
-            // 同会话后轮帧不串入本轮（admission 键过滤；
-            // 无键帧只认本轮在跑期的 session.info 终态）
-            if let frameAdmission = event.admissionID,
-               frameAdmission != admissionID { continue }
+            // 同会话后轮帧不串入本轮：admission 键过滤，
+            // 无键内容帧丢弃（真服只有 session.info 无键），
+            // seq 水位内帧一律去重。
+            guard CanonicalEventGuard.admits(
+                event, admissionID: admissionID,
+                cursor: lastEventSeq) else { continue }
             if let seq = event.seq {
-                if seq <= lastEventSeq, event.admissionID == admissionID {
-                    continue
-                }
                 lastEventSeq = max(lastEventSeq, seq)
             }
             received = true

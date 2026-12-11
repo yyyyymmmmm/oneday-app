@@ -22,6 +22,10 @@ events, status polling and control endpoints are deleted from Sources.
   the queue card (edit/withdraw/send-now).
 - Attachments: `image.attach_bytes` / `file.attach`, then
   `attachments:[{path,mime}]` on submit. No base64 tail, no `@file:` text.
+  Real-server evidence (NAS v1.0.0, 2026-12-12): an explicit empty
+  `attachments:[]` is rejected `4001 invalid_params`; omit the key when
+  there are no attachments. Non-empty attachments and omission both
+  succeed, and `image.attach_bytes` returns `{path,mime,attached}`.
 - Admission status: queued/started/unknown/terminal (+cancelled/steered);
   presentation is accepted-unbound / bound(user_row_id) / unknown.
 
@@ -55,5 +59,24 @@ events, status polling and control endpoints are deleted from Sources.
   client-tool verb. Local device-context injection remains send-time
   `api_text`; model-invoked `set_appearance` has no canonical replacement
   yet and is a real feature gap.
-- Real-device busy/stop/attachment proof remains pending device evidence;
-  simulator/scripted-gateway tests do not substitute for it.
+- Real-server proof (NAS v1.0.0, 2026-12-12, scripted WS probe):
+  `prompt.receipt(include_result:true)` returns `result.final_response`
+  (+usage) on terminal admissions; without it (or false) no result key.
+  Queue submit while busy stays `queued` in the `session.resume`
+  `pending[]` snapshot (admission_id/status/input_id/text/controls) and
+  runs after the head turn; `session.steer` answered `queued` and the
+  steer text was absorbed into the running turn's final reply;
+  `session.interrupt(hold_queue:false)` + new submit interrupted the old
+  turn and ran the new one. Stop: `interrupt(hold_queue:true)` left the
+  queued admission `queued` with snapshot `queue_held:true`,
+  `prompt.cancel` settled it terminal/cancelled without a turn,
+  `prompt.resume_queue` released the hold and a fresh submit completed.
+  Every content/tool/complete frame carried `admission_id`; the only
+  admission-less frames were `session.info` idle notices, so the client
+  drops admission-less content frames as cross-turn protection.
+  `session.resume` pending/queue-held is the recovery authority (receipt
+  carries no `queue_held`); ledger entries re-bind by pending `input_id`
+  (= submission_id) when the receipt was lost.
+- Real-device proof still pending: APNs sealed delivery, lock-screen
+  reachability, and in-app busy/stop/attachment interaction on device;
+  server-side behavior above does not substitute for those.

@@ -79,7 +79,7 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 35)
+        self.assertEqual(len(routes), 45)
         self.assertIn(("GET", "/context"), routes)
         self.assertIn(("POST", "/push/send"), routes)
 
@@ -107,3 +107,45 @@ class FeedIdeasTest(unittest.TestCase):
         act = feed_ideas.activity_list(db)
         assert act["basis"] == "approximate" and act["events"]
         assert "feed" in core.context()["features"] and "ideas" in core.context()["features"]
+
+class Phase3Test(unittest.TestCase):
+    def setUp(self):
+        self.db = core.connect()
+        import phase3
+        self.p3 = phase3
+    def test_card_fence_validation(self):
+        fence = self.p3.card_fence(
+            {"id": "c1", "kind": "file", "data": {"name": "a.pdf"}})
+        self.assertIn("```oneday-card", fence)
+        for bad in ({"id": "x", "kind": "options", "data": {}},
+                    {"id": "x", "kind": "connect", "data": {}},
+                    {"id": "x", "kind": "list",
+                     "data": {"url": "javascript:alert(1)"}}):
+            with self.assertRaises(ValueError):
+                self.p3.card_fence(bad)
+    def test_memory_crud_and_import_idempotent(self):
+        e = self.p3.memory_create(self.db, "memory", "likes tea")
+        self.assertEqual(self.p3.memory_get(self.db, e["id"])["content"],
+                         "likes tea")
+        self.p3.memory_import(self.db, [
+            {"id": "m1", "target": "user", "content": "name"}])
+        self.p3.memory_import(self.db, [
+            {"id": "m1", "target": "user", "content": "name"}])
+        self.assertEqual(
+            len(self.p3.memory_list(self.db, "user")["entries"]), 1)
+        self.p3.memory_delete(self.db, e["id"])
+        self.assertIsNone(self.p3.memory_get(self.db, e["id"]))
+    def test_device_lease_wait_claim_result_idempotent(self):
+        req = self.p3.device_request_create(self.db, "location", {})
+        self.assertEqual(req["status"], "waiting")
+        claimed = self.p3.device_request_claim(
+            self.db, req["request_id"])
+        self.assertEqual(claimed["status"], "claimed")
+        done = self.p3.device_request_result(
+            self.db, req["request_id"], {"lat": 1})
+        again = self.p3.device_request_result(
+            self.db, req["request_id"], {"lat": 2})
+        self.assertEqual(done["result"], {"lat": 1})
+        self.assertEqual(again["result"], {"lat": 1})
+        with self.assertRaises(ValueError):
+            self.p3.device_request_create(self.db, "camera", {})

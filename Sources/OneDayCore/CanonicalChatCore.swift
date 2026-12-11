@@ -55,8 +55,14 @@ public enum CanonicalWire {
             }
             p["model_override"] = override
         }
-        // Explicit attachments (even empty) stops staged-image pickup.
-        if verb == .submit { p["attachments"] = attachments.map(\.wire) }
+        // Real-server evidence (NAS v1.0.0, 2026-12-12): an explicit
+        // empty attachments array is rejected 4001 invalid_params,
+        // while omitting the key and a non-empty array both succeed.
+        // Attachments are only staged at send time in this client, so
+        // omitting the empty case cannot pick up a deleted paste.
+        if verb == .submit, !attachments.isEmpty {
+            p["attachments"] = attachments.map(\.wire)
+        }
         return p
     }
 
@@ -382,6 +388,7 @@ public enum CanonicalEventParser {
             let text = str("text")
             event.completeText = text
             event.completeStatus = str("status")
+                ?? str("outcome")
                 ?? (payload["error"] != nil ? "error" : "complete")
             event.segment = .messageComplete(text)
             if let persisted = payload["persisted_turn"] as? [String: Any] {
@@ -390,7 +397,8 @@ public enum CanonicalEventParser {
             }
             let kind: RunStatusKind = switch event.completeStatus {
             case "interrupted": .interrupted
-            case "error": .failed
+            case "cancelled", "canceled": .cancelled
+            case "error", "failed": .failed
             default: .completed
             }
             envelope(.terminal(kind: kind, output: text))
@@ -447,6 +455,103 @@ public enum CanonicalEventParser {
               let sessionID = params["session_id"] as? String
         else { return nil }
         return (method, sessionID, params)
+    }
+}
+
+/// Cross-turn guard for live frames. Real-server evidence
+/// (NAS v1.0.0, 2026-12-12): every content/tool/complete frame
+/// carries admission_id; the only admission-less frames seen are
+/// session.info idle notices. A content frame without an
+/// admission therefore cannot be attributed to this turn and is
+/// dropped, as is any frame for another admission or at/behind
+/// the per-session sequence cursor.
+public enum CanonicalEventGuard {
+    public static func admits(
+        _ event: CanonicalLiveEvent, admissionID: String,
+        cursor: Int = -1
+    ) -> Bool {
+        if let seq = event.seq, seq <= cursor { return false }
+        if let frameAdmission = event.admissionID {
+            return frameAdmission == admissionID
+        }
+        return event.type == "session.info"
+    }
+}
+
+/// One pending admission from a session.resume snapshot
+/// (real shape: admission_id/status/input_id/text/controls).
+/// input_id is the client's submission_id, so a ledger entry
+/// killed before its receipt can be re-bound by that key.
+public struct CanonicalPendingAdmission: Equatable, Sendable {
+    public var admissionID: String
+    public var submissionID: String?
+    public var status: AdmissionStatus
+    public var text: String?
+    public var controls: [String]
+    public var sequence: Int?
+    public var generation: Int?
+    public static func parse(_ dict: [String: Any])
+        -> CanonicalPendingAdmission? {
+        guard let admissionID = dict["admission_id"] as? String
+        else { return nil }
+        let raw = (dict["status"] as? String ?? "queued").lowercased()
+        let status: AdmissionStatus = switch raw {
+        case "started", "running", "streaming": .started
+        case "unknown": .unknown
+        case "cancelled", "canceled": .cancelled
+        case "steered": .steered
+        case "terminal": .terminal
+        default: .queued
+        }
+        return CanonicalPendingAdmission(
+            admissionID: admissionID,
+            submissionID: dict["input_id"] as? String
+                ?? dict["submission_id"] as? String,
+            status: status,
+            text: dict["text"] as? String,
+            controls: dict["controls"] as? [String] ?? [],
+            sequence: (dict["sequence"] as? NSNumber)?.intValue,
+            generation: (dict["execution_generation"] as? NSNumber)?
+                .intValue)
+    }
+}
+
+/// session.resume snapshot: runtime identity, generation,
+/// running/queue-held, and the pending admissions still owed.
+public struct CanonicalSessionSnapshot: Equatable, Sendable {
+    public var runtimeID: String?
+    public var storedID: String?
+    public var generation: Int?
+    public var running: Bool
+    public var queueHeld: Bool
+    public var lastSequence: Int?
+    public var pending: [CanonicalPendingAdmission]
+    public static func parse(_ dict: [String: Any])
+        -> CanonicalSessionSnapshot {
+        CanonicalSessionSnapshot(
+            runtimeID: dict["session_id"] as? String,
+            storedID: dict["stored_session_id"] as? String,
+            generation: (dict["execution_generation"] as? NSNumber)?
+                .intValue,
+            running: dict["running"] as? Bool ?? false,
+            queueHeld: dict["queue_held"] as? Bool ?? false,
+            lastSequence: (dict["last_sequence"] as? NSNumber)?
+                .intValue,
+            pending: (dict["pending"] as? [[String: Any]] ?? [])
+                .compactMap(CanonicalPendingAdmission.parse))
+    }
+    /// Pending entry for a ledger row, by admission id first and
+    /// by submission key (input_id) when the receipt was lost.
+    public func pending(
+        admissionID: String?, submissionID: String?
+    ) -> CanonicalPendingAdmission? {
+        if let admissionID,
+           let hit = pending.first(
+               where: { $0.admissionID == admissionID }) {
+            return hit
+        }
+        guard let submissionID else { return nil }
+        return pending.first { $0.submissionID == submissionID }
     }
 }
 
