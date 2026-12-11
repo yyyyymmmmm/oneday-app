@@ -176,3 +176,58 @@ extension APIFirstTurnTests {
                 .indicesToDelete(facts).isEmpty)
     }
 }
+
+/// 双份发送治本钉测（2026-12-12）：首轮未知态恒
+/// 同键对账/停泊，永不判业务拒绝；存量双份删失败份
+extension APIFirstTurnTests {
+    func testReconcileUnknownNeverTerminal() {
+        XCTAssertEqual(
+            APIFirstTurnReconcile.disposition(
+                hasFinalContent: false,
+                explicitRunFailure: false,
+                preClaimRefusal: false, unknownAttempts: 0),
+            .retrySameKey)
+        XCTAssertEqual(
+            APIFirstTurnReconcile.disposition(
+                hasFinalContent: false,
+                explicitRunFailure: false,
+                preClaimRefusal: false,
+                unknownAttempts:
+                    APIFirstTurnReconcile.maxUnknownRetries),
+            .parkUnknown)
+        XCTAssertEqual(
+            APIFirstTurnReconcile.disposition(
+                hasFinalContent: true,
+                explicitRunFailure: false,
+                preClaimRefusal: false, unknownAttempts: 99),
+            .settled)
+        XCTAssertEqual(
+            APIFirstTurnReconcile.disposition(
+                hasFinalContent: false,
+                explicitRunFailure: true,
+                preClaimRefusal: false, unknownAttempts: 0),
+            .terminalFailure)
+    }
+
+    func testRunFailedDistinctFromError() {
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "run.failed",
+                data: #"{"error":"boom"}"#),
+            .runFailed(message: "boom"))
+    }
+
+    func testDuplicateCleanupRemovesFailedTwinOnly() {
+        let entries: [DuplicateSendCleanup.Entry] = [
+            .init(id: "f", content: "你好", isFailed: true,
+                  isDelivered: false, createdAt: 1),
+            .init(id: "d", content: "你好", isFailed: false,
+                  isDelivered: true, createdAt: 2),
+            .init(id: "x", content: "真失败", isFailed: true,
+                  isDelivered: false, createdAt: 3),
+        ]
+        XCTAssertEqual(
+            DuplicateSendCleanup.failedIDsToRemove(
+                entries: entries), ["f"])
+    }
+}

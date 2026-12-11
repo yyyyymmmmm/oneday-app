@@ -38,6 +38,18 @@ events, status polling and control endpoints are deleted from Sources.
 - Failure: only explicit admission-layer rejection codes prove
   not-accepted; everything else is unknown-unconfirmed (in-place failed
   row retained, explicit-rejection vs unknown presented separately).
+- Stock read-only sessions (`session_read_only`): the same entry goes
+  through the plugin API-edge first turn (`sessions.firstTurn`) on the
+  same session id. First turn and canonical are two admission
+  namespaces: a first-turn stream that ends without final content is
+  unknown, never a business rejection — the client reconciles with the
+  same `submission_id` (plugin replays the finished text, 409 while
+  running) and parks unknown after the retry budget; an entry that
+  entered first turn owes that reconciliation across park/process death
+  and must never be resubmitted canonical (duplicate turn + failure
+  bubble, NAS 2026-12-12). Only `run.failed` (executed, terminal) or a
+  pre-claim refusal lands on the failure surface. Stock duplicate
+  failed/delivered twin entries are cleaned by `DuplicateSendCleanup`.
 - Presentation: single RowBuilder over canonical segments, live == history;
   workedSinceWords merge, consecutive tool run, interim weakening,
   whole-turn fold. Streaming: adaptive apply 50/90/150ms, layout throttle,

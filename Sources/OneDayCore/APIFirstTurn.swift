@@ -15,6 +15,9 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
     case toolProgress(name: String)
     case completed(content: String, replayed: Bool)
     case failed(message: String)
+    /// run 已执行并终局失败（与受理前/传输未知分家：
+    /// 只有本形态许落失败面，见 APIFirstTurnReconcile）
+    case runFailed(message: String)
     case done
     case ignored
 }
@@ -46,7 +49,7 @@ public enum APIFirstTurnSSE {
             let message = payload["error"] as? String
                 ?? payload["message"] as? String
                 ?? "服务端这一轮没能完成"
-            return .failed(message: message)
+            return .runFailed(message: message)
         case "error":
             if let message = payload["message"] as? String,
                !message.isEmpty {
@@ -166,5 +169,82 @@ public enum MainlineRebindPresentation {
     ) -> Int? {
         if hasPendingRepair || historyUnsynced { return nil }
         return pinnedRowIDs.max()
+    }
+}
+
+/// 首轮对账判定（2026-12-12 双份发送治本）：首轮
+/// 与 canonical 是两条受理命名空间——首轮已在服务
+/// 端跑/跑完时，本端流断/终文未达不等于失败；旧
+/// 口径直接判 businessRejected 落失败面，用户重发
+/// 或泵重投走 canonical（binding 已补）再跑一整轮，
+/// 呈现即「回复成功＋服务器拒绝」双份（NAS 实证：
+/// 06:05 首轮完成、06:06 同文第二轮落库）。定版：
+/// 终文未达恒同 submission_id 回插件对账（完成回
+/// 放终文、在跑 409 等待），对账耗尽只停泊待续、
+/// 永不判业务拒绝；只有服务端明确终局（run.failed
+/// 已执行失败、受理前明确拒绝）才落失败面。
+public enum APIFirstTurnDisposition: Equatable, Sendable {
+    case settled
+    case retrySameKey
+    case parkUnknown
+    case terminalFailure
+}
+
+public enum APIFirstTurnReconcile {
+    /// 未知态同键对账上限（每次间隔由 App 层定，
+    /// 409 在跑等待不计入本上限）
+    public static let maxUnknownRetries = 12
+
+    public static func disposition(
+        hasFinalContent: Bool,
+        explicitRunFailure: Bool,
+        preClaimRefusal: Bool,
+        unknownAttempts: Int
+    ) -> APIFirstTurnDisposition {
+        if hasFinalContent { return .settled }
+        if explicitRunFailure || preClaimRefusal {
+            return .terminalFailure
+        }
+        return unknownAttempts >= maxUnknownRetries
+            ? .parkUnknown : .retrySameKey
+    }
+}
+
+/// 存量双份清理判定（2026-12-12）：同一线程内一条
+/// 失败用户条目与一条已送达用户条目同文、且送达
+/// 条目不早于失败条目——失败份是双投残留，删失败
+/// 份留送达份；无送达同文者不动（真失败保留重发
+/// 入口）。纯判定，删除落账在 App 层。
+public enum DuplicateSendCleanup {
+    public struct Entry: Equatable, Sendable {
+        public let id: String
+        public let content: String
+        public let isFailed: Bool
+        public let isDelivered: Bool
+        public let createdAt: Double
+        public init(
+            id: String, content: String, isFailed: Bool,
+            isDelivered: Bool, createdAt: Double
+        ) {
+            self.id = id
+            self.content = content
+            self.isFailed = isFailed
+            self.isDelivered = isDelivered
+            self.createdAt = createdAt
+        }
+    }
+
+    public static func failedIDsToRemove(
+        entries: [Entry]
+    ) -> [String] {
+        entries.compactMap { entry in
+            guard entry.isFailed else { return nil }
+            let hasDeliveredTwin = entries.contains {
+                $0.id != entry.id && $0.isDelivered
+                    && $0.content == entry.content
+                    && $0.createdAt >= entry.createdAt
+            }
+            return hasDeliveredTwin ? entry.id : nil
+        }
     }
 }

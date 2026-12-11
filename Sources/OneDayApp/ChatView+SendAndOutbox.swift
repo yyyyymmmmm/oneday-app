@@ -11,6 +11,32 @@ import UniformTypeIdentifiers
 
 // MARK: - ChatView 发件箱、发送提交泵与 Run 驱动引擎（#33 模块化拆分）
 
+
+/// 首轮对账欠账标记（2026-12-12 双份发送治本）：
+/// 条目一旦进 API 边首轮，在终局确认前恒欠同键对
+/// 账——停泊/进程身亡后泵重投必须回首轮回放，绝
+/// 不许走 canonical 再跑一轮。终局（完成/明确失败）
+/// 即清标记。
+enum FirstTurnOwedStore {
+    private static let key = "oneday.firstTurnOwedEntryIDs"
+    static func mark(_ entryID: UUID) {
+        var ids = Set(UserDefaults.standard
+            .stringArray(forKey: key) ?? [])
+        ids.insert(entryID.uuidString)
+        UserDefaults.standard.set(Array(ids), forKey: key)
+    }
+    static func clear(_ entryID: UUID) {
+        var ids = Set(UserDefaults.standard
+            .stringArray(forKey: key) ?? [])
+        ids.remove(entryID.uuidString)
+        UserDefaults.standard.set(Array(ids), forKey: key)
+    }
+    static func owes(_ entryID: UUID) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: key) ?? [])
+            .contains(entryID.uuidString)
+    }
+}
+
 extension ChatView {
     // MARK: - 发件箱（台账 154／G-04，DESIGN §336）
 
@@ -868,6 +894,7 @@ extension ChatView {
             presentSendFailure(kind: .authRejected)
             return .rejected
         }
+        FirstTurnOwedStore.mark(userEntry.id)
         var textParts = [instructions]
             .compactMap { $0 }.filter { !$0.isEmpty }
         textParts.append(tail.content)
@@ -912,43 +939,83 @@ extension ChatView {
         defer { ticker.cancel() }
         var finalContent: String?
         var failureMessage: String?
-        do {
-            for try await event in client.apiFirstTurnStream(
-                config: config, sessionID: sessionID,
-                submissionID: submissionID, message: message,
-                model: model, provider: provider)
-            {
-                if Task.isCancelled {
-                    markLedgerStopRequested(
-                        userEntryID: userEntry.id)
-                    finishRunPresentation(
-                        failed: false, cancelled: true)
-                    return .stopped
+        var explicitRunFailure = false
+        var preClaimRefusal = false
+        var unknownAttempts = 0
+        // 双份发送治本（2026-12-12）：首轮流断/终文
+        // 未达恒同 submission_id 回插件对账（完成回
+        // 放终文、在跑 409 等待），永不判业务拒绝、
+        // 永不让泵/重发走 canonical 再跑一轮；对账
+        // 耗尽只停泊待续。判定单源 APIFirstTurnReconcile
+        reconcile: while true {
+            do {
+                for try await event in client.apiFirstTurnStream(
+                    config: config, sessionID: sessionID,
+                    submissionID: submissionID, message: message,
+                    model: model, provider: provider)
+                {
+                    if Task.isCancelled {
+                        markLedgerStopRequested(
+                            userEntryID: userEntry.id)
+                        finishRunPresentation(
+                            failed: false, cancelled: true)
+                        return .stopped
+                    }
+                    switch event {
+                    case .delta(let delta):
+                        liveTurnStore.appendTextDelta(
+                            delta, now: Self.liveNow)
+                        offerStreamPublish()
+                    case .commentary(let text):
+                        liveTurnStore.appendTextDelta(
+                            text, now: Self.liveNow)
+                        offerStreamPublish()
+                    case .toolProgress:
+                        appState.liveActivityPhrase = "处理中"
+                    case .completed(let content, _):
+                        finalContent = content
+                    case .runFailed(let message):
+                        explicitRunFailure = true
+                        failureMessage = message
+                    case .failed(let message):
+                        failureMessage = message
+                    case .done, .ignored:
+                        break
+                    }
                 }
-                switch event {
-                case .delta(let delta):
-                    liveTurnStore.appendTextDelta(
-                        delta, now: Self.liveNow)
-                    offerStreamPublish()
-                case .commentary(let text):
-                    liveTurnStore.appendTextDelta(
-                        text, now: Self.liveNow)
-                    offerStreamPublish()
-                case .toolProgress:
-                    appState.liveActivityPhrase = "处理中"
-                case .completed(let content, _):
-                    finalContent = content
-                case .failed(let message):
-                    failureMessage = message
-                case .done, .ignored:
-                    break
+            } catch let error as HermesError {
+                if case .serverError(_, _, let code) = error,
+                   code == "duplicate_in_flight" {
+                    // 同键首轮还在服务端跑：原地等待后
+                    // 同键对账回放终文，不停泊交泵（泵
+                    // 会走 canonical 双跑，旧病根）
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { return .stopped }
+                    continue reconcile
                 }
+                if case .serverError(_, _, let code) = error,
+                   code == "gateway_key_unconfigured"
+                    || code == "submission_conflict" {
+                    preClaimRefusal = true
+                }
+                failureMessage = error.userMessage
+            } catch {
+                failureMessage = error.localizedDescription
             }
-        } catch let error as HermesError {
-            if case .serverError(_, _, let code) = error,
-               code == "duplicate_in_flight" {
-                // 同键首轮还在服务端跑：停泊带钟重试，
-                // 完成后再投同键回放终文，不双跑
+            switch APIFirstTurnReconcile.disposition(
+                hasFinalContent: finalContent != nil,
+                explicitRunFailure: explicitRunFailure,
+                preClaimRefusal: preClaimRefusal,
+                unknownAttempts: unknownAttempts)
+            {
+            case .settled, .terminalFailure:
+                break reconcile
+            case .retrySameKey:
+                unknownAttempts += 1
+                try? await Task.sleep(for: .seconds(3))
+                if Task.isCancelled { return .stopped }
+                continue reconcile
+            case .parkUnknown:
                 appState.runLedger.remove(
                     userEntryID: userEntry.id)
                 userEntry.markPendingSend(in: modelContext)
@@ -956,9 +1023,6 @@ extension ChatView {
                     failed: false, cancelled: true)
                 return .offlineParked
             }
-            failureMessage = error.userMessage
-        } catch {
-            failureMessage = error.localizedDescription
         }
         if let finalContent {
             liveTurnStore.settle(now: Self.liveNow)
@@ -972,6 +1036,7 @@ extension ChatView {
                 modelContext.insert(assistantEntry)
             }
             thread.updatedAt = Date()
+            FirstTurnOwedStore.clear(userEntry.id)
             userEntry.markSendState(.delivered, in: modelContext)
             optimisticAttachments.removeValue(forKey: userEntry.id)
             appState.outboxRetry.clear(entryID: userEntry.id)
@@ -981,10 +1046,14 @@ extension ChatView {
             return .accepted
         }
         appState.runLedger.remove(userEntryID: userEntry.id)
-        markTurnFailed(
-            entry: userEntry, failureKind: .businessRejected)
+        // 只有明确终局（run 已执行失败/受理前拒绝）
+        // 到这里；未知态已在对账环停泊，永不落此面
+        FirstTurnOwedStore.clear(userEntry.id)
+        let terminalKind: SendFailureKind = preClaimRefusal
+            ? .authRejected : .runGeneric
+        markTurnFailed(entry: userEntry, failureKind: terminalKind)
         presentSendFailure(
-            kind: .businessRejected,
+            kind: terminalKind,
             detail: failureMessage ?? "API 边首轮没能完成")
         finishRunPresentation(failed: true)
         return .rejected
@@ -1042,6 +1111,15 @@ extension ChatView {
             return .prepareFailed
         }
         let submissionID = ensureIdempotencyKey(for: userEntry)
+        if FirstTurnOwedStore.owes(userEntry.id) {
+            return await performAPIFirstTurn(
+                thread: thread, tail: tail,
+                sessionID: sessionID, userEntry: userEntry,
+                submissionID: submissionID,
+                instructions: instructions,
+                model: modelName, provider: choice.providerField,
+                images: images, filePaths: filePaths)
+        }
         let prior = appState.runLedger.entry(forUserEntryID: userEntry.id)
         var ledger = RunLedgerEntry(
             threadID: thread.id.uuidString,
@@ -1719,6 +1797,30 @@ extension ChatView {
             }
         )
         appState.outboxRetry.prune(validEntryIDs: validIDs)
+        // 存量双份清理（2026-12-12）：失败份与已送
+        // 达同文份并排＝双投残留，删失败份留送达
+        // 份；判定单源 DuplicateSendCleanup
+        let userEntries = thread.sortedEntries
+            .filter { $0.role == "user" }
+        let removeIDs = Set(DuplicateSendCleanup
+            .failedIDsToRemove(entries: userEntries.map {
+                .init(
+                    id: $0.id.uuidString, content: $0.content,
+                    isFailed: $0.sendFailed,
+                    isDelivered: $0.sendState == .delivered
+                        || $0.serverRowID != nil,
+                    createdAt: $0.createdAt.timeIntervalSince1970)
+            }))
+        if !removeIDs.isEmpty {
+            for entry in userEntries
+            where removeIDs.contains(entry.id.uuidString) {
+                appState.runLedger.remove(userEntryID: entry.id)
+                appState.outboxRetry.clear(entryID: entry.id)
+                FirstTurnOwedStore.clear(entry.id)
+                modelContext.delete(entry)
+            }
+            try? modelContext.save()
+        }
     }
 
     /// 提交段孤儿浮现（DESIGN §336）：状态 sending
