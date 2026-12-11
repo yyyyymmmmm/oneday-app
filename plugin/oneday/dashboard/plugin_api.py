@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
+import feed_ideas  # noqa: E402
 from fastapi import APIRouter, Body, HTTPException, Query  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 
@@ -83,3 +84,61 @@ async def push_remove(installation: str): return core.push_remove(db(), installa
 async def push_send(body: dict = Body(...)):
     return core.push_send(db(), body.get("title", ""), body.get("body", ""),
                           body.get("installation"))
+
+
+# ---- feed / ideas / activity (phase 2; canonical intent for discuss/run) ----
+@router.get("/feed/status")
+async def feed_status(): return feed_ideas.feed_status(db())
+@router.get("/feed/units")
+async def feed_units(limit: int = 50): return feed_ideas.feed_list(db(), limit)
+@router.get("/feed/units/{uid}")
+async def feed_unit(uid: int):
+    u = feed_ideas.feed_get(db(), uid)
+    if u is None: raise HTTPException(404, "no such unit")
+    return u
+@router.post("/feed/units/{uid}/seen")
+async def feed_seen(uid: int): return feed_ideas.feed_seen(db(), uid)
+@router.post("/feed/units/{uid}/love")
+async def feed_love(uid: int, body: dict = Body(...)):
+    return feed_ideas.feed_love(db(), uid, body.get("loved", True))
+@router.delete("/feed/units/{uid}")
+async def feed_delete(uid: int): return feed_ideas.feed_delete(db(), uid)
+@router.get("/feed/units/{uid}/why")
+async def feed_why(uid: int):
+    u = feed_ideas.feed_get(db(), uid)
+    if u is None: raise HTTPException(404, "no such unit")
+    return {"why": u.get("why"), "sources": u.get("sources", [])}
+@router.post("/feed/units/{uid}/discuss")
+async def feed_discuss(uid: int):
+    r = feed_ideas.feed_discuss(db(), uid)
+    if r is None: raise HTTPException(404, "no such unit")
+    return r
+@router.get("/feed/brief")
+async def feed_brief(): return feed_ideas.feed_brief_get(db())
+@router.put("/feed/brief")
+async def feed_brief_put(body: dict = Body(...)):
+    return feed_ideas.feed_brief_put(db(), body.get("text", ""))
+@router.post("/feed/regenerate")
+async def feed_regenerate(): return feed_ideas.feed_regenerate(db())
+@router.get("/ideas")
+async def ideas(include_done: bool = True, include_archive: bool = False):
+    return feed_ideas.ideas_list(db(), include_done, include_archive)
+@router.post("/ideas")
+async def idea_create(body: dict = Body(...)): return feed_ideas.idea_create(db(), body)
+@router.patch("/ideas/{iid}")
+async def idea_patch(iid: int, body: dict = Body(...)):
+    r = feed_ideas.idea_patch(db(), iid, body)
+    if r is None: raise HTTPException(404, "no such idea")
+    return r
+@router.post("/ideas/{iid}/dismiss")
+async def idea_dismiss(iid: int, body: dict = Body(default={})):
+    return feed_ideas.idea_dismiss(db(), iid, body.get("dismiss_reason"))
+@router.delete("/ideas/{iid}")
+async def idea_delete(iid: int): return feed_ideas.idea_delete(db(), iid)
+@router.post("/ideas/{iid}/run")
+async def idea_run(iid: int):
+    r = feed_ideas.idea_run(db(), iid)
+    if r is None: raise HTTPException(404, "no such idea")
+    return r
+@router.get("/activity")
+async def activity(limit: int = 100): return feed_ideas.activity_list(db(), limit)

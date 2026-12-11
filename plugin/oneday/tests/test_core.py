@@ -63,6 +63,7 @@ class PluginApiImportTest(unittest.TestCase):
             def post(self, p): return self._reg("POST", p)
             def put(self, p): return self._reg("PUT", p)
             def delete(self, p): return self._reg("DELETE", p)
+            def patch(self, p): return self._reg("PATCH", p)
         fastapi.APIRouter = APIRouter
         fastapi.Body = lambda *a, **k: None
         fastapi.Query = lambda *a, **k: None
@@ -78,6 +79,31 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 17)
+        self.assertEqual(len(routes), 35)
         self.assertIn(("GET", "/context"), routes)
         self.assertIn(("POST", "/push/send"), routes)
+
+# --- phase 2 feed/ideas/activity ---
+import feed_ideas  # noqa: E402
+class FeedIdeasTest(unittest.TestCase):
+    def test_feed_ideas_roundtrip(self):
+        db = core.connect()
+        u = feed_ideas.feed_publish(db, {"title": "t", "body_md": "see https://a.example/x",
+            "sources": [{"title": "A", "url": "https://a.example/x"},
+                        {"url": "https://invented.example/y"}]})
+        assert [s["url"] for s in u["sources"]] == ["https://a.example/x"]  # invented dropped
+        assert feed_ideas.feed_status(db)["manual_idea_capture"] is True
+        feed_ideas.feed_love(db, u["id"], True); feed_ideas.feed_seen(db, u["id"])
+        assert feed_ideas.feed_get(db, u["id"])["loved"] is True
+        d = feed_ideas.feed_discuss(db, u["id"])
+        assert d["canonical"]["method"] == "prompt.submit" and d["run_id"] is None
+        i1 = feed_ideas.idea_create(db, {"request_id": "r1", "title": "idea", "body": "b"})
+        i2 = feed_ideas.idea_create(db, {"request_id": "r1", "title": "idea", "body": "b"})
+        assert i1["id"] == i2["id"]  # idempotent
+        assert feed_ideas.idea_patch(db, i1["id"], {"status": "built"})["status"] == "built"
+        run = feed_ideas.idea_run(db, i1["id"])
+        assert run["canonical"]["submission_id"].startswith("oneday-idea-")
+        feed_ideas.activity_record(db, "tool", "s1", "search")
+        act = feed_ideas.activity_list(db)
+        assert act["basis"] == "approximate" and act["events"]
+        assert "feed" in core.context()["features"] and "ideas" in core.context()["features"]

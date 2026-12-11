@@ -21,6 +21,12 @@ OPERATIONS = {
     "files.catalog.hide": "files",
     "push.register": "push", "push.status": "push", "push.remove": "push",
     "push.send": "push",
+    "feed.status": "feed", "feed.list": "feed", "feed.get": "feed",
+    "feed.seen": "feed", "feed.love": "feed", "feed.delete": "feed",
+    "feed.brief": "feed", "feed.regenerate": "feed", "feed.discuss": "feed",
+    "ideas.list": "ideas", "ideas.create": "ideas", "ideas.patch": "ideas",
+    "ideas.dismiss": "ideas", "ideas.delete": "ideas", "ideas.run": "ideas",
+    "activity.list": "activity",
 }
 
 def _env(name): return os.environ.get(name, "").strip()
