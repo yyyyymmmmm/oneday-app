@@ -26,8 +26,11 @@ Gateway 共用；密码哈希按上游 basic_auth 格式生成。
 
 首启后启用插件一次（dashboard 插件页或容器内
 `hermes plugins enable oneday`）并重启；App 以
-`GET /api/plugins/oneday/native/context` 能力串预检，
-插件缺席时隐藏入口不崩。
+`GET /api/plugins/oneday/context` 能力串预检，
+插件缺席时给安装引导不崩。已有原装 Hermes（非 compose
+整包）则一条命令装插件：
+`hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable`，
+或在 App 内代装同一标识（见 `../plugin/oneday/README.md`）。
 
 升级 = 换官方镜像 tag + 跑 parity 审计看契约 diff + 插件能力串
 降级判定 + 数据卷备份后重建容器；回滚 = 旧 tag + 备份恢复。

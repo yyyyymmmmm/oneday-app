@@ -30,6 +30,22 @@ Confirm you can log into the Dashboard in a browser with the same credentials yo
 
 App / Hermes / plugin gates and capability flags: [version-compatibility-contract.md](version-compatibility-contract.md). Prefer capability negotiation over hard version pins.
 
+### Install the OneDay plugin (required for feed / ideas / inbox / memory)
+
+Hodie runs on **stock Hermes (pinned release tag, currently v1.0.2) plus the OneDay plugin** — no Hermes patches, no custom image. Chat works without the plugin; the product surfaces above need it. Three ways to install, same identifier `yyyyymmmmm/oneday-app/plugin/oneday`:
+
+1. **One command** on the Hermes host, then restart dashboard/gateway:
+
+   ```sh
+   hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
+   hermes plugins doctor oneday   # expect zero warnings
+   ```
+
+2. **In-app**: connect Hodie first; when the plugin is missing the app offers to install it for you via the official `plugins.manage` RPC (same identifier, official security scan, restart notice shown before you confirm).
+3. **Manual / compose**: place `plugin/oneday/` at `$HERMES_HOME/plugins/oneday` (or use the read-only mount in [`backend/compose.yaml`](../backend/compose.yaml)), run `hermes plugins enable oneday`, and restart.
+
+Verify: `GET /api/plugins/oneday/context` (authenticated) returns `pluginVersion`, `features`, and `unavailable`; a 404 means the plugin is not installed or not enabled. Details: [`plugin/oneday/README.md`](../plugin/oneday/README.md).
+
 ## 2. Build the iOS app
 
 ### Requirements
@@ -113,6 +129,7 @@ Upload the zip in chat and ask Hermes to unpack skills / standing-context / cron
 | Files | Workspace listing loads |
 | Kit (if used) | Skills visible; optional cron jobs listed under 定时 |
 | Capabilities | New features appear only when `/v1/capabilities` says so |
+| OneDay plugin | `GET /api/plugins/oneday/context` returns features (404 = not installed/enabled) |
 
 ## 5. Incident rollback (short)
 

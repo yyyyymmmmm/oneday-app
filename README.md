@@ -10,11 +10,11 @@
 
 **Hodie is an open-source Muse: a personal AI companion that lives on your own [Hermes](https://github.com/NousResearch/hermes-agent) server.**
 
-Hodie is a native iOS app developed against Hermes Agent 0.23.5. The assistant inside is **Tiantian （天天）** — it remembers every “one day I will…” you have ever said, and helps you turn someday into today. **One Day is Today.**
+Hodie is a native iOS app that runs on **stock Hermes (pinned release tag, currently v1.0.2) plus the OneDay plugin** in this repo (`plugin/oneday`) — no Hermes patches, no custom image. The assistant inside is **Tiantian （天天）** — it remembers every “one day I will…” you have ever said, and helps you turn someday into today. **One Day is Today.**
 
 The brand mark is a blue geometric ring — a circle left open, like an unfinished “one day…”, with a single dot beside the gap: the full stop. The product character is **一日伴 (Day Companion)**, a felt character with a sun disk on the chest, used for avatars and empty states, not the app icon. Brand story and brand rights: [`BRAND.md`](BRAND.md).
 
-> **Status:** 1.0.7, build 342. MIT. Issues, PRs, and co-maintainers welcome.
+> **Status:** 1.0.19, build 354. OneDay plugin 0.2.0. MIT. Issues, PRs, and co-maintainers welcome.
 
 ## Screenshots
 
@@ -31,7 +31,7 @@ From left to right: connect to Hermes or try the demo, continue a conversation w
 - **Streaming chat that thinks out loud** — interleaved narration bubbles and tool rows while the agent works; a live “thinking” row with a rolling summary title, elapsed time, and tap-to-expand reasoning; settled turns collapse to a one-line `已思考（用时 X）· N 步` header with a server-written summary inside.
 - **Main chat + side chats** — one main conversation, side chats grouped by time in the drawer; feed （动态）, ideas （点子）, goals, and a file library as first-class pages.
 - **Hub** — tap the avatar for approvals and the activity ledger.
-- **Password sign-in** — on the Hodie server (modified Hermes) the dashboard password session authorizes the gateway directly, no API-key handoff; stock Hermes still uses the legacy key handoff, auto-detected by the app during transition (see *Server contract*).
+- **Password sign-in** — stock Hermes dashboard basic auth plus a one-time WS ticket; the app never silently takes the gateway key (see *Server contract*).
 - **Quick Deploy kit** — bundled Chinese skills / templates / cron (`hermes-native-skills-cn/`, 16 core skills, 46 on demand) installable in-app.
 - BYO models & providers, voice dictation, on-device connectors with per-dataset privacy switches, alternate app icons, iOS 26 Liquid Glass, EN / 简 / 繁 / FR.
 
@@ -50,8 +50,8 @@ From left to right: connect to Hermes or try the demo, continue a conversation w
                                    │ HTTPS: dashboard session + gateway API
 ┌──────────────────────────────────▼─────────────────────────────────────────┐
 │ Hermes server (self-hosted) — gateway :8642, dashboard :9119               │
-│ agent turns · sessions · tools · cron · thinking-summary plugin            │
-│ native feed/ideas module · approvals/activity hub                          │
+│ agent turns · sessions · tools · cron (stock Hermes, unpatched)            │
+│ OneDay plugin (/api/plugins/oneday/…): feed · ideas · inbox · memory · …   │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -59,18 +59,23 @@ Chat rendering is segment-based: narration, tool calls, and the final answer sea
 
 ## Server contract
 
-OneDay builds on official Hermes v0.23.5. Each user has a private instance and data volume. The backend setup guide covers the editable checkout, the replayable patch series and the instance template. [Backend setup](backend/README.md)
+OneDay runs on **official stock Hermes, pinned to a release tag (currently v1.0.2), plus one OneDay plugin** (`plugin/oneday`, identifier `yyyyymmmmm/oneday-app/plugin/oneday`). No Hermes source changes, no patches, no custom image; every OneDay product surface lives in the plugin namespace `/api/plugins/oneday/…`. Each user has a private instance and data volume. [Backend setup](backend/README.md)
 
-The client targets this build. The full surface is in [`docs/API-SURFACE.md`](docs/API-SURFACE.md); the load-bearing contracts:
+The full surface is in [`docs/API-SURFACE.md`](docs/API-SURFACE.md); the load-bearing contracts:
 
-- **Auth — password manages everything.** `POST /auth/password-login` issues a session (access token 12h, refresh 30d). That session authorizes both the dashboard and the gateway (`/v1/chat/completions`, `/v1/runs` + event stream, sessions, files). `API_SERVER_KEY` remains only as an optional machine-to-machine credential; clients never receive it. Servers without password-session support are detected via `/v1/capabilities` and fall back to the legacy key path during transition.
-- **Turns** stream as run events (`message.delta`, `message.interim`, `tool.started/completed`, `reasoning.available`, `approval.request`). Intermediate narration is a first-class segment, not part of the final answer.
-- **Thinking summary** — the server summarizes each turn's reasoning into titled sections after settle (`GET /api/plugins/thinking-summary/turn`), and publishes a rolling one-line title while reasoning streams (`.../live/current`). The client expands inline; raw reasoning is the fallback.
-- **Feed & ideas are native server modules** — a brief-guided background writer publishes feed posts; idea cards run, dismiss, and expire server-side. The client is a renderer plus actions.
+- **Auth** — stock dashboard basic auth plus a one-time WS ticket. The app never silently takes the gateway key; the gateway Bearer is only a user-supplied key.
+- **Chat** — upstream canonical WS (`/api/ws`, `submission_id` idempotency, native steer/stop/resolve-unknown verbs); the app keeps the outbox/ledger/unknown-state handling and only swaps the delivery port.
+- **Capability preflight** — `GET /api/plugins/oneday/context` returns `pluginVersion`, `identifier`, the `minAppVersion` / `recommendedAppVersion` / `compatibleHermes` gate, `features`, and `unavailable` reason codes. A 404 means the plugin is not installed/enabled: the app offers in-app installation instead of failing silently.
+- **Feed, ideas, inbox, memory, activity** — OneDay plugin surfaces (plugin_db SQLite, native cron + plugin tools for generation). The client is a renderer plus actions.
 
 ## Quick start
 
-1. Deploy the OneDay build of Hermes using the [backend setup guide](backend/README.md). Check the service with `curl -fsS https://YOUR_HOST/health`
+1. Deploy stock Hermes (pinned tag) using the [backend setup guide](backend/README.md), then install the OneDay plugin — one command on the host, or let the app install it for you after first connect:
+
+```sh
+hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
+curl -fsS https://YOUR_HOST/health
+```
 2. Build Hodie:
 
 ```sh
@@ -93,7 +98,7 @@ tuist install && tuist generate   # Xcode 26 + Tuist; scheme OneDayApp
 - `main` is the only long-lived branch; it always builds.
 - Work happens on short-lived `work/<topic>` branches in separate git worktrees — **one writer per branch**, parallel lines never share a worktree.
 - Merge to `main` only on green build; delete the branch and its worktree after merging. No branch outlives its package.
-- Server-side （本体） changes are developed in a separate dev container and land back as patch sets; the production server is never edited in place.
+- Hermes itself is never patched: server-side OneDay features land in the plugin (`plugin/oneday`); upgrades move the pinned stock tag and re-run the parity audit.
 
 ## Documentation
 

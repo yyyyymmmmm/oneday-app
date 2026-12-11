@@ -7,17 +7,48 @@
 SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`，缺省
 `~/.hermes/plugin-data/oneday/data.db`），能力串 `storage` 字段明示走哪条。
 
-安装：把本目录放进宿主 `$HERMES_HOME/plugins/oneday`（官方
-`hermes plugins install` 只接受目录名/Git URL，本地目录走等价
-手动放置），`hermes plugins doctor oneday` 须零警告（工具/钩子
-须在 `plugin.yaml` 的 provides_tools/provides_hooks 声明），
-再 `hermes plugins enable oneday` 并重启 dashboard。2026-12-12
-已在 NAS 现行 v1.0.0 实例实装验收：context 实返 11 features、
-产品面 25 项路由检查全通（push=relay_not_configured 明示）。
-`GET /api/plugins/oneday/context` 一次返回 `pluginVersion`、`features`、
-`unavailable`（feature→原因码）、`operations`（operation→feature 绑定表）。
+## 安装（三路，任选其一）
+
+可装标识定版：`yyyyymmmmm/oneday-app/plugin/oneday`
+（上游 `owner/repo/subdir` 简写，`plugins_cmd._resolve_git_url`
+解析为克隆 `yyyyymmmmm/oneday-app` 后取子目录 `plugin/oneday`；
+当前版本 0.2.0，兼容原装 Hermes `>=1.0.2`、App `>=1.0.19`）。
+
+1. **一条命令（已有原装 Hermes，推荐）**：在 Hermes 宿主上跑
+
+   ```sh
+   hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
+   ```
+
+   `--enable` 为上游官方开关（装完自动启用、跳过确认提示；
+   见上游 `hermes_cli/subcommands/plugins.py` install 解析器）。
+   装完重启 dashboard（及 gateway）使路由与工具生效，再以
+   `hermes plugins doctor oneday` 复核零警告。
+2. **App 内代装（不碰终端）**：OneDay App 首连后预检
+   `GET /api/plugins/oneday/context`，404 即未装；用户在 App 内
+   复核（版本/来源/重启影响）确认后，App 经官方
+   `plugins.manage` RPC 代装同一标识
+   （`action:"install", identifier:"yyyyymmmmm/oneday-app/plugin/oneday", enable:true`），
+   装完回读 context + 路由探活才报成功。代装走官方安全扫描，
+   扫描拒绝时 App 明示原因、不绕过。
+3. **手动放目录（离线/自托管 compose）**：把本目录放进宿主
+   `$HERMES_HOME/plugins/oneday`（或 compose 只读挂载到该路径，
+   见 `backend/README.md`），`hermes plugins doctor oneday` 须零
+   警告（工具/钩子须在 `plugin.yaml` 的
+   provides_tools/provides_hooks 声明），再
+   `hermes plugins enable oneday` 并重启 dashboard。
+
+2026-12-12 已在 NAS 现行 v1.0.0 实例实装验收：context 实返
+11 features、产品面 25 项路由检查全通
+（push=relay_not_configured 明示）。
+`GET /api/plugins/oneday/context` 一次返回 `pluginVersion`、
+`identifier`（可装标识）、`minAppVersion` /
+`recommendedAppVersion`（兼容门：低于 min 须提示升级 App、
+低于 recommended 仅软提示）、`compatibleHermes`（已验证的
+原装 Hermes 范围）、`features`、`unavailable`
+（feature→原因码）、`operations`（operation→feature 绑定表）。
 任一 `/api/plugins/oneday/*` 返回 404 = 插件未装/未启用，App 须按
-`pluginRequired` 处理（隐藏入口、不崩、不重试），不得当普通业务错误。
+`pluginRequired` 处理（给安装引导、不崩、不重试），不得当普通业务错误。
 
 ## 路由表（operation → feature）
 

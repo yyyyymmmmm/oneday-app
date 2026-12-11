@@ -9,7 +9,7 @@
 | 项 | 所属期 | 状态 |
 |---|---|---|
 | OneDay 插件骨架（plugin.yaml + `__init__.py` + `dashboard/plugin_api.py`） | 一期 | 施工中（线 A），未在本线验证 |
-| `native/context` 一次返回 pluginVersion+features+unavailable 原因码表 | 一期 | 施工中；验收以原装 v1.0.2 零补丁实返一证 |
+| `GET /api/plugins/oneday/context` 一次返回 pluginVersion+identifier+兼容门+features+unavailable 原因码表 | 一期 | 已落地（插件 0.2.0）；验收以原装 v1.0.2 零补丁实返一证 |
 | 路由表每 operation 绑 feature、请求前预检、404→pluginRequired | 一期 | 施工中 |
 | 产品面迁入（回执/analytics/头像/文件库/推送登记） | 一期 | 施工中，见 API-SURFACE 插件面表 |
 | feed/ideas 能力串 | 二期 | 未实现，能力串不得提前宣称可用 |
@@ -17,14 +17,24 @@
 
 ## Wire behavior（线上行为）
 
-- 插件经官方机制安装：`hermes plugins install … --enable`，
-  或 App 内 `plugins.manage` 代装（带精确版本、经官方安全
-  扫描）；路由挂 `/api/plugins/oneday/…`，在 Dashboard
-  鉴权门之后。agent 侧经 `register(ctx)` 注册工具/命令/hook，
-  WS 上 `plugin.<id>.<name>` RPC 可反向问客户端。
-- `native/context` 一次返回：pluginVersion、features 能力串
-  集合、unavailable 原因码表。版本号只携带不比较——兼容判定
-  只查能力不查版本（学 bighelp），与 parity 台账钉 tag 管
+- 插件经官方机制安装，可装标识定版
+  `yyyyymmmmm/oneday-app/plugin/oneday`（上游
+  `owner/repo/subdir` 简写），三路任选：①一条命令
+  `hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable`；
+  ②App 内代装——首连预检 context（404=未装），用户复核
+  （版本/来源/扫描/重启影响）确认后 App 经 `plugins.manage`
+  RPC 以同一标识 `enable:true` 代装，经官方安全扫描，装完
+  回读 context+路由探活才报成功；③手动把 `plugin/oneday/`
+  放进 `$HERMES_HOME/plugins/oneday` 后 doctor+enable+重启。
+  路由挂 `/api/plugins/oneday/…`，在 Dashboard 鉴权门之后。
+  agent 侧经 `register(ctx)` 注册工具/命令/hook，WS 上
+  `plugin.<id>.<name>` RPC 可反向问客户端。
+- `GET /api/plugins/oneday/context` 一次返回：pluginVersion、
+  identifier、minAppVersion / recommendedAppVersion /
+  compatibleHermes 兼容门、features 能力串集合、unavailable
+  原因码表、operations 绑定表。兼容判定以能力串为主、兼容门
+  兜底（低于 minAppVersion 提示升级 App、低于
+  recommendedAppVersion 仅软提示），与 parity 台账钉 tag 管
   跟随是两条腿，不互相替代。
 - 每个 operation 绑一个 feature；能力缺失时服务端以
   unavailable 原因码明说为什么不可用，不静默 404 冒充无此功能。

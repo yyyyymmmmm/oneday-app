@@ -10,11 +10,11 @@
 
 **Hodie（有天）是开源版 Muse：住在你自己的 [Hermes](https://github.com/NousResearch/hermes-agent) 服务器上的个人 AI 助手。**
 
-原生 iOS App，基于 Hermes Agent 0.23.5 开发。助手名叫**天天**——记住你说过的每一句「有天我会……」，在合适的时候把它递回你手边，陪你把「有天」过成「这一天」。
+原生 iOS App，跑在**官方原装 Hermes（钉 release tag，现行 v1.0.2）+ 本仓 OneDay 插件**（`plugin/oneday`）之上——不改官方源码、无补丁、无自建镜像。助手名叫**天天**——记住你说过的每一句「有天我会……」，在合适的时候把它递回你手边，陪你把「有天」过成「这一天」。
 
 品牌标记是蓝色几何环标：环没有合拢，像一句没说完的「有天……」，缺口旁一点是落下的句号。视觉角色**一日伴**（胸口日轮的毛毡角色）用于头像与空态，不作 App 图标。品牌故事与权利边界见 [`BRAND.md`](BRAND.md)。
 
-> **状态：** 1.0.7，build 342。MIT。欢迎 issue、PR 与共同维护者。
+> **状态：** 1.0.19，build 354。OneDay 插件 0.2.0。MIT。欢迎 issue、PR 与共同维护者。
 
 ## 截图
 
@@ -31,7 +31,7 @@
 - **边思考边回复**：多步任务中旁白气泡与工具行交织；思考行带滚动摘要标题、已用时、点按原地展开推理；落定收成一行「已思考（用时 X）· N 步」，展开是服务端整理好的摘要。
 - **主线聊天＋旁聊**：抽屉里旁聊按时间分组；动态、点子、目标、资源库各自成页。
 - **中枢**：点头像打开审批与活动记录。
-- **密码登录**：Hodie 服务端（改本体版）密码管全部，面板密码会话直接授权网关、不交接 API 钥匙；原装 Hermes 仍走旧钥匙交接，App 自动探测分流，过渡期双轨（见「服务端契约」）。
+- **密码登录**：原装 Hermes Dashboard basic 原生登录 + WS 一次性票据；App 不静默取网关钥匙（见「服务端契约」）。
 - **快速部署包**：内置中文技能/模板/定时任务（`hermes-native-skills-cn/`，16 项核心技能、46 项按需启用），App 内一键部署。
 - 自带模型与提供商、语音听写、设备连接器（按数据集隐私开关）、备用 App 图标、iOS 26 Liquid Glass、EN / 简 / 繁 / FR。
 
@@ -46,26 +46,31 @@ App/Resources         资产目录＋部署包 zip
 hermes-native-skills-cn/  部署包母本（技能、提示词）
         │ HTTPS：面板会话＋网关 API
 Hermes 服务器（自托管）网关 :8642、仪表盘 :9119
-        智能体轮次 · 会话 · 工具 · 定时任务 · 思考摘要插件
-        动态/点子原生模块 · 审批/活动枢纽
+        智能体轮次 · 会话 · 工具 · 定时任务（原装 Hermes，零补丁）
+        OneDay 插件（/api/plugins/oneday/…）：动态 · 点子 · 回执 · 记忆 · …
 ```
 
 聊天渲染按段装配：旁白、工具调用、最终答复在流式中依次封段，直播与历史同一序。设计决定记在 [`docs/DESIGN-V4.md`](docs/DESIGN-V4.md) 编号节中，代码注释引用节号。
 
 ## 服务端契约
 
-每位用户使用独立 Hermes 实例和私有数据卷。后端基于官方 v0.23.5，当前仓库包含与线上基线的差异、后续修改和实例部署模板。[后端开发与部署](backend/README.md)
+形态定版：**官方原装 Hermes 钉 release tag（现行 v1.0.2）+ 一个 OneDay 插件**（`plugin/oneday`，可装标识 `yyyyymmmmm/oneday-app/plugin/oneday`）。不动官方源码、无补丁、无自建镜像；自创产品面全在插件命名空间 `/api/plugins/oneday/…`。每位用户一个独立实例和私有数据卷。[后端开发与部署](backend/README.md)
 
 客户端接口全表见 [`docs/API-SURFACE.md`](docs/API-SURFACE.md)，承重契约：
 
-- **鉴权——密码管全部。** `POST /auth/password-login` 发会话（访问令牌 12 小时、刷新 30 天），同时授权仪表盘与网关（对话、runs＋事件流、会话、文件）。`API_SERVER_KEY` 只作可选机器凭据，永不交给客户端；不支持密码会话的旧服经 `/v1/capabilities` 探测、过渡期走旧钥匙路。
-- **轮次**以 run 事件流式下发（`message.delta`、`message.interim`、`tool.started/completed`、`reasoning.available`、`approval.request`）；步间旁白是独立段，不是终条的一部分。
-- **思考摘要**：服务端在落定后把推理整理成带小标题的摘要（`GET /api/plugins/thinking-summary/turn`），思考中发布滚动一行标题（`.../live/current`）；客户端原地展开，原文兜底。
-- **动态与点子是服务端原生模块**：提示词引导的后台撰写发动态帖；点子卡在服务端运行、忽略、过期。客户端只渲染与发动作。
+- **鉴权**：Dashboard basic 原生 + WS 一次性票据；App 不静默取网关钥匙，网关 Bearer 只认用户自备密钥。
+- **聊天**：上游 canonical WS（`/api/ws`，`submission_id` 幂等、steer/stop/resolve-unknown 原生动词）；App 保发件箱/账本/未知态，只换投递口。
+- **能力预检**：`GET /api/plugins/oneday/context` 一次返回 `pluginVersion`、`identifier`、`minAppVersion` / `recommendedAppVersion` / `compatibleHermes` 兼容门、`features` 与 `unavailable` 原因码。404 = 插件未装/未启用，App 给代装引导、不静默失败。
+- **动态、点子、回执、记忆、台账**：OneDay 插件面（plugin_db SQLite；生成走原生 cron + 插件工具）。客户端只渲染与发动作。
 
 ## 快速开始
 
-1. 按[后端开发与部署](backend/README.md)部署 OneDay 版本的 **Hermes**——[官方仓库](https://github.com/NousResearch/hermes-agent)，冒烟：`curl -fsS https://YOUR_HOST/health`
+1. 按[后端开发与部署](backend/README.md)部署官方原装 **Hermes**（钉 tag，[官方仓库](https://github.com/NousResearch/hermes-agent)），再装 OneDay 插件——宿主上一条命令，或首连后在 App 内代装：
+
+```sh
+hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
+curl -fsS https://YOUR_HOST/health
+```
 2. 构建 Hodie（有天）：`tuist install && tuist generate`（Xcode 26＋Tuist，方案 OneDayApp）
 3. 在「密码登录」中填写服务器地址、面板账号和密码，点「验证并连接」。也可以先点「先体验一下（无需服务器）」。
 4. 可选：**设置 → 搜索「部署包」**装中文 kit。
@@ -83,7 +88,7 @@ Hermes 服务器（自托管）网关 :8642、仪表盘 :9119
 - `main` 唯一长命分支，永远可构建。
 - 一线一分支一 worktree（`work/<topic>`），同分支同时只有一个写者。
 - 构建绿才合 main；合后删分支与 worktree，不留无主分支。
-- 本体（Hermes 服务端）改动在开发容器做，定版以补丁包回迁主服；生产服不原地改。
+- Hermes 本体永不打补丁：服务端 OneDay 功能只进插件（`plugin/oneday`）；升级 = 换钉住的原装 tag + 跑 parity 审计。
 
 ## 文档
 

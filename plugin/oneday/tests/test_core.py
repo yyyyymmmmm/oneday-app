@@ -21,6 +21,20 @@ class CoreTest(unittest.TestCase):
     def test_context_operations_bound(self):
         ctx = core.context()
         self.assertEqual(ctx["notFoundSemantics"], "pluginRequired")
+        self.assertEqual(ctx["pluginVersion"], "0.2.0")
+        self.assertEqual(ctx["identifier"],
+                         "yyyyymmmmm/oneday-app/plugin/oneday")
+        self.assertEqual(ctx["minAppVersion"], core.MIN_APP_VERSION)
+        self.assertEqual(ctx["recommendedAppVersion"],
+                         core.RECOMMENDED_APP_VERSION)
+        self.assertEqual(ctx["compatibleHermes"], core.COMPATIBLE_HERMES)
+        self.assertFalse(set(ctx["features"]) & set(ctx["unavailable"]))
+        # plugin.yaml / dashboard manifest versions stay in sync with core.
+        base = Path(__file__).resolve().parent.parent
+        self.assertIn('version: "0.2.0"', (base / "plugin.yaml").read_text())
+        import json as _json
+        manifest = _json.loads((base / "dashboard/manifest.json").read_text())
+        self.assertEqual(manifest["version"], core.PLUGIN_VERSION)
         self.assertIn("push", ctx["unavailable"])  # no relay configured in test
         self.assertTrue(all(op in ctx["operations"] for op in
                             ("push.register", "files.catalog", "avatar.get")))

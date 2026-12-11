@@ -8,7 +8,22 @@ from __future__ import annotations
 import base64, hashlib, hmac, json, os, secrets, sqlite3, time, urllib.request
 from pathlib import Path
 
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
+# Install identifier (owner/repo/subdir shorthand, upstream plugins_cmd
+# _resolve_git_url): the one source App 代装 and the CLI one-liner both use.
+PLUGIN_IDENTIFIER = "yyyyymmmmm/oneday-app/plugin/oneday"
+# Compatibility gate semantics (returned by context(), enforced client-side):
+# - MIN_APP_VERSION: oldest OneDay App that understands this plugin's
+#   context/features contract; older Apps must prompt to upgrade the App,
+#   not silently hide plugin features.
+# - RECOMMENDED_APP_VERSION: App version this plugin release was verified
+#   against; below it (but >= MIN) is upgradeRecommended, not a hard block.
+# - COMPATIBLE_HERMES: stock Hermes release range this plugin is verified
+#   on (pinned tag v1.0.2); outside it the plugin still loads, but the App
+#   surfaces the mismatch instead of assuming parity.
+MIN_APP_VERSION = "1.0.19"
+RECOMMENDED_APP_VERSION = "1.0.19"
+COMPATIBLE_HERMES = ">=1.0.2"
 # operation -> feature. Every route in dashboard/plugin_api.py binds one of these.
 OPERATIONS = {
     "context.get": "context",
@@ -54,6 +69,10 @@ def context() -> dict:
     features = sorted(set(OPERATIONS.values()))
     return {
         "plugin": "oneday", "pluginVersion": PLUGIN_VERSION,
+        "identifier": PLUGIN_IDENTIFIER,
+        "minAppVersion": MIN_APP_VERSION,
+        "recommendedAppVersion": RECOMMENDED_APP_VERSION,
+        "compatibleHermes": COMPATIBLE_HERMES,
         "features": [f for f in features if f not in un],
         "unavailable": un,
         "operations": OPERATIONS,

@@ -8,7 +8,7 @@ OneDay 插件。
 
 1. **能力位协商优先，版本号只做底线兜底**：不要求 App、
    Hermes、插件同步发版。插件能力经
-   `GET /api/plugins/oneday/native/context` 的 features 与
+   `GET /api/plugins/oneday/context` 的 features 与
    unavailable 原因码声明，客户端请求前预检、缺席隐藏入口；
    上游能力经 canonical 握手（client.hello 回帧）判定。
 2. **向后兼容窗口（N-1 / N-2）**：Hermes 与插件升级后至少
@@ -24,7 +24,9 @@ OneDay 插件。
 
 - **Hermes**：`/api/health` 版本与 ready 帧能力
   （session_authority 等，判 authority 只认 ready 帧）。
-- **OneDay 插件**：context 能力串 + minAppVersion /
-  recommendedAppVersion 与存活状态。
+- **OneDay 插件**：`GET /api/plugins/oneday/context` 能力串
+  （pluginVersion / identifier / features / unavailable）+
+  minAppVersion / recommendedAppVersion / compatibleHermes
+  兼容门与存活状态；404 = 未装/未启用（pluginRequired）。
 - **OneDay App**：连接阶段读版本门禁，运行时按
   `CapabilityNegotiation` 逐项判定能力可用性。
