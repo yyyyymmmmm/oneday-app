@@ -12,7 +12,7 @@
 | interim 位置推断标记（约 116 行近原样学 bighelp） | 一期 | 施工中 |
 | 历史映射接线决策（`init(history:)` 接上产 parts 或删之重写） | 一期 | 二选一同批落定，不许悬空；结论回填本表 |
 | 分段 fixture 四场景 | 一期 | 验收项，未回填 |
-| fold 改 canonical part 事件、单一 RowBuilder、双行构建删除 | 二期 | 未实现 |
+| fold 改 canonical part 事件、单一 RowBuilder、双行构建删除 | 二期 | 单一 RowBuilder 核心已落（CanonicalRowBuilder，直播=历史 fixture）；双行构建删除待主链切换 |
 | 整 turn 折叠 / workedSinceWords 静默合并 / 连续工具 run 聚合 | 二期 | 未实现，只选一种样式 |
 | 标记扫描族删除、旧历史卡降级纯文本 | 三期 | 未实现，须降级清单先行 |
 

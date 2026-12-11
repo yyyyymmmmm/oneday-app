@@ -11,7 +11,7 @@
 | 每 socket 发 `client.capabilities` | 一期 | 施工中（线 B），未在本线验证 |
 | `client.hello` 单往返握手（能力+水位） | 一期 | 施工中；零期真实例（v1.0.0）已实抓 ready 帧与 hello 接受形态 |
 | WS 重连梯（full-jitter 0.3s 基、15s 封顶） | 一期 | 施工中（学 HQ） |
-| 发送迁 canonical `prompt.submit` | 二期 | 未实现；一期发送仍走 runs，本篇不承诺发送语义 |
+| 发送迁 canonical `prompt.submit` | 二期 | 二期核心+WS RPC 已落（CanonicalChatCore/GatewaySyncClient 动词）；主发送链切换待 canonical 事件消费接线，见 docs/chat-turn-contract.md 已知缺口 |
 | multiplex_profiles 与一用户一实例相冲的关/绕实证 | 一期 | 待同批验，未结论 |
 
 ## Wire behavior（线上行为）

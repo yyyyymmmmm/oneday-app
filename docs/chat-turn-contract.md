@@ -1,17 +1,44 @@
-# 聊天轮次、行身份与忙时回执
+# Chat turn contract (canonical authority, phase 2)
 
-用户消息的本地 UUID 标识发起轮次，`runID` 标识服务端运行，`clientMessageID` 是一次提交的幂等键。三者不可互换。直播中的工具、思考预览与正文保留事件次序；标题和摘要只能装饰所属轮，不是运行状态的来源。
+Retired: the old runs contract (`POST /v1/runs`, busy_mode wire, status
+polling + transcript guessing) is superseded by this document; code paths
+still on runs are tracked as phase-2 remaining work, not as contract.
 
-时间线先按稳定顺序整理记录，再将显式拥有者的内容放回对应用户轮。进展说明和最终答复按事件顺序独立成段。工具与思考的边界封存上一段，直播行键包含部件 ID。服务端显式标注 final_answer 时，首个正文增量即可开启答案段。历史记录保留各段的服务端行号。较老的历史没有轮次字段时保留邻接回退，不伪造服务端归属。删除半截时不能删除插话用户消息。
+## Wire behavior
+- One dialect: WS `/api/ws`, `client.capabilities` on every socket,
+  `client.hello` handshake with watermarks/replay.
+- Send: `prompt.submit` is always queue intent. `submission_id` =
+  clientMessageID; same-id resend (incl. after app kill) returns the same
+  admission and runs one turn (exactly-once, phase-0 real-instance proof).
+- Busy verbs are separate: `session.steer` / `session.redirect` /
+  `session.interrupt` (Stop passes `hold_queue:true`), fenced by
+  `execution_generation`. Default busy mode: steer.
+- Unknown: same-key resend, `prompt.receipt` lookup,
+  `prompt.resolve_unknown` releases FIFO. No text reconciliation, no
+  restart park.
+- Queue: `prompt.cancel` (queued entry, no turn), `prompt.resume_queue`,
+  `prompt.replace_queued`, `prompt.steer_queued`; pending admissions join
+  the queue card (edit/withdraw/send-now).
+- Attachments: `image.attach_bytes` / `file.attach`, then
+  `attachments:[{path,mime}]` on submit. No base64 tail, no `@file:` text.
+- Admission status: queued/started/unknown/terminal (+cancelled/steered);
+  presentation is accepted-unbound / bound(user_row_id) / unknown.
 
-| 用户操作 | 服务端事实 | 客户端处理 |
-| --- | --- | --- |
-| 插话 | `steered` 和目标运行 | 同一用户气泡标记已接收；不另行消费目标运行，不声称模型已采用 |
-| 插话 | 拒绝插入、降级创建排队运行 | 显示降级，跟踪新运行 |
-| 排队 | 独立运行或本地等待提交 | 维持自己的轮次和提交键；不写回输入框 |
-| 打断 | 已中断的运行 ID 或降级回执 | 只在确认中断时显示已打断 |
-| 任一操作 | 限流、超时或投递不确定 | 不显示成功；同一请求重放使用原键与原模式 |
+## Client policy
+- Ledger-first + ordered submission pump + optimistic entry stay (our
+  strength); only the delivery port changes.
+- Stop: epoch invalidates in-flight sends, queue parks until Resume, late
+  frames dropped, partial extend-only, failed stop never drops a reply;
+  stop receipt means "requested", terminal truth is `session.info`.
+- Failure: only explicit admission-layer rejection codes prove
+  not-accepted; everything else is unknown-unconfirmed (in-place failed
+  row retained, explicit-rejection vs unknown presented separately).
+- Presentation: single RowBuilder over canonical segments, live == history;
+  workedSinceWords merge, consecutive tool run, interim weakening,
+  whole-turn fold. Streaming: adaptive apply 50/90/150ms, layout throttle,
+  precise change set, anchor/follow, tail-160 windowing.
 
-旧终态 `pending_steer` 只有文本。仅当目标运行和文本唯一匹配时，原气泡才可切成排队轮并领取新提交键；重复终态不重复排队。无法唯一匹配时保留原消息，不自动猜测。协议没有逐条“已采用”回执。
-
-后端变更在 `Scripts/hermes-busy-receipts.patch`，用 `Scripts/ci/test_hermes_steer_receipt.py` 在 Hermes 环境验证。源码变更不等于运行中的网关已加载；部署需安排无在途运行的窗口。上线验收至少覆盖：生成中插话、同键重试、拒绝后排队、主动打断、断网再连、切换会话与应用重启。不能以单测代替这些联调。
+## Known gaps
+- Main ChatView send chain still drives runs until canonical event
+  consumption replaces runEvents; core + WS RPC verbs landed first so the
+  swap is one seam. Real-device busy/stop/attachment proof pending device.

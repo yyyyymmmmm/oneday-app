@@ -24,5 +24,6 @@
 `ONEDAY_APNS_ENTITLEMENTS` / `ONEDAY_APNS_ENVIRONMENT` 设置不变（见 git
 历史旧版说明）；向插件登记成功只说明服务器已保存设备记录。
 
+relay 本体已建（`relay/relay.py`，stdlib，封缄登记/投递、APNs 发送经 `ONEDAY_APNS_SENDER_CMD` 外接、未配时 503 明说不假送达，单测绿）。
 未验证明说：真机 APNs 送达（锁屏可达、relay 只见密文的线上实证）待真机
 验收，本期只有插件侧封缄/解封与登记的单测证据，不冒充已送达。
