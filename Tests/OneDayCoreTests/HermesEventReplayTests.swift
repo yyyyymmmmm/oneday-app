@@ -265,9 +265,7 @@ final class HermesEventReplayTests: XCTestCase {
             delta(1, "我查"),
             reasoning(2, "需要 ls"),
             toolStart(3, "a"), toolDone(4, "a"),
-            delta(5, "
-
-完成"),
+            delta(5, "\n\n完成"),
             completed(6, "完成"),
         ])
         XCTAssertEqual(
