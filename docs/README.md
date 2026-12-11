@@ -28,6 +28,7 @@ English is the default for the repository front door ([`README.md`](../README.md
 | :--- | :--- |
 | [API-SURFACE.md](API-SURFACE.md) | Hermes API surface this client targets |
 | [API-PATHS.txt](API-PATHS.txt) | Path inventory |
+| [spec/](spec/01-ws-connection-handshake.md) | Contract specs: WS handshake / incremental sync / segmentation / plugin capabilities |
 | [version-compatibility-contract.md](version-compatibility-contract.md) | App / Hermes / companion version gates |
 | [hub-activity-retention.md](hub-activity-retention.md) | Hub activity retention rules |
 
