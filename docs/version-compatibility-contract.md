@@ -1,22 +1,30 @@
-# 三方版本兼容与能力协商契约（#3 / #23）
+# 版本兼容与能力协商契约
 
-状态：**已拍板（上架前基准口径）**  
-适用三方：OneDay iOS App、Hermes API Server、Companion 伴生服务
+状态：现行口径（2026-12-12 四期清仓按原装+插件形态重写）。
+适用三方：OneDay iOS App、官方原装 Hermes（钉 release tag）、
+OneDay 插件。
 
-## 1. 核心原则
+## 核心原则
 
-1. **能力位协商优先，版本号只做底线兜底**：绝不要求 App、服务端、伴生三方同步发版。所有新功能一律通过 `GET /v1/capabilities` 的 `features` 布尔位声明，客户端未检测到对应能力位时自动隐藏入口或降级旧路径。
-2. **向后兼容窗口（N-1 / N-2）**：服务端与伴生升级后，必须至少兼容前 **1~2 个**已发布的 App 正式版本；新增字段一律可选，禁止删除或变更既有字段语义。
-3. **三态版本门禁**（客户端单源：`Sources/OneDayCore/ReleaseGatesAndHealth.swift` 中 `VersionCompatibilityGate`）：
+1. **能力位协商优先，版本号只做底线兜底**：不要求 App、
+   Hermes、插件同步发版。插件能力经
+   `GET /api/plugins/oneday/native/context` 的 features 与
+   unavailable 原因码声明，客户端请求前预检、缺席隐藏入口；
+   上游能力经 canonical 握手（client.hello 回帧）判定。
+2. **向后兼容窗口（N-1 / N-2）**：Hermes 与插件升级后至少
+   兼容前 1~2 个已发布 App 版本；新增字段一律可选，禁止删除
+   或变更既有字段语义。
+3. **三态版本门禁**（客户端单源
+   `Sources/OneDayCore/ReleaseGatesAndHealth.swift` 的
+   `VersionCompatibilityGate`）：compatible 正常运行；
+   upgradeRecommended 软提示不阻断；incompatible 硬拦截
+   （仅破坏性协议变更或高危安全修复）。
 
-| 状态 | 触发条件 | 客户端行为 |
-| :--- | :--- | :--- |
-| `compatible` | `appVersion >= recommendedAppVersion`（或未配置推荐线） | 正常运行，无打扰提示。 |
-| `upgradeRecommended` | `minAppVersion <= appVersion < recommendedAppVersion` | 顶部/设置页展示可关闭的软提示，引导升级，不阻断使用。 |
-| `incompatible` | `appVersion < minAppVersion` | 连接流硬拦截，明确提示最低要求版本号并引导升级（仅限破坏性协议变更或高危安全修复）。 |
+## 信息发布单点
 
-## 2. 三方信息发布单点
-
-- **Hermes API Server**：通过 `GET /v1/capabilities` 发布 `features`（功能级能力位，如 `settings_registry`、`options_card`、`self_reactions`、`push_tokens`）与 `endpoints`。
-- **Companion 伴生服务**：通过伴生 info 接口发布 `minAppVersion`（底线版本）与 `recommendedAppVersion`（推荐版本），以及服务存活状态。
-- **OneDay App**：连接阶段读取版本门禁并运行 `VersionCompatibilityGate.evaluate(_:)`，运行时按 `CapabilityNegotiation` 判定逐项能力可用性。
+- **Hermes**：`/api/health` 版本与 ready 帧能力
+  （session_authority 等，判 authority 只认 ready 帧）。
+- **OneDay 插件**：context 能力串 + minAppVersion /
+  recommendedAppVersion 与存活状态。
+- **OneDay App**：连接阶段读版本门禁，运行时按
+  `CapabilityNegotiation` 逐项判定能力可用性。

@@ -1,23 +1,50 @@
+# OneDay instance: stock Hermes (official image, pinned release tag)
+# + the OneDay plugin mounted read-only into HERMES_HOME/plugins.
+# No locally built image, no patches. Upgrade = bump the image tag,
+# run the parity audit, recreate. Rollback = previous tag + data backup.
+#
+# Per instance: pick a unique Compose project name and host ports, set
+# INSTANCE_LOGIN / INSTANCE_PASSWORD_HASH / INSTANCE_SESSION_SECRET /
+# INSTANCE_DASHBOARD_PORT / INSTANCE_GATEWAY_PORT, then:
+#   docker compose -p <instance> -f backend/compose.yaml up -d
+# First boot: enable the plugin once (dashboard plugin page or
+# `hermes plugins enable oneday` in the gateway container), restart.
+# Host ports bind loopback only; a reverse proxy fronts the instance.
+
+x-hermes: &hermes
+  image: nousresearch/hermes-agent:v1.0.2
+  restart: unless-stopped
+  volumes:
+    - data:/opt/data
+    - ../plugin/oneday:/opt/data/plugins/oneday:ro
+    - ../hermes-native-skills-cn/standing-context/SOUL.md:/opt/hermes/docker/SOUL.md:ro
+    - ../hermes-native-skills-cn/skills/claude-chat-cards:/opt/hermes/skills/oneday/claude-chat-cards:ro
+    - ../hermes-native-skills-cn/skills/claude-doc-markdown:/opt/hermes/skills/oneday/claude-doc-markdown:ro
+    - ../hermes-native-skills-cn/skills/claude-idea-capture:/opt/hermes/skills/oneday/claude-idea-capture:ro
+
+x-auth-env: &auth-env
+  HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${INSTANCE_LOGIN:?set the instance login}
+  HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH: ${INSTANCE_PASSWORD_HASH:?set the instance password hash}
+  HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
+
 services:
-  hermes:
-    build: ./hermes
-    restart: unless-stopped
+  gateway:
+    <<: *hermes
     command: ["gateway", "run"]
     environment:
-      HERMES_DASHBOARD: "1"
-      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${INSTANCE_LOGIN:?set the instance login}
-      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH: ${INSTANCE_PASSWORD_HASH:?set the instance password hash}
-      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
+      <<: *auth-env
       API_SERVER_HOST: 0.0.0.0
     ports:
-      - "127.0.0.1:${INSTANCE_DASHBOARD_PORT:?set the dashboard port}:9119"
       - "127.0.0.1:${INSTANCE_GATEWAY_PORT:?set the gateway port}:8642"
-    volumes:
-      - data:/opt/data
-      - ../hermes-native-skills-cn/standing-context/SOUL.md:/opt/hermes/docker/SOUL.md:ro
-      - ../hermes-native-skills-cn/skills/claude-chat-cards:/opt/hermes/skills/oneday/claude-chat-cards:ro
-      - ../hermes-native-skills-cn/skills/claude-doc-markdown:/opt/hermes/skills/oneday/claude-doc-markdown:ro
-      - ../hermes-native-skills-cn/skills/claude-idea-capture:/opt/hermes/skills/oneday/claude-idea-capture:ro
+
+  dashboard:
+    <<: *hermes
+    command: ["dashboard", "--host", "0.0.0.0", "--no-open"]
+    depends_on:
+      - gateway
+    environment: *auth-env
+    ports:
+      - "127.0.0.1:${INSTANCE_DASHBOARD_PORT:?set the dashboard port}:9119"
 
 volumes:
   data: {}

@@ -226,7 +226,7 @@ struct CloudComputerListView: View {
         store.cloudComputers.filter { $0.configured == true }.count
     }
 
-    private func computerListRow(_ connection: CompanionConnection) -> some View {
+    private func computerListRow(_ connection: ComputerConnection) -> some View {
         let status = ConnectionStatusWording.evaluate(connection)
         let isHub = connection.id == hubComputerID
             || (hubComputerID.isEmpty
@@ -305,7 +305,7 @@ struct CloudComputerDetailView: View {
     @State private var boxStore = BoxBridgeStore()
     @State private var openingTakeover = false
 
-    private var connection: CompanionConnection? {
+    private var connection: ComputerConnection? {
         store.connections.first { $0.id == connectionID }
     }
 
@@ -600,7 +600,7 @@ struct CloudComputerDetailView: View {
     }
 
     @ViewBuilder
-    private func desktopPreviewCard(connection: CompanionConnection) -> some View {
+    private func desktopPreviewCard(connection: ComputerConnection) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
             if let shot = boxStore.screenshot,
                let data = shot.imageData,
@@ -682,7 +682,7 @@ struct CloudComputerDetailView: View {
     }
 
     private func openTakeover(
-        connection: CompanionConnection,
+        connection: ComputerConnection,
         onOpenTakeover: (CloudComputerTarget) -> Void
     ) async {
         openingTakeover = true
@@ -721,7 +721,7 @@ struct CloudComputerDetailView: View {
 /// 凭据表单（托管云电脑 / Linux & Windows VPS / NAT 机 / 内网穿透节点）
 struct CredentialFormView: View {
     var store: ConnectionsStore
-    let connection: CompanionConnection
+    let connection: ComputerConnection
     var onVerified: () -> Void
 
     @Environment(AppState.self) private var appState
@@ -1013,7 +1013,7 @@ struct CredentialFormView: View {
         } else {
             body = ConnectionPayloads.simularCredential(
                 apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                mcpUrl: CompanionFrontClient.defaultSimularMCPURL
+                mcpUrl: ComputerConnectionsClient.defaultSimularMCPURL
             )
         }
         await store.submitCredential(
@@ -1035,7 +1035,7 @@ struct AddComputerView: View {
     @State private var provider = "simular_box"
     @State private var osType = "linux"
     @State private var name = ""
-    @State private var created: CompanionConnection?
+    @State private var created: ComputerConnection?
     @State private var isCreating = false
     @State private var problem: String?
     @State private var copiedPairing = false

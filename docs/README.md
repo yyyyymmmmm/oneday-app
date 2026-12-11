@@ -27,16 +27,15 @@ English is the default for the repository front door ([`README.md`](../README.md
 | Doc | What it covers |
 | :--- | :--- |
 | [API-SURFACE.md](API-SURFACE.md) | Hermes API surface this client targets |
-| [API-PATHS.txt](API-PATHS.txt) | Path inventory |
 | [spec/](spec/01-ws-connection-handshake.md) | Contract specs: WS handshake / incremental sync / segmentation / plugin capabilities |
-| [version-compatibility-contract.md](version-compatibility-contract.md) | App / Hermes / companion version gates |
+| [version-compatibility-contract.md](version-compatibility-contract.md) | App / Hermes / plugin version gates |
 | [hub-activity-retention.md](hub-activity-retention.md) | Hub activity retention rules |
 
 ## Operations
 
 | Doc | What it covers |
 | :--- | :--- |
-| [release-rollback-runbook.md](release-rollback-runbook.md) | Feature flags, IPA rollback, server patch rollback |
+| [release-rollback-runbook.md](release-rollback-runbook.md) | Feature flags, IPA rollback, server image-tag rollback |
 | [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md) | Release acceptance checklist |
 | [MAINTENANCE.md](MAINTENANCE.md) | Release cadence, real-device acceptance, build traps, branch discipline |
 
@@ -52,7 +51,9 @@ App ships a packaged zip as `App/Resources/hermes-kit-cn-v4.0.zip` (mother files
 ## Design records (archive)
 
 Numbered design decisions live in `DESIGN-V4.md` and are cited from code
-comments by section — treat it as a ledger, not scratch. `reference/` holds the brand
+comments by section — treat it as a frozen archive ledger, not scratch;
+its retired naming (companion/patches/markers) is historical record only,
+current form is stock Hermes + OneDay plugin (backend/README.md). `reference/` holds the brand
 mark (`oneday-mark.svg`) and sidebar research. One-off measurement reports
 and superseded milestone notes were removed in the 2026-12-05 cleanup;
 git history retains them.

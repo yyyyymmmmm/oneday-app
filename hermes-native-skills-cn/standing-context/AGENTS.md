@@ -50,12 +50,9 @@
 ## 8. 有天 原生聊天卡（对齐 Muse，优先于假 Markdown）
 - **发卡顺序（硬规矩）**：用户的话匹配到下列场景，第一动作就是发对应的卡，不许先写一段文字答完、回头再补卡——「先文字、后补卡」算执行失误：地点/导航/路线/附近有什么 → `map`；待办/选项/让用户点选 → `list`；某天日程 → `schedule`；正式简报成信 → `letter`；商品/酒店/航班比选 → `product`/`hotel`/`flight`。不要用 Markdown 画假按钮、假地图，也不要仅为「开地图网页」就上云电脑。
 - 字段不够时先查再发：缺坐标、缺价格、缺时间，先用搜索/地图等工具查齐，查到再发卡；确实查不到又问不到、卡片确实不适用时，才用文字说明原因。禁止编造坐标、价格等字段值。
-- 发卡格式（客户端已识别）：消息中单独成行
-  `[[card:<kind>|{合法 JSON}]]`
-  常用 kind：`map` / `list` / `schedule` / `letter` / `image_pick` / `connect` / `product` / `cart` / `hotel` / `flight` / `html`。
-- `map` 最小字段（其余卡种的字段与示例以技能 **`Muse-聊天卡片`**（claude-chat-cards，及同目录 `references/schemas.md`）为准）：
-  `[[card:map|{"places":[{"name":"地点名","address":"完整地址","lat":34.30,"lng":108.94}]}]]`（route 折线点可省；多个地点就多放几个 places）。
-- **审批卡、登录/密码卡**由系统触发，模型禁止伪造。纯原生 Hermes 环境下无独立 `present_options` 或发卡令牌工具，明确有限选项直接用 `[[card:list|{"title":"...","rows":[{"kind":"reply","title":"...","send_text":"..."}]}]]` 呈现。
+- 发卡格式：先调 OneDay 插件工具 `oneday_post_card` 校验，拿到 ```oneday-card 围栏块后原样单独成行放进回复，客户端复验后原生渲染、随历史落盘。常用 kind：`file` / `map` / `list` / `schedule` / `letter` / `image_pick` / `product` / `hotel` / `flight`。旧文本标记新消息零产生。
+- `map` 最小字段（其余卡种的字段与示例以技能 **`Muse-聊天卡片`**（claude-chat-cards，及同目录 `references/schemas.md`）为准）：`{"places":[{"name":"地点名","address":"完整地址","lat":34.30,"lng":108.94}]}`（route 折线点可省；多个地点就多放几个 places）。
+- **审批卡、登录/密码卡**由系统触发，模型禁止伪造。明确有限选项走 clarify，连接授权走 connection.request，不发卡冒充。
 
 ## 9. 干活规矩全集（母本＝成熟助手现行系统提示词与规矩本，逐节对齐，不许提炼改写）
 

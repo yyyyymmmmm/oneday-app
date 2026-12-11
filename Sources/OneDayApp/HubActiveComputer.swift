@@ -15,8 +15,8 @@ enum HubActiveComputer {
     /// 从已登记列表里解析当前外部主机（若显式选中内置宿主机则返回 nil）
     static func resolve(
         preferredID: String,
-        from computers: [CompanionConnection]
-    ) -> CompanionConnection? {
+        from computers: [ComputerConnection]
+    ) -> ComputerConnection? {
         guard !isNativeHost(preferredID), !computers.isEmpty else { return nil }
         if let match = computers.first(where: { $0.id == preferredID }) {
             return match
@@ -24,7 +24,7 @@ enum HubActiveComputer {
         return nil
     }
 
-    static func supportsDesktopTakeover(_ computer: CompanionConnection) -> Bool {
+    static func supportsDesktopTakeover(_ computer: ComputerConnection) -> Bool {
         computer.provider == "simular_box"
     }
 }

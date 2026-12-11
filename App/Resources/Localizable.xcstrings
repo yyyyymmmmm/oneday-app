@@ -2757,35 +2757,6 @@
         }
       }
     },
-    "请把 App 升级到 %@ 版，伴生服务才能正常配合工作。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Please update the app to version %@ so it can work properly with the companion service."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请把 App 升级到 %@ 版，伴生服务才能正常配合工作。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請把 App 升級到 %@ 版，伴生服務才能正常配合工作。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Veuillez mettre à jour l'app vers la version %@ pour qu'elle fonctionne correctement avec le service compagnon."
-          }
-        }
-      }
-    },
     "已从": {
       "extractionState": "manual",
       "localizations": {
@@ -12814,35 +12785,6 @@
         }
       }
     },
-    "用伴生面板的那把密码（和网页端同一把，没有账号）。验证通过后，App 会向你的服务器换取登录密钥并保存在本机钥匙串，之后不用再填。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the same password as the companion panel (the web sign-in uses the same one — there's no username). Once it checks out, the app exchanges it with your server for a sign-in key and keeps it in this device's keychain, so you won't have to type it again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用伴生面板的那把密码（和网页端同一把，没有账号）。验证通过后，App 会向你的服务器换取登录密钥并保存在本机钥匙串，之后不用再填。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用伴生面板的那把密碼（和網頁端同一把，沒有帳號）。驗證通過後，App 會向你的伺服器換取登入金鑰並保存在本機鑰匙圈，之後不用再填。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Utilisez le mot de passe du panneau compagnon (le même que pour le web, sans nom d'utilisateur). Une fois vérifié, l'app l'échangera auprès de votre serveur contre une clé de connexion conservée dans le trousseau de cet appareil : vous n'aurez plus à le saisir."
-          }
-        }
-      }
-    },
     "%@：%@": {
       "extractionState": "manual",
       "localizations": {
@@ -22365,7 +22307,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Companion"
+            "value": "Server"
           }
         },
         "zh-Hans": {
@@ -52507,35 +52449,6 @@
         }
       }
     },
-    "可以用伴生服务的面板密码登录，也可以用 Hermes 的 API 密钥登录；密钥在 Hermes 服务端的配置中生成。连接不上先在「当前服务器」里重新测试连接。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You can sign in with the companion service's panel password or with a Hermes API key; keys are generated in the Hermes server configuration. If you cannot connect, retest the connection under “Current Server” first."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可以用伴生服务的面板密码登录，也可以用 Hermes 的 API 密钥登录；密钥在 Hermes 服务端的配置中生成。连接不上先在「当前服务器」里重新测试连接。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可以用伴生服務的面板密碼登入，也可以用 Hermes 的 API 金鑰登入；金鑰在 Hermes 伺服器端的設定中產生。連不上先在「目前伺服器」裡重新測試連線。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vous pouvez vous connecter avec le mot de passe du panneau du service compagnon ou avec une clé API Hermes ; les clés sont générées dans la configuration du serveur Hermes. Si la connexion échoue, testez à nouveau la connexion dans « Serveur actuel »."
-          }
-        }
-      }
-    },
     "保存正式简报": {
       "extractionState": "manual",
       "localizations": {
@@ -65719,35 +65632,6 @@
         }
       }
     },
-    "日历、提醒事项、通讯录、照片元数据与步数这五类数据，只有在你逐项授予 iOS 系统权限后才会被读取。授权后自动同步：同步副本只写入你自己的服务器（伴生服务），供智能体在你的服务器上查询，不会发给我们。其中照片只同步元数据索引，不含照片原图与拍摄地点；步数只同步每日汇总。\n\n同步了哪些数据、副本有多少条，可在「设置 → 设备与权限」中逐项查看；该页提供一键删除全部同步副本，删除只删服务器上的副本，不动手机上的原始数据与系统权限。你也可以在该页逐项关闭，或到 iOS 系统设置中撤回权限；撤回后智能体立即停供该类数据，不再读取已有副本。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Five kinds of data — calendar, reminders, contacts, photo metadata and step counts — are read only after you grant the iOS system permission for each one. Once granted, sync is automatic: synced copies are written only to your own server (the companion service), for the agent to query on your server, and are never sent to us. For photos, only a metadata index is synced — no original images and no capture locations; for steps, only daily totals.\n\nYou can review, per item, what is synced and how many copies exist under “Settings → Device & Permissions”; that page offers one-tap deletion of all synced copies, which removes only the copies on the server and leaves the original data and system permissions on your phone untouched. You can also turn items off on that page, or revoke permission in iOS Settings; once revoked, the agent immediately stops being supplied with that kind of data and no longer reads existing copies."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "日历、提醒事项、通讯录、照片元数据与步数这五类数据，只有在你逐项授予 iOS 系统权限后才会被读取。授权后自动同步：同步副本只写入你自己的服务器（伴生服务），供智能体在你的服务器上查询，不会发给我们。其中照片只同步元数据索引，不含照片原图与拍摄地点；步数只同步每日汇总。\n\n同步了哪些数据、副本有多少条，可在「设置 → 设备与权限」中逐项查看；该页提供一键删除全部同步副本，删除只删服务器上的副本，不动手机上的原始数据与系统权限。你也可以在该页逐项关闭，或到 iOS 系统设置中撤回权限；撤回后智能体立即停供该类数据，不再读取已有副本。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "行事曆、提醒事項、通訊錄、照片中繼資料與步數這五類資料，只有在你逐項授予 iOS 系統權限後才會被讀取。授權後自動同步：同步副本只寫入你自己的伺服器（伴生服務），供智慧代理在你的伺服器上查詢，不會發給我們。其中照片只同步中繼資料索引，不含照片原圖與拍攝地點；步數只同步每日彙總。\n\n同步了哪些資料、副本有多少條，可在「設定 → 裝置與權限」中逐項查看；該頁提供一鍵刪除全部同步副本，刪除只刪伺服器上的副本，不動手機上的原始資料與系統權限。你也可以在該頁逐項關閉，或到 iOS 系統設定中撤回權限；撤回後智慧代理立即停供該類資料，不再讀取已有副本。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cinq types de données — calendrier, rappels, contacts, métadonnées des photos et nombre de pas — ne sont lus qu'après que vous avez accordé l'autorisation système iOS pour chacun. Une fois accordée, la synchronisation est automatique : les copies synchronisées sont écrites uniquement sur votre propre serveur (le service compagnon), pour que l'agent les consulte sur votre serveur, et ne nous sont jamais envoyées. Pour les photos, seul un index de métadonnées est synchronisé — ni les photos originales, ni les lieux de prise de vue ; pour les pas, seuls les totaux quotidiens.\n\nVous pouvez consulter, élément par élément, ce qui est synchronisé et le nombre de copies dans « Réglages → Appareil et autorisations » ; cette page permet de supprimer en un geste toutes les copies synchronisées, ce qui ne supprime que les copies sur le serveur, sans toucher aux données d'origine ni aux autorisations système sur votre téléphone. Vous pouvez aussi désactiver chaque élément sur cette page, ou retirer l'autorisation dans les Réglages iOS ; une fois retirée, l'agent cesse immédiatement d'être alimenté en ce type de données et ne lit plus les copies existantes."
-          }
-        }
-      }
-    },
     "在这台手机上试认": {
       "extractionState": "manual",
       "localizations": {
@@ -75426,35 +75310,6 @@
         }
       }
     },
-    "未检测到伴生服务，动态、点子、台账暂时不可用。请在服务器上确认伴生服务已经启动，启动后回到这个页面会自动重新检测。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No companion service was detected, so Feed, Ideas and the work ledger are unavailable for now. Make sure the companion service is running on your server — this page checks again automatically when you come back."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未检测到伴生服务，动态、点子、台账暂时不可用。请在服务器上确认伴生服务已经启动，启动后回到这个页面会自动重新检测。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未偵測到伴生服務，動態、點子、臺帳暫時無法使用。請在伺服器上確認伴生服務已經啟動，啟動後回到這個頁面會自動重新偵測。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aucun service compagnon détecté : le fil, les idées et le registre sont temporairement indisponibles. Vérifiez que le service compagnon est démarré sur votre serveur ; au retour sur cette page, la détection se relancera automatiquement."
-          }
-        }
-      }
-    },
     "图片没加载出来": {
       "extractionState": "manual",
       "localizations": {
@@ -78470,31 +78325,31 @@
         }
       }
     },
-    "登录被拒：密码不对（和伴生面板、网页端同一把）。": {
+    "登录被拒：密码不对（和服务器面板、网页端同一把）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sign-in refused: wrong password (it's the same one as the companion panel and web sign-in)."
+            "value": "Sign-in refused: wrong password (it's the same one as the server panel and web sign-in)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "登录被拒：密码不对（和伴生面板、网页端同一把）。"
+            "value": "登录被拒：密码不对（和服务器面板、网页端同一把）。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "登入被拒：密碼不對（和伴生面板、網頁端同一把）。"
+            "value": "登入被拒：密碼不對（和服务器面板、網頁端同一把）。"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connexion refusée : mot de passe incorrect (c'est le même que pour le panneau compagnon et le web)."
+            "value": "Connexion refusée : mot de passe incorrect (c'est le même que pour le panneau du serveur et le web)."
           }
         }
       }
@@ -98440,35 +98295,6 @@
         }
       }
     },
-    "伴生服务还没有台账功能。等它升级后，这里会自动开始记录每件工作的进度。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The companion service doesn't have the ledger yet. Once it upgrades, the progress of every job will start recording here automatically."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "伴生服务还没有台账功能。等它升级后，这里会自动开始记录每件工作的进度。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "伴生服務還沒有臺帳功能。等它升級後，這裡會自動開始記錄每件工作的進度。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le service compagnon ne dispose pas encore de la fonction registre. Une fois mis à niveau, la progression de chaque tâche commencera à s'enregistrer ici automatiquement."
-          }
-        }
-      }
-    },
     "只显示最近 50 条": {
       "extractionState": "manual",
       "localizations": {
@@ -98730,35 +98556,6 @@
         }
       }
     },
-    "现在这台伴生服务是 %@ 版，还没有台账功能。等它升级后，这里会自动开始记录每件工作的进度。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This companion service is on version %@ and doesn't have the ledger yet. Once it upgrades, the progress of every job will start recording here automatically."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "现在这台伴生服务是 %@ 版，还没有台账功能。等它升级后，这里会自动开始记录每件工作的进度。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在這台伴生服務是 %@ 版，還沒有臺帳功能。等它升級後，這裡會自動開始記錄每件工作的進度。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ce service compagnon est en version %@ et ne dispose pas encore de la fonction registre. Une fois mis à niveau, la progression de chaque tâche commencera à s'enregistrer ici automatiquement."
-          }
-        }
-      }
-    },
     "登录被拒：面板账号或密码不对。": {
       "extractionState": "manual",
       "localizations": {
@@ -98929,35 +98726,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Niveau de preuve"
-          }
-        }
-      }
-    },
-    "还没有探测到带台账的伴生服务。台账上线后，这里会自动开始记录每件工作的进度。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No companion service with the ledger has been found yet. Once the ledger is live, the progress of every job will start recording here automatically."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还没有探测到带台账的伴生服务。台账上线后，这里会自动开始记录每件工作的进度。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "還沒有探測到帶臺帳的伴生服務。臺帳上線後，這裡會自動開始記錄每件工作的進度。"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aucun service compagnon doté du registre n'a encore été détecté. Une fois le registre en ligne, la progression de chaque tâche commencera à s'enregistrer ici automatiquement."
           }
         }
       }

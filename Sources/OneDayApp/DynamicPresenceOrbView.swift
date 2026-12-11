@@ -219,7 +219,7 @@ struct DynamicPresenceOrbView: View {
                     .frame(width: diameter * 0.59, height: diameter * 0.59)
                     .foregroundStyle(outlineColor)
                     .rotationEffect(.degrees(breathePhase ? 4 : -4))
-                companionStar
+                satelliteStar
                     .offset(x: diameter * 0.20, y: -diameter * 0.19)
             }
         case .star:
@@ -228,13 +228,13 @@ struct DynamicPresenceOrbView: View {
                     .stroke(outlineColor, style: stroke)
                     .frame(width: diameter * 0.54, height: diameter * 0.59)
                     .rotationEffect(.degrees(breathePhase ? 4 : -4))
-                companionStar
+                satelliteStar
                     .offset(x: diameter * 0.26, y: -diameter * 0.24)
             }
         }
     }
 
-    private var companionStar: some View {
+    private var satelliteStar: some View {
         FourPointStarShape()
             .stroke(outlineColor, style: StrokeStyle(lineWidth: max(0.7, diameter * 0.019), lineJoin: .round))
             .frame(width: diameter * 0.14, height: diameter * 0.14)

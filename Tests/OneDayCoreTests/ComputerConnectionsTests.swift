@@ -4,7 +4,7 @@ import XCTest
 /// 伴生连接与网关渠道（0.37.0 模型包）：连接记录解码
 /// （front 实形）、状态词表派生、凭据载荷字段对齐、
 /// 配置串拆分、验活状态机转移、渠道状态人话与空态口径。
-final class CompanionConnectionsTests: XCTestCase {
+final class ComputerConnectionsTests: XCTestCase {
 
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(type, from: Data(json.utf8))
@@ -13,7 +13,7 @@ final class CompanionConnectionsTests: XCTestCase {
     // MARK: - 连接记录解码（2026-11-11 生产实形）
 
     func testConnectionDecodesFrontShape() throws {
-        let conn = try decode(CompanionConnection.self, """
+        let conn = try decode(ComputerConnection.self, """
         {
           "id": "box", "kind": "cloud_computer",
           "provider": "simular_box", "name": "Simular Box",
@@ -30,7 +30,7 @@ final class CompanionConnectionsTests: XCTestCase {
     }
 
     func testConnectionDecodesNulls() throws {
-        let conn = try decode(CompanionConnection.self, """
+        let conn = try decode(ComputerConnection.self, """
         {
           "id": "hermes-mcp", "kind": "mcp_registration",
           "provider": "hermes_mcp", "name": "Hermes 侧连接登记",
@@ -46,9 +46,9 @@ final class CompanionConnectionsTests: XCTestCase {
 
     private func conn(
         configured: Bool? = nil, effective: String? = nil,
-        verify: CompanionConnection.VerifyRecord? = nil
-    ) -> CompanionConnection {
-        CompanionConnection(
+        verify: ComputerConnection.VerifyRecord? = nil
+    ) -> ComputerConnection {
+        ComputerConnection(
             id: "x", kind: "cloud_computer", provider: "vps_agent",
             name: "测试机", configured: configured,
             lastVerify: verify, effective: effective, note: nil

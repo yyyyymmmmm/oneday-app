@@ -32,10 +32,5 @@ jobs:
           python3 Scripts/ci/check_symbol_motion.py --selftest
           python3 Scripts/ci/check_symbol_motion.py
 
-      # Server selftest steps removed 2026-12-05: commit d3ebb2ad
-      # (pure-native Hermes) purged the whole server/ tree from this
-      # repo, but these steps were left behind and failed on the
-      # missing server/patches/*.py glob ever since (masked by the
-      # registry check failing earlier in the same job). Server-side
-      # selftests now live with the server code, not in this client
-      # repo.
+      # Server-side selftests live with the plugin/relay code
+      # (plugin/oneday/tests, relay/tests), not in this iOS CI job.

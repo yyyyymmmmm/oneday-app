@@ -3,7 +3,7 @@ import Foundation
 import OneDayCore
 
 /// 云电脑绑定由 Hermes 的 MCP 注册表与实例凭据决定。工作区保存显示名称和 SSH 主机资料。
-final class CompanionFrontClient: @unchecked Sendable {
+final class ComputerConnectionsClient: @unchecked Sendable {
     private let hermes: HermesClient
 
     private static let computersRelativePath = "oneday/computers.json"
@@ -32,12 +32,12 @@ final class CompanionFrontClient: @unchecked Sendable {
         return root.isEmpty ? clean : "\(root)/\(clean)"
     }
 
-    private func loadStoredConnections(config: ServerConfig) async throws -> [CompanionConnection] {
+    private func loadStoredConnections(config: ServerConfig) async throws -> [ComputerConnection] {
         let root = try await workspaceRoot(config: config)
         let path = fullPath(root: root, relative: Self.computersRelativePath)
         do {
             let data = try await hermes.fileData(config: config, path: path)
-            var records = try JSONDecoder().decode([CompanionConnection].self, from: data)
+            var records = try JSONDecoder().decode([ComputerConnection].self, from: data)
             if !records.contains(where: { $0.provider == Self.boxMCPName }) {
                 records.insert(defaultBoxConnection(), at: 0)
             }
@@ -48,7 +48,7 @@ final class CompanionFrontClient: @unchecked Sendable {
     }
 
     private func saveStoredConnections(
-        config: ServerConfig, connections: [CompanionConnection]
+        config: ServerConfig, connections: [ComputerConnection]
     ) async throws {
         let root = try await workspaceRoot(config: config)
         let path = fullPath(root: root, relative: Self.computersRelativePath)
@@ -70,8 +70,8 @@ final class CompanionFrontClient: @unchecked Sendable {
         }
     }
 
-    private func defaultBoxConnection() -> CompanionConnection {
-        return CompanionConnection(
+    private func defaultBoxConnection() -> ComputerConnection {
+        return ComputerConnection(
             id: "box",
             kind: "cloud_computer",
             provider: "simular_box",
@@ -95,7 +95,7 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     // MARK: - 连接记录（纯原生列表 + 自动发现原生 MCP / SSH 配置）
 
-    func connections(config: ServerConfig) async throws -> [CompanionConnection] {
+    func connections(config: ServerConfig) async throws -> [ComputerConnection] {
         var list = try await loadStoredConnections(config: config)
         let state = try await boxBinding(config: config)
         for idx in list.indices where list[idx].provider == Self.boxMCPName {
@@ -109,7 +109,7 @@ final class CompanionFrontClient: @unchecked Sendable {
     @discardableResult
     func createConnection(
         config: ServerConfig, provider: String, name: String, osType: String? = nil
-    ) async throws -> (connection: CompanionConnection, pairing: ReverseNodePairing?) {
+    ) async throws -> (connection: ComputerConnection, pairing: ReverseNodePairing?) {
         var list = try await loadStoredConnections(config: config)
         if provider == Self.boxMCPName {
             return (list.first(where: { $0.provider == Self.boxMCPName }) ?? defaultBoxConnection(), nil)
@@ -119,7 +119,7 @@ final class CompanionFrontClient: @unchecked Sendable {
         let note: String? = provider == "reverse_node"
             ? "内网主机请先在目标机安装 Tailscale 获取 100.x 内网地址，再通过标准 SSH 接入。"
             : nil
-        let created = CompanionConnection(
+        let created = ComputerConnection(
             id: id,
             kind: "cloud_computer",
             provider: normalizedProvider,
@@ -231,7 +231,7 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     func submitCredential(
         config: ServerConfig, id: String, body: [String: JSONValue]
-    ) async throws -> (ok: Bool, detail: String, connection: CompanionConnection?, pairing: ReverseNodePairing?) {
+    ) async throws -> (ok: Bool, detail: String, connection: ComputerConnection?, pairing: ReverseNodePairing?) {
         var list = try await loadStoredConnections(config: config)
         guard let idx = list.firstIndex(where: { $0.id == id }) else {
             throw OneDayBridgeError.recordGone
@@ -309,7 +309,7 @@ final class CompanionFrontClient: @unchecked Sendable {
     }
 
     /// 切换指定 SSH 主机为 Hermes 原生终端后端
-    func activateSSHHost(config: ServerConfig, connection: CompanionConnection) async throws {
+    func activateSSHHost(config: ServerConfig, connection: ComputerConnection) async throws {
         guard let meta = connection.meta, let host = meta.host, !host.isEmpty else { return }
         let root = try await workspaceRoot(config: config)
         let keyFullPath = fullPath(root: root, relative: "ssh/oneday_\(connection.id)_ed25519")
@@ -364,7 +364,7 @@ final class CompanionFrontClient: @unchecked Sendable {
         }
 
         var list = try await loadStoredConnections(config: config)
-        var updatedConn: CompanionConnection?
+        var updatedConn: ComputerConnection?
         if let idx = list.firstIndex(where: { $0.id == id }) {
             var meta = list[idx].meta ?? .init()
             meta.publicKey = pair.publicKeyLine
@@ -386,7 +386,7 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     func verify(
         config: ServerConfig, id: String
-    ) async throws -> (ok: Bool, detail: String, connection: CompanionConnection?) {
+    ) async throws -> (ok: Bool, detail: String, connection: ComputerConnection?) {
         var list = try await loadStoredConnections(config: config)
         guard let idx = list.firstIndex(where: { $0.id == id }) else {
             throw OneDayBridgeError.recordGone
@@ -425,7 +425,7 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     func disconnect(
         config: ServerConfig, id: String
-    ) async throws -> CompanionConnection? {
+    ) async throws -> ComputerConnection? {
         var list = try await loadStoredConnections(config: config)
         guard let idx = list.firstIndex(where: { $0.id == id }) else {
             throw OneDayBridgeError.recordGone

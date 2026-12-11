@@ -1,14 +1,11 @@
 import Foundation
 
-/// 伴生连接记录（0.37.0 模型包·云电脑配置面）：数据
-/// 走伴生 front 的 connections 契约（2026-11-11 实测
-/// 在产可用）：GET /api/companion/connections、
-/// POST /api/companion/connections（只许建云电脑）、
-/// POST /{id}/credential、/{id}/verify、/{id}/disconnect。
-/// 凭据只经此通道提交一次、落用户自己的服务端，任何
-/// 读面永不回传已存凭据的值（front 契约 conn_public
-/// 只出 configured 布尔与验活记录，本模型同口径）。
-public struct CompanionConnection: Codable, Equatable, Identifiable, Sendable {
+/// 云电脑连接记录：显示资料存实例工作区
+/// oneday/computers.json，绑定状态读上游原生 MCP
+/// 注册表（Box 走 simular-box 目录插件）。凭据只经
+/// 实例 .env 提交，任何读面永不回传已存凭据的值，
+/// 本模型只出 configured 布尔与验活记录。
+public struct ComputerConnection: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     /// service / cloud_computer / mcp_registration
     public var kind: String
@@ -185,9 +182,9 @@ public struct ReverseNodePairing: Codable, Equatable, Sendable {
 public struct SSHKeygenReceipt: Equatable, Sendable {
     public let publicKey: String
     public let installCommand: String
-    public let connection: CompanionConnection?
+    public let connection: ComputerConnection?
 
-    public init(publicKey: String, installCommand: String, connection: CompanionConnection?) {
+    public init(publicKey: String, installCommand: String, connection: ComputerConnection?) {
         self.publicKey = publicKey
         self.installCommand = installCommand
         self.connection = connection
@@ -207,7 +204,7 @@ public enum ConnectionStatusWording {
     }
 
     public static func evaluate(
-        _ connection: CompanionConnection
+        _ connection: ComputerConnection
     ) -> (text: String, tone: Tone) {
         if let effective = connection.effective,
            !effective.isEmpty {

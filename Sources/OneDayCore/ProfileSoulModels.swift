@@ -36,7 +36,7 @@ public struct ProfileSoulDocument: Decodable, Sendable, Equatable {
     private static let contentKeys = ["content", "soul", "text"]
     // §449.8 定因补键：服务端回执实际用 camelCase
     // updatedAt（epoch 秒、SOUL 文件 mtime 或末写胜
-    // 台账时刻——companion identity_bridge 同口径实
+    // 台账时刻——实例身份面同口径实
     // 证），旧表只有 snake_case 三键、日期恒解不出
     // nil（SOUL 卡日期永不显的真因）；宽容口径不变、
     // 候选键补全 camelCase 两键

@@ -28,11 +28,11 @@ struct HubBrowserSection: View {
     @State private var connectionsStore = ConnectionsStore()
     @AppStorage(HubActiveComputer.storageKey) private var activeComputerID = HubActiveComputer.nativeHostID
 
-    private var computers: [CompanionConnection] {
+    private var computers: [ComputerConnection] {
         connectionsStore.cloudComputers
     }
 
-    private var selectedComputer: CompanionConnection? {
+    private var selectedComputer: ComputerConnection? {
         HubActiveComputer.resolve(
             preferredID: activeComputerID, from: computers
         )

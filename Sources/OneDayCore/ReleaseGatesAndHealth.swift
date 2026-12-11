@@ -78,7 +78,7 @@ public enum VersionCompatibilityGate {
 
 // MARK: - 短时票据与会话管理模型（#1 短时票据）
 
-/// POST /v1/auth/token 与 /v1/auth/refresh 回执（与 server/patches/auth_tokens.py 字段严格对齐）
+/// POST /v1/auth/token 与 /v1/auth/refresh 回执（字段与服务端回执严格对齐）
 public struct ShortLivedTokenPair: Codable, Equatable, Sendable {
     public let sessionID: String
     public let accessToken: String

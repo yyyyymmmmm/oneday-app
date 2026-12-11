@@ -1,12 +1,10 @@
 import Foundation
 
 /// 工作台账读面契约模型（规格 work-ledger-design-
-/// 20261110.md §5，伴生 oneday 模块 1.0.3 读面）：
+/// 20261110.md §5，OneDay 插件读面）：
 /// GET /ledger（?since=seq 增量）／GET /ledger/summary
 /// ／GET /ledger/{id}，均挂 /api/oneday-bridge 下、
-/// 单钥口径不变。伴生源码（companion/modules/
-/// ledger.py 的 item_view／_ledger_list_view／
-/// _ledger_counts_view）为字段真源；解码一律宽容：
+/// 单钥口径不变。插件 ledger 面为字段真源；解码一律宽容：
 /// 可选字段缺失给缺省、未知枚举原文保留不炸表、
 /// 时间戳按桥侧 _ledger_norm_ts 同口径归一（毫秒
 /// 级数值 ÷1000）。本文件只放 DTO＋纯派生，网络

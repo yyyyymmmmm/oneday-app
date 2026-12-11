@@ -23,9 +23,8 @@ protocol HermesClientProtocol: Sendable {
 
     /// 探活一：GET /health（免鉴权）
     func health(config: ServerConfig) async throws -> HealthResponse
-    /// 探活二：POST /api/companion/web-login 验面板密码
-    /// 拿会话 cookie（§244 一把密码统一：走伴生登录桥，
-    /// 与网页端/伴生面板同一把用户密码；cookie 由
+    /// 探活二：Dashboard basic 登录验面板密码拿会话
+    /// cookie（与网页端同一把用户密码；cookie 由
     /// URLSession 共享存储持有，本方法只判成败）
     func login(config: ServerConfig, username: String, password: String) async throws
     /// 密码登录并抽 AT/RT（新本体密码管全部）；旧服/

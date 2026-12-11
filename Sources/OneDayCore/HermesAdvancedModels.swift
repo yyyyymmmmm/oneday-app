@@ -855,8 +855,7 @@ public struct SessionStoreStats: Equatable, Sendable {
 }
 
 /// 一条已配置的 shell 钩子（GET /api/ops/hooks 只读面对账用：
-/// Hermes 本体 config hooks 是唯一真源——伴生 companion 无
-/// hooks 模块（部署包清单实查，§390），本面只读、不建第二轨；
+/// Hermes 本体 config hooks 是唯一真源，本面只读、不建第二轨；
 /// 增删钩子＝写任意 shell 命令的同意书，不在手机面开放）
 public struct OpsHookRow: Equatable, Sendable, Identifiable {
     public var event: String

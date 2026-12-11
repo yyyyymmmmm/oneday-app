@@ -28,7 +28,7 @@ Confirm you can log into the Dashboard in a browser with the same credentials yo
 
 ### Compatibility
 
-App / Hermes / companion gates and capability flags: [version-compatibility-contract.md](version-compatibility-contract.md). Prefer capability negotiation over hard version pins.
+App / Hermes / plugin gates and capability flags: [version-compatibility-contract.md](version-compatibility-contract.md). Prefer capability negotiation over hard version pins.
 
 ## 2. Build the iOS app
 

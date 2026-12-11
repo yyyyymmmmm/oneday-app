@@ -1,6 +1,6 @@
 # 有天 卡片字段字典（按需查阅）
 
-客户端：`ChatCardCodec` 识别 `[[card:<kind>|{...}]]`。非法 → 不渲卡。
+发卡：`oneday_post_card` 校验后返回 ```oneday-card 围栏，客户端复验渲染。非法 → 不渲卡。kind 白名单：file/list/map/schedule/letter/image_pick/product/hotel/flight。
 
 ## list
 ```json
@@ -26,16 +26,6 @@
 ```
 - 最多 4 张；回传 `Option N`（1-based）。
 
-## connect
-```json
-{
-  "service": "服务显示名",
-  "service_key": "google_calendar",
-  "permission_summary": "将获得：读取与创建日历事件",
-  "auth_url": "https://真实OAuth或授权页",
-  "icon": "calendar"
-}
-```
 
 ## schedule
 ```json
@@ -92,16 +82,6 @@
 ```
 - 也支持单商品扁平：`{"name":"...","price":"...","image_url":"..."}`。
 
-## cart
-```json
-{
-  "lines": [
-    {"product": {"id": "1", "name": "商品", "price": "¥99"}, "quantity": 2}
-  ],
-  "total_price": "¥198",
-  "checkout_url": "https://结算页"
-}
-```
 
 ## hotel
 ```json
@@ -143,18 +123,4 @@
 }
 ```
 
-## html
-```json
-{"html": "<p>...</p>", "state": "可选初始状态"}
-```
-- 体积上限约 1MB；仅主题 CSS 变量由客户端注入。
 
-## 别名
-| 别名 | 正规 kind |
-| :--- | :--- |
-| `image_choice` / `images` | `image_pick` |
-| `agenda` | `schedule` |
-| `widget` | `html` |
-| `products` | `product` |
-| `shopping_cart` | `cart` |
-| `flights` / `hotels` | `flight` / `hotel` |

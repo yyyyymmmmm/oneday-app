@@ -158,7 +158,7 @@ public enum HermesError: Error, Sendable {
                 locale: locale
             )
         case .loginRejected:
-            return L10n.string("登录被拒：密码不对（和伴生面板、网页端同一把）。", locale: locale)
+            return L10n.string("登录被拒：密码不对（和服务器面板、网页端同一把）。", locale: locale)
         case .loginRateLimited:
             return L10n.string("登录试太多次了，请几分钟后再试。", locale: locale)
         case .loginFailed:

@@ -14,6 +14,8 @@
    - **TestFlight / 侧载回装**：基于上一版归档 tag 重新出包，将 `CFBundleVersion` 递增 1 后覆盖安装（保留用户本地数据，不需卸载）。
    - **App Store 线上止血**：在 App Store Connect 立即暂停分阶段发布（Pause Phased Release），随后提交基于上一版稳定 tag 递增 build 号的热修包走加急审核。
 
-## 3. 服务端补丁回退
-- 部署新版本 `server/patches/` 前，先备份原目录与 `/opt/data` 状态目录。
-- 异常时切回上一版 `hermes-deploy-*.tar.gz` 并重启网关，执行 `server/verify.sh` 确认 `/health` 与 `/v1/capabilities` 返回 200。
+## 3. 服务端回退（原装 + 插件）
+- 升官方镜像 tag 前先备份实例数据卷（DB schema 升上去回不去，
+  备份是唯一回滚），并记下当前 tag 与插件版本。
+- 异常时切回上一 tag、恢复数据卷备份、重建容器，确认
+  `/api/health` 200、插件 context 能力串与 ready 帧正常。

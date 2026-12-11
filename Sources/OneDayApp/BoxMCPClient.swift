@@ -234,9 +234,9 @@ enum BoxMCPClientFactory {
         let owner = config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? "")
         if let cached, cached.owner == owner, Date() < cached.expires { return cached.client }
         let start = generation
-        let key = try await CompanionFrontClient().fetchBoxKey(config: config)
+        let key = try await ComputerConnectionsClient().fetchBoxKey(config: config)
         guard start == generation else { throw CancellationError() }
-        guard !key.isEmpty, let url = URL(string: CompanionFrontClient.defaultSimularMCPURL) else {
+        guard !key.isEmpty, let url = URL(string: ComputerConnectionsClient.defaultSimularMCPURL) else {
             throw BoxMCPError.noKey
         }
         let client = BoxMCPClient(mcpURL: url, apiKey: key)

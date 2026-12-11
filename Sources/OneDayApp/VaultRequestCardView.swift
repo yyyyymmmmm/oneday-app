@@ -155,7 +155,7 @@ struct VaultRequestCardView: View {
                 .task(id: block.requestID) {
                     canReuseBoxCredential = false
                     guard Self.boxKeyField(block) != nil, let config = appState.config else { return }
-                    canReuseBoxCredential = (try? await CompanionFrontClient().hasSavedBoxCredential(config: config)) == true
+                    canReuseBoxCredential = (try? await ComputerConnectionsClient().hasSavedBoxCredential(config: config)) == true
                 }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -487,7 +487,7 @@ struct VaultRequestCardView: View {
         }
         if let field = Self.boxKeyField(request) {
             do {
-                let key = try await CompanionFrontClient().bindBox(
+                let key = try await ComputerConnectionsClient().bindBox(
                     config: config, key: decision == "reuse" ? nil : trimmedValues[field]
                 )
                 guard generation == appState.accountGeneration, config == appState.config else { return false }

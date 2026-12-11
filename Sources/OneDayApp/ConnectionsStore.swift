@@ -2,7 +2,7 @@ import Foundation
 import OneDayCore
 
 /// 云电脑连接中枢（0.37.0 模型包·接入层同面）：数据
-/// 走伴生 connections 契约（CompanionFrontClient），
+/// 走伴生 connections 契约（ComputerConnectionsClient），
 /// 状态词表与面板同源（Core ConnectionStatusWording）。
 /// 凭据提交的成败与回滚都在服务端：front 验活不过会
 /// 自己撤回改动并在 detail 里说明，App 回显前先过
@@ -12,16 +12,16 @@ import OneDayCore
 @MainActor
 @Observable
 final class ConnectionsStore {
-    private(set) var connections: [CompanionConnection] = []
+    private(set) var connections: [ComputerConnection] = []
     private(set) var isLoading = false
     private(set) var loadError: String?
     /// 凭据流（添加/更换共用一个在飞状态）
     private(set) var credentialPhase: CredentialFlowPhase = .idle
     var notice: String?
 
-    private let client = CompanionFrontClient()
+    private let client = ComputerConnectionsClient()
 
-    var cloudComputers: [CompanionConnection] {
+    var cloudComputers: [ComputerConnection] {
         connections.filter(\.isCloudComputer)
     }
 
@@ -50,7 +50,7 @@ final class ConnectionsStore {
     /// 添加电脑/远程主机两步：先建记录，再填凭据或复制配对命令
     func createComputer(
         provider: String, name: String, osType: String? = nil, appState: AppState
-    ) async -> CompanionConnection? {
+    ) async -> ComputerConnection? {
         guard let config = appState.config else { return nil }
         do {
             let result = try await client.createConnection(
@@ -217,7 +217,7 @@ final class ConnectionsStore {
         }
     }
 
-    private func replace(_ connection: CompanionConnection) {
+    private func replace(_ connection: ComputerConnection) {
         let connection = sanitized(connection)
         if let index = connections.firstIndex(where: { $0.id == connection.id }) {
             connections[index] = connection
@@ -243,8 +243,8 @@ final class ConnectionsStore {
     /// 落字、详情页原文呈现——入店前过安全门，过门
     /// 用修剪值，不过门以通用句替换（原文进诊断留痕）
     private func sanitized(
-        _ connection: CompanionConnection
-    ) -> CompanionConnection {
+        _ connection: ComputerConnection
+    ) -> ComputerConnection {
         var connection = connection
         guard var verify = connection.lastVerify else {
             return connection
