@@ -317,10 +317,13 @@ extension ChatView {
                         hasGenerationSignal: false)
             }
         } ?? false
-        let activity = inFlight && ownsActivity
-            ? (appState.capsuleActivityPhrase ?? assistantActivityStatus)
-            : (submitting ? "发送中" : nil)
-        let thinkingStart = (inFlight && activity == "思考中") ? reasoningStartedAt : nil
+        // 2026-12-12 先生真机返工：活动状态只在思考
+        // 折叠行报一处，顶栏名牌下不再重复同文案
+        // （图证两处同报「分析画面」）；顶栏只留名。
+        // 发送中无折叠行承载，仍在此报。
+        let activity = submitting && !(inFlight && ownsActivity)
+            ? "发送中" : nil
+        let thinkingStart: Date? = nil
         return HubIdentityCapsule(
             displayName: appState.agentDisplayName,
             avatar: appState.agentAvatarImage,

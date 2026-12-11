@@ -836,50 +836,76 @@ extension ProcessInlineStep {
     }
 }
 
+/// 直播活动折叠行（2026-12-12 先生真机返工）：
+/// 无图标、只留动态文案＋展开指示，点击行内展开
+/// 过程详情——旧形态（太阳头像＋底部 sheet 卡片）
+/// 整删。文案随动作变化带省略号微光，静止不报。
 struct ChatLiveActivityFooter: View {
     let store: ChatLiveTurnStore
     let agentName: String
     let phaseLabel: String
     let showsActivity: Bool
-    let onOpen: (() -> Void)?
+    let expanded: Bool
+    let steps: [ProcessInlineStep]
+    let onToggle: (() -> Void)?
 
     private var label: String {
         guard showsActivity else { return phaseLabel }
         switch store.activity() {
         case .tool(let id):
             let tool = store.structureParts.first { $0.id == id }
-            return ToolCardClassifier.capsuleStatusPhrase(
-                forToolName: tool?.toolName ?? "", preview: tool?.toolSummary ?? ""
+            return LiveActivityRowView.dynamicPhrase(
+                ToolCardClassifier.capsuleStatusPhrase(
+                    forToolName: tool?.toolName ?? "", preview: tool?.toolSummary ?? ""
+                )
             )
         case .replying where store.hasOpenPublishedText:
             return L10n.string("回复中")
         default:
-            return store.liveTitle ?? phaseLabel
+            if let title = store.liveTitle, !title.isEmpty {
+                return title
+            }
+            return phaseLabel == "思考中" ? L10n.string("思考中…") : phaseLabel
         }
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: expanded ? OneDayMetrics.spacingXS : 0) {
+            header
+            if expanded {
+                ProcessInlineContentView(
+                    steps: steps,
+                    summarySections: nil,
+                    emptyText: L10n.string("思考中"),
+                    followLive: true,
+                    hideThoughtText: true
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(MotionTokens.disclosure, value: expanded)
+        .accessibilityIdentifier("chat.liveActivity")
+    }
+
+    private var header: some View {
         Group {
-            if let onOpen {
+            if let onToggle {
                 Button {
                     Haptics.selection()
-                    onOpen()
-                } label: {
-                    content
-                }
+                    onToggle()
+                } label: { content }
                 .buttonStyle(.plain)
+                .accessibilityValue(L10n.string(expanded ? "已展开" : "已收起"))
+                .accessibilityHint(L10n.string(expanded ? "点按收起思考过程" : "点按展开思考过程"))
             } else {
                 content
             }
         }
         .accessibilityLabel("\(agentName)，\(label)")
-        .accessibilityIdentifier("chat.liveActivity")
     }
 
     private var content: some View {
-        HStack(spacing: 8) {
-            AgentPresenceAvatar(diameter: 36)
-                .accessibilityHidden(true)
+        HStack(spacing: OneDayMetrics.spacingXS) {
             Group {
                 if showsActivity {
                     LiveShimmerText(text: label, bandColor: DesignTokens.tertiaryText)
@@ -889,358 +915,14 @@ struct ChatLiveActivityFooter: View {
             }
             .font(.subheadline)
             .foregroundStyle(DesignTokens.secondaryText)
-            .lineLimit(2)
-            Spacer(minLength: 0)
-            if onOpen != nil {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                    .accessibilityHidden(true)
+            .lineLimit(1)
+            if onToggle != nil {
+                ProcessDisclosureChevron(expanded: expanded)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 8)
+        .padding(.leading, OneDayMetrics.bubblePaddingH)
+        .frame(minHeight: OneDayMetrics.minTapTarget)
         .contentShape(Rectangle())
     }
-}
-
-// Stringers E15, Multi-Detent Spring Sheet. Height is in reference-card points
-// so that rotation and multitasking can resize the drawer without losing its detent.
-private enum TurnStepsDetent: CGFloat, CaseIterable {
-    case peek = 98, half = 216, full = 290
-
-    var next: Self {
-        switch self {
-        case .peek: .half
-        case .half: .full
-        case .full: .peek
-        }
-    }
-}
-
-private enum TurnStepsMotion {
-    static let snap = Animation.spring(response: 0.42, dampingFraction: 0.84)
-    static let drop = Animation.spring(response: 0.44, dampingFraction: 0.86)
-    static let press = Animation.spring(response: 0.34, dampingFraction: 0.82)
-}
-
-struct ChatTurnStepsSheet: View {
-    let steps: [ProcessInlineStep]
-    let seconds: Double?
-    let store: ChatLiveTurnStore?
-    let startedAt: Date?
-    let agentName: String
-    let onClose: () -> Void
-    var demonstratesMotion = false
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .headline) private var summaryHeight: CGFloat = 56
-    @State private var height: CGFloat = 0
-    @State private var detent = TurnStepsDetent.peek
-    @State private var dragStart: CGFloat?
-    @State private var grabbing = false
-    @State private var closing = false
-    @State private var pausedUntil = Date.distantPast
-    @State private var demoCursor = false
-
-    private var visibleSteps: [ProcessInlineStep] {
-        guard let store else { return steps }
-        _ = store.processGeneration
-        return ProcessInlineStep.activitySteps(from: store.structureParts)
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            // Extend the paper below the home indicator while keeping its contents clear.
-            let peek = min(geo.size.height * 0.45, max(98, 44 + summaryHeight))
-            let scale = max(0.01, (geo.size.height * 290 / 340 - peek) / (290 - 98))
-            let bottom = geo.safeAreaInsets.bottom
-            TurnStepsStage(height: height, scale: scale, peek: peek, bottom: bottom, grabbing: grabbing,
-                           demoCursor: demoCursor, detent: detent, steps: visibleSteps,
-                           seconds: seconds, startedAt: startedAt, live: store != nil,
-                           agentName: agentName, close: close, cycle: { select(detent.next) },
-                           adjust: select, drag: drag(scale: scale))
-                .ignoresSafeArea(.container, edges: .bottom)
-        }
-        .interactiveDismissDisabled()
-        .accessibilityAction(.escape, close)
-        .task {
-            settle(demonstratesMotion ? .peek : .half)
-            if demonstratesMotion && !reduceMotion { await runPreview() }
-        }
-    }
-
-    private func drag(scale: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-            .onChanged { value in
-                if dragStart == nil {
-                    dragStart = height
-                    pausedUntil = .distantFuture
-                    withAnimation(reduceMotion ? nil : TurnStepsMotion.press) {
-                        grabbing = true
-                        demoCursor = false
-                    }
-                }
-                let raw = (dragStart ?? height) - value.translation.height / scale
-                let limit = min(TurnStepsDetent.full.rawValue, max(TurnStepsDetent.peek.rawValue, raw))
-                height = limit + (raw - limit) * 0.22
-            }
-            .onEnded { value in
-                let projected = (dragStart ?? height) - value.predictedEndTranslation.height / scale
-                dragStart = nil
-                select(TurnStepsDetent.allCases.min {
-                    abs($0.rawValue - projected) < abs($1.rawValue - projected)
-                } ?? .peek)
-            }
-    }
-
-    private func select(_ target: TurnStepsDetent) {
-        pausedUntil = Date().addingTimeInterval(2.5)
-        withAnimation(reduceMotion ? nil : TurnStepsMotion.press) { demoCursor = false }
-        settle(target)
-    }
-
-    private func settle(_ target: TurnStepsDetent) {
-        detent = target
-        let animation = target == .peek ? TurnStepsMotion.drop : TurnStepsMotion.snap
-        withAnimation(reduceMotion ? nil : animation) {
-            height = target.rawValue
-            grabbing = false
-        }
-    }
-
-    private func close() {
-        guard !closing else { return }
-        closing = true
-        withAnimation(reduceMotion ? nil : TurnStepsMotion.drop, completionCriteria: .removed) {
-            height = 0
-        } completion: { onClose() }
-    }
-
-    // The reference's wall-clock demonstration is opt-in for Xcode previews.
-    private func runPreview() async {
-        let origin = Date()
-        let press = { if demoCursor { withAnimation(TurnStepsMotion.press) { grabbing = true } } }
-        func pull(_ amount: CGFloat) {
-            guard demoCursor else { return }
-            withAnimation(.easeIn(duration: 0.18)) { height = detent.rawValue + amount }
-        }
-        let script: [(Double, () -> Void)] = [
-            (1.30, { withAnimation(TurnStepsMotion.drop) { demoCursor = true } }),
-            (1.74, press), (1.86, { pull(30) }), (2.04, { settle(.half) }),
-            (2.92, press), (3.04, { pull(22) }), (3.22, { settle(.full) }),
-            (4.10, press), (4.22, { pull(-34) }), (4.40, { settle(.peek) }),
-            (4.78, { withAnimation(TurnStepsMotion.drop) { demoCursor = false } })
-        ]
-        var cycle = 0
-        while !Task.isCancelled {
-            for (time, action) in script {
-                let due = origin.addingTimeInterval(Double(cycle) * 5.5 + time)
-                if due.timeIntervalSinceNow > 0 {
-                    do { try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow))) }
-                    catch { return }
-                }
-                guard !Task.isCancelled, !closing else { return }
-                if Date() >= pausedUntil { action() }
-            }
-            cycle += 1
-        }
-    }
-}
-
-private struct TurnStepsStage<Drag: Gesture>: View, @MainActor Animatable {
-    var height: CGFloat
-    let scale: CGFloat
-    let peek: CGFloat
-    let bottom: CGFloat
-    let grabbing: Bool
-    let demoCursor: Bool
-    let detent: TurnStepsDetent
-    let steps: [ProcessInlineStep]
-    let seconds: Double?
-    let startedAt: Date?
-    let live: Bool
-    let agentName: String
-    let close: () -> Void
-    let cycle: () -> Void
-    let adjust: (TurnStepsDetent) -> Void
-    let drag: Drag
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var animatableData: CGFloat {
-        get { height }
-        set { height = newValue }
-    }
-
-    private func unit(_ x: CGFloat) -> CGFloat { min(1, max(0, x)) }
-
-    var body: some View {
-        let rise = (height - 98) / (216 - 98)
-        let lift = (height - 216) / (290 - 216)
-        let extent = height < 98 ? (peek + bottom) * height / 98 : peek + bottom + (height - 98) * scale
-        let paper = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30)
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.035 * unit(rise) + 0.18 * unit(lift))
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: close)
-                .accessibilityHidden(true)
-            VStack(spacing: 0) {
-                handle(bend: 3.2 * unit(lift))
-                summary
-                Divider().padding(.horizontal, 22).opacity(unit(rise * 2))
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if steps.isEmpty {
-                            Text(live ? "思考中" : "暂无过程记录")
-                                .font(.subheadline)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                        ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                            let delay = [0.05, 0.20, 0.35][min(index, 2)]
-                            let p = unit((rise - delay) / 0.6)
-                            TurnStepsTimelineRow(step: step, last: index == steps.count - 1)
-                                .opacity(p)
-                                .offset(y: reduceMotion ? 0 : 7 * (1 - p))
-                                .blur(radius: reduceMotion ? 0 : 2 * (1 - p))
-                        }
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .opacity(steps.isEmpty ? unit(rise) : 1)
-                .accessibilityHidden(detent == .peek)
-            }
-            .padding(.bottom, bottom)
-            .frame(maxWidth: .infinity)
-            .frame(height: max(0, extent), alignment: .top)
-            .background(Color(uiColor: .systemBackground))
-            .clipShape(paper)
-            .overlay(paper.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 20, y: -6)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    private func handle(bend: CGFloat) -> some View {
-        Button(action: cycle) {
-            Path { path in
-                let y = 4 - bend / 2
-                path.move(to: .init(x: 2.5, y: y))
-                path.addLine(to: .init(x: 18, y: y + bend))
-                path.addLine(to: .init(x: 33.5, y: y))
-            }
-            .stroke(grabbing ? Color(.systemGray2) : Color(.systemGray4),
-                    style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-            .frame(width: 36, height: 8)
-            .scaleEffect(x: grabbing ? 1.14 : 1, y: 1)
-            .overlay(alignment: .trailing) {
-                if demoCursor { Image(systemName: "hand.point.up.left.fill").offset(x: 18, y: 10) }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .highPriorityGesture(drag)
-        .accessibilityLabel(Text("思考过程"))
-        .accessibilityValue(Text(verbatim: "\(detent == .peek ? 1 : (detent == .half ? 2 : 3)) / 3"))
-        .accessibilityIdentifier("chat.turnSteps.handle")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: adjust(detent == .peek ? .half : .full)
-            case .decrement: adjust(detent == .full ? .half : .peek)
-            @unknown default: break
-            }
-        }
-    }
-
-    private var summary: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(seconds.map { L10n.format("思考了 %@", ProcessDurationText.format($0)) }
-                    ?? L10n.string(live ? "思考中" : "思考过程"))
-                    .font(.headline)
-                TimelineView(.periodic(from: .now, by: startedAt == nil ? 86400 : 1)) { timeline in
-                    let elapsed = startedAt.map { ProcessDurationText.format(timeline.date.timeIntervalSince($0)) }
-                    Text([agentName, L10n.format("%lld 步", steps.count), elapsed].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            Spacer()
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 32, height: 32)
-                    .background(.quaternary, in: Circle())
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("完成"))
-            .accessibilityIdentifier("chat.turnSteps.close")
-        }
-        .padding(.horizontal, 22)
-        .padding(.bottom, 12)
-    }
-}
-
-private struct TurnStepsTimelineRow: View {
-    let step: ProcessInlineStep
-    let last: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Group {
-                if step.kind == .progress {
-                    Image(systemName: step.symbol ?? "puzzlepiece.extension")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                } else {
-                    Circle()
-                        .strokeBorder(DesignTokens.accent, lineWidth: 1.5)
-                        .frame(width: 8, height: 8)
-                }
-            }
-            .frame(width: 18, height: 21)
-            .accessibilityHidden(true)
-
-            Group {
-                if step.kind == .progress {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(step.text).font(.subheadline.weight(.medium))
-                        if let detail = step.detail, !detail.isEmpty {
-                            Text(detail)
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                } else {
-                    MarkdownText(step.text, showsInlineImages: false)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, last ? 0 : 16)
-        }
-        .background(alignment: .leading) {
-            if !last {
-                Rectangle()
-                    .fill(DesignTokens.separator)
-                    .frame(width: 1)
-                    .frame(width: 18)
-                    .padding(.top, 21)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-}
-
-#Preview("思考过程") {
-    ChatTurnStepsSheet(steps: [.init(id: "preview", kind: .progress, text: "正在查找文件",
-                                    detail: nil, at: nil, symbol: "doc")],
-                       seconds: 5, store: nil, startedAt: nil, agentName: "OneDay",
-                       onClose: {}, demonstratesMotion: true)
 }

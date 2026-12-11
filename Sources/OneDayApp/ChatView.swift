@@ -886,13 +886,9 @@ struct ChatView: View {
     /// 现状态退役——分享单改由中间页内的动作触发
     @State var fileOpenTarget: FileOpenTarget?
     /// §452.6：聊天侧 QuickLook 直达呈示项
-    struct TurnStepsSheetTarget: Identifiable {
-        let summary: TurnStepsSummary
-        let live: Bool
-        var id: String { summary.key }
-    }
-
-    @State private var turnStepsSheet: TurnStepsSheetTarget?
+    /// 思考折叠行展开账（2026-12-12 先生令：行内
+    /// 展开、删 sheet）：键＝折叠行键，直播与落定同账
+    @State private var expandedTurnStepKeys: Set<String> = []
     @State var chatQuickLookItem: ChatQuickLookItem?
     /// §452.6：聊天侧兜底页呈示目标
     @State var chatFallbackTarget: FileOpenTarget?
@@ -1859,17 +1855,6 @@ struct ChatView: View {
                     }
             }
             .fullscreenPopBridge()
-        }
-        .fullScreenCover(item: $turnStepsSheet) { target in
-            ChatTurnStepsSheet(
-                steps: target.summary.steps, seconds: target.summary.seconds,
-                store: target.live ? liveTurnStore : nil,
-                startedAt: target.live ? reasoningStartedAt : nil,
-                agentName: appState.agentDisplayName,
-                onClose: { presentTurnSteps(nil) }
-            )
-            .dynamicTypeSize(dynamicTypeSize)
-            .presentationBackground(.clear)
         }
         .sheet(item: $chatFallbackTarget) { target in
             FileFallbackView(target: target)
@@ -3167,7 +3152,7 @@ struct ChatView: View {
                     previousGapInput = gapInput
                     if isRestoredAnswerText(entry), liveTurnStore.hasPublishedText { continue }
                     if let summary = turnSteps[entry.id] {
-                        rows.append(turnStepsRow(summary, styleKey: styleKey))
+                        rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
                     }
                     rows.append(nativeEntryRow(
                         entry,
@@ -3189,7 +3174,7 @@ struct ChatView: View {
                         seenEntryIDs.insert(entry.id)
                     }
                     if let first = entries.first, let summary = turnSteps[first.id] {
-                        rows.append(turnStepsRow(summary, styleKey: styleKey))
+                        rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
                     }
                 }
             }
@@ -3205,7 +3190,7 @@ struct ChatView: View {
             if !liveTurnStore.turnParts.isSettled,
                liveTurnStore.hasRunningTool || !liveTurnStore.hasOpenPublishedText,
                let activity = agentActivity() {
-                liveRows.append(liveActivityRow(activity, styleKey: styleKey))
+                liveRows.append(liveActivityRow(activity, styleKey: styleKey, composer: composer))
             }
             rows.insert(contentsOf: liveRows, at: nextTurnIndex ?? rows.count)
         }
@@ -4455,7 +4440,7 @@ struct ChatView: View {
                     if !steps.isEmpty {
                         rows.append(turnStepsRow(
                             .init(key: Self.thinkingRowKey(token: token), steps: steps, seconds: nil),
-                            styleKey: styleKey, live: true
+                            styleKey: styleKey, live: true, composer: composer
                         ))
                     }
                 }
@@ -4551,19 +4536,18 @@ struct ChatView: View {
         } == true
     }
 
-    private func presentTurnSteps(_ target: TurnStepsSheetTarget?) {
-        // The drawer drives its own spring across the transparent presentation.
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { turnStepsSheet = target }
-    }
-
+    /// 思考折叠行（2026-12-12 先生真机返工）：无
+    /// 图标、只留文案＋展开指示，点击行内展开过程
+    /// 详情；旧形态（brain 图标＋底部 sheet）整删。
     func turnStepsRow(
-        _ summary: TurnStepsSummary, styleKey: String, live: Bool = false
+        _ summary: TurnStepsSummary, styleKey: String, live: Bool = false,
+        composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
+        let expanded = expandedTurnStepKeys.contains(summary.key)
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(live)
+        revision.addFlag(expanded)
         revision.addReal(summary.seconds)
         for step in summary.steps {
             revision.addText(step.id)
@@ -4574,33 +4558,59 @@ struct ChatView: View {
         let duration = summary.seconds.map {
             L10n.format("思考了 %@", ProcessDurationText.format($0))
         }
+        let height = OneDayMetrics.minTapTarget + (expanded
+            ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
+                steps: summary.steps, summarySections: nil,
+                thoughtAsPlaceholder: live)
+            : 0)
         return ChatNativeRow(
             key: summary.key, entryID: nil, revision: revision,
-            height: OneDayMetrics.minTapTarget, heightIsProvisional: true,
+            height: height, heightIsProvisional: true,
             gapBefore: OneDayMetrics.chatGroupGap,
             makeView: {
-                AnyView(Button {
-                    Haptics.selection()
-                    presentTurnSteps(.init(summary: summary, live: live))
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "brain")
-                            .accessibilityHidden(true)
-                        Text(duration ?? count)
-                        if duration != nil { Text(verbatim: "· \(count)") }
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .accessibilityHidden(true)
+                AnyView(VStack(
+                    alignment: .leading,
+                    spacing: expanded ? OneDayMetrics.spacingXS : 0
+                ) {
+                    Button {
+                        Haptics.selection()
+                        withAnimation(MotionTokens.disclosure) {
+                            if expanded {
+                                expandedTurnStepKeys.remove(summary.key)
+                            } else {
+                                expandedTurnStepKeys.insert(summary.key)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: OneDayMetrics.spacingXS) {
+                            Text(duration ?? count)
+                            if duration != nil { Text(verbatim: "· \(count)") }
+                            ProcessDisclosureChevron(expanded: expanded)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .lineLimit(1)
+                        .padding(.leading, OneDayMetrics.bubblePaddingH)
+                        .frame(minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(1)
-                    .padding(.horizontal, 4)
-                    .frame(minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityValue(L10n.string(expanded ? "已展开" : "已收起"))
+                    .accessibilityHint(L10n.string(expanded ? "点按收起思考过程" : "点按展开思考过程"))
+                    .accessibilityIdentifier("chat.turnSteps")
+                    if expanded {
+                        ProcessInlineContentView(
+                            steps: summary.steps,
+                            summarySections: nil,
+                            emptyText: L10n.string("思考中"),
+                            followLive: live,
+                            hideThoughtText: live
+                        )
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.turnSteps"))
+                .animation(MotionTokens.disclosure, value: expanded))
             }
         )
     }
@@ -4759,37 +4769,51 @@ struct ChatView: View {
     }
 
     func resetStreamPresentation() {
-        if let target = turnStepsSheet, target.live {
-            turnStepsSheet = TurnStepsSheetTarget(
-                summary: .init(
-                    key: target.summary.key,
-                    steps: ProcessInlineStep.activitySteps(from: liveTurnStore.structureParts),
-                    seconds: reasoningStartedAt.map { max(0, Date().timeIntervalSince($0)) }
-                ),
-                live: false
-            )
-        }
         liveTurnStore.reset()
         livePublishedBucket = -1
     }
 
-    func liveActivityRow(_ activity: AgentActivity, styleKey: String) -> ChatNativeRow {
+    func liveActivityRow(
+        _ activity: AgentActivity, styleKey: String,
+        composer: ChatNativeRowHeightComposer
+    ) -> ChatNativeRow {
+        let key = "activity-\(liveStreamRowKey())"
+        let expanded = expandedTurnStepKeys.contains(key)
+        let steps = ProcessInlineStep.activitySteps(from: liveTurnStore.structureParts)
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
+        revision.addFlag(expanded)
         let label = Self.activityPhaseLabel(activity)
         revision.addText(label)
+        revision.addText(liveTurnStore.liveTitle)
+        for step in steps {
+            revision.addText(step.id)
+            revision.addText(step.text)
+            revision.addText(step.detail)
+        }
         let store = liveTurnStore
+        let height = OneDayMetrics.minTapTarget + (expanded
+            ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
+                steps: steps, summarySections: nil,
+                thoughtAsPlaceholder: true)
+            : 0)
         return ChatNativeRow(
-            key: "activity-\(liveStreamRowKey())", entryID: nil, revision: revision,
-            height: 52, heightIsProvisional: true,
+            key: key, entryID: nil, revision: revision,
+            height: height, heightIsProvisional: true,
             gapBefore: OneDayMetrics.chatGroupGap,
             makeView: {
                 AnyView(ChatLiveActivityFooter(
                     store: store, agentName: appState.agentDisplayName,
                     phaseLabel: label, showsActivity: activity.isThinkingPhase,
-                    onOpen: {
-                        let key = activeRunUserEntryID.map(Self.thinkingRowKey(token:)) ?? liveStreamRowKey()
-                        presentTurnSteps(.init(summary: .init(key: key, steps: [], seconds: nil), live: true))
+                    expanded: expanded, steps: steps,
+                    onToggle: steps.isEmpty ? nil : {
+                        withAnimation(MotionTokens.disclosure) {
+                            if expanded {
+                                expandedTurnStepKeys.remove(key)
+                            } else {
+                                expandedTurnStepKeys.insert(key)
+                            }
+                        }
                     }
                 ))
             }
