@@ -3,9 +3,8 @@
 > 口径定版（2026-12-11 治本施工图一期第 10 条）：官方原装钉 release tag
 > **v1.0.2**（`750c82d8c6ea`）+ 一个 OneDay 插件，**不动官方源码**。
 > 自创产品面一律收进插件命名空间 `/api/plugins/oneday/…`（Dashboard
-> 鉴权门之后）；聊天迁 canonical authority 方言。实例现跑 v1.0.0，
-> 升 v1.0.2 与插件安装在一期同批验收，未验收前不得把下表「一期」
-> 行读作线上已通。旧版 OpenAPI 快照已整删，不再作为接口依据；
+> 鉴权门之后）；聊天迁 canonical authority 方言。实例已于 2026-12-12 升官方
+> 镜像 v1.0.2 并复验（health/context/路由/ready 帧），插件同批在位。旧版 OpenAPI 快照已整删，不再作为接口依据；
 > 上游契约以 parity 台账 + 审计脚本对目标 tag 的实跑清单为准。
 
 ## 鉴权与通道
@@ -14,8 +13,8 @@
 |---|---|---|---|
 | 管理/产品面 | Dashboard REST `/api/…` | Dashboard 会话（basic provider 上游原生） | 现行 |
 | 聊天/同步 | WS `/api/ws`（canonical authority） | 同 Dashboard 鉴权门 | 二期已迁：prompt.submit/admission/忙时三选/停-取消-续跑/结构化附件，真服验收全项实证 |
-| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 已实装 NAS 实例（v1.0.0），25 项路由检查全通；push 待 relay 配置 |
-| 看板 | 上游 kanban 插件 `/api/plugins/kanban/…` + WS `/events` | 同上 | 一期去轮询施工中，不做自家插件 |
+| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 已实装 NAS 实例（v1.0.2 复验），context/activity/analytics 实通；push 待 relay 配置 |
+| 看板 | 上游 kanban 插件 `/api/plugins/kanban/…` + WS `/events` | 同上 | 去轮询已落地，不做自家插件 |
 
 判 authority 只认 WS ready 帧（`session_authority:true`、
 `resumed_handshake:true`，零期在 v1.0.0 真实例实抓）；`/api/status`
