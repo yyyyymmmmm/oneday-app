@@ -28,12 +28,14 @@ x-auth-env: &auth-env
   HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
 
 services:
-  # One-shot: writes plugins.enabled=[oneday] into config.yaml via the
-  # official CLI before gateway/dashboard start. Idempotent; safe on
-  # every `up`, and an upgrade keeps the entry (config lives in data).
+  # One-shot: writes plugins.enabled via the official CLI before
+  # gateway/dashboard start. Must enable dashboard_auth/basic too:
+  # once an enabled list exists it is an allow-list, and omitting
+  # basic leaves the dashboard with no auth provider (refuses bind).
+  # Idempotent; safe on every `up`; upgrade keeps entries (data vol).
   plugin-init:
     <<: *hermes
-    command: ["plugins", "enable", "oneday"]
+    command: ["sh", "-c", "hermes plugins enable oneday && hermes plugins enable basic"]
     restart: "no"
     environment: *auth-env
 
