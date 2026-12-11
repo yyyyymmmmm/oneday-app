@@ -298,7 +298,11 @@ extension ChatView {
         let ownsActivity = activeRunThreadID == nil || activeRunThreadID == currentThread?.id
         // 发送中只认真在飞条目（2026-12-12 双份治本
         // 同批）：旧工单/旧泵标记挂在已送达/已失败
-        // 条目上不许冒充发送中——受理后即清、无残留
+        // 条目上不许冒充发送中——受理后即清、无残留。
+        // 另加 HQ 两件套宽限（发送慢专题）：上屏满
+        // 2 秒仍未受理才亮「发送中」，正常发送回执
+        // 先到全程看不见（2.05s 唤醒重算）
+        _ = sendingLabelWakeEpoch
         let submitting = currentThread.map { thread in
             thread.entries.contains { entry in
                 (submitJobs[entry.id] != nil
@@ -307,6 +311,10 @@ extension ChatView {
                     && entry.sendState != .delivered
                     && entry.sendState != .accepted
                     && entry.sendState != .failed
+                    && SendingLabelPolicy.showsSendingLabel(
+                        elapsed: Date().timeIntervalSince(
+                            entry.createdAt),
+                        hasGenerationSignal: false)
             }
         } ?? false
         let activity = inFlight && ownsActivity

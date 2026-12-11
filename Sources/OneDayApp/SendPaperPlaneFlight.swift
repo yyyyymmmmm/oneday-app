@@ -1,3 +1,4 @@
+import OneDayCore
 import OneDayDesign
 import SwiftUI
 
@@ -22,7 +23,14 @@ enum SendFlightMotion {
     static let bubbleDelay = 0.07
     static let bubble = Animation.spring(response: 0.44, dampingFraction: 0.7)
     static let sentDelay = bubbleDelay + 0.25
-    static let receiptDelay = sentDelay + 0.36
+    // 回执最小滞留 0.68s→0.30s（2026-12-12 发送
+    // 慢专题⑤观感税削减）：旧值 sentDelay+0.36
+    // 让每条消息「发送中」至少挂 ~0.7 秒；0.30 与
+    // sent 舞台（sentDelay=0.32 对勾亮起）基本同
+    // 拍，纸飞机飞行（flightDuration 0.72）与对
+    // 勾动画全程不变，只是不再等动画走完才翻
+    // 「已送达」
+    static let receiptDelay = 0.30
     static let receipt = Animation.easeOut(duration: 0.34)
     static let sent = Animation.spring(response: 0.34, dampingFraction: 0.56)
     // released(): performSend 的最后 0.36 秒，加手动发送后停留的 2.6 秒。
@@ -330,6 +338,11 @@ struct SendFlightBubble<Content: View>: View {
     let confirmed: Bool
     @ViewBuilder var content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 「发送中」字样 2 秒宽限（HQ 两件套，
+    /// SendingLabelPolicy）：宽限内回执行只留空
+    /// 位，受理先到直接翻「已送达」、全程不见
+    /// 「发送中」；满宽限未确认才亮字样
+    @State private var sendingLabelGraceElapsed = false
 
     var body: some View {
         let arrived = reduceMotion || message.arrived
@@ -353,12 +366,20 @@ struct SendFlightBubble<Content: View>: View {
             let animate = !reduceMotion && ContinuousClock.now < start.advanced(by: .seconds(0.44))
             withAnimation(animate ? SendFlightMotion.bubble : nil) { message.arrived = true }
         }
+        .task {
+            let wake = message.launchTime.advanced(
+                by: .seconds(SendingLabelPolicy.wakeSeconds))
+            try? await Task.sleep(until: wake, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            sendingLabelGraceElapsed = true
+        }
     }
 
     private func receipt(delivered: Bool) -> some View {
         HStack(spacing: 4) {
             ZStack(alignment: .trailing) {
-                Text("发送中").opacity(delivered ? 0 : 1)
+                Text("发送中").opacity(
+                    !delivered && sendingLabelGraceElapsed ? 1 : 0)
                 Text("已送达").opacity(delivered ? 1 : 0)
             }
             .font(.system(size: 10.5, weight: .medium))
@@ -373,7 +394,9 @@ struct SendFlightBubble<Content: View>: View {
         .accessibilityElement(children: .ignore)
         .opacity(message.fading ? 0 : 1)
         .accessibilityHidden(message.fading)
-        .accessibilityLabel(delivered ? "已送达" : "发送中")
+        .accessibilityLabel(
+            delivered ? "已送达"
+                : (sendingLabelGraceElapsed ? "发送中" : ""))
         .accessibilityIdentifier("chat.deliveryReceipt")
     }
 }

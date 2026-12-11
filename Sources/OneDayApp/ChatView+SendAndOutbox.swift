@@ -855,6 +855,7 @@ extension ChatView {
         let tail = shape.messages.last
             ?? ChatMessage(role: "user", content: job.text)
         userEntry.markSendState(.sending, in: modelContext)
+        armSendingLabelWake(entry: userEntry)
         return await performSubmit(
             thread: thread, tail: tail,
             sessionID: shape.sessionID, userEntry: userEntry,
@@ -942,6 +943,23 @@ extension ChatView {
         var explicitRunFailure = false
         var preClaimRefusal = false
         var unknownAttempts = 0
+        // 首帧即清「发送中」（2026-12-12 发送慢专
+        // 题洞 A）：API 边无独立受理回执，首个
+        // delta/commentary/toolProgress/completed
+        // 帧即服务端已受理在跑的等价证据——同点补
+        // accepted＋submitAccepted，与 canonical
+        // 受理点同语义，不等落定（旧口径全程不清、
+        // 正文在流顶栏仍报发送中）。后续停泊/终局
+        // 失败照常覆写状态，不被本标记钉死
+        var firstEvidenceMarked = false
+        func markFirstEvidence() {
+            guard !firstEvidenceMarked else { return }
+            firstEvidenceMarked = true
+            runMachine.apply(.submitAccepted)
+            markAcceptedEntryAccepted(
+                thread: thread,
+                userEntryID: userEntry.id.uuidString)
+        }
         // 双份发送治本（2026-12-12）：首轮流断/终文
         // 未达恒同 submission_id 回插件对账（完成回
         // 放终文、在跑 409 等待），永不判业务拒绝、
@@ -963,16 +981,20 @@ extension ChatView {
                     }
                     switch event {
                     case .delta(let delta):
+                        markFirstEvidence()
                         liveTurnStore.appendTextDelta(
                             delta, now: Self.liveNow)
                         offerStreamPublish()
                     case .commentary(let text):
+                        markFirstEvidence()
                         liveTurnStore.appendTextDelta(
                             text, now: Self.liveNow)
                         offerStreamPublish()
                     case .toolProgress:
+                        markFirstEvidence()
                         appState.liveActivityPhrase = "处理中"
                     case .completed(let content, _):
+                        markFirstEvidence()
                         finalContent = content
                     case .runFailed(let message):
                         explicitRunFailure = true
@@ -1134,8 +1156,15 @@ extension ChatView {
         ledger.executionGeneration = prior?.executionGeneration
         ledger.userRowID = prior?.userRowID
         appState.runLedger.upsert(ledger)
-        // 已知 admission（未知态续投）：不重投，消费环 receipt 收口
+        // 已知 admission（未知态续投）：不重投，消费环 receipt 收口。
+        // admission 已在手＝服务端早已受理，当场清
+        // 「发送中」（洞 C：旧口径只清待发标记并回
+        // 写 .sending、靠消费环接手补记，前轮长生
+        // 成时等效等落定）
         if prior?.runID != nil {
+            markAcceptedEntryAccepted(
+                thread: thread,
+                userEntryID: userEntry.id.uuidString)
             clearPendingDeliveryMark(entry: userEntry)
             return .accepted
         }
@@ -1166,13 +1195,26 @@ extension ChatView {
         // 附件暂存失败同理走 API 边原始带入。
         var didAPIFirstTurn = false
         var attached: GatewaySyncClient.AttachedSession
-        // 忙闲/代次/held 必须新鲜：attach 缓存不随
-        // 事件更新，旧 running 会让 steer 误判、
-        // interrupt 假打断。先强制快照，失败再走
-        // attachOutcome 三分定性
-        if let fresh = await appState.gatewaySync.refreshSnapshot(
+        // 暖连接删强制快照往返（2026-12-12 发送慢
+        // 专题⑥，HQ submit 前无快照这一记同口径）：
+        // attach 缓存命中即直行，暖连接纯文本由
+        // resume+submit 两记串行往返减为 submit 一
+        // 记。新鲜度分工：忙闲以本地账本在飞为准
+        // （otherInFlight），缓存 running 只作参考；
+        // steer/interrupt 内部自带一记 refreshSnapshot
+        // 取新鲜代次（忙时双跑收为一遍）；缓存判闲
+        // 但服务端实忙时 submit 吃 4009，下方当场刷
+        // 快照改 queued 同键重投纠正，不盲重试。无
+        // 缓存才走 attachOutcome 三分定性（resume
+        // 一记，与旧强制快照同价）
+        // 缓存命中安全性：attached 随断线/stop 整
+        // 表清空（GatewaySyncClient runLoop/stop），
+        // 命中必是本 socket 上 resume 订阅过的会话，
+        // 不存在拿旧 socket 订阅投递吃
+        // permission_denied 的口子
+        if let cached = appState.gatewaySync.attachedSession(
             storedSessionID: sessionID) {
-            attached = fresh
+            attached = cached
         } else {
             switch await appState.gatewaySync.attachOutcome(
                 storedSessionID: sessionID) {
@@ -1242,7 +1284,7 @@ extension ChatView {
         }
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
-        let busy = attached.running || otherInFlight
+        var busy = attached.running || otherInFlight
         if busy, busyMode == .steer, attachments.isEmpty, fileRefs.isEmpty {
             let status = await appState.gatewaySync.steer(
                 storedSessionID: sessionID, text: tail.content,
@@ -1345,9 +1387,15 @@ extension ChatView {
                         thread: thread,
                         userEntryID: userEntry.id.uuidString)
                 case .unknownUnconfirmed:
-                    showNotice(
-                        L10n.string("已发送，正在确认服务端是否收到"),
-                        tier: .brief)
+                    // admission 回执已到手（admission_id
+                    // 在账），只是 status 词未知——收到
+                    // 本身已证实，当场清「发送中」（洞
+                    // B：旧口径只弹提示不清、靠消费环补
+                    // 记）；run 命运仍交消费环 receipt/
+                    // resolve_unknown 对账，不冒充落定
+                    markAcceptedEntryAccepted(
+                        thread: thread,
+                        userEntryID: userEntry.id.uuidString)
                 }
                 clearPendingDeliveryMark(entry: userEntry)
                 return .accepted
@@ -1388,7 +1436,23 @@ extension ChatView {
                     clearPendingDeliveryMark(entry: userEntry)
                     return .accepted
                 }
-                // 4009 busy 是受理前拒绝：有界重试同键
+                // 4009 busy 是受理前拒绝：缓存判闲但
+                // 服务端实忙的纠正点（⑥删强制快照的
+                // 兜底）——首吃 4009 当场刷一记快照、
+                // 改 queued 同键重投（排队受理，不盲
+                // 等）；已 queued 仍 4009 才有界重试
+                if refusal.code == "4009", !busy {
+                    busy = true
+                    if let fresh = await appState.gatewaySync
+                        .refreshSnapshot(
+                            storedSessionID: sessionID) {
+                        attached = fresh
+                        ledger.executionGeneration =
+                            fresh.generation
+                        appState.runLedger.upsert(ledger)
+                    }
+                    continue
+                }
                 if refusal.code == "4009", attempt <= 3 {
                     try? await Task.sleep(for: .milliseconds(300))
                     continue
@@ -1432,12 +1496,35 @@ extension ChatView {
         return minted
     }
 
+    /// 「发送中」标宽限复查武装（HQ 2.05s 定时
+    /// 复查同口径）：条目上屏满 wakeSeconds 时
+    /// epoch 自增强制呈现重算——仍未受理才亮标，
+    /// 已受理则重算无变化。已过复查点的条目
+    /// （停泊重发等）不武装，呈现当场判定
+    func armSendingLabelWake(entry: ChatEntry) {
+        let delay = entry.createdAt
+            .addingTimeInterval(SendingLabelPolicy.wakeSeconds)
+            .timeIntervalSinceNow
+        guard delay > 0 else { return }
+        sendingLabelWakeTask?.cancel()
+        sendingLabelWakeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            sendingLabelWakeEpoch += 1
+        }
+    }
+
     /// 受理同点清待发标记（非失败
-    /// 出口 pending 清零，条目出待发巷）
+    /// 出口 pending 清零，条目出待发巷）。
+    /// 已受理/已送达条目恒不动——旧口径无条件
+    /// 回写 .sending 是洞 B/C 的一半（受理证据
+    /// 在手仍被打回发送中），守卫钉死不许复发
     func clearPendingDeliveryMark(
         entry: ChatEntry
     ) {
-        if entry.isPendingSend {
+        if entry.isPendingSend,
+           entry.sendState != .accepted,
+           entry.sendState != .delivered {
             entry.sendStateRaw = ChatSendState.sending.rawValue
             try? modelContext.save()
         }
@@ -2725,10 +2812,37 @@ extension ChatView {
         let deadline = Date().addingTimeInterval(600)
         while !runMachine.isSettled, Date() < deadline {
             if Task.isCancelled { return }
-            if let admissionID = entry.runID,
-               let receipt = await appState.gatewaySync.receipt(
-                   storedSessionID: entry.sessionID,
-                   admissionID: admissionID) {
+            // receipt 查账与事件订阅并行（2026-12-12
+            // 发送慢专题⑥）：旧口径先串行一记 receipt
+            // RPC 才订阅，首字呈现被查账往返挡一拍
+            // （事件虽在 eventBuffer 缓冲、订阅后回
+            // 放不丢，但上屏时刻被推迟）。现先起
+            // follow 订阅直播+回放，再并发等 receipt；
+            // receipt 判终局/未知时取消 follow 并等它
+            // 收尾后单点 settle（follow 本身不落定
+            // transcript，不双 settle），queued/
+            // started/steered 则继续等 follow 结果，
+            // 与旧串行口径同命运、只省一记串行等待
+            let entrySnapshot = entry
+            let followTask = Task { @MainActor in
+                await followRunEvents(
+                    thread: thread, entry: entrySnapshot,
+                    demoMode: false,
+                    hangBudgetSeconds: subscribeFirst
+                        ? ClientRunHangPolicy
+                            .followWindowSeconds : 30)
+            }
+            var receipt: CanonicalAdmission?
+            if let admissionID = entry.runID {
+                receipt = await appState.gatewaySync.receipt(
+                    storedSessionID: entry.sessionID,
+                    admissionID: admissionID)
+            }
+            if Task.isCancelled {
+                followTask.cancel()
+                return
+            }
+            if let admissionID = entry.runID, let receipt {
                 entry.executionGeneration = receipt.generation
                     ?? entry.executionGeneration
                 entry.userRowID = receipt.userRowID ?? entry.userRowID
@@ -2738,6 +2852,8 @@ extension ChatView {
                 appState.runLedger.upsert(entry)
                 switch receipt.status {
                 case .terminal, .cancelled:
+                    followTask.cancel()
+                    _ = await followTask.value
                     terminalStatusHint = receipt.terminalHint(
                         stopRequested: entry.stopRequested)
                     terminalOutputHint = receipt.resultText
@@ -2755,6 +2871,8 @@ extension ChatView {
                     settleRunFromStatusOutput(thread: thread, entry: entry)
                     return
                 case .unknown:
+                    followTask.cancel()
+                    _ = await followTask.value
                     _ = await appState.gatewaySync.resolveUnknown(
                         storedSessionID: entry.sessionID,
                         admissionID: admissionID,
@@ -2769,10 +2887,11 @@ extension ChatView {
                     break
                 }
             }
-            let outcome = await followRunEvents(
-                thread: thread, entry: entry, demoMode: false,
-                hangBudgetSeconds: subscribeFirst
-                    ? ClientRunHangPolicy.followWindowSeconds : 30)
+            let outcome = await withTaskCancellationHandler {
+                await followTask.value
+            } onCancel: {
+                followTask.cancel()
+            }
             if Task.isCancelled { return }
             if runMachine.isSettled {
                 for _ in 0..<5 {

@@ -80,6 +80,33 @@ public enum ChatSendState: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
+/// 「发送中」标呈现政策（2026-12-12 发送慢专题，
+/// 对齐 HQ 两件套）：受理回执即清状态是主清点，
+/// 本政策只管标的亮起——pending 满 2 秒宽限才
+/// 亮「发送中」（HQ ChatRow sendingDelay=2 +
+/// 2.05s 定时复查同口径），正常发送回执先到、
+/// 全程看不见；生成信号（思考已起/正文在流）
+/// 恒压过发送中，状态再卡文案不许撒谎（首字
+/// 即清的呈现兜底，bighelp 无发送中标同向）。
+public enum SendingLabelPolicy {
+    /// 宽限秒数：未满不亮「发送中」。
+    public static let graceSeconds: TimeInterval = 2
+    /// 宽限到期复查点（HQ 2.05s 同口径）：到点
+    /// 强制重算呈现，仍未受理才亮标。
+    public static let wakeSeconds: TimeInterval = 2.05
+
+    /// 「发送中」标此刻是否可见。elapsed 为条目
+    /// 自上屏（createdAt）起的秒数；生成信号在
+    /// 场恒不可见（应报思考/回复），宽限未满
+    /// 不可见，满宽限且无生成信号才亮。
+    public static func showsSendingLabel(
+        elapsed: TimeInterval,
+        hasGenerationSignal: Bool
+    ) -> Bool {
+        !hasGenerationSignal && elapsed >= graceSeconds
+    }
+}
+
 public struct StagedSendPayload: Equatable, Sendable {
     public let name: String
     public let data: Data

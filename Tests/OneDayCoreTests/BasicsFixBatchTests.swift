@@ -200,4 +200,23 @@ final class BasicsFixBatchTests: XCTestCase {
         XCTAssertFalse(ChatSendState.failed.mayAutoResume)
         XCTAssertTrue(ChatSendState.uploading.mayAutoResume)
     }
+
+    /// 发送中标宽限（2026-12-12 对齐 HQ 两件套）：
+    /// 2 秒内不亮、满 2 秒才亮、生成信号恒压过。
+    func testSendingLabelGraceAndGenerationSignal() {
+        XCTAssertEqual(SendingLabelPolicy.graceSeconds, 2)
+        XCTAssertEqual(SendingLabelPolicy.wakeSeconds, 2.05)
+        XCTAssertFalse(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 0, hasGenerationSignal: false))
+        XCTAssertFalse(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 1.99, hasGenerationSignal: false))
+        XCTAssertTrue(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 2, hasGenerationSignal: false))
+        XCTAssertTrue(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 30, hasGenerationSignal: false))
+        XCTAssertFalse(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 30, hasGenerationSignal: true))
+        XCTAssertFalse(SendingLabelPolicy.showsSendingLabel(
+            elapsed: 2, hasGenerationSignal: true))
+    }
 }

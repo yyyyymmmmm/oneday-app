@@ -171,6 +171,12 @@ struct ChatView: View {
     /// §451 泵内正在提交的条目集（准备/提交段在
     /// 飞）：编辑/撤回/孤儿浮现对本条让路
     @State var pumpInFlightEntryIDs: Set<UUID> = []
+    /// 「发送中」标 2 秒宽限复查（HQ 2.05s 定时
+    /// 复查同口径，SendingLabelPolicy）：到期
+    /// epoch 自增强制呈现重算，仍未受理才亮标；
+    /// 呈现面读 epoch 订阅唤醒
+    @State var sendingLabelWakeEpoch = 0
+    @State var sendingLabelWakeTask: Task<Void, Never>?
     /// §451 提交工单：send/重发登记时捕获的出站形
     /// 态（进程重启后无工单的条目由泵按重发口径现
     /// 组，见 rebuiltSubmitJob）
@@ -986,9 +992,29 @@ struct ChatView: View {
         if case .generating(stopping: false) = runMachine.phase {
             return streamingText?.isEmpty == false ? "回复中" : "处理中"
         }
-        // 5. 提交中
+        // 5. 提交中：生成信号在场恒压过发送中（首
+        // 字/思考已到＝服务端已受理在跑，文案报生
+        // 成不报发送）；无信号时 2 秒宽限内报思考
+        // （HQ awaitingResponse「Thinking…」同口
+        // 径），满宽限仍未受理才亮「发送中」
         if case .submitting = runMachine.phase {
-            return "发送中"
+            if hasGenerationSignal {
+                return streamingText?.isEmpty == false
+                    ? "回复中" : "思考中"
+            }
+            _ = sendingLabelWakeEpoch
+            let sentAt = activeRunUserEntryID.flatMap { token in
+                currentThread?.entries.first {
+                    $0.id.uuidString == token
+                }?.createdAt
+            } ?? preparingSend?.createdAt
+            if let sentAt,
+               SendingLabelPolicy.showsSendingLabel(
+                   elapsed: Date().timeIntervalSince(sentAt),
+                   hasGenerationSignal: false) {
+                return "发送中"
+            }
+            return "思考中"
         }
         // 6. 对账中
         if case .reconciling = runMachine.phase {
@@ -5957,19 +5983,38 @@ struct ChatView: View {
         else {
             return nil
         }
-        if lastUser.sendState == .sending { return .sending }
+        // 生成信号恒压过发送中（2026-12-12 发送慢
+        // 专题放大器修复）：思考已起/部件已到/正文
+        // 在流＝服务端已受理在跑，条目状态或相位再
+        // 卡「发送中」文案也不许撒谎——旧实现
+        // .sending 判定排在生成信号之前且信号算了
+        // 没用（死变量），正文在流仍恒报发送中
+        let hasGenerationSignal =
+            reasoningStartedAt != nil
+            || !liveTurnStore.structureParts.isEmpty
+            || !liveTurnStore.currentText.isEmpty
+        if hasGenerationSignal { return .thinking }
+        // 「发送中」标 2 秒宽限才亮（HQ 两件套，
+        // SendingLabelPolicy）：宽限内活动行不亮
+        // 发送中，受理回执先到即全程看不见；满宽
+        // 限仍未受理才亮（2.05s 唤醒重算）
+        _ = sendingLabelWakeEpoch
+        let sendingLabelVisible = SendingLabelPolicy
+            .showsSendingLabel(
+                elapsed: Date().timeIntervalSince(
+                    lastUser.createdAt),
+                hasGenerationSignal: false)
+        if lastUser.sendState == .sending {
+            return sendingLabelVisible ? .sending : nil
+        }
         // 同步类文案已删（2026-12-12 先生令：常动焦虑），
         // 旧实现里 runMachine.phase 停在 reconciling/unknown
         // 就一直报同步，哪怕思考计时已经在跑、正文已经在
         // 流——对账/未知相位统一报思考折叠行动态文案。
         // 与 OpenBot 同序：有内容信号就压过协调态
-        let hasGenerationSignal =
-            reasoningStartedAt != nil
-            || !liveTurnStore.structureParts.isEmpty
-            || !liveTurnStore.currentText.isEmpty
         switch runMachine.phase {
         case .submitting:
-            return .sending
+            return sendingLabelVisible ? .sending : nil
         case .generating(stopping: false):
             return .thinking
         case .reconciling, .unknown:

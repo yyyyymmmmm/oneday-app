@@ -50,6 +50,23 @@ events, status polling and control endpoints are deleted from Sources.
   bubble, NAS 2026-12-12). Only `run.failed` (executed, terminal) or a
   pre-claim refusal lands on the failure surface. Stock duplicate
   failed/delivered twin entries are cleaned by `DuplicateSendCleanup`.
+- Sending label (2026-12-12 latency fix, HQ two-piece): the "发送中"
+  label only appears after a 2s grace (`SendingLabelPolicy`, 2.05s
+  wake re-check) and clears at the admission receipt on every path —
+  bound / accepted-unbound / unknown-status admission / admission
+  conflict / known-admission resubmit / steer delivered; the API-edge
+  first turn has no admission receipt, so its first stream frame
+  (delta/commentary/tool/completed) is the equivalent evidence and
+  clears it there. A generation signal (reasoning started / parts /
+  streaming text) always outranks the sending label. Paper-plane
+  receipt minimum dwell is 0.30s. Warm sends skip the forced
+  `session.resume` snapshot when the attach cache hits (cache is
+  cleared on disconnect, so a hit is subscribed on the current
+  socket): busy truth is the local ledger, steer/interrupt refresh
+  once internally for a fresh generation, and a 4009 busy refusal
+  refreshes + resubmits queued same-key. Consumer receipt lookup
+  runs parallel with event subscription (buffered replay covers the
+  gap); terminal/unknown receipt cancels the follow before settling.
 - Presentation: single RowBuilder over canonical segments, live == history;
   workedSinceWords merge, consecutive tool run, interim weakening,
   whole-turn fold. Streaming: adaptive apply 50/90/150ms, layout throttle,

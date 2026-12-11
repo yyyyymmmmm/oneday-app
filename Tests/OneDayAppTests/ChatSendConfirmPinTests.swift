@@ -551,4 +551,15 @@ extension ChatSendConfirmPinTests {
         XCTAssertEqual(rows["live"]?.anchor, 180)
         XCTAssertFalse(LedgerStore.reconcileArchive(&rows))
     }
+
+    /// 回执最小滞留（2026-12-12 发送慢专题⑤）：
+    /// ≤0.3s 翻「已送达」，纸飞机飞行时长不变。
+    func testReceiptDelayWithinPointThreeSeconds() {
+        XCTAssertLessThanOrEqual(SendFlightMotion.receiptDelay, 0.3)
+        XCTAssertEqual(SendFlightMotion.flightDuration, 0.72)
+        XCTAssertEqual(
+            SendFlightMotion.dockDelay,
+            SendFlightMotion.receiptDelay
+                + SendFlightMotion.sentHold)
+    }
 }
