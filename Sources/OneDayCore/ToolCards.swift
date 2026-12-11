@@ -753,7 +753,12 @@ public enum ToolCardBuilder {
                 items.append(.toolCard(
                     card(for: call, index: index, in: message,
                          row: rowsByCallID[call.id]),
-                    date: message.date
+                    // 同刻工具项补序：消息时刻＋(index+1)ms
+                    // 微偏移——落盘后 sortedEntries 同刻以
+                    // UUID 随机序排工具卡即此病；偏移远小
+                    // 于 1 秒，指纹 epoch 秒取整不变
+                    date: message.date?.addingTimeInterval(
+                        Double(index + 1) * 0.001)
                 ))
             }
         }

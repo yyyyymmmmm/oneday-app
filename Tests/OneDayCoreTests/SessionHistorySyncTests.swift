@@ -117,8 +117,29 @@ final class SessionHistorySyncTests: XCTestCase {
         let unseen = SessionHistorySync.unseenItems(
             batch, existing: [existing]
         )
-        // 已落的一问剔除、批内自重的一答只留一条
-        XCTAssertEqual(unseen.map(\.content), ["一答", "二问"])
+        // 计数配对：已落的一问抵扣一条；一答本地没
+        // 有、批内两条同指纹全入选（连发不吞）
+        XCTAssertEqual(
+            unseen.map(\.content), ["一答", "一答", "二问"])
+    }
+
+    /// 同文同秒连发钉：本地已有一条、服务端两条
+    /// 时第二条入选；本地两条时全抵扣不重复入选
+    func testUnseenItemsKeepsSameTextSameSecondRepeat() {
+        let batch = [
+            item(role: "user", content: "在吗", at: 2000),
+            item(role: "user", content: "在吗", at: 2000),
+        ]
+        let print = SessionHistorySync.fingerprint(of: batch[0])
+        XCTAssertEqual(
+            SessionHistorySync.unseenItems(
+                batch, existing: [print]).count, 1)
+        XCTAssertEqual(
+            SessionHistorySync.unseenItems(
+                batch, existing: []).count, 2)
+        XCTAssertTrue(
+            SessionHistorySync.unseenItems(
+                batch, existing: [print, print]).isEmpty)
     }
 
     func testFingerprintDistinguishesRoleAndTime() {

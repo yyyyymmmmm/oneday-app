@@ -505,7 +505,8 @@ final class GatewaySyncClient {
             if let admissionID {
                 for event in eventBuffer
                 where event.sessionID == storedSessionID
-                    && event.admissionID == admissionID {
+                    && event.admissionID == admissionID
+                    && CanonicalReplayPolicy.shouldReplay(event) {
                     continuation.yield(event)
                 }
             }

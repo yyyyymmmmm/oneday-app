@@ -226,6 +226,25 @@ final class CanonicalChatCoreTests: XCTestCase {
             .cancelled)
     }
 
+    /// 无 seq 帧回放钉：无 seq 内容帧不回放（重订
+    /// 阅重复 fold），带 seq 帧可回放靠游标去重
+    func testReplayPolicySkipsSeqlessFrames() {
+        func frame(seq: Int?) -> CanonicalLiveEvent {
+            var params: [String: Any] = [
+                "type": "message.delta", "session_id": "s",
+                "admission_id": "a1",
+                "payload": ["text": "x"],
+            ]
+            if let seq { params["seq"] = seq }
+            return CanonicalEventParser.parse(
+                ["method": "event", "params": params])!
+        }
+        XCTAssertFalse(
+            CanonicalReplayPolicy.shouldReplay(frame(seq: nil)))
+        XCTAssertTrue(
+            CanonicalReplayPolicy.shouldReplay(frame(seq: 7)))
+    }
+
     func testEventGuardCrossTurnAndSnapshotPending() {
         func event(_ type: String, admission: String?,
                    seq: Int) -> CanonicalLiveEvent {

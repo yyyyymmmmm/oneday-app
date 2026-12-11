@@ -1023,9 +1023,9 @@ extension ChatView {
         SessionHistoryInserter.reconcileReactions(
             items: items, entries: thread.entries
         )
-        let existing = Set(thread.entries.map {
+        let existing = thread.entries.map {
             SessionHistoryInserter.fingerprint(of: $0)
-        })
+        }
         let unseen = SessionHistorySync.unseenItems(
             items, existing: existing
         )
@@ -1375,7 +1375,7 @@ extension ChatView {
     func send(vaultReceiptService: String? = nil, mode: BusyInputMode? = nil) {
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         let draft = input
-        let requestedMode = mode ?? BusyModeStore.consumeOneShotOverride() ?? .default
+        let requestedMode = mode ?? .default
         let files = attachments.map(\.id)
         let quote = pendingQuote
         let feed = pendingFeedQuote

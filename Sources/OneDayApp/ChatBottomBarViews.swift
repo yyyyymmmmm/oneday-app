@@ -76,6 +76,10 @@ struct ChatStandardComposerRowView: View {
     let hasAttachments: Bool
     let checkingBudget: Bool
     let isStreaming: Bool
+    /// 本线程有未落定轮次（思考/工具/出字任一阶段）：
+    /// 长按模式菜单与忙时无障碍标签认它，不认 isStreaming
+    /// （已出字才真，思考阶段选不了排队/打断即此病）
+    var isBusy: Bool = false
     let focusHandle: ComposerFocusHandle
     let linkPreviewProvider: LinkPreviewProvider
     let attachButtonView: AnyView
@@ -173,7 +177,7 @@ struct ChatStandardComposerRowView: View {
     /// 口：模式跟着这一条消息走，不留常驻开关）
     @ViewBuilder
     private var sendButton: some View {
-        if isStreaming, let onSendWithMode {
+        if isBusy, let onSendWithMode {
             sendButtonCore
                 .contextMenu {
                     Button(role: .destructive) {
@@ -184,8 +188,15 @@ struct ChatStandardComposerRowView: View {
                     Button {
                         onSendWithMode(.steer)
                     } label: {
-                        Label("插话（本轮吸收）", systemImage: "arrow.triangle.turn.up.right.diamond")
+                        // 带附件 steer 通道不吸收、实际降级
+                        // 排队：禁用并明示，不许静默降级
+                        Label(
+                            hasAttachments
+                                ? "插话（带附件将排队）"
+                                : "插话（本轮吸收）",
+                            systemImage: "arrow.triangle.turn.up.right.diamond")
                     }
+                    .disabled(hasAttachments)
                     Button {
                         onSendWithMode(.queue)
                     } label: {
@@ -237,8 +248,10 @@ struct ChatStandardComposerRowView: View {
         .disabled(checkingBudget)
         .accessibilityLabel(
             checkingBudget ? "正在核对预算"
-                : isStreaming && BusyModeStore.oneShotOverride == nil
-                    ? "打断当前回答并发送"
+                : isBusy
+                    ? (hasAttachments
+                        ? "排队发送（带附件将排队）"
+                        : "插话发送（本轮吸收）")
                 : "发送"
         )
     }
@@ -330,10 +343,6 @@ struct ChatBottomBarView: View {
     var composerShape: AnyShape
     var onComposerTap: () -> Void
     @Binding var composerCapsuleHeight: CGFloat
-    /// 忙时三选模式条（转向/排队/打断）：只在本线
-    /// 程忙时由 ChatView 注入，空即不占行
-    var busyModeBarView: AnyView? = nil
-
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
@@ -409,10 +418,6 @@ struct ChatBottomBarView: View {
             if liveRunDockVisible, let liveRunDockView {
                 liveRunDockView
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if let busyModeBarView {
-                busyModeBarView
-                    .transition(.opacity)
             }
             ChatInputBarView(
                 dictation: dictation,

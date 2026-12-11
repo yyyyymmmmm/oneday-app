@@ -2,9 +2,9 @@ import Foundation
 import OneDayCore
 import SwiftData
 
-/// 忙时三选的本地账（2026-12-05；323 改单次生效）：
-/// 模式不持久化——输入区分段开关与长按菜单都只写
-/// 单次覆盖，下一条发送时消费即清、回默认打断；
+/// 忙时三选的本地账（2026-12-05）：模式不持久化
+/// ——点按走默认 steer（插话），长按菜单单次选
+/// 排队/打断只管这一条、不留常驻开关；
 /// 每条消息发送时捕获的模式（进程重启后排队条目仍
 /// 按原模式处置）、气泡徽标（已注入／已降级排队／
 /// 已打断上一轮）。全走 UserDefaults 小账——条目本体不加
@@ -18,17 +18,6 @@ enum BusyModeStore {
         case steered
         case degradedQueue
         case interrupted
-    }
-
-    /// 单次覆盖（长按菜单与输入区分段开关写入、
-    /// 下一条发送时消费即清）：忙时模式不靠常驻开关，
-    /// 默认动作走 .default（打断），另两种从长按菜单或分段
-    /// 开关单次选
-    @MainActor static var oneShotOverride: BusyInputMode?
-
-    @MainActor static func consumeOneShotOverride() -> BusyInputMode? {
-        defer { oneShotOverride = nil }
-        return oneShotOverride
     }
 
     static func entryMode(_ entryID: UUID) -> BusyInputMode? {

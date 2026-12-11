@@ -491,6 +491,35 @@ final class HistorySegmentsImportTests: XCTestCase {
         )
     }
 
+    /// 同刻工具项序钉：同消息两工具卡与消息同秒
+    /// 时，工具项 date 微偏移严格递增（落盘排序不
+    /// 靠 UUID 随机序），且指纹秒取整不变
+    func testRichItemsToolDatesMicroOffsetInOrder() {
+        let items = SessionHistoryImport.richItems(from: [
+            SessionMessage(
+                id: 30, role: "assistant", content: "查两处",
+                timestamp: 1762000200,
+                toolCalls: [
+                    SessionToolCall(
+                        id: "call-a", name: "web_search",
+                        arguments: "{}"),
+                    SessionToolCall(
+                        id: "call-b", name: "web_search",
+                        arguments: "{}"),
+                ]
+            ),
+        ])
+        XCTAssertEqual(items.map(\.role),
+                       ["assistant", "tool", "tool"])
+        let dates = items.compactMap(\.date)
+        XCTAssertEqual(dates.count, 3)
+        XCTAssertLessThan(dates[0], dates[1])
+        XCTAssertLessThan(dates[1], dates[2])
+        XCTAssertEqual(
+            dates.map { Int($0.timeIntervalSince1970.rounded()) },
+            [1762000200, 1762000200, 1762000200])
+    }
+
     func testSettleKeepsSegmentsAndOrigins() {
         let settled = RunTranscriptSettle.settle(
             messages: interleavedMessages()

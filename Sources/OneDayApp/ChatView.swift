@@ -2550,10 +2550,7 @@ struct ChatView: View {
             composerRowView: AnyView(composerRow),
             composerShape: composerShape,
             onComposerTap: { composerFocusHandle.focus() },
-            composerCapsuleHeight: $composerCapsuleHeight,
-            // 忙时模式条退役（2026-12-06）：模式改由发送
-            // 键长按菜单单次选择，底部不再随运行起落跳高
-            busyModeBarView: nil
+            composerCapsuleHeight: $composerCapsuleHeight
         )
         .onChange(of: errorMessage) { _, newValue in
             // G-03（§389）：横幅详情/时刻与
@@ -5847,50 +5844,6 @@ struct ChatView: View {
     /// 点），旧读口下首发从第一帧到落定无任何标
     /// 记即此病灶；点按动作仍走 resendPending 的
     /// isPendingSend 守卫（真待发条目才重发）
-    /// 忙时三选模式条显隐：本线程有未落定轮次
-    /// （账本在席）才明示——模式只在忙时有意义，
-    /// 静置不占输入区行高
-    var busyModeBarVisible: Bool {
-        guard let thread = currentThread else { return false }
-        return !appState.runLedger.entries(
-            forThreadID: thread.id
-        ).isEmpty
-    }
-
-    /// 忙时三选开关（打断/转向/排队，默认打断、
-    /// 单次生效）：选一次只管下一条，发完回默认
-    /// 打断，不留常驻开关
-    var busyModeBar: some View {
-        HStack(spacing: OneDayMetrics.spacingS) {
-            Text(L10n.string("忙时发送"))
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-            Picker(
-                L10n.string("忙时发送"),
-                selection: Binding(
-                    get: {
-                        BusyModeStore.oneShotOverride ?? .default
-                    },
-                    set: { mode in
-                        BusyModeStore.oneShotOverride = mode
-                        Haptics.selection()
-                    }
-                )
-            ) {
-                Text(L10n.string("打断"))
-                    .tag(BusyInputMode.interrupt)
-                Text(L10n.string("转向"))
-                    .tag(BusyInputMode.steer)
-                Text(L10n.string("排队"))
-                    .tag(BusyInputMode.queue)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-        }
-        .padding(.horizontal, OneDayMetrics.pageGutter)
-        .accessibilityElement(children: .contain)
-    }
-
     /// 转向/降级/打断气泡徽标（气泡下小字行，与
     /// 失败状态行同位同高口径，行高 facet 同步）
     func busyBadgeRow(
@@ -8913,6 +8866,12 @@ struct ChatView: View {
             hasAttachments: !attachments.isEmpty,
             checkingBudget: checkingBudget,
             isStreaming: isStreaming,
+            isBusy: isStreaming
+                || (activeRunThreadID != nil
+                    && activeRunThreadID == currentThread?.id)
+                || !(currentThread.map {
+                    appState.runLedger.entries(forThreadID: $0.id)
+                } ?? []).isEmpty,
             focusHandle: composerFocusHandle,
             linkPreviewProvider: linkPreviewProvider,
             attachButtonView: AnyView(attachButton),

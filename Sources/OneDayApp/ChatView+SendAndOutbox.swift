@@ -1186,6 +1186,11 @@ extension ChatView {
             // （不丢条；极端下 steer 已吸收但回执丢，
             // 至多下一轮重复一句，好过静默丢失）
             BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
+        } else if busy, busyMode == .steer {
+            // 带附件 steer 不吸收、实际排队：徽标明示
+            // 降级，不许静默（菜单侧已禁用插话项，点按
+            // 默认 steer 走到这里靠徽标交代）
+            BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
         }
         if busy, busyMode == .interrupt {
             let interrupted = await appState.gatewaySync.interrupt(

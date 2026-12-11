@@ -263,17 +263,17 @@ enum SessionHistoryInserter {
     /// 引用块的（修复前回补落的原文行），就地拆回
     /// （干净正文＋引用槽位）；单行无孪生也治——换
     /// 机导入的孤行靠这步回正呈现；
-    /// ②同指纹合并：指纹全等的条目只留一条。留存
-    /// 序：有引用槽位者胜（结构在位）→ serverRowID
-    /// 在位者胜（服务端锚）→ createdAt 早者胜。被
-    /// 并条目的 serverRowID 转移给留存者（留存者已
-    /// 有则不动）；反应镜像只在留存者为空时接（两
-    /// 行同为一服务端行的镜像，下轮对账恒以服务端
-    /// 真源覆写自愈，不在此拼凑）；被并条目删除。
-    /// 同一性定义与去重同源：指纹即 unseenItems 的
-    /// 判同口径——系统本就把同指纹两行视作同一行，
-    /// 合并只是把既成定义落到存量数据上，不新造判
-    /// 断。返回删除条数（观测/钉测用）
+    /// ②同指纹合并（计数配对）：留存数＝max(不同
+    /// serverRowID 数, 不同 clientMessageID 数, 1)
+    /// ——同文同秒连发两条（两行号或两本地发送身
+    /// 份）全保留，只合并超出计数者（导入孪生行）。
+    /// 留存序：有引用槽位者胜（结构在位）→
+    /// serverRowID 在位者胜（服务端锚）→ createdAt
+    /// 早者胜。被并条目的 serverRowID 转移给首留
+    /// 存者（已有则不动）；反应镜像只在首留存者为
+    /// 空时接（镜像下轮对账以服务端真源覆写自
+    /// 愈，不在此拼凑）；被并条目删除。返回删除条
+    /// 数（观测/钉测用）
     @discardableResult
     static func convergeStockDuplicates(
         entries: [ChatEntry], context: ModelContext
@@ -342,8 +342,14 @@ enum SessionHistoryInserter {
         }
         var removed = 0
         for group in groups.values where group.count > 1 {
-            // 不同行号是两次真实发送，即使正文和时间戳相同。
-            guard Set(group.compactMap(\.serverRowID)).count <= 1 else { continue }
+            // 计数配对：不同行号/不同本地发送身份都
+            // 是真实连发计数，留存数取两者较大者
+            let keepCount = max(
+                Set(group.compactMap(\.serverRowID)).count,
+                Set(group.compactMap(\.clientMessageID)).count,
+                1
+            )
+            guard group.count > keepCount else { continue }
             let ranked = group.sorted { lhs, rhs in
                 if (lhs.quote != nil) != (rhs.quote != nil) {
                     return lhs.quote != nil
@@ -355,7 +361,7 @@ enum SessionHistoryInserter {
                 return lhs.createdAt < rhs.createdAt
             }
             let keeper = ranked[0]
-            for duplicate in ranked.dropFirst() {
+            for duplicate in ranked.dropFirst(keepCount) {
                 if keeper.serverRowID == nil {
                     keeper.serverRowID = duplicate.serverRowID
                 }
@@ -571,17 +577,17 @@ final class SessionHistoryBackfiller {
             let knownRowIDs = Set(
                 thread.entries.compactMap(\.serverRowID)
             )
-            let existing = Set(thread.entries.map {
+            let existing = thread.entries.map {
                 SessionHistoryInserter.fingerprint(of: $0)
-            })
+            }
+            // 计数配对先行、行号过滤在后（见 unseenItems 注）
             let unseen = SessionHistorySync.unseenItems(
-                items.filter { item in
-                    guard let rowID = item.serverRowID
-                    else { return true }
-                    return !knownRowIDs.contains(rowID)
-                },
-                existing: existing
-            )
+                items, existing: existing
+            ).filter { item in
+                guard let rowID = item.serverRowID
+                else { return true }
+                return !knownRowIDs.contains(rowID)
+            }
             SessionHistoryInserter.insert(
                 items: unseen, into: thread, context: context
             )
@@ -785,16 +791,16 @@ final class SessionHistoryBackfiller {
 
         // 4) 过滤掉已存在的 serverRowID 与指纹，补插服务端完整但手机端漏收的消息
         let knownRowIDs = Set(entriesByRowID.keys)
-        let existingPrints = Set(thread.entries.map {
+        let existingPrints = thread.entries.map {
             SessionHistoryInserter.fingerprint(of: $0)
-        })
-        let rowFiltered = items.filter { item in
+        }
+        // 计数配对先行、行号过滤在后（见 unseenItems 注）
+        let unseen = SessionHistorySync.unseenItems(
+            items, existing: existingPrints
+        ).filter { item in
             guard let rowID = item.serverRowID else { return true }
             return !knownRowIDs.contains(rowID)
         }
-        let unseen = SessionHistorySync.unseenItems(
-            rowFiltered, existing: existingPrints
-        )
         let inserted = SessionHistoryInserter.insert(
             items: unseen, into: thread, context: context
         )

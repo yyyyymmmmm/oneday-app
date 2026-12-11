@@ -124,18 +124,26 @@ public enum SessionHistorySync {
     }
 
     /// 一批拉回项里本地还没有的（回补落盘的过滤
-    /// 口：已落盘指纹集由调用方从线程条目组装；批
-    /// 内自重也一并去重——分页边界重叠页同理）
+    /// 口：已落盘指纹多重集由调用方从线程条目组装）。
+    /// 计数配对而非集合去重：同指纹按出现次数逐个
+    /// 抵扣——同文同秒连发两条、本地已有一条时第二
+    /// 条仍入选，本地一条没有时两条全入选（集合口
+    /// 径把第二条当自重吞掉即此病）。批内同行重复
+    /// 已由 visibleTranscript 按行号去重，不在此吞。
+    /// 调用方若另有行号过滤，须在配对之后过滤（先
+    /// 滤行号会少抵扣一次、把连发第二条误判已在）
     public static func unseenItems(
         _ items: [SessionHistoryImport.RichItem],
-        existing: Set<HistoryFingerprint>
+        existing: [HistoryFingerprint]
     ) -> [SessionHistoryImport.RichItem] {
-        var seen = existing
+        var remaining: [HistoryFingerprint: Int] = [:]
+        for print in existing { remaining[print, default: 0] += 1 }
         return items.filter { item in
             let print = fingerprint(of: item)
-            guard !seen.contains(print) else { return false }
-            seen.insert(print)
-            return true
+            guard let count = remaining[print], count > 0
+            else { return true }
+            remaining[print] = count - 1
+            return false
         }
     }
 

@@ -127,9 +127,9 @@ final class HistoryConvergeFixTests: XCTestCase {
         SessionHistoryInserter.reconcileReactions(
             items: items, entries: thread.entries
         )
-        let existing = Set(thread.entries.map {
+        let existing = thread.entries.map {
             SessionHistoryInserter.fingerprint(of: $0)
-        })
+        }
         let unseen = SessionHistorySync.unseenItems(
             items, existing: existing
         )
@@ -230,6 +230,31 @@ final class HistoryConvergeFixTests: XCTestCase {
         XCTAssertEqual(legacy.content, "对，就是这个")
         XCTAssertEqual(legacy.quoteRole, "user")
         XCTAssertEqual(legacy.quoteContent, "我之前说的")
+    }
+
+    /// 同文同秒连发钉：两条本地发送身份不同（或
+    /// 两行号不同）时收敛全保留，不当孪生合并
+    func testConvergeKeepsSameTextSameSecondRepeats() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let thread = ChatThread(title: "连发")
+        context.insert(thread)
+        for index in 0..<2 {
+            let entry = ChatEntry(
+                role: "user", content: "在吗", thread: thread
+            )
+            entry.createdAt = epoch
+            entry.clientMessageID = "client-\(index)"
+            context.insert(entry)
+        }
+        try context.save()
+        let removed = SessionHistoryInserter
+            .convergeStockDuplicates(
+                entries: thread.entries, context: context
+            )
+        try context.save()
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(thread.entries.count, 2)
     }
 
     /// 不误伤：正文互异、无引用的行收敛后全保留
@@ -361,17 +386,17 @@ final class HistorySegmentsAppTests: XCTestCase {
         let knownRowIDs = Set(
             thread.entries.compactMap(\.serverRowID)
         )
-        let prints = Set(thread.entries.map {
+        let prints = thread.entries.map {
             SessionHistoryInserter.fingerprint(of: $0)
-        })
+        }
+        // 与生产同序：计数配对先行、行号过滤在后
         let unseen = SessionHistorySync.unseenItems(
-            items.filter { item in
-                guard let rowID = item.serverRowID
-                else { return true }
-                return !knownRowIDs.contains(rowID)
-            },
-            existing: prints
-        )
+            items, existing: prints
+        ).filter { item in
+            guard let rowID = item.serverRowID
+            else { return true }
+            return !knownRowIDs.contains(rowID)
+        }
         XCTAssertFalse(unseen.contains {
             $0.role == "assistant"
         })

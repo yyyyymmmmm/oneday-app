@@ -486,6 +486,19 @@ public enum CanonicalEventParser {
     }
 }
 
+/// 缓冲回放判定：只回放带 seq 的帧。无 seq 内容
+/// 帧下游游标去重认不出（seq 缺席恒放行），重订
+/// 阅回放会重复 fold（增量文本翻倍）；带 seq 帧
+/// 由消费者游标去重、回放安全。无 seq 帧只走直
+/// 播一次，不进回放
+public enum CanonicalReplayPolicy {
+    public static func shouldReplay(
+        _ event: CanonicalLiveEvent
+    ) -> Bool {
+        event.seq != nil
+    }
+}
+
 /// Cross-turn guard for live frames. Real-server evidence
 /// (NAS v1.0.0, 2026-12-12): every content/tool/complete frame
 /// carries admission_id; the only admission-less frames seen are
