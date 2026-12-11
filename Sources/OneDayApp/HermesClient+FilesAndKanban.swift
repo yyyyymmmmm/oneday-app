@@ -660,10 +660,23 @@ extension HermesClient {
 
     func kanbanCreatePersonalTask(config: ServerConfig, board: String, title: String, body: String,
                                   idempotencyKey: String) async throws -> KanbanTask {
-        try await kanbanSendDecoding(
+        // 个人待办不许进 triage：服务端 triage 列会被
+        // 拆解器自动认领、改写标题正文并派活执行
+        // （2026-12-12 NAS 实测：探针卡 58 秒内被改名
+        // 派活落 blocked）。先无 assignee 建卡（ready、
+        // 无人认领不执行），再立即 PATCH todo 落待办列；
+        // todo 会被调度器升回 ready 但无 assignee 不派活，
+        // 呈现层按 assignee=nil 认待办（GoalsStore）。
+        let created: KanbanTask = try await kanbanSendDecoding(
             config: config, path: "\(kanbanBase)/tasks", method: "POST",
             endpoint: L10n.string("创建个人待办"), query: kanbanQuery(board: board),
-            body: ["title": .string(title), "body": .string(body), "triage": .bool(true), "idempotency_key": .string(idempotencyKey)]
+            body: ["title": .string(title), "body": .string(body), "idempotency_key": .string(idempotencyKey)]
+        )
+        return try await kanbanSendDecoding(
+            config: config, path: "\(kanbanBase)/tasks/\(created.id)",
+            method: "PATCH", endpoint: L10n.string("创建个人待办"),
+            query: kanbanQuery(board: board),
+            body: ["status": .string("todo")]
         )
     }
 

@@ -305,7 +305,9 @@ extension HermesClient {
     }
 
     func triggerCronJob(config: ServerConfig, id: String) async throws {
-        // 触发是同步执行：服务端等任务跑完才回执，放宽超时
+        // 触发是受理即回（2026-12-12 NAS 实测 0.0s 回
+        // job 本体、fire_claim 已落，任务后台跑）；
+        // 超时放宽只防受理链路慢，不等任务跑完
         try await sendJSON(
             config: config, path: "/api/cron/jobs/\(id)/trigger", method: "POST",
             endpoint: L10n.string("定时任务触发"), timeout: 600

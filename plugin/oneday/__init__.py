@@ -97,7 +97,7 @@ def register(ctx) -> None:
     try:
         from cron.plugin_api import ensure_named_job
         ensure_named_job("oneday-feed-daily",
-            prompt=("Read the feed brief via the OneDay plugin context, research, then publish "
+            prompt=("First call oneday_feed_brief to read the user's feed brief and follow it, research, then publish "
                     "at most 3 feed units with oneday_feed_publish (only real source URLs present "
                     "in body_md) and propose at most 3 ideas with oneday_idea_propose."),
             schedule="0 8 * * *")

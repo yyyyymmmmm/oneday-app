@@ -34,14 +34,28 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 endpoint: L10n.string("动态状态")
             )
             api = status.manualIdeaCapture ? .structuredIdeas : .feed
-        } catch HermesError.unexpectedStatus(_, let code) where code == 404 || code == 405 {
+        } catch let error as HermesError where Self.isRouteMissing(error) {
             // 未开通不缓存：插件装上后下一次读即恢复。
+            // 404/405 认两种形态（裸 unexpectedStatus 与
+            // 带 code 的 serverError），只认一种会把带码
+            // 404 落成失败态、入口误关（sweep-b 2.2）。
             throw OneDayBridgeError.bridgeMissing
         } catch {
             throw mapError(error)
         }
         lock.withLock { capabilityCache[key] = (api, Date()) }
         return api
+    }
+
+    /// 路由不存在判定：404/405 两种错误形态都认
+    private static func isRouteMissing(_ error: HermesError) -> Bool {
+        switch error {
+        case .unexpectedStatus(_, let status),
+             .serverError(_, let status, _):
+            return status == 404 || status == 405
+        default:
+            return false
+        }
     }
 
     private func mapError(_ error: Error) -> OneDayBridgeError {
@@ -51,6 +65,12 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             case .apiKeyRejected, .sessionExpired:
                 return .unauthorized
             default:
+                // 裸/带码 401 同样是登录失效，不许落
+                // .failed 泛文案吞因（实测 401 体为
+                // {error:unauthenticated,detail:Unauthorized}）
+                if hermesError.isHTTPUnauthorized {
+                    return .unauthorized
+                }
                 return .failed(hermesError.userMessage)
             }
         }

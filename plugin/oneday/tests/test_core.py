@@ -131,6 +131,12 @@ class FeedIdeasTest(unittest.TestCase):
                         {"url": "https://invented.example/y"}]})
         assert [s["url"] for s in u["sources"]] == ["https://a.example/x"]  # invented dropped
         assert feed_ideas.feed_status(db)["manual_idea_capture"] is True
+        # generating 真值：regenerate 受理后 True、发布后 False
+        assert feed_ideas.feed_status(db)["generating"] is False
+        feed_ideas.feed_regenerate(db)
+        assert feed_ideas.feed_status(db)["generating"] is True
+        feed_ideas.feed_publish(db, {"title": "t2", "body_md": "b"})
+        assert feed_ideas.feed_status(db)["generating"] is False
         feed_ideas.feed_love(db, u["id"], True); feed_ideas.feed_seen(db, u["id"])
         assert feed_ideas.feed_get(db, u["id"])["loved"] is True
         d = feed_ideas.feed_discuss(db, u["id"])

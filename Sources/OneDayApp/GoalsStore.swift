@@ -441,8 +441,16 @@ final class GoalsStore: TenantResettable {
             activityState = .idle
             activityLabel = "待办"
         case "ready", "scheduled":
-            activityState = .waiting
-            activityLabel = "等待智能体认领执行"
+            // 无 assignee 的 ready 是个人待办（调度器
+            // 把 todo 升 ready 但不派活，2026-12-12
+            // NAS 实测），不许呈现成等智能体认领
+            if task.assignee == nil {
+                activityState = .idle
+                activityLabel = "待办"
+            } else {
+                activityState = .waiting
+                activityLabel = "等待智能体认领执行"
+            }
         default:
             activityState = .idle
             activityLabel = isDone ? "已完成" : "空闲"
@@ -795,7 +803,13 @@ final class GoalsStore: TenantResettable {
         defer { actingIDs.remove(goalID) }
         if case .kanban(let board) = dataSourceMode {
             do {
-                let targetKanbanStatus = status == .completed ? "done" : (restoreColumn ?? (kanbanTask(id: goalID)?.assignee == nil ? "triage" : "ready"))
+                // 个人待办恢复落 todo 不落 triage：triage
+                // 会被服务端拆解器认领改写派活（实测）；
+                // 存量卡撤销恢复传回 triage 同样改落 todo
+                let unassigned = kanbanTask(id: goalID)?.assignee == nil
+                let restore = (restoreColumn == "triage" && unassigned)
+                    ? "todo" : restoreColumn
+                let targetKanbanStatus = status == .completed ? "done" : (restore ?? (unassigned ? "todo" : "ready"))
                 try await appState.performAdmin { client, cfg in
                     try await client.kanbanPatchTaskStatus(
                         config: cfg,

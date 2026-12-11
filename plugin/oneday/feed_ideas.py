@@ -73,7 +73,13 @@ def feed_status(db):
     n = db.execute("SELECT COUNT(*) c FROM feed_units WHERE deleted=0").fetchone()["c"]
     unread = db.execute("SELECT COUNT(*) c FROM feed_units WHERE deleted=0 AND seen=0").fetchone()["c"]
     last = db.execute("SELECT * FROM generation_runs ORDER BY id DESC LIMIT 1").fetchone()
-    return {"manual_idea_capture": True, "post_count": n, "generating": False,
+    # generating 真值：最近一轮是 queued_cron（手动触发
+    # 已受理、agent 尚未发布）且在 30 分钟内。旧实现
+    # 恒 False，点了生成界面永远看不到生成中
+    # （2026-12-12 实测生成约 2 分钟全程 False）。
+    generating = bool(last and last["status"] == "queued_cron"
+                      and time.time() - (last["started_at"] or 0) < 1800)
+    return {"manual_idea_capture": True, "post_count": n, "generating": generating,
             "unread_notifications": unread,
             "last_generation": ({"status": last["status"], "trigger_kind": last["trigger_kind"],
                                  "started_at": _iso(last["started_at"]),

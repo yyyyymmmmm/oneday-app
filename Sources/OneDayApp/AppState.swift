@@ -2450,26 +2450,32 @@ import SwiftData
 
 extension AppState {
     /// 集中式服务器能力快照与单飞刷新（System 6: CapabilityRegistry）
-    private static var capabilityCacheLock: [String: CapabilitiesResponse] = [:]
+    /// 带 5 分钟 TTL：无 TTL 时进程生命周期内服务端
+    /// 升级/换插件不重探，featureFlag 按旧结论误关
+    /// 或误开入口（sweep-b 2.4）；过期后生命周期轮
+    /// （回前台等）自然重探，失败保旧结论不误关。
+    private static var capabilityCacheLock:
+        [String: (caps: CapabilitiesResponse, checked: Date)] = [:]
 
     func cachedCapabilities(for baseURL: String?) -> CapabilitiesResponse? {
         guard let baseURL, !baseURL.isEmpty else { return nil }
-        return Self.capabilityCacheLock[Self.normalizedServerKey(baseURL)]
+        return Self.capabilityCacheLock[Self.normalizedServerKey(baseURL)]?.caps
     }
 
     @discardableResult
     func refreshCapabilitiesRegistryIfNeeded(force: Bool = false) async -> CapabilitiesResponse? {
         guard !isDemo, phase == .connected, let config else { return nil }
         let key = Self.normalizedServerKey(config.baseString)
-        if !force, let cached = Self.capabilityCacheLock[key] {
-            return cached
+        if !force, let cached = Self.capabilityCacheLock[key],
+           Date().timeIntervalSince(cached.checked) < 300 {
+            return cached.caps
         }
         guard let caps = try? await performGateway({ client, cfg, apiKey in
             try await client.capabilities(config: cfg, apiKey: apiKey)
         }) else {
-            return Self.capabilityCacheLock[key]
+            return Self.capabilityCacheLock[key]?.caps
         }
-        Self.capabilityCacheLock[key] = caps
+        Self.capabilityCacheLock[key] = (caps, Date())
         let verdict = CapabilityNegotiation.selfReactionsAvailability(caps)
         if selfReactionsAvailability != verdict {
             selfReactionsAvailability = verdict

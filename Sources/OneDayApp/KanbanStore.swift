@@ -168,8 +168,9 @@ final class KanbanStore {
                 lastRefreshFailed = true
                 return
             }
-            if case .unexpectedStatus(_, let status) = error,
-               status == 404, missingMeansUnprovisioned {
+            // 404 认两种形态（裸 unexpectedStatus 与带
+            // code 的 serverError），同 GoalsStore 口径
+            if error.isSessionNotFound, missingMeansUnprovisioned {
                 loadState = .unavailable(nil)
             } else {
                 loadState = StoreLoadState.failure(for: error)
