@@ -763,14 +763,14 @@ extension HermesClient {
             query.append(URLQueryItem(name: "calendar_tz", value: TimeZone.current.identifier))
         }
         return try await getJSON(
-            config: config, path: "/api/analytics/usage", endpoint: L10n.string("用量接口"),
+            config: config, path: "/api/plugins/oneday/analytics/usage", endpoint: L10n.string("用量接口"),
             query: query
         )
     }
 
     func modelAnalytics(config: ServerConfig, days: Int) async throws -> ModelAnalytics {
         try await getJSON(
-            config: config, path: "/api/analytics/models", endpoint: L10n.string("模型用量接口"),
+            config: config, path: "/api/plugins/oneday/analytics/models", endpoint: L10n.string("模型用量接口"),
             query: [URLQueryItem(name: "days", value: String(days))]
         )
     }
@@ -1116,7 +1116,7 @@ extension HermesClient {
     ) async throws -> PushTokenRegisteredResponse {
         do {
             return try await sendJSONDecoding(
-                config: config, path: "/api/push/devices/\(body.installationID.uuidString)",
+                config: config, path: "/api/plugins/oneday/push/devices/\(body.installationID.uuidString)",
                 method: "PUT", endpoint: "推送登记", body: [
                     "device_token": .string(body.deviceToken),
                     "environment": .string(body.environment.rawValue),
@@ -1136,7 +1136,7 @@ extension HermesClient {
 
     func removePushDevice(config: ServerConfig, installation: UUID) async throws {
         try await sendJSON(
-            config: config, path: "/api/push/devices/\(installation.uuidString)",
+            config: config, path: "/api/plugins/oneday/push/devices/\(installation.uuidString)",
             method: "DELETE", endpoint: "取消推送登记"
         )
     }

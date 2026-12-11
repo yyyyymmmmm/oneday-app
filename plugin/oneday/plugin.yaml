@@ -1,0 +1,5 @@
+name: oneday
+version: "0.1.0"
+description: "OneDay product surface: inbox receipts, analytics estimate, avatar, file library, sealed push. Dashboard routes under /api/plugins/oneday/."
+provides_tools:
+  - oneday_push_send

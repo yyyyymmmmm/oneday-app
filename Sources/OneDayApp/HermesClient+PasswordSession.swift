@@ -301,7 +301,7 @@ extension HermesClient {
         )
         if let pushInstallation {
             var removal = request
-            removal.url = config.endpoint("/api/push/devices/\(pushInstallation.uuidString)")
+            removal.url = config.endpoint("/api/plugins/oneday/push/devices/\(pushInstallation.uuidString)")
             removal.httpMethod = "DELETE"
             _ = try? await logoutSession.data(for: removal)
         }

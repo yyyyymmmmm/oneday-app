@@ -1,0 +1,10 @@
+{
+  "name": "oneday",
+  "label": "OneDay",
+  "description": "OneDay product surface (inbox, analytics, avatar, files, sealed push)",
+  "icon": "Puzzle",
+  "version": "0.1.0",
+  "tab": { "path": "/oneday", "hidden": true },
+  "slots": [],
+  "api": "plugin_api.py"
+}
