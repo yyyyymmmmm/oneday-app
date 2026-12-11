@@ -1,8 +1,10 @@
 import Foundation
 
-/// 文件真发送拼装：待发文件先经会话通道上传到
-/// 托管根 attachments/，canonical prompt.submit 以
-/// attachments[{path,mime}] 结构化携带回执路径。
+/// 文件真发送拼装：待发文件先上传到托管根
+/// attachments/，再经官方 file.attach 暂存进
+/// 会话、@file: 引用随 submit 的 api_text 走
+/// （结构化 attachments 只认图片暂存路径，
+/// 文件直带吃 4001，2026-12-12 NAS 实测）。
 /// 本枚举只管落点相对路径、目录引用与 data_url；
 /// 网络动作在 App 层。
 public enum FileSendAssembly {

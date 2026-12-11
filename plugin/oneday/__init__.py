@@ -22,6 +22,17 @@ def _tool(name, desc, props, required, handler):
 def _post_card(args, **_kw):
     try: return {"fence": phase3.card_fence(args)}
     except ValueError as e: return {"error": str(e)}
+def _memory_list(args, **_kw):
+    return phase3.memory_list(_db(), args.get("target"))
+def _memory_save(args, **_kw):
+    try:
+        return phase3.memory_create(_db(), args.get("target", "memory"),
+                                    args.get("content", ""), args.get("id"))
+    except ValueError as e: return {"error": str(e)}
+def _deliver_file(args, **_kw):
+    return core.deliver_file(_db(), args.get("path", ""), args.get("title"))
+def _feed_brief(args, **_kw):
+    return feed_ideas.feed_brief_get(_db())
 def _device(tool):
     def handler(args, **_kw):
         return phase3.device_tool_call(
@@ -53,6 +64,22 @@ def register(ctx) -> None:
     ctx.register_tool(**_tool("oneday_idea_propose", "Propose one idea (14-day expiry)",
         {"title": {"type": "string"}, "body": {"type": "string"}, "why": {"type": "string"},
          "category": {"type": "string"}}, ["title"], _idea_propose))
+    # Memory island fix (sweep-b 1.9): App-written plugin memories
+    # must be readable/writable by the agent, not just CRUD rows.
+    ctx.register_tool(**_tool("oneday_memory_list",
+        "List OneDay plugin memory entries the user saved in the app",
+        {"target": {"type": "string"}}, [], _memory_list))
+    ctx.register_tool(**_tool("oneday_memory_save",
+        "Save a memory entry to the OneDay plugin memory (visible in the app)",
+        {"target": {"type": "string"}, "content": {"type": "string"},
+         "id": {"type": "string"}}, ["content"], _memory_save))
+    ctx.register_tool(**_tool("oneday_deliver_file",
+        "Deliver a file to the user's OneDay library and inbox",
+        {"path": {"type": "string"}, "title": {"type": "string"}},
+        ["path"], _deliver_file))
+    ctx.register_tool(**_tool("oneday_feed_brief",
+        "Read the user's feed brief / following preferences",
+        {}, [], _feed_brief))
     for hook, kind in (("on_session_start", "session_start"), ("on_session_end", "session_end"),
                        ("post_tool_call", "tool"), ("post_llm_call", "llm")):
         try: ctx.register_hook(hook, _activity(kind))

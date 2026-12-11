@@ -1005,11 +1005,25 @@ extension ChatView {
         }
         ledger.executionGeneration = attached.generation
         appState.runLedger.upsert(ledger)
-        // 附件结构化：文件已上传路径直带，图片 attach_bytes
-        var attachments = filePaths.map {
-            CanonicalAttachment(
-                path: $0,
-                mime: FileBrowserLogic.mimeType(forFileName: $0))
+        // 附件：图片 attach_bytes 后结构化直带；非图片
+        // 文件走官方 file.attach 暂存、@file: 引用进
+        // api_text（结构化 attachments 带文件必吃
+        // 4001，NAS v1.0.2 实测，见 GatewaySyncClient
+        // attachFile）。暂存失败有声停发，不静默丢文件
+        var attachments: [CanonicalAttachment] = []
+        var fileRefs: [String] = []
+        for path in filePaths {
+            guard let ref = await appState.gatewaySync.attachFile(
+                storedSessionID: sessionID, path: path) else {
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
+                presentSendFailure(
+                    kind: .prepareFailed,
+                    message: "文件没能暂存到会话，这条还没发出去。处理后点这条消息旁的感叹号重新发送。"
+                )
+                return .prepareFailed
+            }
+            fileRefs.append(ref)
         }
         for image in images {
             guard let uploaded = await appState.gatewaySync.attachImageBytes(
@@ -1028,7 +1042,7 @@ extension ChatView {
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
         let busy = attached.running || otherInFlight
-        if busy, busyMode == .steer, attachments.isEmpty {
+        if busy, busyMode == .steer, attachments.isEmpty, fileRefs.isEmpty {
             let status = await appState.gatewaySync.steer(
                 storedSessionID: sessionID, text: tail.content,
                 generation: attached.generation)
@@ -1059,9 +1073,14 @@ extension ChatView {
             attempt += 1
             let apiTextParts = [instructions, rolloverSeed]
                 .compactMap { $0 }.filter { !$0.isEmpty }
-            let apiTextOrNil = apiTextParts.isEmpty ? nil
+            var apiTextOrNil = apiTextParts.isEmpty ? nil
                 : apiTextParts.joined(separator: "\n\n")
                     + "\n\n" + tail.content
+            if !fileRefs.isEmpty {
+                let refs = fileRefs.joined(separator: "\n")
+                apiTextOrNil = (apiTextOrNil ?? tail.content)
+                    + "\n\n" + refs
+            }
             let outcome = await appState.gatewaySync.submit(
                 storedSessionID: sessionID,
                 submissionID: submissionID,
@@ -1116,11 +1135,17 @@ extension ChatView {
                     ledger.sessionID = sessionID
                     ledger.executionGeneration = rolled.session.generation
                     appState.runLedger.upsert(ledger)
-                    attachments = filePaths.map {
-                        CanonicalAttachment(
-                            path: $0,
-                            mime: FileBrowserLogic.mimeType(
-                                forFileName: $0))
+                    // 新会话重暂存文件与图片；任一失败有声
+                    // 停发，不许静默丢附件续投
+                    attachments = []
+                    fileRefs = []
+                    var restageFailed = false
+                    for path in filePaths {
+                        if let ref = await appState.gatewaySync
+                            .attachFile(
+                                storedSessionID: sessionID, path: path) {
+                            fileRefs.append(ref)
+                        } else { restageFailed = true }
                     }
                     for image in images {
                         if let uploaded = await appState.gatewaySync
@@ -1128,7 +1153,19 @@ extension ChatView {
                                 storedSessionID: sessionID,
                                 base64: image.base64EncodedString()) {
                             attachments.append(uploaded)
-                        }
+                        } else { restageFailed = true }
+                    }
+                    if restageFailed {
+                        appState.runLedger.remove(
+                            userEntryID: userEntry.id)
+                        markTurnFailed(
+                            entry: userEntry,
+                            failureKind: .prepareFailed)
+                        presentSendFailure(
+                            kind: .prepareFailed,
+                            message: "附件没能重新暂存到新会话，这条还没发出去。处理后点这条消息旁的感叹号重新发送。"
+                        )
+                        return .prepareFailed
                     }
                     continue
                 }

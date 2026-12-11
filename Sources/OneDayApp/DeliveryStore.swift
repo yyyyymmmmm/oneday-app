@@ -288,18 +288,41 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
                 request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
             }
             let (data, http) = try await send(request)
-            if (200...299).contains(http.statusCode) { return data }
+            // 纯原生部署下网关面 /v1/oneday/* 落
+            // dashboard SPA 回落：200+HTML 登录/壳页
+            // 不是交付数据（2026-12-12 NAS 实测）。
+            // 当 404 处理走回落/终局，不许把 HTML
+            // 当元数据解码失败或当文件内容交付
+            let isHTMLShell = (200...299).contains(http.statusCode)
+                && Self.looksLikeHTMLShell(data: data, http: http)
+            if (200...299).contains(http.statusCode), !isHTMLShell {
+                return data
+            }
+            let status = isHTMLShell ? 404 : http.statusCode
             let canFallBack = index < attempts.count - 1
-                && (http.statusCode == 401 || http.statusCode == 404)
+                && (status == 401 || status == 404)
             if canFallBack { continue }
             // 末路 404 保持 unexpectedStatus 分型：
             // 上层靠它判「查无此号」落账，不许被错误码
             // 提取改写成 serverError 漏过终局判定
-            if http.statusCode == 404 {
+            if status == 404 {
                 throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
             }
             throw HermesError.fromHTTPResponse(endpoint: "交付内容", status: http.statusCode, data: data)
         }
         throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+    }
+
+    nonisolated static func looksLikeHTMLShell(
+        data: Data, http: HTTPURLResponse
+    ) -> Bool {
+        if let type = http.value(forHTTPHeaderField: "Content-Type"),
+           type.lowercased().contains("text/html") {
+            return true
+        }
+        let head = String(
+            decoding: data.prefix(256), as: UTF8.self
+        ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return head.hasPrefix("<!doctype html") || head.hasPrefix("<html")
     }
 }

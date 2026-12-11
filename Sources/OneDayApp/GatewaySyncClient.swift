@@ -945,6 +945,27 @@ final class GatewaySyncClient {
             path: path, mime: r["mime"] as? String ?? "image/jpeg")
     }
 
+    /// 非图片文件暂存：官方 file.attach 把已上传文件
+    /// 暂存进会话工作区并回 @file: 引用，submit 的
+    /// api_text 带引用才被展开。结构化 attachments
+    /// 只认图片暂存路径——文件直带必吃 4001
+    /// invalid_params（2026-12-12 NAS v1.0.2 实测：
+    /// 相对/绝对路径、text/plain/octet-stream 全拒；
+    /// file.attach+api_text 引用实测读到原文）。
+    func attachFile(storedSessionID: String, path: String)
+        async -> String? {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return nil }
+        var params = CanonicalWire.params(
+            .fileAttach, sessionID: session.runtimeID)
+        params["path"] = path
+        guard let r = await rpcResult(.fileAttach, params: params),
+              r["attached"] as? Bool == true,
+              let ref = r["ref_text"] as? String, !ref.isEmpty
+        else { return nil }
+        return ref
+    }
+
     // MARK: - 工具
 
     private func claimID() -> Int {

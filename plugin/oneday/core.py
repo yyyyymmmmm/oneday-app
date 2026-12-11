@@ -110,6 +110,19 @@ def mark_read(db, ids):
                    [(now, int(i)) for i in ids]); db.commit()
     return {"ok": True}
 
+def notify(db, kind, title, body="", action_kind=None, ref_id=None):
+    """Notification producer: the inbox table had no writer, so
+    serverNotifications was permanently empty (sweep-b 1.11).
+    Every agent-facing producer (deliver_file, push_send) records
+    here first; push delivery is best-effort on top."""
+    cur = db.execute(
+        "INSERT INTO notifications(kind,title,body,action_kind,ref_id,"
+        "created_at,read_at) VALUES(?,?,?,?,?,?,NULL)",
+        (kind, title, body, action_kind, ref_id,
+         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    db.commit()
+    return cur.lastrowid
+
 def receipts(db, lookup, read, removed):
     for state, ids in (("read", read), ("removed", removed)):
         db.executemany(
@@ -251,12 +264,56 @@ def analytics_models(days=7):
         conn.close()
 
 # ---- avatar ----------------------------------------------------------------
+# Client contract (IdentityBridgeClient): GET returns the full
+# IdentityAvatarState {currentId, items[], ...}; PUT carries a
+# selection intent {kind:"preset",preset_id} or
+# {kind:"image",sha256} (or a full state). The old code stored
+# the intent verbatim, so the next GET failed client decoding
+# and changing the avatar broke the read path (route-3 audit).
+def _avatar_state_from_intent(prev, body):
+    now = time.time()
+    kind = body.get("kind")
+    if kind == "preset" and body.get("preset_id"):
+        pid = str(body["preset_id"])
+        item = {"id": f"preset-{pid}-{int(now * 1000)}", "kind": "preset",
+                "presetId": pid, "contentType": None, "bytes": None,
+                "sha256": None, "current": True, "createdAt": now,
+                "source": "app-user"}
+    elif kind == "image" and body.get("sha256"):
+        sha = str(body["sha256"])
+        item = {"id": f"img-{sha}", "kind": "image", "presetId": None,
+                "contentType": "image/jpeg", "bytes": body.get("bytes"),
+                "sha256": sha, "current": True, "createdAt": now,
+                "source": "app-user"}
+    else:
+        raise ValueError("avatar intent needs kind preset/image")
+    history = []
+    seen = {item["id"]}
+    for old in (prev or {}).get("items", []):
+        if isinstance(old, dict) and old.get("id") not in seen:
+            seen.add(old.get("id"))
+            history.append({**old, "current": False})
+    state = {"currentId": item["id"],
+             "items": [item] + history[:19],
+             "currentUpdatedAt": now, "currentSource": "app-user"}
+    asset_dir = (prev or {}).get("assetDirectory") or _env("ONEDAY_AVATAR_DIR")
+    if asset_dir: state["assetDirectory"] = asset_dir
+    return state
+
 def avatar_get(db):
     r = db.execute("SELECT value FROM kv WHERE key='avatar_state'").fetchone()
     if not r: return None
-    return json.loads(r["value"])
+    state = json.loads(r["value"])
+    if isinstance(state, dict) and "items" not in state:
+        try: return _avatar_state_from_intent(None, state)
+        except ValueError: return None
+    return state
 
-def avatar_put(db, state):
+def avatar_put(db, body):
+    if not isinstance(body, dict):
+        raise ValueError("avatar state must be an object")
+    state = body if "items" in body else _avatar_state_from_intent(
+        avatar_get(db), body)
     db.execute("INSERT INTO kv VALUES('avatar_state',?) ON CONFLICT(key) "
                "DO UPDATE SET value=excluded.value", (json.dumps(state),))
     db.commit(); return state
@@ -313,6 +370,34 @@ def catalog_ticket(db, file_id):
 def catalog_hide(db, file_id):
     db.execute("UPDATE file_catalog SET hidden=1 WHERE file_id=?", (file_id,))
     db.commit(); return {"ok": True}
+
+def deliver_file(db, path, title=None):
+    """Catalog + notification producer (sweep-b 1.11: both tables
+    had no writer). Copies the agent's file into the plugin files
+    root under deliveries/<sha256>/<name> so the catalog ticket
+    download serves real bytes, registers it, and records an
+    inbox notification."""
+    import shutil
+    src = Path(str(path or ""))
+    if not src.is_absolute():
+        for base in (Path(_env("HERMES_HOME")) if _env("HERMES_HOME") else None,
+                     files_root()):
+            if base and (base / src).is_file():
+                src = base / src; break
+    if not src.is_file():
+        return {"delivered": False, "reason": "no_such_file", "path": str(path)}
+    data = src.read_bytes()
+    fid = hashlib.sha256(data).hexdigest()
+    rel = f"deliveries/{fid}/{src.name}"
+    dest = _safe_path(rel)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.is_file() or dest.read_bytes() != data:
+        shutil.copyfile(src, dest)
+    catalog_register(db, rel, source="agent")
+    nid = notify(db, "file", title or src.name,
+                 f"文件已交付：{src.name}", action_kind="file")
+    part = catalog_ticket(db, fid)
+    return {"delivered": True, "notification_id": nid, **(part or {})}
 
 # ---- push: registration + sealed sending -----------------------------------
 def push_register(db, installation, body):
@@ -446,8 +531,11 @@ def push_send(db, title, body, installation=None):
     """Seal payload, hand ONLY the envelope to the relay. Relay holds the APNs
     key and the device-token mapping it received at registration time via the
     same sealed channel; it never sees title/body plaintext."""
+    nid = notify(db, "push", title, body, action_kind="push")
     reason = unavailable().get("push")
-    if reason: return {"sent": False, "reason": reason}
+    if reason:
+        return {"sent": False, "reason": reason, "notification_id": nid,
+                "recorded": True}
     rows = db.execute("SELECT installation FROM push_devices WHERE revoked=0"
                       + (" AND installation=?" if installation else ""),
                       (installation,) if installation else ()).fetchall()
@@ -463,4 +551,5 @@ def push_send(db, title, body, installation=None):
         with urllib.request.urlopen(req, timeout=10) as resp:
             results.append({"installation": r["installation"],
                             "relay_status": resp.status})
-    return {"sent": bool(results), "results": results}
+    return {"sent": bool(results), "results": results,
+            "notification_id": nid, "recorded": True}

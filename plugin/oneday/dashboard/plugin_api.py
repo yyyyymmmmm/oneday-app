@@ -45,7 +45,9 @@ async def avatar_get():
     return state
 
 @router.put("/identity/avatar")
-async def avatar_put(body: dict = Body(...)): return core.avatar_put(db(), body)
+async def avatar_put(body: dict = Body(...)):
+    try: return core.avatar_put(db(), body)
+    except ValueError as e: raise HTTPException(400, str(e))
 
 @router.get("/files")
 async def files(path: str = ""):
@@ -57,6 +59,10 @@ async def files_download(path: str = Query(...), ticket: str | None = None):
     try: p = core._safe_path(path)
     except ValueError: raise HTTPException(400, "bad path")
     if not p.is_file(): raise HTTPException(404, "no such file")
+    if ticket is not None:
+        import hashlib
+        if hashlib.sha256(p.read_bytes()).hexdigest() != ticket:
+            raise HTTPException(403, "bad ticket")
     return FileResponse(p, filename=p.name)
 
 @router.get("/files/catalog")

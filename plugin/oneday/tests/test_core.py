@@ -192,3 +192,41 @@ class Phase3Test(unittest.TestCase):
         self.assertEqual(again["result"], {"lat": 1})
         with self.assertRaises(ValueError):
             self.p3.device_request_create(self.db, "camera", {})
+
+class Route3ProducerTest(unittest.TestCase):
+    def setUp(self): self.db = core.connect()
+    def test_avatar_intent_builds_full_state(self):
+        state = core.avatar_put(self.db, {"kind": "preset", "preset_id": "cat"})
+        self.assertEqual(state["items"][0]["presetId"], "cat")
+        self.assertEqual(state["currentId"], state["items"][0]["id"])
+        state2 = core.avatar_put(self.db, {"kind": "image", "sha256": "ab" * 32})
+        self.assertEqual(state2["items"][0]["id"], "img-" + "ab" * 32)
+        self.assertGreaterEqual(len(state2["items"]), 2)
+        self.assertFalse(state2["items"][1]["current"])
+        self.assertEqual(core.avatar_get(self.db)["currentId"],
+                         state2["currentId"])
+    def test_avatar_get_repairs_intent_row(self):
+        import json as _json
+        self.db.execute(
+            "INSERT INTO kv VALUES('avatar_state',?) ON CONFLICT(key) "
+            "DO UPDATE SET value=excluded.value",
+            (_json.dumps({"kind": "preset", "preset_id": "dog"}),))
+        self.db.commit()
+        self.assertEqual(core.avatar_get(self.db)["items"][0]["presetId"], "dog")
+    def test_deliver_file_registers_catalog_and_notification(self):
+        src = Path(tempfile.mkdtemp()) / "report.txt"
+        src.write_text("delivered-bytes")
+        out = core.deliver_file(self.db, str(src))
+        self.assertTrue(out["delivered"])
+        self.assertEqual(core.catalog_list(self.db)["data"][0]["file_id"],
+                         out["file_id"])
+        notes = core.list_notifications(self.db)
+        self.assertGreaterEqual(notes["unread"], 1)
+        self.assertEqual(notes["notifications"][0]["kind"], "file")
+        missing = core.deliver_file(self.db, "/no/such/file.txt")
+        self.assertFalse(missing["delivered"])
+    def test_push_send_records_notification_without_relay(self):
+        before = core.list_notifications(self.db)["unread"]
+        out = core.push_send(self.db, "标题", "正文")
+        self.assertFalse(out["sent"]); self.assertTrue(out["recorded"])
+        self.assertEqual(core.list_notifications(self.db)["unread"], before + 1)

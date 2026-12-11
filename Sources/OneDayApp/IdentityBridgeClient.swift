@@ -186,11 +186,18 @@ final class IdentityBridgeClient: @unchecked Sendable {
         let directory: String
         if let state {
             if state.currentItem?.sha256 == shaHex { return state }
-            guard let assetDirectory = state.assetDirectory else {
-                throw IdentityBridgeError.failed("实例缺少头像文件目录。")
-            }
             newID = "img-\(shaHex)"
-            directory = assetDirectory
+            // 插件状态可能没带 assetDirectory（预设
+            // 先行建状态时）：回落工作区 oneday/
+            // avatars，与 legacy 同目录，不许因此
+            // 挡住换头像
+            if let assetDirectory = state.assetDirectory {
+                directory = assetDirectory
+            } else {
+                directory = fullPath(
+                    root: try await workspaceRoot(config: config),
+                    relative: Self.avatarDirRelativePath)
+            }
         } else {
             newID = "img-\(shaHex.prefix(12))"
             directory = fullPath(root: try await workspaceRoot(config: config), relative: Self.avatarDirRelativePath)

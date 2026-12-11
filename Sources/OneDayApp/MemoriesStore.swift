@@ -132,6 +132,18 @@ final class MemoriesStore {
 
     static let pluginIDPrefix = "plugin:"
 
+    /// 插件未装判定认两种错误形态（裸 404 与带 code
+    /// 的 serverError），同 DeliverablesView 口径
+    static func isPluginMissing(_ error: HermesError) -> Bool {
+        switch error {
+        case .unexpectedStatus(_, let status),
+             .serverError(_, let status, _):
+            return [404, 405, 501].contains(status)
+        default:
+            return false
+        }
+    }
+
     private func fetchNativeEntries(appState: AppState) async throws -> [BridgeMemoryEntry] {
         let graph = try await appState.performAdmin { client, config in
             try await client.learningGraph(config: config)
@@ -262,7 +274,7 @@ final class MemoriesStore {
             }
             await load(appState: appState)
             return true
-        } catch HermesError.unexpectedStatus(_, let code) where [404, 405, 501].contains(code) {
+        } catch let error as HermesError where Self.isPluginMissing(error) {
             proposeError = L10n.string("OneDay 插件未安装，无法新增记忆。")
             return false
         } catch {

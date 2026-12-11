@@ -87,6 +87,24 @@ final class DeliveryResourceClientLegacyTests: XCTestCase {
         }
     }
 
+    func testHTMLShell200IsNotDeliveryData() async throws {
+        // 纯原生部署 /v1/oneday/* 落 dashboard SPA：
+        // 200+HTML 不是交付数据，须按 404 终局
+        let html = Data("<!doctype html><html><title>Hermes</title>".utf8)
+        let probe = LegacyRequestProbe(outcomes: [
+            .status(404), .status(404), .status(200, body: html),
+        ])
+        do {
+            _ = try await readLegacy(key: "test-key", id: validID, probe: probe)
+            XCTFail("HTML shell must not be returned as delivery data")
+        } catch let error as HermesError {
+            guard case .unexpectedStatus(_, 404) = error else {
+                return XCTFail("expected 404, got \(error)")
+            }
+        }
+        XCTAssertEqual(probe.requests.count, 3)
+    }
+
     func testNetworkErrorDoesNotFallBack() async {
         let probe = LegacyRequestProbe(outcomes: [.failure(LegacyNetworkFailure())])
 

@@ -20,15 +20,22 @@ final class PresetStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        migrated = true
         migrationReport = defaults.string(forKey: Key.migrationReport)
         if let data = defaults.data(forKey: Key.document),
            let decoded = try? JSONDecoder().decode(
                ModelComboDocument.self, from: data
            ) {
             document = decoded
+            // 本地已有文档即已在本地口径，不再迁
+            migrated = true
         } else {
             document = .empty
+            // 不许硬编码 migrated=true 假完成（假动作
+            // 扫查 1.15）：无本地文档时如实未迁移，
+            // 由 loadPresets 走一次性迁移并落报告
+            // （旧桥已废、读不到旧档按空档迁移，
+            // 报告条数 0 明示，不静默变空）
+            migrated = defaults.bool(forKey: Key.migrated)
         }
     }
 
