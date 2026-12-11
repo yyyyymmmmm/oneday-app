@@ -11,7 +11,7 @@ import UIKit
 ///
 /// **交付物口径（ChatGPT / Claude Files 同理）**：
 /// 真源＝聊天里真正发过的文件——用户气泡附件路径、
-/// 助手 `[[deliver:…]]` / MEDIA / 成行路径；不是工作
+/// 助手文件围栏卡 / 成行路径；不是工作
 /// 区全盘镜像。智能体只写盘未在气泡发出的、以及
 /// SOUL/MEMORY／goals／ideas／定时快报等自有入口，
 /// 都不进本页。完整工作区继续走 ••• →「系统文件」。
@@ -1312,7 +1312,7 @@ struct DeliverablesView: View {
     /// 对 /api/files 做父目录轻量确认，404 不收录。
     /// 纯客户端聊天交付真源聚合（对齐 ChatGPT / Claude Files 口径）：
     /// **只收录真正交互过的文件，绝不扫 Hermes 根目录或后台未发出的磁盘文件：**
-    /// 1. 本地 SwiftData 聊天记录里：用户发出的附件/图片 + AI 主动在聊天框发出的 `[[deliver:...]]` / `MEDIA:` / 独立成行文件路径；
+    /// 1. 本地 SwiftData 聊天记录里：用户发出的附件/图片 + AI 主动在聊天框发出的文件围栏卡 / 独立成行文件路径；
     /// 2. 服务端近期会话消息（`/api/sessions` + `/api/sessions/{id}/messages`）：补齐跨设备/重装后的聊天收发记录（若无聊天则为空）；
     /// 3. 用户在资源库手动点击「上传文件」传入 `<dataRoot>/uploads` 的文件；
     /// 4. 父目录容错核验：仅服务端明确 404/缺席才剔除，网络抖动保留不误删。完整服务器目录请走 `••• → 系统文件`。
@@ -1652,12 +1652,9 @@ struct DeliverablesView: View {
                     content: entry.content,
                     remoteImagePaths: entry.remoteImagePaths
                 )
-                for id in scans.delivery.deliveryIDs
+                for id in scans.deliveryIDs
                 where seenIDs.insert(id).inserted {
                     deliveryIDs.append(id)
-                }
-                for path in scans.media.imagePaths {
-                    addPath(path, source: "agent")
                 }
                 for path in scans.standalonePaths {
                     addPath(path, source: "agent")
@@ -1843,21 +1840,14 @@ struct DeliverablesView: View {
                 for ref in refs {
                     addPath(ref.path, source: "user")
                 }
-                let media = MediaMarker.split(in: content)
-                for path in media.imagePaths {
-                    addPath(path, source: "user")
-                }
             } else if role == "assistant" {
-                let delivery = DeliveryMarker.split(in: content)
-                for id in delivery.deliveryIDs where seenIDs.insert(id).inserted {
+                let fence = CardFence.extract(from: content)
+                for id in fence.cards.compactMap(\.deliveryID)
+                where seenIDs.insert(id).inserted {
                     deliveryIDs.append(id)
                 }
-                let media = MediaMarker.split(in: delivery.text)
-                for path in media.imagePaths {
-                    addPath(path, source: "agent")
-                }
                 let refs = FileRefDetector.detectStandaloneAnchored(
-                    in: media.text, excluding: media.imagePaths
+                    in: fence.strippedText, excluding: []
                 )
                 for ref in refs {
                     addPath(ref.path, source: "agent")

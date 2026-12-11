@@ -8,8 +8,9 @@ final class EntryScanMemoTests: XCTestCase {
 
     private let content = """
         前文一行
-        [[deliver:dlv_0123456789abcdef0123]]
-        MEDIA:/opt/data/cache/images/img_a.png
+        ```oneday-card
+        {"id":"file-dlv_0123456789abcdef0123","kind":"file","title":"report.png","data":{"delivery_id":"dlv_0123456789abcdef0123","name":"report.png","path":"/opt/data/files/report.png"}}
+        ```
         /opt/data/files/report.png
         后文一行
         """
@@ -25,32 +26,52 @@ final class EntryScanMemoTests: XCTestCase {
         let scans = EntryScanMemo.scans(
             entryID: entryID, content: content, remoteImagePaths: []
         )
-        let delivery = DeliveryMarker.split(in: content)
-        let media = MediaMarker.split(in: delivery.text)
-        XCTAssertEqual(scans.delivery, delivery)
-        XCTAssertEqual(scans.media, media)
+        let fence = CardFence.extract(from: content)
+        XCTAssertEqual(scans.cards, fence.cards)
+        XCTAssertEqual(scans.text, fence.strippedText)
+        XCTAssertEqual(
+            scans.deliveryIDs,
+            ["dlv_0123456789abcdef0123"]
+        )
         XCTAssertEqual(
             scans.inlineCandidates,
             FileRefDetector.inlineImageCandidates(
-                in: media.text,
-                excluding: [] + media.imagePaths
+                in: fence.strippedText, excluding: []
             )
         )
         XCTAssertEqual(
             Set(scans.standalonePaths),
             Set(
                 FileRefDetector
-                    .detectStandaloneAnchored(in: media.text)
+                    .detectStandaloneAnchored(in: fence.strippedText)
                     .map(\.path)
             )
-        )
-        XCTAssertEqual(
-            scans.media.imagePaths,
-            ["/opt/data/cache/images/img_a.png"]
         )
         XCTAssertTrue(
             scans.standalonePaths.contains("/opt/data/files/report.png")
         )
+    }
+
+    /// 旧标记族删除后：旧历史标记原文降级纯文本，
+    /// 不解析、不摘除、内容不丢
+    func testOldMarkersDegradeToPlainText() {
+        let old = """
+            前文
+            [[card:list|{"items":["a"]}]]
+            [[deliver:dlv_0123456789abcdef0123]]
+            [[vreq:vreq_abcdefghijklmnopqrstuvwx]]
+            MEDIA:/opt/data/cache/images/img_a.png
+            后文
+            """
+        let scans = EntryScanMemo.scans(
+            entryID: UUID(), content: old, remoteImagePaths: []
+        )
+        XCTAssertTrue(scans.cards.isEmpty)
+        XCTAssertTrue(scans.deliveryIDs.isEmpty)
+        XCTAssertTrue(scans.text.contains("[[card:list|"))
+        XCTAssertTrue(scans.text.contains("[[deliver:"))
+        XCTAssertTrue(scans.text.contains("[[vreq:"))
+        XCTAssertTrue(scans.text.contains("MEDIA:/opt/data"))
     }
 
     func testSecondCallDoesNotRescan() {
@@ -132,27 +153,22 @@ final class EntryScanMemoTests: XCTestCase {
             remoteImagePaths: []
         )
         var expected = Set<String>()
-        expected.formUnion(scans.media.imagePaths)
         expected.formUnion(
             scans.inlineCandidates.map(\.path)
         )
         expected.formUnion(scans.standalonePaths)
         let whole = FileRefDetector.wholeMessagePath(
-            in: scans.media.text
+            in: scans.text
         )
         if let whole { expected.insert(whole.path) }
         let anchored = FileRefDetector
             .detectStandaloneAnchored(
                 in: content,
-                excluding: [] + scans.media.imagePaths
-                    + scans.inlineCandidates.map(\.path)
+                excluding: scans.inlineCandidates.map(\.path)
                     + (whole.map { [$0.path] } ?? [])
             )
         expected.formUnion(anchored.map(\.path))
         XCTAssertEqual(paths, expected.sorted())
-        XCTAssertTrue(
-            paths.contains("/opt/data/cache/images/img_a.png")
-        )
         XCTAssertTrue(
             paths.contains("/opt/data/files/report.png")
         )

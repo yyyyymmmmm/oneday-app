@@ -210,11 +210,11 @@ final class CitationMarkerTests: XCTestCase {
             remoteImagePaths: []
         )
         XCTAssertEqual(
-            scans.media.text,
+            scans.text,
             "结论如下。\n后文照旧。"
         )
         XCTAssertFalse(
-            scans.media.text.unicodeScalars.contains {
+            scans.text.unicodeScalars.contains {
                 $0.value >= 0xE200 && $0.value <= 0xE202
             }
         )
@@ -426,7 +426,7 @@ final class CitationMarkerTests: XCTestCase {
             remoteImagePaths: []
         )
         XCTAssertEqual(
-            scans.media.text,
+            scans.text,
             "结论如下。\n后文照旧。"
         )
     }

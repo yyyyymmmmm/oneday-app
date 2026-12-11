@@ -26,4 +26,42 @@ final class CardFenceTests: XCTestCase {
         XCTAssertTrue(cards.isEmpty)
         XCTAssertTrue(stripped.contains("oneday-card"))
     }
+
+    /// 直播/历史同渲染 fixture：同一回复文本经直播
+    /// 闭合段路径（CitationMarker+extract）与历史
+    /// 路径（EntryScanMemo.scans）产出同一 cards 与
+    /// 同一剥后正文——呈现层两处共用 CardFenceStack
+    func testLiveAndHistoryRenderSameCards() {
+        let fence = CardFence.makeText(
+            id: "c9", kind: "list", title: "清单",
+            data: ["items": ["甲", "乙"]])!
+        let reply = "看清单\n\(fence)\n完"
+        let live = CardFence.extract(
+            from: CitationMarker.strip(in: reply))
+        let history = EntryScanMemo.scans(
+            entryID: UUID(), content: reply,
+            remoteImagePaths: [])
+        XCTAssertEqual(live.cards, history.cards)
+        XCTAssertEqual(live.strippedText, history.text)
+        XCTAssertEqual(history.cards.first?.title, "清单")
+    }
+
+    /// 文件交付围栏生产端往返：结构化附件合成的
+    /// 围栏可被 extract 还原、delivery_id 可取
+    func testFileDeliveryFenceRoundTrip() {
+        let text = CardFence.fileDeliveryText(
+            deliveryID: "dlv_0123456789abcdef0123",
+            name: "a.pdf", path: "/opt/data/a.pdf")!
+        let (cards, stripped) = CardFence.extract(
+            from: "文件好了\n\(text)")
+        XCTAssertEqual(cards.count, 1)
+        XCTAssertEqual(
+            cards.first?.deliveryID,
+            "dlv_0123456789abcdef0123")
+        XCTAssertEqual(stripped, "文件好了")
+        XCTAssertTrue(
+            BridgeDelivery.isValidID(
+                "dlv_0123456789abcdef0123"))
+        XCTAssertFalse(BridgeDelivery.isValidID("dlv_xyz"))
+    }
 }

@@ -440,18 +440,10 @@ extension ChatView {
             ) {
             case .submit(let entryID):
                 guard let entry = byID[entryID] else { return }
-                // Strict order: an earlier ledger entry whose
-                // admission is still unknown must recover first;
-                // later entries never overtake it on the server.
-                let orderedIDs = thread.sortedEntries.map(\.id.uuidString)
-                if let entryIndex = orderedIDs.firstIndex(of: entryID.uuidString),
-                   appState.runLedger.entries(forThreadID: thread.id).contains(where: {
-                       $0.runID == nil
-                           && (orderedIDs.firstIndex(of: $0.userEntryID) ?? .max) < entryIndex
-                   }) {
-                    armOutboxWake(Date().addingTimeInterval(5), threadID: thread.id)
-                    return
-                }
+                // §451: submission is not gated by a stale
+                // ledger entry whose admission is unknown;
+                // canonical queue intent + submission_id
+                // idempotency keep server FIFO order safe.
                 let registeredJob = submitJobs[entryID]
                 let job = registeredJob
                     ?? rebuiltSubmitJob(
@@ -504,8 +496,19 @@ extension ChatView {
                     )
                     return
                 case .rejected, .prepareFailed:
-                    // Unaccepted failure blocks later entries
-                    // (strict order); manual retry/cancel releases it.
+                    // Q-5 (323): a pinned (manualOnly) failure
+                    // head no longer blocks the pump; later
+                    // entries submit in the same run. Only a
+                    // retryable failure still blocks for its
+                    // backoff (lane decision re-checks).
+                    let policy = OutboxAutoRetryPolicy.decision(
+                        state: entry.sendState,
+                        record: appState.outboxRetry.record(
+                            for: entryID),
+                        now: Date())
+                    if policy == .manualOnly {
+                        continue
+                    }
                     armOutboxWake(
                         earliestBackoff, threadID: thread.id
                     )
@@ -681,8 +684,13 @@ extension ChatView {
                     userEntry.markPendingSend(in: modelContext)
                     return .offlineParked
                 }
+                // Linking-segment failure is pinned
+                // (prepareFailed, Q-5/323): the entry never
+                // reached submission, so it must not enter
+                // auto-retry or block later entries; the
+                // classified kind only drives presentation.
                 markTurnFailed(
-                    entry: userEntry, failureKind: kind
+                    entry: userEntry, failureKind: .prepareFailed
                 )
                 presentSendFailure(
                     kind: kind,
@@ -2741,8 +2749,7 @@ extension ChatView {
                 content: text,
                 remoteImagePaths: []
             )
-            if !scans.delivery.deliveryIDs.isEmpty
-                || !scans.media.imagePaths.isEmpty
+            if !scans.deliveryIDs.isEmpty
                 || !scans.standalonePaths.isEmpty
                 || !scans.inlineCandidates.isEmpty {
                 return true

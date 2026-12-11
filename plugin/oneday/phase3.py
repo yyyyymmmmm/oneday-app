@@ -149,6 +149,16 @@ def device_request_get(db, request_id):
     return out
 
 
+def device_request_list(db, status="waiting", limit=50):
+    """Phone discovery: unexpired requests in one status."""
+    ensure(db)
+    rows = db.execute(
+        "SELECT request_id FROM device_requests WHERE status=? "
+        "AND expires_at>? ORDER BY created_at LIMIT ?",
+        (status, time.time(), limit)).fetchall()
+    return {"requests": [device_request_get(db, r[0]) for r in rows]}
+
+
 def device_request_claim(db, request_id):
     """Phone claims a waiting request; idempotent for the same id."""
     ensure(db)

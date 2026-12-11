@@ -128,7 +128,7 @@ struct AssistantDeliveryItem: View {
             case .loaded(let meta):
                 loadedBody(meta)
             case .notFound:
-                Text(DeliveryMarker.markerText(for: id))
+                Text(id)
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .textSelection(.enabled)

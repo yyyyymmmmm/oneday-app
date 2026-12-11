@@ -9,8 +9,7 @@ import Foundation
 /// 有区字形，上屏成方框 □＋「cite turn…」乱
 /// 码字（NAS state.db 原始字节已坐实）。病在
 /// 客户端文本管线不认识这族标注——本件在呈现
-/// 层收口，与 §146 DeliveryMarker／§136
-/// MediaMarker 同层同纪律，落点两路共用本函
+/// 层收口，落点两路共用本函
 /// 数：落定路 EntryScanMemo 扫描链首、直播路
 /// ChatView 发布单点。
 ///
@@ -387,8 +386,7 @@ public enum CitationMarker {
         return String(out)
     }
 
-    /// 摘行后的空行收拾（与 DeliveryMarker／
-    /// MediaMarker 同法）：三连以上换行压成一个
+    /// 摘行后的空行收拾：三连以上换行压成一个
     /// 空行，首尾空白与换行修剪
     private static func collapseBlankRuns(
         _ text: String

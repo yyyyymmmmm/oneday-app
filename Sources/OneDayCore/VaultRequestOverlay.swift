@@ -7,7 +7,7 @@ import Foundation
 /// metadata 的 vault_request 块（终态 attach），
 /// 本层只负责让已拉到/已落定的块在行管线里有
 /// 同步可读的落点：渲染凭块直出、不发二次请求；
-/// 正文 [[vreq:]] 标记只作块不在场时的兜底路径。
+/// 正文标记兜底已删（2026-12-12），只认结构化块。
 /// 播种两路：落定回读（RunTranscriptSettle 提
 /// 取）与历史回填（导入消息全量按行播种）。
 @MainActor
@@ -46,13 +46,6 @@ public final class VaultRequestOverlay {
                 block: entry.block
             )
         }
-    }
-
-    /// 本线程已被块覆盖的 request_id 集（渲染侧
-    /// 据此把同 id 的正文标记排除出兜底路径，防
-    /// 一卡双出）
-    public func coveredRequestIDs(threadID: UUID) -> Set<String> {
-        Set((blocks[threadID] ?? [:]).values.map(\.requestID))
     }
 
     /// 修订摘要（行管线 baseRevision 折入用）：行

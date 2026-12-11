@@ -210,7 +210,7 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
     let appState: AppState
 
     func delivery(config: ServerConfig, id: String) async throws -> BridgeDelivery {
-        if DeliveryMarker.isValidID(id) {
+        if BridgeDelivery.isValidID(id) {
             let data = try await legacy(config: config, id: id)
             let metadata = try JSONDecoder().decode(BridgeDelivery.self, from: data)
             guard metadata.id == id else { throw HermesError.decodingFailed(endpoint: "交付内容") }
@@ -235,7 +235,7 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
     }
 
     func content(config: ServerConfig, id: String, path: String?) async throws -> Data {
-        if DeliveryMarker.isValidID(id) {
+        if BridgeDelivery.isValidID(id) {
             do { return try await legacy(config: config, id: id, suffix: "/content") }
             catch HermesError.unexpectedStatus(_, 404) { }
         }
@@ -249,7 +249,7 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
     }
 
     private func legacy(config: ServerConfig, id: String, suffix: String = "") async throws -> Data {
-        guard DeliveryMarker.isValidID(id), !appState.isDemo else {
+        guard BridgeDelivery.isValidID(id), !appState.isDemo else {
             throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
         }
         return try await appState.performGateway { _, active, key in
@@ -262,7 +262,7 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
 
     nonisolated static func readLegacy(config: ServerConfig, key: String, id: String, suffix: String,
                           send: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)) async throws -> Data {
-        guard DeliveryMarker.isValidID(id), ["", "/thumb", "/cover", "/content"].contains(suffix) else {
+        guard BridgeDelivery.isValidID(id), ["", "/thumb", "/cover", "/content"].contains(suffix) else {
             throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
         }
         guard !key.isEmpty else { throw OneDayBridgeError.noKey }

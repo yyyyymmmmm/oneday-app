@@ -15,6 +15,15 @@ public struct CardFence: Equatable, Sendable, Identifiable {
     /// Canonical JSON of the card's data object.
     public var dataJSON: String
 
+    /// Registered-delivery id for file cards, if present.
+    public var deliveryID: String? {
+        guard kind == "file",
+              let root = try? JSONSerialization.jsonObject(
+                  with: Data(dataJSON.utf8)) as? [String: Any]
+        else { return nil }
+        return root["delivery_id"] as? String
+    }
+
     public static let allowedKinds: Set<String> = [
         "file", "list", "map", "schedule", "letter", "image_pick",
         "product", "hotel", "flight",
@@ -85,6 +94,42 @@ public struct CardFence: Equatable, Sendable, Identifiable {
         }
         return (cards, out.joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Produce fence text (client-side synthesis for structured
+    /// attachments, e.g. history import): same wire shape the
+    /// plugin emits, so live/history render one path.
+    public static func makeText(
+        id: String, kind: String, title: String?,
+        data: [String: Any]
+    ) -> String? {
+        guard validate(id: id, kind: kind, data: data) else {
+            return nil
+        }
+        var root: [String: Any] = [
+            "id": id, "kind": kind, "data": data,
+        ]
+        if let title { root["title"] = title }
+        guard let encoded = try? JSONSerialization.data(
+            withJSONObject: root, options: [.sortedKeys])
+        else { return nil }
+        return "```oneday-card\n"
+            + String(decoding: encoded, as: UTF8.self)
+            + "\n```"
+    }
+
+    /// File-delivery fence for a registered delivery: the
+    /// structured replacement for the retired [[deliver:]]
+    /// marker. Rendering resolves delivery_id via the catalog.
+    public static func fileDeliveryText(
+        deliveryID: String, name: String, path: String
+    ) -> String? {
+        makeText(
+            id: "file-\(deliveryID)", kind: "file", title: name,
+            data: [
+                "delivery_id": deliveryID,
+                "name": name, "path": path,
+            ])
     }
 
     public static func parse(_ json: String) -> CardFence? {

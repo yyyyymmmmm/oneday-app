@@ -30,7 +30,8 @@ OPERATIONS = {
     "cards.validate": "cards",
     "memory.list": "memory", "memory.create": "memory",
     "memory.import": "memory", "memory.delete": "memory",
-    "device.create": "device", "device.get": "device",
+    "device.create": "device", "device.list": "device",
+    "device.get": "device",
     "device.claim": "device", "device.result": "device",
     "device.cancel": "device",
 }

@@ -202,7 +202,7 @@ final class RowIncrementalEquivalenceS2Tests: XCTestCase {
                 EntryScanMemo.scans(
                     entryID: entry.id, content: entry.content,
                     remoteImagePaths: entry.remoteImagePaths
-                ).delivery.deliveryIDs
+                ).deliveryIDs
             )
             XCTAssertEqual(
                 lists.paths,

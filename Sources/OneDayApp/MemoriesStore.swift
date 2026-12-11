@@ -1,7 +1,9 @@
 import Foundation
 import OneDayCore
 
-/// 读写当前 Hermes 实例的学习图谱和记忆节点。
+/// 读写当前 Hermes 实例的记忆：原生学习图谱读面
+/// + OneDay 插件记忆 CRUD（新增/插件条目改删）。
+/// 插件条目 id 带 plugin: 前缀与图谱节点分流。
 @MainActor
 @Observable
 final class MemoriesStore {
@@ -128,11 +130,28 @@ final class MemoriesStore {
         }
     }
 
+    static let pluginIDPrefix = "plugin:"
+
     private func fetchNativeEntries(appState: AppState) async throws -> [BridgeMemoryEntry] {
         let graph = try await appState.performAdmin { client, config in
             try await client.learningGraph(config: config)
         }
-        return graph.memoryNodes.map { node in
+        // Plugin memories merge into the same list;
+        // plugin absent (404) degrades to graph only.
+        let pluginEntries = (try? await appState.performAdmin {
+            client, config in
+            try await client.pluginMemories(config: config)
+        }) ?? []
+        let pluginMapped = pluginEntries.map { entry in
+            BridgeMemoryEntry(
+                id: Self.pluginIDPrefix + entry.id,
+                targetRaw: entry.target,
+                title: String(entry.content.prefix(60)),
+                summary: String(entry.content.prefix(120)),
+                updatedAt: entry.updatedAt, digest: ""
+            )
+        }
+        return pluginMapped + graph.memoryNodes.map { node in
             let card = graph.card(for: node)
             let source = node.memorySource ?? card?.source
             let summary = String((card?.body ?? node.label).prefix(120))
@@ -184,6 +203,26 @@ final class MemoriesStore {
         defer { detailLoading.remove(id) }
         detailErrors[id] = nil
         do {
+            if id.hasPrefix(Self.pluginIDPrefix) {
+                let pluginID = String(
+                    id.dropFirst(Self.pluginIDPrefix.count))
+                let all = try await appState.performAdmin {
+                    client, config in
+                    try await client.pluginMemories(config: config)
+                }
+                guard let found = all.first(
+                    where: { $0.id == pluginID })
+                else { throw WriteGateError.recordGone }
+                details[id] = BridgeMemoryEntryDetail(
+                    id: id, targetRaw: match.targetRaw,
+                    title: match.title, summary: match.summary,
+                    updatedAt: match.updatedAt,
+                    digest: MemoryDigest.sha256Hex(found.content),
+                    content: found.content
+                )
+                detailLoading.remove(id)
+                return
+            }
             let node = try await appState.performAdmin { client, config in
                 try await client.learningNode(config: config, id: id)
             }
@@ -219,12 +258,12 @@ final class MemoriesStore {
         defer { proposing = false }
         do {
             try await appState.performAdmin { client, config in
-                try await client.createLearningMemory(config: config, target: target, content: content)
+                try await client.createPluginMemory(config: config, target: target, content: content, id: nil)
             }
             await load(appState: appState)
             return true
         } catch HermesError.unexpectedStatus(_, let code) where [404, 405, 501].contains(code) {
-            proposeError = L10n.string("请更新 Hermes 后端以新增记忆。")
+            proposeError = L10n.string("OneDay 插件未安装，无法新增记忆。")
             return false
         } catch {
             proposeError = (error as? HermesError)?.userMessage ?? L10n.string("写入记忆失败，请稍后再试。")
@@ -249,7 +288,17 @@ final class MemoriesStore {
         defer { proposing = false }
         do {
             try await appState.performAdmin { client, config in
-                try await client.updateLearningNode(config: config, id: entry.id, content: newContent)
+                if entry.id.hasPrefix(Self.pluginIDPrefix) {
+                    try await client.createPluginMemory(
+                        config: config, target: entry.target,
+                        content: newContent,
+                        id: String(entry.id.dropFirst(
+                            Self.pluginIDPrefix.count)))
+                } else {
+                    try await client.updateLearningNode(
+                        config: config, id: entry.id,
+                        content: newContent)
+                }
             }
             await load(appState: appState)
             return true
@@ -268,7 +317,15 @@ final class MemoriesStore {
         defer { proposing = false }
         do {
             try await appState.performAdmin { client, config in
-                try await client.deleteLearningNode(config: config, id: entry.id)
+                if entry.id.hasPrefix(Self.pluginIDPrefix) {
+                    try await client.deletePluginMemory(
+                        config: config,
+                        id: String(entry.id.dropFirst(
+                            Self.pluginIDPrefix.count)))
+                } else {
+                    try await client.deleteLearningNode(
+                        config: config, id: entry.id)
+                }
             }
             await load(appState: appState)
             return true

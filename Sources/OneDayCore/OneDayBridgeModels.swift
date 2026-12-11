@@ -1660,6 +1660,15 @@ public struct BridgeDelivery: Decodable, Equatable, Sendable {
     public let size: Int64
     public let mime: String?
     public let kind: String
+
+    /// Registered-delivery id shape (dlv_ + 20 lowercase
+    /// hex); only ids the registry issues have this form.
+    public static func isValidID(_ id: String) -> Bool {
+        guard id.hasPrefix("dlv_") else { return false }
+        let hex = id.dropFirst(4)
+        guard hex.count == 20 else { return false }
+        return hex.allSatisfy { "0123456789abcdef".contains($0) }
+    }
     public let width: Int?
     public let height: Int?
     public let sha256: String?

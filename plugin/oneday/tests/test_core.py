@@ -79,7 +79,7 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 45)
+        self.assertEqual(len(routes), 46)
         self.assertIn(("GET", "/context"), routes)
         self.assertIn(("POST", "/push/send"), routes)
 

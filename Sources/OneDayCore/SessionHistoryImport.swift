@@ -419,11 +419,14 @@ public enum SessionHistoryImport {
                 let parsed = AttachedImageRef.parse(message.content)
                 var mergedText = parsed.text
                 for att in message.attachments {
-                    let marker = DeliveryMarker.markerText(for: att.id)
-                    if !mergedText.contains(marker) {
+                    guard let fence = CardFence.fileDeliveryText(
+                        deliveryID: att.id, name: att.name,
+                        path: att.path)
+                    else { continue }
+                    if !mergedText.contains(att.id) {
                         mergedText = mergedText.isEmpty
-                            ? marker
-                            : "\(mergedText)\n\(marker)"
+                            ? fence
+                            : "\(mergedText)\n\(fence)"
                     }
                 }
                 guard !mergedText.isEmpty || !parsed.paths.isEmpty

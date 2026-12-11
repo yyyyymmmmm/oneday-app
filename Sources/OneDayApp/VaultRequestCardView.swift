@@ -7,7 +7,7 @@ import SwiftUI
 struct VaultRequestCardView: View {
     @Environment(AppState.self) private var appState
 
-    private let initialBlock: MessageVaultRequest?
+    private let initialBlock: MessageVaultRequest
     private let requestID: String
     private let onFulfilled: ((_ service: String, _ envKeys: [String]) -> Void)?
 
@@ -39,17 +39,6 @@ struct VaultRequestCardView: View {
         self.onFulfilled = onFulfilled
         self._resolvedBlock = State(initialValue: block)
         self._phase = State(initialValue: Self.phaseFor(status: block.status))
-    }
-
-    init(
-        requestID: String,
-        onFulfilled: ((_ service: String, _ envKeys: [String]) -> Void)? = nil
-    ) {
-        self.initialBlock = nil
-        self.requestID = requestID
-        self.onFulfilled = onFulfilled
-        self._resolvedBlock = State(initialValue: nil)
-        self._phase = State(initialValue: .loading)
     }
 
     var body: some View {
@@ -130,13 +119,9 @@ struct VaultRequestCardView: View {
             }
         }
         .task(id: requestID) {
-            if let block = initialBlock {
-                VaultRequestStatusStore.shared.record(
-                    id: requestID, .loaded(block)
-                )
-            } else {
-                await fetchRequestStatus()
-            }
+            VaultRequestStatusStore.shared.record(
+                id: requestID, .loaded(initialBlock)
+            )
         }
         .blurScaleSheet(isPresented: $showSheet, detent: .large) {
             if let block = resolvedBlock {
@@ -145,7 +130,7 @@ struct VaultRequestCardView: View {
                     fieldValues: $fieldValues,
                     revealedFields: $revealedFields,
                     saveToVault: $saveToVault,
-                    isBoxRequest: Self.boxKeyField(block, markerID: requestID) != nil,
+                    isBoxRequest: Self.boxKeyField(block) != nil,
                     reuseBoxKey: canReuseBoxCredential ? {
                         Task {
                             if await submit(request: block, decision: "reuse") { showSheet = false }
@@ -169,7 +154,7 @@ struct VaultRequestCardView: View {
                 )
                 .task(id: block.requestID) {
                     canReuseBoxCredential = false
-                    guard Self.boxKeyField(block, markerID: requestID) != nil, let config = appState.config else { return }
+                    guard Self.boxKeyField(block) != nil, let config = appState.config else { return }
                     canReuseBoxCredential = (try? await CompanionFrontClient().hasSavedBoxCredential(config: config)) == true
                 }
                 .presentationDetents([.medium, .large])
@@ -186,7 +171,7 @@ struct VaultRequestCardView: View {
 
     // MARK: - 行内呈现
 
-    /// 硬闸文案：404＝号不存在（常见于模型瞎写标记）；
+    /// 硬闸文案：404＝号不存在；
     /// 其他失败＝通用已处理/过期
     private var goneStatusTitle: String {
         switch VaultRequestStatusStore.shared.result(for: requestID) {
@@ -432,9 +417,8 @@ struct VaultRequestCardView: View {
         return "native.vreq.fulfilled.\(owner).\(id)"
     }
 
-    nonisolated static func boxKeyField(_ request: MessageVaultRequest, markerID: String) -> String? {
+    nonisolated static func boxKeyField(_ request: MessageVaultRequest) -> String? {
         guard request.fields.count == 1, let field = request.fields.first else { return nil }
-        let prefix = VaultRequestMarker.parseInlinePayload(markerID)?.envPrefix?.uppercased()
         let service = request.service.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let domain = request.domain.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let expectedDomain = ["box.simular.ai", "mcp.box.simular.ai"]
@@ -442,7 +426,7 @@ struct VaultRequestCardView: View {
         // A login/password for a website running inside the desktop stays a website credential.
         guard domain.isEmpty || expectedDomain.contains(host ?? "") else { return nil }
         let namedProvider = ["simular box", "simular_box", "simular-box"].contains(service)
-        guard namedProvider || expectedDomain.contains(host ?? "") || ["MCP_BOX", "MCP_BOX_API_KEY"].contains(prefix ?? "") else { return nil }
+        guard namedProvider || expectedDomain.contains(host ?? "") else { return nil }
         return ["api_key", "apikey", "key", "token", "mcp_box_api_key"].contains(field.lowercased()) ? field : nil
     }
 
@@ -473,66 +457,6 @@ struct VaultRequestCardView: View {
         return "\(prefix)_\(cleanField)"
     }
 
-    /// 纯原生解析凭据请求：零 `/v1/vault/requests/*` 404 调用
-    private func fetchRequestStatus() async {
-        guard let config = appState.config else { return }
-        // 1. 优先解析纯原生自包含 JSON 标记 `[[vreq:{...}]]`
-        if let inline = VaultRequestMarker.parseInlinePayload(requestID) {
-            let effectiveID = inline.id ?? requestID
-            let fields = (inline.fields?.isEmpty == false)
-                ? inline.fields!
-                : ["username", "password"]
-            let block = MessageVaultRequest(
-                requestID: effectiveID,
-                service: inline.service.isEmpty ? "安全凭证" : inline.service,
-                domain: inline.domain ?? "",
-                reason: inline.reason ?? "",
-                fields: fields,
-                status: "pending"
-            )
-            resolvedBlock = block
-            if let savedRef = UserDefaults.standard.string(
-                forKey: fulfilledDefaultsKey(for: effectiveID, config: config)
-            ), !savedRef.isEmpty {
-                phase = .fulfilled(savedRef)
-            } else {
-                phase = .pending
-            }
-            VaultRequestStatusStore.shared.record(id: requestID, .loaded(block))
-            return
-        }
-
-        // 2. 兼容历史消息中的旧标记 `[[vreq:vreq_...]]`：本地状态回读或直接开放安全录入
-        if let savedRef = UserDefaults.standard.string(
-            forKey: fulfilledDefaultsKey(for: requestID, config: config)
-        ), !savedRef.isEmpty {
-            let block = MessageVaultRequest(
-                requestID: requestID,
-                service: "安全凭证",
-                domain: "",
-                reason: "",
-                fields: ["username", "password"],
-                status: "fulfilled"
-            )
-            resolvedBlock = block
-            phase = .fulfilled(savedRef)
-            VaultRequestStatusStore.shared.record(id: requestID, .loaded(block))
-            return
-        }
-
-        let fallbackBlock = MessageVaultRequest(
-            requestID: requestID,
-            service: "安全凭证",
-            domain: "",
-            reason: "通过 Hermes 原生环境变量安全写入",
-            fields: ["username", "password"],
-            status: "pending"
-        )
-        resolvedBlock = fallbackBlock
-        phase = .pending
-        VaultRequestStatusStore.shared.record(id: requestID, .loaded(fallbackBlock))
-    }
-
     /// 纯原生提交：直接写入 Hermes 原生 `PUT /api/env`（~/.hermes/.env），可选镜像至 iOS Keychain，
     /// 立刻清空内存明文，绝不把任何明文密码写入聊天记录。
     @discardableResult
@@ -561,7 +485,7 @@ struct VaultRequestCardView: View {
         let trimmedValues = fieldValues.mapValues {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let field = Self.boxKeyField(request, markerID: requestID) {
+        if let field = Self.boxKeyField(request) {
             do {
                 let key = try await CompanionFrontClient().bindBox(
                     config: config, key: decision == "reuse" ? nil : trimmedValues[field]
@@ -576,11 +500,7 @@ struct VaultRequestCardView: View {
             }
         }
         guard decision == "fulfill" else { return false }
-        let inlinePrefix = VaultRequestMarker.parseInlinePayload(requestID)?.envPrefix?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = (inlinePrefix?.isEmpty == false)
-            ? inlinePrefix!.uppercased()
-            : Self.envPrefix(for: request)
+        let prefix = Self.envPrefix(for: request)
 
         // 本次要写的 (envKey, value) 全集先定死，写
         // 与核都对着这一份，不许写一半核一半

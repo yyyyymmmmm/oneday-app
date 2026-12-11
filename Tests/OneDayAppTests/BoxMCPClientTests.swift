@@ -8,7 +8,7 @@ final class BoxMCPClientTests: XCTestCase {
         func key(_ service: String, _ domain: String, _ fields: [String]) -> String? {
             let request = MessageVaultRequest(requestID: "vreq_fixture", service: service, domain: domain,
                                               reason: "", fields: fields, status: "pending")
-            return VaultRequestCardView.boxKeyField(request, markerID: request.requestID)
+            return VaultRequestCardView.boxKeyField(request)
         }
         XCTAssertEqual(key("Simular Box", "", ["api_key"]), "api_key")
         XCTAssertEqual(key("Cloud desktop", "https://mcp.box.simular.ai/mcp", ["token"]), "token")

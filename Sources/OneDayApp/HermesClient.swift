@@ -115,10 +115,13 @@ protocol HermesClientProtocol: Sendable {
     /// POST /api/memory/reset {target}
     func resetMemory(config: ServerConfig, target: String) async throws
 
+    /// 插件记忆 CRUD（/api/plugins/oneday/memory）：
+    /// 新增/改写（id 在场 upsert）/列表/删除
     /// GET /api/learning/graph（台账 164）：学到的
-    /// 技能＋记忆块图谱（记忆真源在服务端，本面只
-    /// 读呈现、写走 node 三口，不建本地第二真源）
-    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws
+    /// 技能＋记忆块图谱（原生读面）
+    func createPluginMemory(config: ServerConfig, target: MemoryTarget, content: String, id: String?) async throws
+    func pluginMemories(config: ServerConfig) async throws -> [PluginMemoryEntry]
+    func deletePluginMemory(config: ServerConfig, id: String) async throws
     func learningGraph(config: ServerConfig) async throws -> LearningGraph
     /// GET /api/learning/node?id=（台账 164）：节点
     /// 全文（编辑预填）；形态未钉死、宽容提取
@@ -1036,8 +1039,14 @@ extension HermesClientProtocol {
     }
 
 
-    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws {
+    func createPluginMemory(config: ServerConfig, target: MemoryTarget, content: String, id: String?) async throws {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("新增记忆"), status: 501)
+    }
+    func pluginMemories(config: ServerConfig) async throws -> [PluginMemoryEntry] {
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("记忆接口"), status: 501)
+    }
+    func deletePluginMemory(config: ServerConfig, id: String) async throws {
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("记忆节点删除"), status: 501)
     }
 
 

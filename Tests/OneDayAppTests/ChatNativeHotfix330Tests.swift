@@ -487,7 +487,8 @@ final class ChatNativeHotfix330Tests: XCTestCase {
             ),
             ChatEntry(
                 role: "assistant",
-                content: "[[deliver:dlv_memo_1]]",
+                content: CardFence.fileDeliveryText(
+                    deliveryID: "dlv_memo_1", name: "memo", path: "") ?? "",
                 thread: nil
             ),
             ChatEntry(

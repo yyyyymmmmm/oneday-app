@@ -1269,7 +1269,7 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
     /// 未到改紧凑卡 64 占位（源码定版注释：不再
     /// 用 0 或 190 造成空白或隐身）
     func testUnverifiedSlotsReserveCardHeight() {
-        // 路径须在下载根内（MediaMarker 摘行门：
+        // 路径须在下载根内（媒体行摘行门：
         // 根外路径整行留作纯文本、不进图片槽）
         let path = "/opt/data/cache/images/pic-185.png"
         let entry = ChatEntry(
@@ -1483,7 +1483,8 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
             ),
             ChatEntry(
                 role: "assistant",
-                content: "[[deliver:dlv_chain_\(cycle)]]",
+                content: CardFence.fileDeliveryText(
+                    deliveryID: "dlv_chain_\(cycle)", name: "chain", path: "") ?? "",
                 thread: thread
             ),
             ChatEntry(

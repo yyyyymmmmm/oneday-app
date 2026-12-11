@@ -1,4 +1,4 @@
-# OneDay 插件（治本一期）
+# OneDay 插件（治本一至三期）
 
 官方原装 Hermes（钉 tag）+ 本插件，不改官方源码。只用文档化 PluginContext
 （`register_tool`）与 dashboard 插件机制（`dashboard/manifest.json` +
@@ -7,7 +7,13 @@
 SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`，缺省
 `~/.hermes/plugin-data/oneday/data.db`），能力串 `storage` 字段明示走哪条。
 
-安装：把本目录放进宿主 plugins 目录（或 `hermes plugins install`）并启用；
+安装：把本目录放进宿主 `$HERMES_HOME/plugins/oneday`（官方
+`hermes plugins install` 只接受目录名/Git URL，本地目录走等价
+手动放置），`hermes plugins doctor oneday` 须零警告（工具/钩子
+须在 `plugin.yaml` 的 provides_tools/provides_hooks 声明），
+再 `hermes plugins enable oneday` 并重启 dashboard。2026-12-12
+已在 NAS 现行 v1.0.0 实例实装验收：context 实返 11 features、
+产品面 25 项路由检查全通（push=relay_not_configured 明示）。
 `GET /api/plugins/oneday/context` 一次返回 `pluginVersion`、`features`、
 `unavailable`（feature→原因码）、`operations`（operation→feature 绑定表）。
 任一 `/api/plugins/oneday/*` 返回 404 = 插件未装/未启用，App 须按
@@ -23,15 +29,27 @@ SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`�
 | GET/PUT /identity/avatar | avatar.* | avatar |
 | GET /files、GET /files/download、GET /files/catalog、POST /files/catalog/{id}/ticket、DELETE /files/catalog/{id} | files.* | files |
 | PUT/GET/DELETE /push/devices/{installation}、POST /push/send | push.* | push |
+| GET /feed/status、GET /feed/units、GET /feed/brief | feed.* | feed |
+| GET/POST /ideas | ideas.* | ideas |
+| GET /activity | activity.list | activity |
+| POST /cards/validate | cards.validate | cards |
+| GET/POST/DELETE /memory、POST /memory/import | memory.* | memory |
+| POST/GET /device/requests、GET/POST /device/requests/{id}/claim、POST /device/requests/{id}/result | device.* | device |
 
 口径明说：analytics 是插件估算（`basis:"estimate"`，aux 用量可能漏计），
 不是核心精确账；files 根目录由 `ONEDAY_FILES_ROOT` 指定（缺省插件数据目录
 下 `files/`），部署时须指向要暴露的工作区；官方原生 `/api/files`
 （列举/上传/删除）不在补丁面、App 继续直连原生，本插件只承接原补丁面的
-文件库 catalog 与其下载票据。feed/ideas 本期不动（二期）。
+文件库 catalog 与其下载票据。activity 是 hook 近似账
+（`basis:"approximate"`），不冒充精确账。cards/validate 校验
+`oneday-card` 声明式围栏（kind 白名单，options/connect/html/
+vreq 拒绝）；文本标记族已删，旧历史降级纯文本。memory 为
+插件 CRUD（target=memory|user，import 按 id 幂等），App 记忆面
+已切此面。device 为 wait-v1 租约：grant 在手机端、默认关，
+App 轮询 waiting 列表 claim 后执行回执，首回执胜。
 
 推送见 `backend/PUSH.md`（sealed 信封口径）。设备工具设计见
-`docs/device-tools-plugin-design.md`（三期落地）。
+`docs/device-tools-plugin-design.md`。
 
 测试：`python3 -m unittest discover -s plugin/oneday/tests -v`（纯标准库，
 不依赖宿主）。

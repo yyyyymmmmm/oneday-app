@@ -1271,7 +1271,7 @@ public struct MessageOption: Decodable, Sendable, Equatable {
 /// 发——{v, type: "vault_request", request_id,
 /// service, domain, reason, fields, status,
 /// expires_at?, at?}。端上凭块同步渲染密码卡，
-/// 不再靠模型手抄 [[vreq:]] 正文标记＋二次拉取
+/// 不再靠模型手抄正文标记＋二次拉取
 /// （标记只作旧存档兜底）。解码宽容与服务端形检
 /// 同口径：type 不符／request_id 非 vreq_ 前缀／
 /// service 空／fields 空或含空串／status 空，任

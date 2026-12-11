@@ -74,28 +74,37 @@ OneDay iOS（SwiftUI）
 不再需要时才删。混合补丁（平台面与未证明可替代面同文件）
 在 hunk 级归属与替代证明齐备前保留，不为清零冒险。
 
-已删（4）：`0003`（ideas 插件化）、`0005`（推送登记插件化
-`plugin/oneday/core.py` push 面 + App 已走
-`/api/plugins/oneday/push/devices/…` + sealed relay 本体）、
-`0010`/`0011`（官方 Webapp 替代自研 web shell/视觉面）。
+已删（5）：`0002`（记忆创建已由插件 memory CRUD 替代：
+2026-12-12 NAS 实例实装证明 context 实返+memory
+create/list/import 幂等/delete 全通，App 已切
+`/api/plugins/oneday/memory`，Sources 内
+`/api/learning/memory` 零命中；余 hunk 为上游测试
+适配、非产品面）、`0003`（ideas 插件化）、`0005`
+（推送登记插件化 `plugin/oneday/core.py` push 面 +
+App 已走 `/api/plugins/oneday/push/devices/…` +
+sealed relay 本体）、`0010`/`0011`（官方 Webapp
+替代自研 web shell/视觉面）。
 
-保留（7）逐个判据（2026-12-12 续棒复核，删前替代证明未齐）：
+保留（6）逐个判据（2026-12-12 续棒二复核，插件
+已在 NAS v1.0.0 实例实装证明：doctor 零警告、
+enable 后 context 实返 11 features、产品面 25 项
+路由检查全通；以下各件替代证明仍未齐）：
 - `0001` 混合大补丁：feed/inbox/analytics 已插件化、webui 退役、
   busy/stop canonical 原生，但 anthropic 转换/agent runtime/
   password_session/file_send 等 hunk 归属与替代证明未逐块齐备。
-- `0002`：App 仍调 `POST /api/learning/memory`，上游原生只有
-  `GET /api/learning/graph`；插件 memory CRUD 已落地
-  （`plugin/oneday/phase3.py`）但原装实装未验、App 未切。
 - `0004`：头像/文件库已插件化，但 App 仍调
   `/api/mcp/simular-box`（Box 自家实现），原生 Box 插件未实装证明。
 - `0006`：回执已插件化，但插件 analytics 仍是零值估算桩、
   未读 sessions 聚合；精确月用量降级口径已定，替代实现未齐。
 - `0007`：插件活动账是 hook 近似面，App 活动页仍走
   `/v1/activity/runs` 精确账形状，未迁移到插件面。
-- `0008`：结构化记忆改 MemoryStore 本体 + env reveal；记忆切
-  原生/插件 CRUD 与存量迁移未在原装实装证明。
+- `0008`：结构化记忆 list/update/delete 已由插件 CRUD
+  替代，但 env reveal 进程环境回落仍被 App 静默取
+  API_SERVER_KEY 依赖、MemoryStore 本体镜像语义与
+  存量迁移未在原装证明；随 App 去 reveal 依赖后删。
 - `0009`：env reveal 收窄（上游原生有 `/api/env/reveal`，
   本补丁是安全收窄，删之即放宽，随 0008 同批处置）。
 
-目标补丁集清零路径：原装 v1.0.2 + 插件实装证明后，按上表
-逐个删；在此之前保留理由如上，不为清零冒险。
+目标补丁集清零路径：原装 v1.0.2 升级 + 上表逐件
+替代证明齐备后逐个删；在此之前保留理由如上，
+不为清零冒险。

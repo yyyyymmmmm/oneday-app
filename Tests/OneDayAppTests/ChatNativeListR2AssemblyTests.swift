@@ -546,24 +546,9 @@ final class ChatNativeListR2AssemblyTests: XCTestCase {
         }
     }
 
-    func testLongLetterReaderScrollsToEndAtAccessibilitySize() throws {
-        assemble()
-        let body = (0..<60).map { "第\($0)段 今日进展与明日安排。" }.joined(separator: "\n\n")
-        let card = ChatLetterCard(subject: "简报", salutation: "早上好", body: body, signoff: "最后一行", date: nil)
-        let reader = UIHostingController(rootView: ChatLetterReader(card: card).environment(\.dynamicTypeSize, .accessibility2))
-        controller.present(reader, animated: false)
-        drain(0.4)
-        func findScroll(_ view: UIView) -> UIScrollView? {
-            if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height * 2 { return scroll }
-            return view.subviews.lazy.compactMap(findScroll).first
-        }
-        let scroll = try XCTUnwrap(findScroll(reader.view))
-        let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
-        scroll.setContentOffset(CGPoint(x: 0, y: end), animated: false)
-        drain(0.1)
-        XCTAssertEqual(scroll.contentOffset.y, end, accuracy: 1)
-        reader.dismiss(animated: false)
-    }
+    // Letter reader test retired 2026-12-12 with the
+    // marker-family deletion: letter cards are now
+    // oneday-card fences rendered by CardFenceView.
 
     func testComposerSoftWrapAndAttachmentGrowAboveKeyboard() throws {
         assemble()

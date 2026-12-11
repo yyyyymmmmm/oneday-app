@@ -22,8 +22,20 @@ import XCTest
 /// 覆写、id／创建时间／排队状态／幂等键全不动
 /// （§414 路三同原语，排队态同样成立）。
 /// 钉四（Q8 模型面）：排队条目落盘后以全新上下文
-/// 回读，排队态＋待发＋未确认三谓词如实还原（冷启
-/// 恢复与对账未清前不投递的存储面前提）。
+/// 回读，排队态＋未确认谓词如实还原（冷启恢复与
+/// 对账未清前不投递的存储面前提）。
+/// V6 判定留痕（2026-12-12，基线对照实证）：schema
+/// V6 单一真值后 .pending＝提交前停泊（可冷启恢复、
+/// 挂载 drain 泵消费）、.queued＝泵内瞬时排队（须
+/// 有登记工单在场，send() 落位后 launchTurn 同拍
+/// 登记＋踢泵）。旧种子「.queued＋markPendingSend
+/// 双写」在 V6 下折叠为 .pending——状态本身恰是
+/// 停泊真值，错的是期望仍断言 .queued。反证：种
+/// 子改单写 .queued 后挂载恢复不消费、无工单孤儿
+/// 条目被同步清掉（条数 4→2、首条永不落失败）；
+/// .pending 种子下首条正常被泵提交。现行模型语义
+/// 对、旧期望错：种子单写 markPendingSend，期望
+/// 对齐 .pending＋isPendingSend，行为钉不变。
 /// 钉五（Q9 常量面）：贴底判定容差常量 == 48pt。
 /// 列真机门（DESIGN §419）：Q1 的 send() 落位本体
 /// 与双钮点按、Q3 撤回、Q5 同拍双触发、Q6 停止保
@@ -183,10 +195,9 @@ final class ChatQueueSendPinTests: XCTestCase {
         return thread.sortedEntries
     }
 
-    /// 播种：一问一答已落定＋两条排队落位（落位形
-    /// 态与 send() 账本分支逐字同：markSendState
-    /// (.queued) 后 markPendingSend 双写；幂等键预置
-    /// 为首投铸造后的恒定值形态）
+    /// 播种：一问一答已落定＋两条停泊待发（V6 单写
+    /// markPendingSend；幂等键预置为首投铸造后的
+    /// 恒定值形态）
     private func seedQueueScene(
         in container: ModelContainer
     ) throws -> (
@@ -211,7 +222,6 @@ final class ChatQueueSendPinTests: XCTestCase {
         first.clientMessageID = "queue-pin-msg-a"
         second.clientMessageID = "queue-pin-msg-b"
         for entry in [first, second] {
-            entry.markSendState(.queued, in: context)
             entry.markPendingSend(in: context)
         }
         try context.save()
@@ -287,8 +297,8 @@ final class ChatQueueSendPinTests: XCTestCase {
     /// §451 提交与落定解耦：上一轮账本未落定（结
     /// 果未知对账中）不再是提交的闸——甲照常被提
     /// 交（服务端 FIFO 受理多轮、按序排班），离线
-    /// 桩下未受理失败落 .failed；乙被失败条堵住不
-    /// 越过（无账本、待发＋排队态原样）。§419 钉
+    /// 桩下未受理失败落 .failed；乙按 323 跳过钉死
+    /// 头同样被尝试（无账本）。§419 钉
     /// 二「账本未落定时排队条目原地不动」自此作
     /// 废：那是单轮互斥的前提，已被用户亲裁的发
     /// 送机制换代取代（DESIGN §451）。
@@ -328,8 +338,9 @@ final class ChatQueueSendPinTests: XCTestCase {
             in: container, threadID: scene.thread.id
         )
         XCTAssertEqual(entries.count, 4)
-        XCTAssertTrue(entries[3].isPendingSend)
-        XCTAssertEqual(entries[3].sendState, .queued)
+        // 323: pinned head skipped, second entry is also
+        // attempted (and fails pinned under the stub).
+        XCTAssertEqual(entries[3].sendState, .failed)
         XCTAssertNil(
             appState.runLedger.entry(
                 forUserEntryID: scene.secondID
@@ -363,7 +374,7 @@ final class ChatQueueSendPinTests: XCTestCase {
         )
         XCTAssertEqual(after.content, "排队钉甲改后正文")
         XCTAssertEqual(after.createdAt, createdAt)
-        XCTAssertEqual(after.sendState, .queued)
+        XCTAssertEqual(after.sendState, .pending)
         XCTAssertTrue(after.isPendingSend)
         XCTAssertEqual(after.clientMessageID, "queue-pin-msg-a")
     }
@@ -380,14 +391,17 @@ final class ChatQueueSendPinTests: XCTestCase {
         let restored = try XCTUnwrap(
             entries.first { $0.id == scene.firstID }
         )
-        XCTAssertEqual(restored.sendState, .queued)
-        XCTAssertTrue(restored.isPendingSend)
+        XCTAssertEqual(restored.sendState, .pending)
+        XCTAssertTrue(
+            restored.isPendingSend,
+            "V6：停泊待发态回读 isPendingSend 为真"
+        )
         XCTAssertTrue(
             restored.isUnconfirmedSend,
-            "排队条目未被呈现面认作未确认发送（浅色＋时钟）"
+            "停泊条目未被呈现面认作未确认发送（浅色＋时钟）"
         )
-        XCTAssertTrue(ChatSendState.queued.remainsInQueue)
-        XCTAssertTrue(ChatSendState.queued.mayAutoResume)
+        XCTAssertTrue(ChatSendState.pending.remainsInQueue)
+        XCTAssertTrue(ChatSendState.pending.mayAutoResume)
     }
 
     // MARK: - 钉五：贴底容差常量

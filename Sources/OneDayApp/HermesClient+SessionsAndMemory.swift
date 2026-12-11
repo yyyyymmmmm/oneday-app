@@ -3,6 +3,21 @@ import OneDayCore
 
 // MARK: - HermesClient 会话、记忆、技能、定时任务与档案域（#37 模块化拆分）
 
+struct PluginMemoryEntry: Decodable, Sendable {
+    let id: String
+    let target: String
+    let content: String
+    let updatedAt: Double
+    enum CodingKeys: String, CodingKey {
+        case id, target, content
+        case updatedAt = "updated_at"
+    }
+}
+
+struct PluginMemoryList: Decodable, Sendable {
+    let entries: [PluginMemoryEntry]
+}
+
 extension HermesClient {
     // MARK: - 记忆
 
@@ -44,10 +59,43 @@ extension HermesClient {
         )
     }
 
-    func createLearningMemory(config: ServerConfig, target: MemoryTarget, content: String) async throws {
+    /// Memory create/update goes through the OneDay
+    /// plugin CRUD (proven installed on the NAS instance
+    /// 2026-12-12); the patched learning-memory create
+    /// surface is retired. id present = upsert (update).
+    func createPluginMemory(
+        config: ServerConfig, target: MemoryTarget,
+        content: String, id: String?
+    ) async throws {
+        var body: [String: JSONValue] = [
+            "target": .string(target.rawValue),
+            "content": .string(content),
+        ]
+        if let id { body["id"] = .string(id) }
         try await sendJSON(
-            config: config, path: "/api/learning/memory", method: "POST",
-            endpoint: L10n.string("新增记忆"), body: ["target": .string(target.rawValue), "content": .string(content)]
+            config: config, path: "/api/plugins/oneday/memory",
+            method: "POST",
+            endpoint: L10n.string("新增记忆"), body: body
+        )
+    }
+
+    func pluginMemories(
+        config: ServerConfig
+    ) async throws -> [PluginMemoryEntry] {
+        let raw: PluginMemoryList = try await getJSON(
+            config: config, path: "/api/plugins/oneday/memory",
+            endpoint: L10n.string("记忆接口"))
+        return raw.entries
+    }
+
+    func deletePluginMemory(
+        config: ServerConfig, id: String
+    ) async throws {
+        try await sendJSON(
+            config: config,
+            path: "/api/plugins/oneday/memory/\(id)",
+            method: "DELETE",
+            endpoint: L10n.string("记忆节点删除"), body: [:]
         )
     }
 

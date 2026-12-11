@@ -129,7 +129,7 @@ struct ProcessInlineStep: Identifiable {
     }
 
     static func narration(id: String, text: String, at: Date) -> Self? {
-        let content = ChatCardCodec.strippingCardMarkers(from: CitationMarker.strip(in: text))
+        let content = CardFence.extract(from: CitationMarker.strip(in: text)).strippedText
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { return nil }
         return Self(id: id, kind: .narration, text: content, detail: nil, at: at)

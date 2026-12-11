@@ -13,8 +13,8 @@
 | 面 | 通道 | 鉴权 | 状态 |
 |---|---|---|---|
 | 管理/产品面 | Dashboard REST `/api/…` | Dashboard 会话（basic provider 上游原生） | 现行 |
-| 聊天/同步 | WS `/api/ws`（canonical authority） | 同 Dashboard 鉴权门 | 一期连接层+增量同步施工中；发送二期迁入，一期发送仍走 runs |
-| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 一期迁移中 |
+| 聊天/同步 | WS `/api/ws`（canonical authority） | 同 Dashboard 鉴权门 | 二期已迁：prompt.submit/admission/忙时三选/停-取消-续跑/结构化附件，真服验收全项实证 |
+| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 已实装 NAS 实例（v1.0.0），25 项路由检查全通；push 待 relay 配置 |
 | 看板 | 上游 kanban 插件 `/api/plugins/kanban/…` + WS `/events` | 同上 | 一期去轮询施工中，不做自家插件 |
 
 判 authority 只认 WS ready 帧（`session_authority:true`、
@@ -30,18 +30,18 @@
 
 | 能力 | 路径（命名空间下） | 所属期 | 状态 |
 |---|---|---|---|
-| 能力串 context | `native/context` 一次返回 pluginVersion+features+unavailable 原因码表 | 一期 | 施工中，验收以原装 v1.0.2 实返为准 |
-| inbox 回执 | 插件路由（原回执面迁入） | 一期 | 施工中 |
-| analytics | 插件路由（原产品面迁入） | 一期 | 施工中 |
-| 头像 | 插件路由+存储 | 一期 | 施工中 |
-| 文件库列举/下载 | 插件路由；入站改 WS `file.attach` 原生 | 一期 | 施工中 |
-| 推送登记+发送端 | 插件路由；APNs 钥匙在自营 relay，插件只交 sealed 信封 | 一期 | 施工中，不留发送端桩 |
-| 动态 feed | `feed…`（生成管线进插件 Python，周期靠原生 cron） | 二期 | 未实现；一期不动旧面 |
-| 点子 ideas | 插件 SQLite+REST+agent 工具，派发改 WS canonical | 二期 | 未实现；一期不动旧面 |
-| 活动账（降级版） | hook + `sessions.changed` 近似记账，页面标注近似口径 | 二期 | 未实现；权威性降级明说 |
-| 月用量（降级版） | 读 sessions 聚合估算，页面标注估算口径，或整删该面 | 二期 | 未实现；精确口径不冒充 |
-| 记忆 CRUD 补面 | 切上游 learning 原生 + 插件补 CRUD，存量迁移 | 三期 | 未实现 |
-| 设备工具 | plugin.request + 双通道兜底，四件不扩，wait-v1 等待语义 | 三期 | 设计定版，未落地 |
+| 能力串 context | `GET context` 返回 pluginVersion+features+unavailable 原因码表 | 一期 | NAS 实返：11 features，push=relay_not_configured |
+| inbox 回执 | `notifications` 插件路由 | 一期 | NAS 实通 |
+| analytics | `analytics/usage`、`analytics/models` | 一期 | 路由实通但零值估算桩，未读 sessions 聚合（补丁 0006 保留理由） |
+| 头像 | `avatar` 插件路由+plugin_db 存储 | 一期 | NAS 实通（无状态时 404） |
+| 文件库列举/下载 | `files`、`files/catalog`；入站走结构化附件 | 一期 | NAS 实通 |
+| 推送登记+发送端 | `push/devices/{id}`；APNs 钥匙在自营 relay | 一期 | 路由实通，sender_available=false（relay 未配置） |
+| 动态 feed | `feed/status`、`feed/units`、`feed/brief` | 二期 | NAS 实通 |
+| 点子 ideas | `ideas` 插件 SQLite+REST+agent 工具 | 二期 | NAS 实通 |
+| 活动账（降级版） | `activity` hook 近似记账，basis=approximate | 二期 | NAS 实通；App 活动页仍走补丁面 /v1/activity/runs，未迁移 |
+| 月用量（降级版） | analytics 估算口径 | 二期 | 零值桩，未读 sessions 聚合 |
+| 记忆 CRUD | `memory` list/create/import/delete（target=memory\|user，import 按 id 幂等） | 三期 | NAS 实通；App 已切插件 CRUD，图谱/节点详情仍走上游 learning 原生 |
+| 设备工具 | `device/requests` wait-v1 租约（create/list/get/claim/result，首回执胜）+ 四件 agent 工具 | 三期 | NAS 实通；App grant/connect card+租约轮询已接线，真机续跑待真机验 |
 
 插件纪律：只用文档化 PluginContext，不 monkey-patch 核心、
 不 import 内部路径；插件是同进程全权 Python，信任靠官方安全
@@ -68,7 +68,7 @@ basic 登录均为上游原生，不再有自家等价实现。逐项覆盖与�
 | env reveal（含收窄逻辑） | 删；WS 鉴权后不再需要静默取密钥 | 二期 |
 | `POST /v1/runs` 投递及 runs 事件/状态/steer（已退役） | WS canonical `prompt.submit` + `submission_id` 幂等；事件/控制走 canonical verbs | 二期已删 App 投递/事件/状态/控制面；服务端旧面四期清仓 |
 | `/api/feed`、点子补丁面 | 插件命名空间（见上表） | 二期 |
-| 文本标记族（卡片/交付/凭据标记） | 声明式围栏块 + clarify/connection.request 分流 | 三期 |
+| 文本标记族（卡片/交付/凭据/媒体标记） | 声明式围栏块 `oneday-card` + clarify/connection.request 分流 | 三期已删（2026-12-12）：围栏呈现层接通后整族删除，旧历史降级纯文本 |
 | Box 自家实现 | 上游插件目录原生 | 二至三期随文件面收口 |
 
 ## 契约 spec 索引

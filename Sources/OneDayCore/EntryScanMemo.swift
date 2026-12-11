@@ -1,32 +1,34 @@
 import Foundation
 
-/// 助手气泡派生扫描的打包产出（§199）：一次全文扫
-/// 描链的全部派生物——交付标记拆分、凭据请求标记拆分、MEDIA 拆分、
-/// 裸路径内联图候选、独立成行路径集。原消费方
-/// （ChatView 气泡 body）逐项取用，与旧逐遍现算的
-/// 五个调用点一一对应、语义逐字不变
+/// 助手气泡派生扫描的打包产出：引用标注剥离后，
+/// 卡片围栏拆分（cards + 剥后正文）、云电脑目标、
+/// 裸路径内联图候选、独立成行路径集。旧标记族
+/// （[[card:]]/[[deliver:]]/[[vreq:]]/MEDIA:）已删，
+/// 旧历史中的标记原文按纯文本降级显示。
 public struct AssistantTextScans: Equatable, Sendable {
-    public let delivery: DeliveryMarkerSplit
-    public let vaultRequest: VaultRequestMarkerSplit
+    /// 正文：引用标注与合法卡片围栏摘除后
+    public let text: String
+    public let cards: [CardFence]
     public let cloudComputer: CloudComputerMarkerSplit
-    public let media: MediaMarkerSplit
     public let inlineCandidates: [FileRefDetector.InlineImageRef]
-    /// detectStandaloneAnchored 的路径集（出现序去
-    /// 重；旧消费方取 Set，此处保序不影响其语义）
+    /// detectStandaloneAnchored 的路径集（出现序去重）
     public let standalonePaths: [String]
 
+    /// Registered-delivery ids carried by file fences.
+    public var deliveryIDs: [String] {
+        cards.compactMap(\.deliveryID)
+    }
+
     public init(
-        delivery: DeliveryMarkerSplit,
-        vaultRequest: VaultRequestMarkerSplit,
+        text: String,
+        cards: [CardFence],
         cloudComputer: CloudComputerMarkerSplit = CloudComputerMarkerSplit(text: "", targets: []),
-        media: MediaMarkerSplit,
         inlineCandidates: [FileRefDetector.InlineImageRef],
         standalonePaths: [String]
     ) {
-        self.delivery = delivery
-        self.vaultRequest = vaultRequest
+        self.text = text
+        self.cards = cards
         self.cloudComputer = cloudComputer
-        self.media = media
         self.inlineCandidates = inlineCandidates
         self.standalonePaths = standalonePaths
     }
@@ -36,10 +38,7 @@ public struct AssistantTextScans: Equatable, Sendable {
 ///
 /// 出处与定因：一层审计（chat-page-bigfactory-
 /// audit-20261113.md §2.2）——助手气泡每遍 body 对
-/// 正文裸奔五组全文扫描（DeliveryMarker.split、
-/// MediaMarker.split、FileRefDetector.inlineImage-
-/// Candidates／detectStandaloneAnchored／stripping-
-/// StandaloneLines），无任何按条目缓存；滚动逐帧
+/// 正文裸奔多组全文扫描，无任何按条目缓存；滚动逐帧
 /// 全页重跑时按帧计费，是滑动卡的主体成本。对照
 /// 组 MarkdownParser／InlineRunBuilder 早有 Core 级
 /// 备忘（§167），唯独这组派生扫描裸奔，本盒补齐。
@@ -69,8 +68,8 @@ public enum EntryScanMemo {
     private static let facetBox =
         ParseMemoBox<[String]>(capacity: 256)
 
-    /// 五组扫描中的四组打包（摘行一组入参含 App
-    /// 层存在性派生量，走 displayText 单独一盒）
+    /// 派生扫描打包（摘行一组入参含 App 层存在性
+    /// 派生量，走 displayText 单独一盒）
     public static func scans(
         entryID: UUID,
         content: String,
@@ -80,40 +79,34 @@ public enum EntryScanMemo {
             + "|\(content.count)|\(contentHash(content))"
             + "|\(contentHash(remoteImagePaths.joined(separator: "\u{1}")))"
         return scansBox.value(for: key) {
-            // 链首预处理（2026-12-02）：中转搜索
-            // 模型的私有区引用标注先剥（Citation-
-            // Marker 纯函数，与 §146/§136 同层同
-            // 口），下游四组扫描与全部呈现只见剥
-            // 后正文；无标注时逐字直通、旧语义不变
+            // 链首预处理：引用标注先剥，下游扫描与
+            // 全部呈现只见剥后正文
             let citation = CitationMarker.strip(in: content)
-            let delivery = DeliveryMarker.split(in: citation)
-            let vaultRequest = VaultRequestMarker.split(in: delivery.text)
-            let cloudComputer = CloudComputerMarker.split(in: vaultRequest.text)
-            let media = MediaMarker.split(in: cloudComputer.text)
+            let fence = CardFence.extract(from: citation)
+            let cloudComputer = CloudComputerMarker.split(in: fence.strippedText)
             let inline = FileRefDetector.inlineImageCandidates(
-                in: media.text,
-                excluding: remoteImagePaths + media.imagePaths
+                in: cloudComputer.text,
+                excluding: remoteImagePaths
             )
             var seen = Set<String>()
             var standalone: [String] = []
             for ref in FileRefDetector.detectStandaloneAnchored(
-                in: media.text
+                in: cloudComputer.text
             ) where seen.insert(ref.path).inserted {
                 standalone.append(ref.path)
             }
             return AssistantTextScans(
-                delivery: delivery,
-                vaultRequest: vaultRequest,
+                text: cloudComputer.text,
+                cards: fence.cards,
                 cloudComputer: cloudComputer,
-                media: media,
                 inlineCandidates: inline,
                 standalonePaths: standalone
             )
         }
     }
 
-    /// 摘行（第五组扫描）：正文＝MEDIA 拆分后的文
-    /// 本，摘行集由消费方按存在性确证派生——签名
+    /// 摘行：正文＝围栏拆分后的文本，摘行集由
+    /// 消费方按存在性确证派生——签名
     /// 入键，集合一变即失效重算
     public static func displayText(
         entryID: UUID,
@@ -147,7 +140,7 @@ public enum EntryScanMemo {
     /// facet 路径集（§333，待办 143 根治）：整行
     /// 备忘键的 facet 摘要（App 层 ChatNativeRow-
     /// Height.entryFacetDigest）需要的助手行文件
-    /// 路径全集——MEDIA 图＋行内候选＋独立成行＋
+    /// 路径全集——行内候选＋独立成行＋
     /// 整条消息路径＋组合排除口径锚定探测五源并
     /// 集。此前消费方在每趟行键组装时对正文现算
     /// 后两源（wholeMessagePath 与组合排除口径的
@@ -173,13 +166,12 @@ public enum EntryScanMemo {
                 remoteImagePaths: remoteImagePaths
             )
             var paths = Set<String>()
-            paths.formUnion(scans.media.imagePaths)
             paths.formUnion(
                 scans.inlineCandidates.map(\.path)
             )
             paths.formUnion(scans.standalonePaths)
             let wholePathRef = FileRefDetector
-                .wholeMessagePath(in: scans.media.text)
+                .wholeMessagePath(in: scans.text)
             if let wholePathRef {
                 paths.insert(wholePathRef.path)
             }
@@ -187,7 +179,6 @@ public enum EntryScanMemo {
                 .detectStandaloneAnchored(
                     in: content,
                     excluding: remoteImagePaths
-                        + scans.media.imagePaths
                         + scans.inlineCandidates
                             .map(\.path)
                         + (wholePathRef.map { [$0.path] }

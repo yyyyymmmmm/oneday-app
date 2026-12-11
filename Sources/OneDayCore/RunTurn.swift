@@ -900,15 +900,18 @@ public enum RunTranscriptSettle {
         }
         var textParts = texts
         let joinedBase = textParts.joined(separator: "\n\n")
-        var extraMarkers: [String] = []
+        var extraFences: [String] = []
         for att in turnAttachments {
-            let marker = DeliveryMarker.markerText(for: att.id)
-            if !joinedBase.contains(marker) {
-                extraMarkers.append(marker)
+            guard let fence = CardFence.fileDeliveryText(
+                deliveryID: att.id, name: att.name,
+                path: att.path)
+            else { continue }
+            if !joinedBase.contains(att.id) {
+                extraFences.append(fence)
             }
         }
-        if !extraMarkers.isEmpty {
-            textParts.append(extraMarkers.joined(separator: "\n"))
+        if !extraFences.isEmpty {
+            textParts.append(extraFences.joined(separator: "\n"))
         }
         guard !cards.isEmpty || !textParts.isEmpty
                 || !reasoningParts.isEmpty

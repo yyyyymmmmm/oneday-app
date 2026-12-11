@@ -1076,6 +1076,13 @@ struct DevicePermissionsView: View {
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(deviceRowInsets)
+            Section {
+                DeviceConnectCardView()
+            } header: {
+                headerText("智能体设备工具")
+            }
+            .listRowBackground(DesignTokens.rowBackground)
+            .listRowInsets(deviceRowInsets)
         }
         .settingsListLayout()
         .navigationTitle("设备与权限")

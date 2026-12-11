@@ -1426,7 +1426,7 @@ struct ChatNativeRowHeightComposer {
                         entryID: entry.id,
                         content: entry.content,
                         remoteImagePaths: entry.remoteImagePaths
-                    ).delivery.deliveryIDs,
+                    ).deliveryIDs,
                     EntryScanMemo.facetPaths(
                         entryID: entry.id,
                         content: entry.content,
@@ -1858,7 +1858,7 @@ struct ChatNativeRowHeightComposer {
     /// AssistantDeliveryItem 高（DeliveryViews 状
     /// 态机同判）：meta 未到/失败＝紧凑卡片 64pt
     /// （不再用 0 或 190 造成空白或隐身）、查无＝
-    /// 标记原文 .callout、gone＝一行 .callout、
+    /// 登记号 .callout、gone＝一行 .callout、
     /// image＝§130 定高卡 190、其余＝封面卡
     func deliveryItemHeight(id: String) -> CGFloat {
         switch facetDeliveryMeta(id) {
@@ -1866,8 +1866,7 @@ struct ChatNativeRowHeightComposer {
             return 64
         case .notFound:
             return plainHeight(
-                DeliveryMarker.markerText(for: id),
-                .callout, width: contentWidth
+                id, .callout, width: contentWidth
             )
         case .loaded(let meta):
             if meta.status == .gone {
@@ -3867,10 +3866,7 @@ struct ChatNativeRowHeightComposer {
     /// 合成器行高（facet 存在性）、产物副产（同
     /// facet 快照）、ChatView 预热（活读存在性）
     /// 三方共用本函数，产物键自此与呈现/量测同
-    /// 文。旧形态副产取 EntryScanMemo.media 原文，
-    /// 有确证摘行时产物与呈现/量测分家（键按内容
-    /// 哈希自会分家、不出错产物，但呈现永远查不
-    /// 中）——同源缺口在此收口。存在性以闭包注
+    /// 文。存在性以闭包注
     /// 入：口径只认「独立成行＋确证存在才摘、整
     /// 条裸路径无条件摘」，三方逐字同式
     static func assistantDisplayText(
@@ -3878,37 +3874,28 @@ struct ChatNativeRowHeightComposer {
         scans: AssistantTextScans,
         existence: (String) -> Bool
     ) -> String {
-        let mediaText = scans.media.text
+        let mediaText = scans.text
         let wholePathRef = FileRefDetector
             .wholeMessagePath(in: mediaText)
         let inlineImages = scans.inlineCandidates
             .filter { $0.path != wholePathRef?.path }
-        let standalonePaths = Set(scans.standalonePaths)
         let stripPaths = Set(
             inlineImages.filter {
                 $0.isStandaloneLine && existence($0.path)
             }.map(\.path)
         ).union(
-            scans.media.imagePaths.filter {
-                standalonePaths.contains($0)
-                    && existence($0)
-            }
-        ).union(
             wholePathRef.map { [$0.path] } ?? []
-        )
-        let withoutCards = ChatCardCodec.strippingCardMarkers(
-            from: mediaText
         )
         return EntryScanMemo.displayText(
             entryID: entryID,
-            mediaText: withoutCards,
+            mediaText: mediaText,
             stripPaths: stripPaths
         )
     }
 
     /// 助手行高：VStack(spacingS, leading) 槽序
     /// 与 bubble 助手支逐字同序：思考块／远端图
-    /// ×n／MEDIA 图×n／裸路径图×n／交付项×n／
+    /// ×n／裸路径图×n／围栏卡×n／
     /// 整条裸路径／正文泡／文件牌组。摘行与派生
     /// 扫描全走 EntryScanMemo 同源（与视图同一
     /// 调用、同一备忘），存在性读 FileMetadata-
@@ -3921,10 +3908,8 @@ struct ChatNativeRowHeightComposer {
             content: entry.content,
             remoteImagePaths: entry.remoteImagePaths
         )
-        let deliverySplit = scans.delivery
-        let mediaSplit = scans.media
         let wholePathRef = FileRefDetector
-            .wholeMessagePath(in: mediaSplit.text)
+            .wholeMessagePath(in: scans.text)
         let inlineImages = scans.inlineCandidates
             .filter { $0.path != wholePathRef?.path }
         // §335：摘行集与呈现文本改走单源助手（与产
@@ -3939,35 +3924,24 @@ struct ChatNativeRowHeightComposer {
         for _ in entry.remoteImagePaths {
             slots.append(ChatImageSizing.cardHeight)
         }
-        // 图片槽占位（台账 185）：存在性未定先按
-        // 190 占位、确证 missing 才塌 0——旧口径未
-        // 定即 0、解析回来凭空长高 190（用户报
-        // 「间距有时会变」的最吻合落点）。视图侧
-        // AssistantMediaImage 未确证时整行不显
-        // 示，占位期该槽为空白填充、确证存在图在
-        // 原位填入
-        for _ in mediaSplit.imagePaths {
-            slots.append(ChatImageSizing.cardHeight)
-        }
         for _ in inlineImages {
             slots.append(ChatImageSizing.cardHeight)
         }
-        for deliveryID in deliverySplit.deliveryIDs {
-            slots.append(
-                deliveryItemHeight(id: deliveryID)
-            )
+        // 卡片围栏槽：file 卡带 delivery_id 按登记
+        // 交付项计高，其余按围栏卡估算
+        for card in scans.cards {
+            if let deliveryID = card.deliveryID {
+                slots.append(
+                    deliveryItemHeight(id: deliveryID)
+                )
+            } else {
+                slots.append(
+                    CardFenceView.estimatedHeight(for: card)
+                )
+            }
         }
-        // Muse 展示卡（列表/图片选择/连接/HTML）：
-        // 只计合法 payload，校验失败不占高
-        for payload in ChatCardCodec.validCards(
-            from: entry.content
-        ) {
-            slots.append(
-                CGFloat(ChatCardHeightEstimate.height(for: payload))
-            )
-        }
-        // 凭据卡槽（0.51.2）：与 bubble 呈现同位
-        // ——块卡与标记兜底卡/灰行逐项按 facet 计高；
+        // 凭据卡槽：与 bubble 呈现同位
+        // ——结构化块卡按 facet 计高；
         // 无卡恒零增量（见 ChatView.vaultCardHeightInputs）
         for input in facets.vaultCards[entry.id] ?? [] {
             slots.append(CGFloat(input.estimatedHeight))
@@ -3987,32 +3961,17 @@ struct ChatNativeRowHeightComposer {
             }
         }
         if !displayText.isEmpty
-            || (mediaSplit.imagePaths.isEmpty
-                && inlineImages.isEmpty
-                && deliverySplit.deliveryIDs.isEmpty
+            || (inlineImages.isEmpty
+                && scans.cards.isEmpty
                 && scans.cloudComputer.targets.isEmpty
                 && wholePathRef == nil) {
             let padding = OneDayMetrics.bubblePaddingV * 2 + 2
-            // 首次入屏按实际卡面估算；显示后列表取宿主的实测高度。
-            var nested = self
-            nested.productSegmentHeights = nil
-            switch displayText.contains("@") ? ChatSpecialistReplyParser.parse(markdown: displayText) : .plain {
-            case .plain:
-                slots.append(ceil(markdownHeight(displayText)) + padding)
-            case .singleSpecialist(_, _, let body):
-                slots.append(20 + 6 + ceil(nested.markdownHeight(body)) + padding)
-            case .multiSpecialist(_, let synthesis):
-                let header = 20 + max(22, swiftLineHeight(weightedFont(.caption1, .semibold))
-                    + 2 + swiftLineHeight(plainFont(.caption2)))
-                let summary = synthesis.isEmpty ? 0 : OneDayMetrics.spacingS + ceil(nested.markdownHeight(synthesis)) + padding
-                slots.append(header + summary)
-            }
+            slots.append(ceil(markdownHeight(displayText)) + padding)
         }
         let fileRefs = FileRefDetector
             .detectStandaloneAnchored(
                 in: entry.content,
                 excluding: entry.remoteImagePaths
-                    + mediaSplit.imagePaths
                     + inlineImages.map(\.path)
                     + (wholePathRef.map { [$0.path] }
                         ?? [])

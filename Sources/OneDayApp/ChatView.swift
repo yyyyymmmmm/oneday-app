@@ -3356,10 +3356,9 @@ struct ChatView: View {
                 content: entry.content,
                 remoteImagePaths: entry.remoteImagePaths
             )
-            existencePaths.formUnion(scans.media.imagePaths)
             existencePaths.formUnion(scans.inlineCandidates.map(\.path))
             existencePaths.formUnion(scans.standalonePaths)
-            if let wholePathRef = FileRefDetector.wholeMessagePath(in: scans.media.text) {
+            if let wholePathRef = FileRefDetector.wholeMessagePath(in: scans.text) {
                 existencePaths.insert(wholePathRef.path)
             }
         }
@@ -3379,7 +3378,7 @@ struct ChatView: View {
                 content: entry.content,
                 remoteImagePaths: entry.remoteImagePaths
             )
-            for deliveryID in assistantScans.delivery.deliveryIDs {
+            for deliveryID in assistantScans.deliveryIDs {
                 switch deliveryStore.metaResult(for: deliveryID) {
                 case .loaded(let meta):
                     baseRevision.addText("dlv:\(deliveryID):\(meta.status.rawValue):\(meta.kind):\(meta.path)")
@@ -3389,23 +3388,6 @@ struct ChatView: View {
                     baseRevision.addText("dlv:\(deliveryID):err:\(message)")
                 case nil:
                     baseRevision.addText("dlv:\(deliveryID):-")
-                }
-            }
-            // 凭据请求号拉回状态折入修订——404/失败后
-            // 行高从 pending 虚高收回，消中间留白
-            _ = VaultRequestStatusStore.shared.revision
-            for vreqID in assistantScans.vaultRequest.requestIDs {
-                switch VaultRequestStatusStore.shared.result(for: vreqID) {
-                case .loaded(let block):
-                    baseRevision.addText(
-                        "vreq:\(vreqID):\(block.status):\(block.fields.count)"
-                    )
-                case .missing:
-                    baseRevision.addText("vreq:\(vreqID):nf")
-                case .failed:
-                    baseRevision.addText("vreq:\(vreqID):err")
-                case nil:
-                    baseRevision.addText("vreq:\(vreqID):-")
                 }
             }
         }
@@ -3707,26 +3689,16 @@ struct ChatView: View {
             content: entry.content,
             remoteImagePaths: entry.remoteImagePaths
         )
-        guard scans.media.imagePaths.isEmpty,
+        guard scans.cards.isEmpty,
               scans.inlineCandidates.isEmpty,
-              scans.delivery.deliveryIDs.isEmpty,
+              scans.deliveryIDs.isEmpty,
               scans.cloudComputer.targets.isEmpty,
-              scans.vaultRequest.requestIDs.isEmpty,
-              FileRefDetector.wholeMessagePath(in: scans.media.text) == nil,
-              ChatCardCodec.validCards(from: entry.content).isEmpty,
+              FileRefDetector.wholeMessagePath(in: scans.text) == nil,
               FileRefDetector.detectStandaloneAnchored(in: entry.content, excluding: []).isEmpty
         else { return nil }
 
-        let displayText = ChatCardCodec.strippingCardMarkers(from: scans.media.text)
+        let displayText = scans.text
         guard !displayText.isEmpty else { return nil }
-        if case .plain = ChatSpecialistReplyParser.parse(
-            markdown: displayText,
-            inferredSingleProfile: inferredSingleSpecialistProfile(for: entry)
-        ) {
-            // ok
-        } else {
-            return nil
-        }
         let blocks = MarkdownParser.parse(displayText)
         let segments = MarkdownMessageAssembler.segments(from: blocks)
         guard segments.count == 1,
@@ -4426,6 +4398,7 @@ struct ChatView: View {
     ) -> [ChatNativeRow] {
         let store = liveTurnStore
         let visibleTextIDs = store.visibleTextPartIDs
+            .union(store.publishedCardsSnapshot.keys)
         _ = store.structureGeneration
         let streamKey = liveStreamRowKey()
         let hasRestoredText = hasPersistedOpenAssistantPartial()
@@ -4438,7 +4411,8 @@ struct ChatView: View {
             var revision = ChatNativeRowRevision()
             revision.addText(styleKey)
             if part.kind.isText, !hasRestoredText, visibleTextIDs.contains(part.id),
-               let text = store.publishedSegmentsSnapshot[part.id] {
+               let text = store.publishedSegmentsSnapshot[part.id]
+                   ?? (store.publishedCardsSnapshot[part.id] != nil ? "" : nil) {
                 if part.id == lastFinalID, let token,
                    !settledStepsAlreadyVisible(token: token) {
                     let steps = ProcessInlineStep.activitySteps(from: parts)
@@ -4458,18 +4432,50 @@ struct ChatView: View {
                     revision.addText(text)
                     textHeight = composer.markdownHeight(text, wide: false)
                 }
+                let liveCards = store.publishedCardsSnapshot[part.id] ?? []
+                if !liveCards.isEmpty {
+                    revision.addText(liveCards.map(\.id).joined(separator: ","))
+                }
+                let cardsHeight = liveCards.reduce(CGFloat(0)) {
+                    $0 + CardFenceView.estimatedHeight(for: $1)
+                        + OneDayMetrics.spacingS
+                }
                 let height = textHeight + OneDayMetrics.bubblePaddingV * 2
+                    + cardsHeight
                 rowMeasureDesk.noteSeamHeight(rowKey: key, height: height)
                 rows.append(ChatNativeRow(
                     key: key, entryID: nil, revision: revision, height: height,
                     heightIsProvisional: true,
                     gapBefore: OneDayMetrics.chatGroupGap,
                     makeView: {
-                        AnyView(assistantBubble {
-                            if part.isOpen {
-                                StreamingLiveStoreView(store: store, partID: part.id)
-                            } else {
-                                MarkdownText(text)
+                        AnyView(VStack(
+                            alignment: .leading,
+                            spacing: OneDayMetrics.spacingS
+                        ) {
+                            assistantBubble {
+                                if part.isOpen {
+                                    StreamingLiveStoreView(store: store, partID: part.id)
+                                } else {
+                                    MarkdownText(text)
+                                }
+                            }
+                            if !liveCards.isEmpty {
+                                CardFenceStack(
+                                    cards: liveCards,
+                                    onOpenImage: { meta in
+                                        openImageViewer(
+                                            ChatImageViewerItem(
+                                                source: .remotePath(meta.path)
+                                            )
+                                        )
+                                    },
+                                    onOpenFile: { meta in
+                                        openDeliveryFile(meta)
+                                    },
+                                    onOpenURL: { url in
+                                        UIApplication.shared.open(url)
+                                    }
+                                )
                             }
                         })
                     }
@@ -5227,14 +5233,8 @@ struct ChatView: View {
         var toolFilterGeneration: Int = 0
         var dividers: [UUID: String] = [:]
         var items: [EntryRenderItem] = []
-        var precedingUsers: [UUID: ChatEntry] = [:]
         var answerKeys: [UUID: String] = [:]
         var sources: [UUID: [MessageSource]] = [:]
-    }
-
-    func precedingUserForVisibleReply(_ entry: ChatEntry) -> ChatEntry? {
-        guard let id = currentThreadID, renderPlanCache.key?.threadID == id else { return nil }
-        return renderPlanCache.precedingUsers[entry.id]
     }
 
     /// 与 isUserFacingInteractiveToolCard / 回响噪声隐藏同步抬升
@@ -5291,14 +5291,6 @@ struct ChatView: View {
             guard let key = entry.answerRowKey else { continue }
             renderPlanCache.answerKeys[entry.id] = claimed.insert(key).inserted ? key : "entry-\(entry.id.uuidString)"
         }
-        // 回复署名跟随同轮用户的 @ 提及，排序完成后一次记录邻接关系。
-        var precedingUsers: [UUID: ChatEntry] = [:]
-        var user: ChatEntry?
-        for entry in sorted {
-            if entry.startsChatTurn { user = entry }
-            else if entry.role == "assistant" { precedingUsers[entry.id] = user }
-        }
-        renderPlanCache.precedingUsers = precedingUsers
         let dividers = timelineDividers(for: sorted)
         let items = entryRenderItems(for: sorted)
         // D4 (§349): turn-level source aggregation,
@@ -6338,7 +6330,7 @@ struct ChatView: View {
         } else {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
                 // §152：登记交付标记先拆（Core 纯函
-                // 数）——`[[deliver:dlv_…]]` 独立行
+                // 数）——文件围栏卡独立行
                 // 从正文摘除、走下方交付项呈现（按
                 // 号取登记 meta 渲染，见 Delivery-
                 // Views）；裸路径兜底（§129/§136）
@@ -6368,20 +6360,10 @@ struct ChatView: View {
                         return text
                     }.joined(separator: "\n\n")
                 }
-                let deliverySplit = scans.delivery
-                // 0.51.2：已被结构化块覆盖的凭据请求
-                // id 集——标记兜底路据此排除同 id、
-                // 防一卡双出（块主路在下方直出）
-                let vaultCoveredRequestIDs: Set<String> =
-                    currentThread.map {
-                        appState.vaultRequestOverlay
-                            .coveredRequestIDs(threadID: $0.id)
-                    } ?? []
-                // §136：MEDIA: 图片标记拆分（Core 纯
-                // 函数）——独立成行的图片标记从正文
-                // 摘除、走下方图片行出图，正文只喂摘
-                // 除后的文本（标记原文不再漏进气泡）
-                let mediaSplit = scans.media
+                // 卡片围栏已在 EntryScanMemo 拆分：
+                // scans.cards 原生渲染、scans.text 为
+                // 摘除围栏后的正文（旧标记原文降级
+                // 纯文本，不再解析）
                 // 聊天可靠性包（2026-11-13）：整条消息
                 // 就是一条裸路径（形态判定在 Core
                 // wholeMessagePath）——那是 AI 把文件
@@ -6398,7 +6380,7 @@ struct ChatView: View {
                 // 复成牌。多行正文里的路径提及仍归
                 // §129/§143，本口只认整条消息
                 let wholePathRef = FileRefDetector
-                    .wholeMessagePath(in: mediaSplit.text)
+                    .wholeMessagePath(in: scans.text)
                 // §143：裸路径图片内联——独立成行/段内
                 // 单独成词的图片路径（形态判定在
                 // Core）不再降为文件牌：走下方图片行
@@ -6410,33 +6392,10 @@ struct ChatView: View {
                 // 本（§129 降级口径，内容不消失）
                 let inlineImages = scans.inlineCandidates
                     .filter { $0.path != wholePathRef?.path }
-                // §154 热修：摘行集补 §136 已承接的
-                // 图——同一路径既写了 MEDIA: 行、又在
-                // 正文裸写独立成行时，§143 候选被排除
-                // 集挡住（excluding 含 mediaSplit
-                // .imagePaths）、裸行没人摘：图已在上
-                // 方出，气泡里还留一行生路径（生产实
-                // 证消息 1878：cloud_pc_small.jpg 哨
-                // 兵已登记、图已出，正文仍留路径行，
-                // 用户读作「还是纯文本没出图」）。摘
-                // 除条件与 §143 逐字同口径：独立成行
-                // ＋存在性确证 .exists 才摘；查无/未
-                // 确证正文原样保留、内容不消失
-                let mediaStandalonePaths = Set(
-                    scans.standalonePaths
-                )
                 // §199：摘行扫描同走备忘——摘行集由存
                 // 在性派生、签名入键，存在性翻转即重
                 // 算，语义与逐遍现算恒等
-                // Muse 卡标记从正文摘除（字段进原生
-                // 模板）；校验失败的 JSON 不进卡位、
-                // 留在文字兜底路径由 stripping 丢弃
-                // 半截标记，避免假卡占位
-                let museCardPayloads = ChatCardCodec.validCards(
-                    from: entry.content
-                )
-                let textAfterCards = ChatCardCodec
-                    .strippingCardMarkers(from: mediaSplit.text)
+                let textAfterCards = scans.text
                 // 信封条目：正文只读信封里的 text 块
                 let displayText = envelopeText ?? EntryScanMemo.displayText(
                     entryID: entry.id,
@@ -6448,14 +6407,6 @@ struct ChatView: View {
                                         .existence(for: $0.path)
                                         == .exists
                             }.map(\.path)
-                        ).union(
-                            mediaSplit.imagePaths.filter {
-                                mediaStandalonePaths
-                                    .contains($0)
-                                    && FileMetadataStore.shared
-                                        .existence(for: $0)
-                                        == .exists
-                            }
                         ).union(
                             // 可靠性包：整条裸路径无条件
                             // 摘行——附件区直取字节接管
@@ -6490,23 +6441,6 @@ struct ChatView: View {
                     )
                     .accessibilityHint(L10n.string("查看大图"))
                 }
-                // §136：MEDIA: 标记的图片行——存在性
-                // 门在 AssistantMediaImage（与 §129
-                // 文件牌同源三分判定：确证存在才出
-                // 图，查无/查不成整行不显示、绝不露
-                // 标记原文）
-                ForEach(mediaSplit.imagePaths, id: \.self) { path in
-                    // §265（S3）：图片卡是铬件——整行菜单
-                    // 挂载面之一
-                    AssistantMediaImage(path: path) {
-                        openImageViewer(
-                            ChatImageViewerItem(
-                                source: .remotePath(path)
-                            )
-                        )
-                    }
-                    .modifier(messageMenu(for: entry))
-                }
                 // §143：裸路径图片行——与 MEDIA 行同
                 // 形态（AssistantMediaImage §130 定高
                 // 卡），存在性门在视图本体
@@ -6520,33 +6454,6 @@ struct ChatView: View {
                             )
                         )
                     }
-                    .modifier(messageMenu(for: entry))
-                }
-                // §146（原分支 §142）：登记交付项——
-                // 呈现位与 §136 图片行同口径（正文摘
-                // 除后在此成卡/成图）；图片点开进查
-                // 看器、文件点开落 §125 打开页，都以
-                // 登记 meta 的 path 走既有通道
-                // （AssistantDeliveryItem 内部按
-                // kind 分流）
-                ForEach(
-                    deliverySplit.deliveryIDs, id: \.self
-                ) { deliveryID in
-                    // §265（S3）：交付项是铬件——整行菜单
-                    // 挂载面之一
-                    AssistantDeliveryItem(
-                        id: deliveryID,
-                        onOpenImage: { meta in
-                            openImageViewer(
-                                ChatImageViewerItem(
-                                    source: .remotePath(meta.path)
-                                )
-                            )
-                        },
-                        onOpenFile: { meta in
-                            openDeliveryFile(meta)
-                        }
-                    )
                     .modifier(messageMenu(for: entry))
                 }
                 // 文件部件（2026-12-06）：信封里的 file
@@ -6625,24 +6532,17 @@ struct ChatView: View {
                 // 同理不渲染空气泡（可靠性包：整条裸
                 // 路径已由附件区承接、同入此判据）
                 if !displayText.isEmpty
-                    || (mediaSplit.imagePaths.isEmpty
-                        && inlineImages.isEmpty
-                        && deliverySplit.deliveryIDs.isEmpty
+                    || (inlineImages.isEmpty
+                        && scans.cards.isEmpty
                         && fileBlocks.isEmpty
                         && scans.cloudComputer.targets.isEmpty
                         && wholePathRef == nil) {
-                    let specialistLayout = ChatSpecialistReplyParser.parse(
-                        markdown: displayText,
-                        inferredSingleProfile: inferredSingleSpecialistProfile(for: entry)
-                    )
                     // 气泡限宽（2026-12-04 统一，用户亲
                     // 点）：取消「宽类」豁免——含代码块/
                     // 表格/行内图的消息此前整条满宽，真机
                     // 上读作「有的限有的不限」。现所有助
                     // 手气泡同读 bubbleMaxWidthFraction，
                     // 呈现／量测／产物宽仍三面同源
-                    switch specialistLayout {
-                    case .plain:
                         assistantBubble(
                             menuEntry: entry, inline: inAnswerSection
                         ) {
@@ -6663,55 +6563,6 @@ struct ChatView: View {
                                 onOpenImageGallery: { imageViewerSession = $0 }
                             )
                         }
-                    case .singleSpecialist(let name, let model, let bodyText):
-                        VStack(alignment: .leading, spacing: 6) {
-                            ChatSpecialistEyebrowView(name: name, model: model)
-                            assistantBubble(
-                                menuEntry: entry, inline: inAnswerSection
-                            ) {
-                                MarkdownText(
-                                    bodyText,
-                                    onSelectionChange: { active in
-                                        noteTextSelection(
-                                            entryID: entry.id, active: active
-                                        )
-                                    },
-                                    allowsDirectSelection: false,
-                                    searchHighlightQuery:
-                                        findHighlightQuery(for: entry.id),
-                                    searchIsCurrentMatch:
-                                        entry.id == findController.session.currentMatchID,
-                                    onOpenImageGallery: { imageViewerSession = $0 }
-                                )
-                            }
-                        }
-                    case .multiSpecialist(let specialists, let synthesis):
-                        VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                            ChatSpecialistPerspectivesDeckView(specialists: specialists, isExpanded: Binding(
-                                get: { rowStateLedger.expansionOverride(for: "specialists-\(entry.id)") ?? false },
-                                set: { rowStateLedger.setExpansion($0, for: "specialists-\(entry.id)") }
-                            ))
-                            if !synthesis.isEmpty {
-                                assistantBubble(
-                                    menuEntry: entry, inline: inAnswerSection
-                                ) {
-                                    MarkdownText(
-                                        synthesis,
-                                        onSelectionChange: { active in
-                                            noteTextSelection(
-                                                entryID: entry.id, active: active
-                                            )
-                                        },
-                                        allowsDirectSelection: false,
-                                        searchHighlightQuery:
-                                            findHighlightQuery(for: entry.id),
-                                        searchIsCurrentMatch:
-                                            entry.id == findController.session.currentMatchID
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
                 // 0.8.0（P1）：正文里的服务端文件路径出
                 // 文件牌（探测纯函数在 Core，标记图片路
@@ -6741,7 +6592,6 @@ struct ChatView: View {
                     ? FileRefDetector.detectStandaloneAnchored(
                         in: entry.content,
                         excluding: entry.remoteImagePaths
-                            + mediaSplit.imagePaths
                             + inlineImages.map(\.path)
                             + (wholePathRef.map { [$0.path] } ?? [])
                     )
@@ -6763,13 +6613,20 @@ struct ChatView: View {
                     // 菜单挂载面之一
                     .modifier(messageMenu(for: entry))
                 }
-                // Muse 展示卡（列表/图片选择/连接/HTML）
-                if !museCardPayloads.isEmpty {
-                    MuseChatCardsStack(
-                        payloads: museCardPayloads,
-                        onReply: { text in
-                            input = text
-                            send()
+                // 卡片围栏原生渲染（直播/历史同路；
+                // file 卡带 delivery_id 走登记交付项）
+                if !scans.cards.isEmpty {
+                    CardFenceStack(
+                        cards: scans.cards,
+                        onOpenImage: { meta in
+                            openImageViewer(
+                                ChatImageViewerItem(
+                                    source: .remotePath(meta.path)
+                                )
+                            )
+                        },
+                        onOpenFile: { meta in
+                            openDeliveryFile(meta)
                         },
                         onOpenURL: { url in
                             UIApplication.shared.open(url)
@@ -6777,8 +6634,8 @@ struct ChatView: View {
                     )
                     .modifier(messageMenu(for: entry))
                 }
-                // 0.51.2：安全密码卡——仅结构化块或合法
-                // [[vreq:]]；无真请求只出矮状态行（硬闸）
+                // 安全密码卡——仅结构化块（旧
+                // [[vreq:]] 标记降级纯文本）
                 if let threadID = currentThread?.id,
                    let rowID = entry.serverRowID,
                    let vaultBlock = appState.vaultRequestOverlay.block(
@@ -6788,17 +6645,6 @@ struct ChatView: View {
                         sendVaultReceipt(service: service, envKeys: envKeys)
                     }
                     .modifier(messageMenu(for: entry))
-                }
-                let fallbackVaultIDs = scans.vaultRequest.requestIDs.filter {
-                    !vaultCoveredRequestIDs.contains($0)
-                }
-                if !fallbackVaultIDs.isEmpty {
-                    ForEach(fallbackVaultIDs, id: \.self) { reqID in
-                        VaultRequestCardView(requestID: reqID) { service, envKeys in
-                            sendVaultReceipt(service: service, envKeys: envKeys)
-                        }
-                        .modifier(messageMenu(for: entry))
-                    }
                 }
                 // §441：选择框挂气泡下方随行滚动（与
                 // 审批卡的输入栏上方固定面分工不同）；
@@ -6869,18 +6715,12 @@ struct ChatView: View {
         )
     }
 
-    /// 凭据卡行高输入（0.51.2）：与 bubble 呈现逐
-    /// 项同账——块在场出一张块卡；块不在场时每个
-    /// 未被覆盖的正文标记出一项。高度跟
-    /// VaultRequestStatusStore 状态走：未拉＝加载
-    /// 矮高、pending＝精简卡、missing/failed＝灰
-    /// 行——避免「标记摘了、卡面空了、行高还按
-    /// pending」中间留白。
+    /// 凭据卡行高输入：与 bubble 呈现同账——
+    /// 结构化块在场出一张块卡（旧凭据标记
+    /// 已降级纯文本、不占卡高）
     func vaultCardHeightInputs(
         for entry: ChatEntry, in thread: ChatThread
     ) -> [VaultCardHeightInput] {
-        // 折入 status store revision，拉回后行高重算
-        _ = VaultRequestStatusStore.shared.revision
         var inputs: [VaultCardHeightInput] = []
         if let rowID = entry.serverRowID,
            let block = appState.vaultRequestOverlay.block(
@@ -6892,38 +6732,6 @@ struct ChatView: View {
                     status: block.status
                 )
             )
-        }
-        let covered = appState.vaultRequestOverlay
-            .coveredRequestIDs(threadID: thread.id)
-        let scans = EntryScanMemo.scans(
-            entryID: entry.id,
-            content: entry.content,
-            remoteImagePaths: entry.remoteImagePaths
-        )
-        for reqID in scans.vaultRequest.requestIDs
-        where !covered.contains(reqID) {
-            switch VaultRequestStatusStore.shared.result(for: reqID) {
-            case .loaded(let block):
-                inputs.append(
-                    VaultCardHeightInput(
-                        fieldCount: block.fields.count,
-                        status: block.status
-                    )
-                )
-            case .missing, .failed:
-                inputs.append(
-                    VaultCardHeightInput(
-                        fieldCount: 0, status: "missing"
-                    )
-                )
-            case nil:
-                // 首帧加载态矮高，勿按整卡 pending 虚占
-                inputs.append(
-                    VaultCardHeightInput(
-                        fieldCount: 0, status: "loading"
-                    )
-                )
-            }
         }
         return inputs
     }

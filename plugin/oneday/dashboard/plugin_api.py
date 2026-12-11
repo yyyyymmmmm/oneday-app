@@ -170,6 +170,9 @@ async def device_create(body: dict = Body(...)):
             db(), body.get("tool", ""), body.get("params"),
             body.get("ttl_seconds", 300))
     except ValueError as e: raise HTTPException(422, str(e))
+@router.get("/device/requests")
+async def device_list(status: str = "waiting"):
+    return phase3.device_request_list(db(), status)
 @router.get("/device/requests/{request_id}")
 async def device_get(request_id: str):
     r = phase3.device_request_get(db(), request_id)

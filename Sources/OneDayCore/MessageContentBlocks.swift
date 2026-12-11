@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 结构化消息块协议（#34：兼容旧正则标记的双轨编解码器）
 
-/// 标准化消息内容块：替代裸文本中的 `[[deliver:...]]`、`[[cloud:...]]`、
+/// 标准化消息内容块：替代裸文本中的交付标记、`[[cloud:...]]`、
 /// `MEDIA:` 等内联正则标记。新服务端可下发 JSON `content_blocks` 信封，
 /// 旧历史消息自动走兼容解析器无损映射为同一套强类型块。
 public enum MessageContentBlock: Codable, Equatable, Sendable {
@@ -116,8 +116,8 @@ public struct MessageContentEnvelope: Codable, Equatable, Sendable {
 
 /// 双轨消息块编解码器：
 /// 1. 优先尝试解析 JSON `MessageContentEnvelope`（含 `content_blocks`）；
-/// 2. 旧格式纯文本自动回落至兼容解析器，依次剥离 `[[deliver:...]]`、
-///    云电脑直播链接（`CloudComputerMarker`）、`[[vreq:...]]` 与 `MEDIA:` 行。
+/// 2. 旧格式纯文本只剥离云电脑直播链接
+///    （`CloudComputerMarker`）；旧标记族已删、降级纯文本。
 public enum MessageBlockCodec {
     private static let deliverRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"\[\[deliver:(dlv_[0-9a-f]{20})\]\]"#,

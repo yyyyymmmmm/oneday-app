@@ -472,6 +472,7 @@ final class AppState {
     /// 启动 WS 同步（连上/回前台调用，幂等）。
     func startGatewaySyncIfNeeded() {
         guard phase == .connected, !isDemo, let config else { return }
+        deviceLeasePoller.start(appState: self)
         gatewaySync.onSessionsChanged = { [weak self] _ in
             self?.noteGatewaySyncChanged()
         }
@@ -800,6 +801,8 @@ final class AppState {
     /// 按 scenePhase/连接态驱动（见 DeviceSession-
     /// Controller）。演示模式下控制器恒不激活
     let deviceSession: DeviceSessionController
+    /// Device-tool plugin lease poller (grant on phone)
+    let deviceLeasePoller = DeviceLeasePoller()
     /// 同步控制器（0.36.14，同步制）：五数据集的副
     /// 本同步（授权→最小化副本→自有伴生服务）；与
     /// 设备会话共用同一分发器的引擎读本地数据，前

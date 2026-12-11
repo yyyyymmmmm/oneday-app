@@ -1412,9 +1412,9 @@ public enum FileRefDetector {
     ]
 
     /// 内联图片候选探测（§143，用户 2026-11-11
-    /// 17:13 报障）：助手侧图片此前只有两条内联通
-    /// 道——落盘登记的 remoteImagePaths 与 §136 的
-    /// MEDIA: 标记行；裸写在正文里的图片路径（独
+    /// 17:13 报障）：助手侧图片此前只有落盘登记的
+    /// remoteImagePaths 一条内联通道；裸写在正文里
+    /// 的图片路径（独
     /// 立成行或段内单独成词）一律落文件牌链、出通
     /// 用文件卡，点开才看得见（生产实证：state.db
     /// 消息 1775 的截图路径独立成行、文件真实存
@@ -1422,8 +1422,8 @@ public enum FileRefDetector {
     /// 出来：扩展名是图片（imageExtensions）＋在下
     /// 载根内＋形态二选一（独立成行／段内单独成
     /// 词），即为内联候选；是否真出图由 App 层按
-    /// §129 三分存在性判定（Core 不判存在性，与
-    /// MediaMarker 同分工）。§129 的门一项不松：
+    /// §129 三分存在性判定（Core 不判存在性）。
+    /// §129 的门一项不松：
     /// 根外路径不收、围栏内不收、紧贴正文的提及
     /// 不收、拟议未落盘的由存在性门在 App 层挡；
     /// 非图片文件完全不走本口，独立成行判据与成
@@ -1442,7 +1442,7 @@ public enum FileRefDetector {
                 inFence.toggle()
                 continue
             }
-            if inFence || MediaMarker.markerPath(in: trimmed) != nil { continue }
+            if inFence || trimmed.hasPrefix("MEDIA:") || trimmed.hasPrefix("@image:") { continue }
             // 独立成行：整行恰一条路径（复用 §129
             // 成牌口的整行判据，含下载根校验）
             let standalone = detectStandaloneAnchored(in: line)
@@ -1686,8 +1686,8 @@ public enum FileRefDetector {
 
     /// 摘除独立成行的路径行（§143）：paths 内的路
     /// 径若在正文里独立成行（§129 整行判据、围栏
-    /// 内除外），整行摘除并收拾空行（MediaMarker
-    /// 同款：三连换行压一个空行、首尾修剪）；段内
+    /// 内除外），整行摘除并收拾空行（三连换行压
+    /// 一个空行、首尾修剪）；段内
     /// 提及同路径不动（句子完整性优先）。App 层只
     /// 对「存在性已确证」的独立行图片调用本函数
     /// ——查无此图的路径行不摘、维持纯文本（§129
@@ -1706,7 +1706,10 @@ public enum FileRefDetector {
                 kept.append(line)
                 continue
             }
-            if !inFence {
+            // Retired MEDIA:/@image: marker lines degrade
+            // to plain text and are never stripped.
+            if !inFence, !trimmed.hasPrefix("MEDIA:"),
+               !trimmed.hasPrefix("@image:") {
                 let refs = detectStandaloneAnchored(in: line)
                 if refs.count == 1, let ref = refs.first,
                    paths.contains(ref.path) {

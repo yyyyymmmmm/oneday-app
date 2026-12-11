@@ -1065,8 +1065,7 @@ extension ChatView {
                 content: item.content,
                 remoteImagePaths: item.imagePaths
             )
-            if !scans.delivery.deliveryIDs.isEmpty
-                || !scans.media.imagePaths.isEmpty
+            if !scans.deliveryIDs.isEmpty
                 || !scans.standalonePaths.isEmpty
                 || !scans.inlineCandidates.isEmpty {
                 return true
@@ -1703,23 +1702,12 @@ extension ChatView {
         }
     }
 
-    /// 合并当前房间常驻分身与服务端专家档案，供 `@` 提及与单分身署名共用
+    /// 合并当前房间常驻分身与服务端专家档案，供 `@` 提及共用
     func mergedMentionProfiles(for threadID: String?) -> [ProfileItem] {
         let residents = residentSubagents.activeAgents(in: threadID).map { $0.asProfileItem() }
         let residentNames = Set(residents.map { $0.name.lowercased() })
         let remote = mentionRosterProfiles.filter { !residentNames.contains($0.name.lowercased()) }
         return residents + remote
-    }
-
-    /// 推断本条助手回复对应的单分身署名（当紧邻的上一条用户消息明确点名 1 位常驻分身且未 `@全员` 时）
-    func inferredSingleSpecialistProfile(for entry: ChatEntry) -> ProfileItem? {
-        guard let user = precedingUserForVisibleReply(entry), user.content.contains("@") || user.content.contains("＠") else {
-            return nil
-        }
-        let roster = mergedMentionProfiles(for: currentThreadID?.uuidString)
-        let resolved = ChatMentionQuery.resolveTargets(in: user.content, knownProfiles: roster)
-        guard !resolved.mentionsAll, resolved.matchedProfiles.count == 1 else { return nil }
-        return resolved.matchedProfiles.first
     }
 
     /// 出站上下文组装（send 与失败重发共用出口）：

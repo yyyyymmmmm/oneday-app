@@ -272,9 +272,9 @@ final class ChatEntryRowBuildMemo {
             content: entry.content,
             remoteImagePaths: entry.remoteImagePaths
         )
-        products.facetDeliveryIDs = scans.delivery.deliveryIDs
+        products.facetDeliveryIDs = scans.deliveryIDs
         products.facetPaths = paths
-        return (scans.delivery.deliveryIDs, paths)
+        return (scans.deliveryIDs, paths)
     }
 
     func facetScanLists(

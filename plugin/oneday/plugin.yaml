@@ -1,5 +1,17 @@
 name: oneday
 version: "0.1.0"
-description: "OneDay product surface: inbox receipts, analytics estimate, avatar, file library, sealed push. Dashboard routes under /api/plugins/oneday/."
+description: "OneDay product surface: inbox receipts, analytics estimate, avatar, file library, sealed push, feed, ideas, activity, card fence, memory CRUD, device lease. Dashboard routes under /api/plugins/oneday/."
 provides_tools:
   - oneday_push_send
+  - oneday_feed_publish
+  - oneday_idea_propose
+  - oneday_post_card
+  - oneday_device_location
+  - oneday_device_calendar
+  - oneday_device_reminders
+  - oneday_device_appearance
+provides_hooks:
+  - on_session_start
+  - on_session_end
+  - post_tool_call
+  - post_llm_call

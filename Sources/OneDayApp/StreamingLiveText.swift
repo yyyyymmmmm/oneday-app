@@ -29,6 +29,7 @@ final class ChatLiveTurnStore {
     @ObservationIgnored private var queuedPartID: String?
     @ObservationIgnored private var publishedStructure = -1
     @ObservationIgnored private var sealedPresentation: [String: String] = [:]
+    @ObservationIgnored private var sealedCards: [String: [CardFence]] = [:]
     // MARK: 观察面
 
     /// 打开段已发布正文（逐字快照，呈现层平滑口径；
@@ -75,6 +76,9 @@ final class ChatLiveTurnStore {
     /// 读它，读了不建立观察依赖（高度同步仍由外层的
     /// 高度桶 livePublishedBucket 驱动）
     @ObservationIgnored private(set) var publishedSegmentsSnapshot: [String: String] = [:]
+    /// Card fences per text part (same extract as history;
+    /// open part only yields complete fences)
+    @ObservationIgnored private(set) var publishedCardsSnapshot: [String: [CardFence]] = [:]
     @ObservationIgnored private(set) var turnParts = OrderedTurnParts()
     /// 结构快照：行构建与行高估算的输入，只在结构/
     /// 过程变化时整体拷贝，正文逐字增长不碰
@@ -110,7 +114,9 @@ final class ChatLiveTurnStore {
         queuedPartID = nil
         publishedStructure = -1
         sealedPresentation = [:]
+        sealedCards = [:]
         publishedSegmentsSnapshot = [:]
+        publishedCardsSnapshot = [:]
         visibleTextPartIDs = []
         hasPublishedText = false
         generation = 0
@@ -155,9 +161,16 @@ final class ChatLiveTurnStore {
         if structureChanged {
             publishedStructure = structureGeneration
             sealedPresentation = [:]
+            sealedCards = [:]
             for part in turnParts.parts where part.kind.isText && !part.isOpen {
-                let cleaned = Self.displayText(part.text)
-                if !cleaned.isEmpty { sealedPresentation[part.id] = cleaned }
+                let fence = CardFence.extract(
+                    from: CitationMarker.strip(in: part.text))
+                if !fence.strippedText.isEmpty {
+                    sealedPresentation[part.id] = fence.strippedText
+                }
+                if !fence.cards.isEmpty {
+                    sealedCards[part.id] = fence.cards
+                }
             }
         }
         let snapshot: String?
@@ -172,9 +185,19 @@ final class ChatLiveTurnStore {
             snapshot = nil
         }
         guard structureChanged || snapshot != nil else { return }
-        let openText = open == nil ? "" : Self.displayText(snapshot ?? queue.publishedText)
+        let openFence = open == nil
+            ? (cards: [CardFence](), strippedText: "")
+            : CardFence.extract(
+                from: CitationMarker.strip(
+                    in: snapshot ?? queue.publishedText))
+        let openText = openFence.strippedText
         var segments = sealedPresentation
         if let open, !openText.isEmpty { segments[open.id] = openText }
+        var cards = sealedCards
+        if let open, !openFence.cards.isEmpty {
+            cards[open.id] = openFence.cards
+        }
+        publishedCardsSnapshot = cards
         guard segments != publishedSegmentsSnapshot else { return }
         publishedText = openText
         publishedSegments = segments
@@ -187,7 +210,7 @@ final class ChatLiveTurnStore {
     }
 
     private static func displayText(_ text: String) -> String {
-        ChatCardCodec.strippingCardMarkers(from: CitationMarker.strip(in: text))
+        CardFence.extract(from: CitationMarker.strip(in: text)).strippedText
     }
 
     /// 结构指纹变了才刷新快照并抬结构代次——正文

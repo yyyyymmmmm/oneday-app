@@ -460,7 +460,8 @@ final class ChatEntry {
 
     /// 未获服务端确认的在途发送：呈现层单点谓词。
     /// 判据只认发送状态机：remainsInQueue
-    /// 四态（queued/uploading/linking/sending）在途
+    /// 在途态（pending/queued/uploading/linking/
+    /// sending）在途
     /// 未确认；败态由泡下失败行分工、泡体回正常
     /// 色，故同式排除 sendFailed（.failed 的
     /// remainsInQueue 为真、靠此项摘出）；delivered/

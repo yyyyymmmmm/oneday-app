@@ -246,48 +246,6 @@ final class ChatNativeListAssemblyTests: XCTestCase {
         return try XCTUnwrap(attrs).frame
     }
 
-    func testSpecialistExpansionMovesNextRowAndCollapseReclaimsSpace() throws {
-        assemble()
-        let ledger = ChatRowStateLedger()
-        let key = "specialist-card"
-        let specialists = [
-            ChatSpecialistSection(id: "1", name: "运维", body: "1"),
-            ChatSpecialistSection(id: "2", name: "default", body: "### 结论\n**完成**\n\n第二段")
-        ]
-        let card = ChatNativeRow(key: key, entryID: UUID(), revision: ChatNativeRowRevision(),
-                                 height: 260, makeView: {
-            AnyView(ChatSpecialistPerspectivesDeckView(specialists: specialists, isExpanded: Binding(
-                get: { ledger.expansionOverride(for: key) ?? false },
-                set: { ledger.setExpansion($0, for: key) }
-            )))
-        })
-        let rows = [card, fittedAssistantRow("next", "下一条消息")]
-        apply(rows: rows)
-        drain()
-        let closed = try frame(at: 0)
-        XCTAssertLessThan(closed.height, 100)
-        ledger.setExpansion(true, for: key)
-        drain()
-        let opened = try frame(at: 0)
-        XCTAssertGreaterThan(opened.height, closed.height + 60)
-        XCTAssertEqual(try frame(at: 1).minY, opened.maxY + OneDayMetrics.spacingL, accuracy: 1)
-        ledger.setExpansion(false, for: key)
-        apply(rows: rows)
-        drain()
-        XCTAssertEqual(try frame(at: 0).height, closed.height, accuracy: 1)
-    }
-
-    func testSpecialistParserRetainsNestedHeadingsAndShortAnswers() {
-        let input = "### @运维\n### 检查结果\n1\n```\n### @example\n```\n### @default\n1"
-        guard case .multiSpecialist(let items, let summary) = ChatSpecialistReplyParser.parse(markdown: input)
-        else { return XCTFail("应识别两位分身") }
-        XCTAssertEqual(items.count, 2)
-        XCTAssertTrue(items[0].body.contains("### 检查结果\n1"))
-        XCTAssertTrue(items[0].body.contains("### @example"))
-        XCTAssertEqual(items[1].body, "1")
-        XCTAssertTrue(summary.isEmpty)
-    }
-
     func testQuotePreviewRendersBeforeTruncatingAndPreservesOutgoingSource() {
         let quote = MessageQuote(role: "assistant", content: "**结果**是 `1`")
         let preview = quote.preview(maxLength: 3)

@@ -118,7 +118,8 @@ final class ChatNativeMeasureDeskTests: XCTestCase {
             ),
             ChatEntry(
                 role: "assistant",
-                content: "[[deliver:dlv_parity_1]]",
+                content: CardFence.fileDeliveryText(
+                    deliveryID: "dlv_parity_1", name: "parity", path: "") ?? "",
                 thread: nil
             ),
             ChatEntry(

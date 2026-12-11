@@ -204,17 +204,16 @@ enum ChatNativeRowFacetSnapshotter {
                 content: entry.content,
                 remoteImagePaths: entry.remoteImagePaths
             )
-            for deliveryID in scans.delivery.deliveryIDs {
+            for deliveryID in scans.deliveryIDs {
                 recordDelivery(deliveryID, into: &facets)
             }
             var paths = Set<String>()
-            paths.formUnion(scans.media.imagePaths)
             paths.formUnion(
                 scans.inlineCandidates.map(\.path)
             )
             paths.formUnion(scans.standalonePaths)
             let wholePathRef = FileRefDetector
-                .wholeMessagePath(in: scans.media.text)
+                .wholeMessagePath(in: scans.text)
             if let wholePathRef {
                 paths.insert(wholePathRef.path)
             }
@@ -222,7 +221,6 @@ enum ChatNativeRowFacetSnapshotter {
                 .detectStandaloneAnchored(
                     in: entry.content,
                     excluding: entry.remoteImagePaths
-                        + scans.media.imagePaths
                         + scans.inlineCandidates
                             .map(\.path)
                         + (wholePathRef.map { [$0.path] }
