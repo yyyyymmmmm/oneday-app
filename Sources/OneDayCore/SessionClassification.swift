@@ -211,9 +211,12 @@ public enum SessionSources {
     /// session.create 铸 local-<hex>、出生 source=gui，
     /// 首轮 prompt.submit 后服务端把 source 改写为
     /// "local"。与 kanban 行 session_key 回落的
-    /// "local" 不是一回事——后者 id 非 local- 形态、
-    /// source 本体是 kanban/缺失。故判定须 id 形态
-    /// 与来源双认，单认 "local" 会把机器行放进来。
+    /// "local" 不是一回事——后者 source 本体缺失、
+    /// 只在 session_key 平台段出现 local（id 甚至
+    /// 同为 local- 形态，A6 实证行）。故判定须 id
+    /// 形态与 source 本体双认，喂有效来源会把
+    /// kanban 回落行误放进来（钉测
+    /// testR5LocalFallbackSegmentIsSystem）。
     /// 不认此形则主线/旁聊切 canonical 后分类落
     /// 系统层、抽屉旁聊行被过滤撤下（先生真机
     /// 「主线和旁聊没有跟上」）
@@ -226,11 +229,15 @@ public enum SessionSources {
     }
 
     /// R2 例外谓词（带 id 形态）：canonical 本地
-    /// 会话是人开的，不因 source=local 被压层
+    /// 会话是人开的，不因 source=local 被压层。
+    /// canonical 判定只认 source 本体（rawSource），
+    /// 有效来源仅作其余通道判定——session_key
+    /// 回落的 local 不算出生证明
     public static func isNonUserChannel(
-        _ effective: String?, sessionID: String
+        _ effective: String?, sessionID: String,
+        rawSource: String?
     ) -> Bool {
-        if isCanonicalLocalSession(id: sessionID, source: effective) {
+        if isCanonicalLocalSession(id: sessionID, source: rawSource) {
             return false
         }
         return isNonUserChannel(effective)
@@ -537,7 +544,9 @@ public enum SessionClassifier {
         // 级——线程本体保留、分类跟随会话继续往下判
         // （沿 DrawerSideChatFilter 现行口径）
         if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(effective, sessionID: id) {
+           !SessionSources.isNonUserChannel(
+               effective, sessionID: id, rawSource: source
+           ) {
             return .mine
         }
         // R3 App 铸旁聊前缀（R2 未命中：本地线程已删
@@ -577,7 +586,7 @@ public enum SessionClassifier {
         if let effective,
            SessionSources.structuralSystem.contains(effective),
            !SessionSources.isCanonicalLocalSession(
-               id: id, source: effective
+               id: id, source: source
            ) {
             return .system
         }
