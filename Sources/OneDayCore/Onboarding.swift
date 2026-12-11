@@ -35,13 +35,9 @@ public enum OnboardingFailureKind: String, Sendable, Equatable {
     case apiKeyRejected
     /// 登录被限频：短时间内尝试太多次（HTTP 429）
     case rateLimited
-    /// 密码验证已过，但服务器未能完成登录对接
-    /// （实现上 /api/env/reveal 取不到 API_SERVER_KEY）——
-    /// 密码一步制整链的诚实降级点，不许假装连上。
-    /// 2026-12-02 用户亲令改口径：错误必须如实说清是哪
-    /// 一种错——本型对用户明说「密码没错、卡在换钥」并
-    /// 给出路（改用密钥登录／把钥匙补进 .env），不再用
-    /// 「登录未完成」含糊带过（旧口径作废）。
+    /// 密码验证已过，但服务器没能建立 Dashboard 会话
+    /// （登录回执无会话 cookie）——诚实降级点，不许假装
+    /// 连上；对用户明说并给出路（改用密钥登录）。
     case keyUnavailable
     /// 其余失败（如实呈现，不编造原因）
     case other
@@ -149,7 +145,7 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
             )
         case .keyUnavailable:
             return L10n.string(
-                "密码已验证通过，但服务器没能把网关钥匙交给 App。常见原因是这台 Hermes 只用环境变量部署，它的 .env 文件里没有 API_SERVER_KEY。你可以返回改用「密钥登录」，或把钥匙补进服务器的 .env 后重试。",
+                "密码已验证通过，但服务器没能建立登录会话。常见原因是这台 Hermes 没开启面板密码登录。你可以返回改用「密钥登录」，或在服务器开启面板登录后重试。",
                 locale: locale
             )
         case .other:

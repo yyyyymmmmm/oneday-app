@@ -218,3 +218,94 @@ def activity_list(db, limit=100):
     return {"basis": "approximate",
             "note": "hook-approximated ledger; a turn may be missing under abrupt disconnect",
             "events": [dict(r) for r in rows]}
+
+# ---- activity runs face (0007 replacement, approximate basis) --------------
+# The exact per-run ledger needed run-lifecycle hooks in core (patch 0007).
+# The plugin derives run-shaped records from the stock sessions/messages
+# tables (one record per session that did tool work) and falls back to its
+# own hook events when no sessions DB is readable. Status is inferred from
+# ended_at, tool counts from messages; a turn lost to an abrupt disconnect
+# may be missing or mislabelled. Labelled approximate, never exact.
+def _activity_records(db):
+    import core as _core
+    conn = _core._sessions_conn()
+    if conn is not None:
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+            has_msgs = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'"
+            ).fetchone())
+            ended = "ended_at" if "ended_at" in cols else "NULL"
+            rows = conn.execute(
+                f"SELECT id, started_at, {ended} AS ended_at FROM sessions "
+                "ORDER BY started_at DESC LIMIT 500").fetchall()
+            records, details = [], {}
+            for r in rows:
+                tools, events = [], []
+                if has_msgs:
+                    for m in conn.execute(
+                            "SELECT role, tool_name, timestamp FROM messages "
+                            "WHERE session_id=? ORDER BY timestamp", (r["id"],)):
+                        if m["tool_name"]:
+                            tools.append(m["tool_name"])
+                            events.append({"kind": "tool.completed",
+                                           "at": m["timestamp"] or r["started_at"],
+                                           "tool_name": m["tool_name"],
+                                           "count": None})
+                if not tools:
+                    continue
+                updated = r["ended_at"] or (events[-1]["at"] if events else r["started_at"])
+                rec = {"run_id": f"plugin:{r['id']}", "session_id": r["id"],
+                       "status": "completed" if r["ended_at"] else "running",
+                       "created_at": r["started_at"], "updated_at": updated,
+                       "category": "tool", "tool_name": tools[0],
+                       "tool_names": tools, "tool_count": len(tools),
+                       "file_count": 0, "approval_count": 0}
+                records.append(rec)
+                details[rec["run_id"]] = {"run": rec, "events": events}
+            if records:
+                return records, details
+        except Exception:
+            pass
+        finally:
+            conn.close()
+    ensure(db)
+    groups = {}
+    for e in db.execute("SELECT * FROM activity ORDER BY at"):
+        key = e["session_id"] or f"event-{e['id']}"
+        g = groups.setdefault(key, {"events": [], "tools": []})
+        g["events"].append({"kind": e["kind"], "at": e["at"],
+                            "tool_name": e["detail"] if e["kind"] == "tool" else None,
+                            "count": None})
+        if e["kind"] == "tool" and e["detail"]:
+            g["tools"].append(e["detail"])
+    records, details = [], {}
+    for key, g in groups.items():
+        ats = [e["at"] for e in g["events"]]
+        rec = {"run_id": f"plugin:{key}", "session_id": key,
+               "status": "completed", "created_at": min(ats),
+               "updated_at": max(ats), "category": "tool",
+               "tool_name": g["tools"][0] if g["tools"] else None,
+               "tool_names": g["tools"], "tool_count": len(g["tools"]),
+               "file_count": 0, "approval_count": 0}
+        records.append(rec)
+        details[rec["run_id"]] = {"run": rec, "events": g["events"]}
+    records.sort(key=lambda r: r["updated_at"], reverse=True)
+    return records, details
+
+def activity_runs(db, cursor=None, limit=100):
+    records, _ = _activity_records(db)
+    limit = max(1, min(int(limit or 100), 200))
+    try:
+        offset = max(0, int(cursor)) if cursor else 0
+    except (TypeError, ValueError):
+        offset = 0
+    page = records[offset:offset + limit]
+    return {"basis": "approximate",
+            "note": "plugin-derived from sessions/messages or hooks; not the exact run ledger",
+            "items": page,
+            "next_cursor": str(offset + limit) if offset + limit < len(records) else None}
+
+def activity_run_detail(db, run_id):
+    _, details = _activity_records(db)
+    return details.get(run_id)

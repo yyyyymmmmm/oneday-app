@@ -32,14 +32,14 @@
 |---|---|---|---|
 | 能力串 context | `GET context` 返回 pluginVersion+features+unavailable 原因码表 | 一期 | NAS 实返：11 features，push=relay_not_configured |
 | inbox 回执 | `notifications` 插件路由 | 一期 | NAS 实通 |
-| analytics | `analytics/usage`、`analytics/models` | 一期 | 路由实通但零值估算桩，未读 sessions 聚合（补丁 0006 保留理由） |
+| analytics | `analytics/usage`、`analytics/models` | 一期 | 插件读 sessions 只读聚合（NAS 实返真实数），estimate 口径标注、aux 可能漏计 |
 | 头像 | `avatar` 插件路由+plugin_db 存储 | 一期 | NAS 实通（无状态时 404） |
 | 文件库列举/下载 | `files`、`files/catalog`；入站走结构化附件 | 一期 | NAS 实通 |
 | 推送登记+发送端 | `push/devices/{id}`；APNs 钥匙在自营 relay | 一期 | 路由实通，sender_available=false（relay 未配置） |
 | 动态 feed | `feed/status`、`feed/units`、`feed/brief` | 二期 | NAS 实通 |
 | 点子 ideas | `ideas` 插件 SQLite+REST+agent 工具 | 二期 | NAS 实通 |
-| 活动账（降级版） | `activity` hook 近似记账，basis=approximate | 二期 | NAS 实通；App 活动页仍走补丁面 /v1/activity/runs，未迁移 |
-| 月用量（降级版） | analytics 估算口径 | 二期 | 零值桩，未读 sessions 聚合 |
+| 活动账（降级版） | `activity`、`activity/runs[/{id}]` sessions/messages 派生，basis=approximate | 二期 | NAS 实通真实记录；App 活动页已切插件面 |
+| 月用量（降级版） | analytics 估算口径 | 二期 | sessions 聚合 month_to_date，session_started_at 归因标注 |
 | 记忆 CRUD | `memory` list/create/import/delete（target=memory\|user，import 按 id 幂等） | 三期 | NAS 实通；App 已切插件 CRUD，图谱/节点详情仍走上游 learning 原生 |
 | 设备工具 | `device/requests` wait-v1 租约（create/list/get/claim/result，首回执胜）+ 四件 agent 工具 | 三期 | NAS 实通；App grant/connect card+租约轮询已接线，真机续跑待真机验 |
 
@@ -65,11 +65,11 @@ basic 登录均为上游原生，不再有自家等价实现。逐项覆盖与�
 | busy 三选 / dead-epoch | steer/stop/resolve-unknown 原生，发送恒 queue intent | 二期 |
 | 自家 webui 本体与视觉层 | 官方 Webapp 为 Web 入口 | 二期 |
 | 文件入站 transfer tier、票据 TTL 改核心部 | WS `file.attach` 原生 | 二期 |
-| env reveal（含收窄逻辑） | 删；WS 鉴权后不再需要静默取密钥 | 二期 |
+| env reveal（含收窄逻辑） | App 静默取 API_SERVER_KEY 整删；余用户主动 reveal 走上游原生 | 已退役（2026-12-12） |
 | `POST /v1/runs` 投递及 runs 事件/状态/steer（已退役） | WS canonical `prompt.submit` + `submission_id` 幂等；事件/控制走 canonical verbs | 二期已删 App 投递/事件/状态/控制面；服务端旧面四期清仓 |
 | `/api/feed`、点子补丁面 | 插件命名空间（见上表） | 二期 |
 | 文本标记族（卡片/交付/凭据/媒体标记） | 声明式围栏块 `oneday-card` + clarify/connection.request 分流 | 三期已删（2026-12-12）：围栏呈现层接通后整族删除，旧历史降级纯文本 |
-| Box 自家实现 | 上游插件目录原生 | 二至三期随文件面收口 |
+| Box 自家实现 | 上游插件目录 `simular-box` 原生（目录安装+MCP_BOX_API_KEY） | 已退役（2026-12-12，旧路由 NAS 实查 404） |
 
 ## 契约 spec 索引
 

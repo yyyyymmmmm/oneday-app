@@ -3,10 +3,9 @@
 > 口径定版（2026-12-11 治本施工图）：**官方原装钉 tag v1.0.2
 > （`750c82d8c6ea`）+ 一个 OneDay 插件**，不动官方源码；自创产品面
 > 收进插件命名空间 `/api/plugins/oneday/…`，推送走自营 sealed relay。
-> 实例现跑 v1.0.0，升 v1.0.2 与插件安装在一期同批验收。11 个旧补丁
-> 分期整删（产品面进插件、平台面删改上游原生），补丁集与自建镜像
-> 四期整删；在此之前 `patches/` 仅为退役中的存量，不许新增补丁、
-> 不许按旧口径扩面。接口清单见 [../docs/API-SURFACE.md](../docs/API-SURFACE.md)，
+> 实例现跑 v1.0.0，升 v1.0.2 待同批验收。11 个旧补丁已于
+> 2026-12-12 整删清零（产品面进插件、平台面删改上游原生），
+> 不许新增补丁、不许按旧口径扩面。接口清单见 [../docs/API-SURFACE.md](../docs/API-SURFACE.md)，
 > 契约 spec 见 `../docs/spec/`。
 
 安装形态：原装 Hermes（官方镜像/官方安装，钉 release tag、不钉
@@ -18,7 +17,8 @@ main 漂移头）+ OneDay 插件（独立目录/仓，`hermes plugins install
 分工不变。
 
 下文 compose、实例隔离与业务归属段落描述的是迁移期存量形态，
-与上文定版冲突处以上文为准；四期随补丁集整删同批重写本文件。
+与上文定版冲突处以上文为准；自建镜像/compose 整删待原装
+v1.0.2 升级同批重写。
 
 每位用户分配独立实例、私有数据卷、服务凭据和路由。在该用户的实例内，Dashboard 管配置和管理操作，Gateway 管会话执行，iOS 管系统授权与展示。SQLite、配置和工作区归实例所有。生产数据、环境文件和凭据不进入补丁。
 
@@ -26,7 +26,10 @@ main 漂移头）+ OneDay 插件（独立目录/仓，`hermes plugins install
 
 [compose.yaml](compose.yaml) 使用项目级卷和网络，每个用户选择唯一 Compose 项目名和一对宿主端口。注入该实例的 INSTANCE_LOGIN、INSTANCE_PASSWORD_HASH、INSTANCE_SESSION_SECRET、INSTANCE_DASHBOARD_PORT 和 INSTANCE_GATEWAY_PORT 后，通过 `docker compose -p <实例名> -f backend/compose.yaml up -d --build` 启动。两端口只监听宿主回环，公网入口由部署方将已认证用户路由至所属实例。每个实例单独生成并持久保存 32 字节随机签名密钥，Dashboard 与 Gateway 使用同一值。密码哈希按上游 basic_auth 提供方的格式生成。备份与恢复的单位是实例数据卷。
 
-[box_connection.py](box_connection.py) 在目标实例 Hermes 环境中运行。无参数只返回凭据是否存在、是否已注册、API 网关是否启用。显式指定 `--enable` 可用已保存密钥注册官方 Simular MCP，`--probe` 发起工具目录探测。现有自定义配置会保留。
+云电脑（Simular Box）走上游原生插件目录 `simular-box`：App 经
+`/api/dashboard/agent-plugins/install` 目录安装、密钥存实例
+`.env` 的 `MCP_BOX_API_KEY`、绑定状态读原生 MCP 注册表。
+自家 Box 实现与运维脚本已退役删除。
 
 ### 首次启动与已有用户
 
@@ -65,46 +68,52 @@ OneDay iOS（SwiftUI）
 
 [两实例实测和复现命令](MANAGEMENT.md) · [远程通知与签名](PUSH.md) · [全部待办](TASKS.md)
 
-### 平台面补丁处置（治本二期主链切换，2026-12-12）
+### 补丁集清零（治本续棒三，2026-12-12）
 
-判据分两层：①现行服不断——删补丁文件不改运行中容器/进程，
-仓内亦无构建/compose 路径自动套用 `backend/patches/*.patch`，
-故删文件本身不影响现行服；②重建/回滚不断——只有能力已由
-原装 Hermes + 插件部署证明可替代、或该面已明确退役且回滚
-不再需要时才删。混合补丁（平台面与未证明可替代面同文件）
-在 hunk 级归属与替代证明齐备前保留，不为清零冒险。
+11 个补丁已整删，`backend/patches/` 目录不复存在；仓内无
+构建/compose 路径套用补丁，删文件不改运行中实例。形态定版：
+官方原装 + OneDay 插件（`plugin/oneday`）+ App + sealed relay。
+逐件去向与证据：
 
-已删（5）：`0002`（记忆创建已由插件 memory CRUD 替代：
-2026-12-12 NAS 实例实装证明 context 实返+memory
-create/list/import 幂等/delete 全通，App 已切
-`/api/plugins/oneday/memory`，Sources 内
-`/api/learning/memory` 零命中；余 hunk 为上游测试
-适配、非产品面）、`0003`（ideas 插件化）、`0005`
-（推送登记插件化 `plugin/oneday/core.py` push 面 +
-App 已走 `/api/plugins/oneday/push/devices/…` +
-sealed relay 本体）、`0010`/`0011`（官方 Webapp
-替代自研 web shell/视觉面）。
+- `0002` 记忆创建 → 插件 memory CRUD（NAS 实装证明，App 已切）。
+- `0003` ideas → 插件 ideas 面。`0005` 推送登记 → 插件 push 面
+  + sealed relay。`0010`/`0011` 自研 web shell/视觉 → 官方 Webapp。
+- `0004` connections/files/avatar：头像/文件库已插件化；Box 改
+  上游原生插件目录 `simular-box`（NAS catalog 实查含该条目、
+  旧 `/api/mcp/simular-box` 路由实查 404），App 绑定/验证/断开
+  全走原生 MCP 注册表 + 目录安装 + `MCP_BOX_API_KEY`；
+  chat 附件上传走结构化附件/file.attach 原生。`box_connection.py`
+  运维脚本同批删除。
+- `0006` usage/receipts：回执已插件化；analytics 改插件读
+  stock `sessions` 表只读聚合（daily/totals/models/month_to_date，
+  NAS 实返真实数：365 天 total_input=137172、sessions=12），
+  口径标注 estimate + session_started_at 归因，aux 用量可能
+  漏计——精确日历账降级为估算，明说不冒充。
+- `0007` activity ledger：插件 `activity/runs[/{id}]` 由
+  sessions/messages 派生（无库时 hook 事件兜底），NAS 实返
+  真实记录+详情；App 活动页已切插件面（Dashboard 鉴权）。
+  权威 run 账降级为近似账（basis=approximate），明说。
+- `0008` structured memory/env：记忆已切插件 CRUD；App 静默
+  reveal `API_SERVER_KEY` 依赖整删——密码登录只认 Dashboard
+  会话、聊天走 WS 票据、发送/泵/自愈不再以网关钥匙为前提，
+  网关 Bearer 面只认用户自备密钥登录。余 reveal 调用均为
+  用户主动（env 详情、保险库卡、模型钥匙、Box 接管）。
+- `0009` env reveal 收窄：随 0008 删；上游原生 reveal 仍在，
+  App 不再静默取网关钥匙，收窄逻辑无存续必要。
+- `0001` 混合大补丁逐块证明（整删，无保留块）：
+  feed/ideas/inbox/analytics 路由与 store → 插件面（NAS 实通）；
+  webui 本体 → 官方 Webapp 退役；busy 三选/steer/stop/
+  dead-epoch unknown → canonical 原生动词（真服验收实证）；
+  password_session 网关放行 → Dashboard basic 原生 + WS 票据，
+  App 不再依赖网关密码会话；file_send/catalog/ticket →
+  插件 files/catalog 面 + 围栏 file 卡，入站结构化附件原生；
+  anthropic file part 丢弃/agent runtime 文件占位 → 文件不再
+  以 transfer part 进模型上下文（结构化附件+围栏），该转换
+  无存续对象；stage2-hook 密码配置识别 → 官方镜像自带
+  basic provider 配置解析；api_server/openai routes 的
+  files[] 投影 → 围栏/post_card 交付；run idempotency
+  steered 状态 → canonical admission 幂等。测试文件随补丁删。
 
-保留（6）逐个判据（2026-12-12 续棒二复核，插件
-已在 NAS v1.0.0 实例实装证明：doctor 零警告、
-enable 后 context 实返 11 features、产品面 25 项
-路由检查全通；以下各件替代证明仍未齐）：
-- `0001` 混合大补丁：feed/inbox/analytics 已插件化、webui 退役、
-  busy/stop canonical 原生，但 anthropic 转换/agent runtime/
-  password_session/file_send 等 hunk 归属与替代证明未逐块齐备。
-- `0004`：头像/文件库已插件化，但 App 仍调
-  `/api/mcp/simular-box`（Box 自家实现），原生 Box 插件未实装证明。
-- `0006`：回执已插件化，但插件 analytics 仍是零值估算桩、
-  未读 sessions 聚合；精确月用量降级口径已定，替代实现未齐。
-- `0007`：插件活动账是 hook 近似面，App 活动页仍走
-  `/v1/activity/runs` 精确账形状，未迁移到插件面。
-- `0008`：结构化记忆 list/update/delete 已由插件 CRUD
-  替代，但 env reveal 进程环境回落仍被 App 静默取
-  API_SERVER_KEY 依赖、MemoryStore 本体镜像语义与
-  存量迁移未在原装证明；随 App 去 reveal 依赖后删。
-- `0009`：env reveal 收窄（上游原生有 `/api/env/reveal`，
-  本补丁是安全收窄，删之即放宽，随 0008 同批处置）。
-
-目标补丁集清零路径：原装 v1.0.2 升级 + 上表逐件
-替代证明齐备后逐个删；在此之前保留理由如上，
-不为清零冒险。
+未清项明说：原装 v1.0.2 升级未做（NAS 现行 v1.0.0
+hodie-managed）、真机 APNs/锁屏未验，故不合 main；
+回滚基线 26801c85。

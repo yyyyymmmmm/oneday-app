@@ -4,11 +4,11 @@ import OneDayCore
 /// 密码权威凭据模型（产品口径，大厂标准）
 ///
 /// 用户只认「面板密码」：
-/// - 密码对 → App 用 Dashboard cookie 静默 `POST /api/env/reveal`
-///   拉 `API_SERVER_KEY`，再打 `/v1/*`；用户永远不必碰密钥。
+/// - 密码对 → Dashboard 会话成立：聊天走 WS 票据、产品面走
+///   插件/dashboard 鉴权；不再静默 reveal 网关钥匙。
 /// - 密码错 / 失效 → 一切停，只提示重新输入密码。
 ///
-/// `API_SERVER_KEY` 是 Hermes 网关实现细节（Bearer），不是产品概念。
+/// 网关 Bearer 钥匙只属「密钥登录」用户自备，不是产品概念。
 /// 对「有密码」的用户，任何文案禁止出现「密钥 / API Key / 对话通道密钥」。
 enum PasswordAuthority {
     /// 当前连接是否以密码为权威（相对「仅密钥直登」）
@@ -44,7 +44,7 @@ enum PasswordAuthority {
     }
 
     enum IssueKind {
-        /// 本地没有可用的网关票（实现上即 API_SERVER_KEY）
+        /// 本地没有可用的登录态（无 Dashboard 会话、无自备钥匙）
         case missingTicket
         /// 有密码但静默换票失败
         case syncFailed

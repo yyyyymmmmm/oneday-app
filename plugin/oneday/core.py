@@ -26,7 +26,8 @@ OPERATIONS = {
     "feed.brief": "feed", "feed.regenerate": "feed", "feed.discuss": "feed",
     "ideas.list": "ideas", "ideas.create": "ideas", "ideas.patch": "ideas",
     "ideas.dismiss": "ideas", "ideas.delete": "ideas", "ideas.run": "ideas",
-    "activity.list": "activity",
+    "activity.list": "activity", "activity.runs": "activity",
+    "activity.detail": "activity",
     "cards.validate": "cards",
     "memory.list": "memory", "memory.create": "memory",
     "memory.import": "memory", "memory.delete": "memory",
@@ -122,16 +123,132 @@ def receipts(db, lookup, read, removed):
         if r: out[r["state"]].append(str(i))
     return out
 
-# ---- analytics (estimate basis; exact ledger needs core accounting) -------
+# ---- analytics: real sessions aggregate, estimate basis --------------------
+# Exact calendar accounting needed core transaction hooks (patch 0006); the
+# plugin instead aggregates the stock sessions table read-only. Attribution is
+# by session started_at, so a long session's usage lands on its start day and
+# auxiliary (vision/compression) calls that never touch session counters may
+# be undercounted. That downgrade is labelled in every response, never hidden.
+def sessions_db_path():
+    for cand in (_env("ONEDAY_SESSIONS_DB"),
+                 str(Path(_env("HERMES_HOME")) / "state.db") if _env("HERMES_HOME") else "",
+                 str(Path.home() / ".hermes" / "state.db")):
+        if cand and Path(cand).is_file():
+            return Path(cand)
+    return None
+
+def _sessions_conn():
+    path = sessions_db_path()
+    if path is None:
+        return None
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if not {"started_at", "input_tokens", "output_tokens"} <= cols:
+        conn.close()
+        return None
+    return conn
+
+def _col(cols, name, default="0"):
+    return name if name in cols else default
+
 def analytics_usage(days=7, calendar_tz=None):
-    return {"daily": [], "totals": {"total_input": 0, "total_output": 0,
+    days = max(1, min(int(days or 7), 365))
+    base = {"daily": [], "totals": {"total_input": 0, "total_output": 0,
             "total_sessions": 0, "total_api_calls": 0,
             "total_estimated_cost": 0.0},
             "period_days": days, "basis": "estimate",
-            "note": "plugin estimate; aux usage may be undercounted"}
+            "attribution": "session_started_at",
+            "note": "plugin estimate from sessions aggregate; aux usage may be undercounted"}
+    conn = _sessions_conn()
+    if conn is None:
+        base["note"] += "; sessions_db_missing"
+        return base
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        cutoff = time.time() - days * 86400
+        cost = _col(cols, "estimated_cost_usd")
+        calls = _col(cols, "api_call_count")
+        daily = [dict(r) for r in conn.execute(
+            f"""SELECT date(started_at,'unixepoch','localtime') AS day,
+                COALESCE(SUM(input_tokens),0) AS input_tokens,
+                COALESCE(SUM(output_tokens),0) AS output_tokens,
+                COALESCE(SUM({_col(cols,'cache_read_tokens')}),0) AS cache_read_tokens,
+                COALESCE(SUM({_col(cols,'reasoning_tokens')}),0) AS reasoning_tokens,
+                COALESCE(SUM({cost}),0) AS estimated_cost,
+                COUNT(*) AS sessions,
+                COALESCE(SUM(COALESCE({calls},0)),0) AS api_calls
+                FROM sessions WHERE started_at > ?
+                GROUP BY day ORDER BY day""", (cutoff,))]
+        totals = dict(conn.execute(
+            f"""SELECT COALESCE(SUM(input_tokens),0) AS total_input,
+                COALESCE(SUM(output_tokens),0) AS total_output,
+                COUNT(*) AS total_sessions,
+                COALESCE(SUM(COALESCE({calls},0)),0) AS total_api_calls,
+                COALESCE(SUM({cost}),0) AS total_estimated_cost
+                FROM sessions WHERE started_at > ?""", (cutoff,)).fetchone())
+        base.update(daily=daily, totals=totals)
+        if calendar_tz:
+            base["month_to_date"] = _month_to_date(conn, cols, calendar_tz)
+        return base
+    finally:
+        conn.close()
+
+def _month_to_date(conn, cols, calendar_tz):
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(calendar_tz)
+    except Exception:
+        from datetime import timezone
+        tz, calendar_tz = timezone.utc, "UTC"
+    from datetime import datetime
+    now = datetime.now(tz)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    row = conn.execute(
+        f"""SELECT COALESCE(SUM(input_tokens+output_tokens),0) AS tokens,
+            COALESCE(SUM({_col(cols,'estimated_cost_usd')}),0) AS cost
+            FROM sessions WHERE started_at >= ? AND started_at < ?""",
+        (start.timestamp(), now.timestamp() + 1)).fetchone()
+    return {"month": now.strftime("%Y-%m"), "timezone": calendar_tz,
+            "attribution": "session_started_at_estimate",
+            "total_tokens": row["tokens"], "estimated_cost": row["cost"]}
 
 def analytics_models(days=7):
-    return {"models": [], "totals": {}, "period_days": days, "basis": "estimate"}
+    days = max(1, min(int(days or 7), 365))
+    base = {"models": [], "totals": {}, "period_days": days,
+            "basis": "estimate", "attribution": "session_started_at",
+            "note": "plugin estimate from sessions aggregate; aux usage may be undercounted"}
+    conn = _sessions_conn()
+    if conn is None:
+        base["note"] += "; sessions_db_missing"
+        return base
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        if "model" not in cols:
+            return base
+        cutoff = time.time() - days * 86400
+        models = [dict(r) for r in conn.execute(
+            f"""SELECT model,
+                {_col(cols,'billing_provider',"NULL")} AS provider,
+                COALESCE(SUM(input_tokens),0) AS input_tokens,
+                COALESCE(SUM(output_tokens),0) AS output_tokens,
+                COALESCE(SUM({_col(cols,'estimated_cost_usd')}),0) AS estimated_cost,
+                COUNT(*) AS sessions,
+                COALESCE(SUM(COALESCE({_col(cols,'api_call_count')},0)),0) AS api_calls,
+                MAX(started_at) AS last_used_at
+                FROM sessions WHERE started_at > ? AND model IS NOT NULL AND model != ''
+                GROUP BY model, provider
+                ORDER BY input_tokens + output_tokens DESC""", (cutoff,))]
+        base["models"] = models
+        base["totals"] = {
+            "total_input": sum(m["input_tokens"] for m in models),
+            "total_output": sum(m["output_tokens"] for m in models),
+            "total_sessions": sum(m["sessions"] for m in models),
+            "total_api_calls": sum(m["api_calls"] for m in models),
+            "total_estimated_cost": sum(m["estimated_cost"] for m in models)}
+        return base
+    finally:
+        conn.close()
 
 # ---- avatar ----------------------------------------------------------------
 def avatar_get(db):

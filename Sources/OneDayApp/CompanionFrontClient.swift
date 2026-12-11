@@ -141,39 +141,46 @@ final class CompanionFrontClient: @unchecked Sendable {
         return (created, nil)
     }
 
-    private static let boxPath = "/api/mcp/simular-box"
+    // Box 走上游原生插件目录（plugin-catalog/simular-box，社区插件
+    // simular-ai/box-plugin）：目录安装注册远程 MCP（mcp.box.simular.ai），
+    // 密钥是实例 .env 的 MCP_BOX_API_KEY。自家 /api/mcp/simular-box
+    // 补丁面（0004）已退役，绑定状态只读原生 MCP 注册表 + env 名单。
+    private static let boxCatalogName = "simular-box"
+    private static let boxServerNames = ["box", "simular_box", "simular-box"]
+    private static let boxCredentialKeys = ["MCP_BOX_API_KEY", "MCP_SIMULAR_BOX_API_KEY"]
 
-    private struct BoxBinding: Decodable {
+    private struct BoxBinding {
+        let serverName: String?
         let registered: Bool
         let credential_present: Bool
         let credential_key: String
-        let enabled_for_api_server: Bool
-        var tool_count: Int?
-        var managed_elsewhere: Bool?
+        let enabled: Bool
         var presentation: String? {
-            if managed_elsewhere == true { return "由连接器管理" }
             if ready { return "已配置" }
             if credential_present { return "已保存密钥，待生效" }
             return nil
         }
-        var ready: Bool { registered && enabled_for_api_server && credential_present }
+        var ready: Bool { registered && enabled && credential_present }
+    }
+
+    private func boxServer(config: ServerConfig) async throws -> MCPServerItem? {
+        try await hermes.mcpServers(config: config).first {
+            Self.boxServerNames.contains($0.name) || $0.url == Self.defaultSimularMCPURL
+        }
     }
 
     private func boxBinding(config: ServerConfig) async throws -> BoxBinding {
-        do {
-            return try await hermes.getJSON(config: config, path: Self.boxPath, endpoint: "云电脑连接")
-        } catch HermesError.unexpectedStatus(_, 404) {
-            // Older dashboards expose registry and redacted key names separately.
-            let server = try await hermes.mcpServers(config: config).first { $0.name == Self.boxMCPName }
-            let keys = try await hermes.envVars(config: config).filter {
-                $0.isSet && [Self.boxEnvKey, "MCP_SIMULAR_BOX_API_KEY"].contains($0.key)
-            }
-            return BoxBinding(
-                registered: server != nil, credential_present: !keys.isEmpty,
-                credential_key: keys.count == 1 ? keys[0].key : "",
-                enabled_for_api_server: server?.url == Self.defaultSimularMCPURL && server?.enabled == true
-            )
+        let server = try await boxServer(config: config)
+        let keys = try await hermes.envVars(config: config).filter {
+            $0.isSet && Self.boxCredentialKeys.contains($0.key)
         }
+        return BoxBinding(
+            serverName: server?.name,
+            registered: server != nil,
+            credential_present: !keys.isEmpty,
+            credential_key: keys.first?.key ?? "",
+            enabled: server?.enabled == true
+        )
     }
 
     func hasSavedBoxCredential(config: ServerConfig) async throws -> Bool {
@@ -181,56 +188,44 @@ final class CompanionFrontClient: @unchecked Sendable {
     }
 
     func fetchBoxKey(config: ServerConfig) async throws -> String {
+        // 用户主动接管桌面时取自家 Box 密钥直连 Simular SDK；
+        // 与网关 API_SERVER_KEY 无关，走上游原生 env reveal。
         let state = try await boxBinding(config: config)
-        guard state.ready else { throw BoxMCPError.noKey }
-        guard [Self.boxEnvKey, "MCP_SIMULAR_BOX_API_KEY"].contains(state.credential_key) else {
-            throw BoxMCPError.sessionFailed("请更新 Hermes 以辨别这台实例绑定的凭据。")
+        guard state.ready, Self.boxCredentialKeys.contains(state.credential_key) else {
+            throw BoxMCPError.noKey
         }
         return try await hermes.revealEnvVar(config: config, key: state.credential_key)
     }
 
     func bindBox(config: ServerConfig, key: String?) async throws -> String {
-        do {
-            let state: BoxBinding = try await hermes.sendJSONDecoding(
-                config: config, path: Self.boxPath, method: "PUT", endpoint: "绑定云电脑",
-                body: key.map { ["api_key": .string($0)] } ?? [:]
-            )
-            guard state.ready, (state.tool_count ?? 0) > 0 else {
-                throw OneDayBridgeError.failed("Hermes 尚未确认云电脑工具可用。")
-            }
-            await BoxMCPClientFactory.reset()
-            return state.credential_key
-        } catch HermesError.unexpectedStatus(_, 404) {
-            // A verified existing connection can satisfy a chat request on older Hermes.
-            if key == nil {
-                try await verifyBox(config: config)
-                let state = try await boxBinding(config: config)
-                return state.credential_key.isEmpty ? Self.boxEnvKey : state.credential_key
-            }
-            throw OneDayBridgeError.failed("请先更新此实例的 OneDay 后端，再保存或更换云电脑密钥。")
-        } catch HermesError.unexpectedStatus(_, 409) {
-            throw OneDayBridgeError.failed("云电脑连接配置已更改，或工具被停用。请在连接器中核对后重试。")
-        } catch HermesError.unexpectedStatus(_, 502) {
-            throw OneDayBridgeError.failed("Hermes 未能验证 Simular 的工具目录，请检查密钥和服务器网络。")
+        if let key, !key.isEmpty {
+            try await hermes.setEnvVar(config: config, key: Self.boxEnvKey, value: key)
         }
+        if try await boxServer(config: config) == nil {
+            // 原生目录安装：consent/scan 拦截由服务端回执如实上抛，
+            // 不绕过官方安全扫描。
+            try await hermes.installAgentPlugin(
+                config: config, identifier: nil,
+                catalogName: Self.boxCatalogName, enable: true)
+        }
+        if let server = try await boxServer(config: config), !server.enabled {
+            try? await hermes.setMCPServerEnabled(config: config, name: server.name, enabled: true)
+            try? await hermes.setAgentPluginEnabled(config: config, name: Self.boxCatalogName, enabled: true)
+        }
+        try await verifyBox(config: config)
+        await BoxMCPClientFactory.reset()
+        let state = try await boxBinding(config: config)
+        return state.credential_key.isEmpty ? Self.boxEnvKey : state.credential_key
     }
 
     private func verifyBox(config: ServerConfig) async throws {
-        do {
-            let state: BoxBinding = try await hermes.sendJSONDecoding(
-                config: config, path: Self.boxPath + "/verify", method: "POST",
-                endpoint: "验证云电脑工具", body: [:]
-            )
-            guard state.ready, (state.tool_count ?? 0) > 0 else {
-                throw OneDayBridgeError.failed("Hermes 尚未发现云电脑工具。")
-            }
-        } catch HermesError.unexpectedStatus(_, 404) {
-            let state = try await boxBinding(config: config)
-            guard state.ready else { throw OneDayBridgeError.failed("请先在 Hermes 中绑定云电脑。") }
-            let receipt = try await hermes.testMCPServer(config: config, name: Self.boxMCPName)
-            guard receipt.succeeded, (receipt.toolCount ?? 0) > 0 else {
-                throw OneDayBridgeError.failed("Hermes 未能读取云电脑工具目录。")
-            }
+        let state = try await boxBinding(config: config)
+        guard state.ready, let name = state.serverName else {
+            throw OneDayBridgeError.failed("请先在 Hermes 中绑定云电脑。")
+        }
+        let receipt = try await hermes.testMCPServer(config: config, name: name)
+        guard receipt.succeeded, (receipt.toolCount ?? 0) > 0 else {
+            throw OneDayBridgeError.failed("Hermes 未能读取云电脑工具目录，请检查密钥和服务器网络。")
         }
     }
 
@@ -439,10 +434,13 @@ final class CompanionFrontClient: @unchecked Sendable {
         let nowISO = SharedFormatterPool.shared.formatISO8601()
 
         if conn.provider == "simular_box" {
-            do {
-                try await hermes.sendJSON(config: config, path: Self.boxPath, method: "DELETE", endpoint: "断开云电脑")
-            } catch HermesError.unexpectedStatus(_, 404) {
-                throw OneDayBridgeError.failed("请更新 OneDay 后端，或在连接器中管理旧版绑定。")
+            // 原生面断开：停用 MCP/插件 + 删实例密钥，不卸载插件本体。
+            if let server = try? await boxServer(config: config) {
+                try? await hermes.setMCPServerEnabled(config: config, name: server.name, enabled: false)
+            }
+            try? await hermes.setAgentPluginEnabled(config: config, name: Self.boxCatalogName, enabled: false)
+            for key in Self.boxCredentialKeys {
+                try? await hermes.deleteEnvVar(config: config, key: key)
             }
             await BoxMCPClientFactory.reset()
         } else {

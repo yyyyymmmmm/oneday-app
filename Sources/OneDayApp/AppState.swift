@@ -62,7 +62,7 @@ final class AppState {
     private(set) var sessionPassword: String?
     /// 新本体密码会话（密码管全部）：AT 直授权网关，
     /// sessionAPIKey 镜像 AT 供全 App Bearer 口径不变；
-    /// 旧服恒 nil，走 API_SERVER_KEY 钥匙路。
+    /// 无密码会话时恒 nil（密钥登录走自备钥匙）。
     private(set) var passwordSession: PasswordSessionTokens?
     /// 刚验证成功后的宽限期：禁止后台 401 误触发软登出清空刚写入的凭据
     private var credentialsGraceUntil: Date?
@@ -83,7 +83,7 @@ final class AppState {
 
     /// 管理面 401 静默重登单飞任务，避免并发请求同时触发多次登录与重复登出
     private var silentReloginTask: Task<SilentReloginOutcome, Never>?
-    /// 对话网关 401 单飞静默换票任务（用已存密码重登面板 → /api/env/reveal 拉最新 API_SERVER_KEY）
+    /// 登录态单飞静默恢复任务（密码会话 refresh / 已存密码重登）
     private var silentGatewayKeyRefreshTask: Task<String?, Never>?
     /// 上次对话网关就绪探测时刻（防高频重复探活）
     private var lastGatewayReadinessCheckAt: Date?
@@ -1161,11 +1161,11 @@ final class AppState {
         }
         self.shortLivedTokenPair = KeychainStore.readShortLivedTokenPair()
         phase = .connected
-        // 冷启大厂标准：cookie 优先 reveal；不行再静默重登面板同步 API_SERVER_KEY。
+        // 冷启：恢复 Dashboard 会话（refresh/静默重登），不 reveal 网关钥匙。
         Task { await bootstrapSessionCredentialsIfNeeded() }
     }
 
-    /// 冷启 / 回前台会话自愈：cookie reveal → 密码重登 → 落盘验钥。
+    /// 冷启 / 回前台会话自愈：密码会话 refresh → 静默重登。
     /// 失败只挂修复条，绝不清钥匙串把用户踢回欢迎页。
     @discardableResult
     func bootstrapSessionCredentialsIfNeeded() async -> Bool {
@@ -1173,8 +1173,7 @@ final class AppState {
         if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
             return true
         }
-        let hasKey = !(apiKey ?? "").isEmpty
-        if hasKey {
+        if hasDashboardAuth || !(apiKey ?? "").isEmpty {
             return await verifyGatewayReadinessIfNeeded(force: true)
         }
         // 无票且换票失败：保留主界面，挂明确修复条（勿踢回引导）
@@ -1381,6 +1380,16 @@ final class AppState {
         return false
     }
 
+    /// Dashboard 鉴权是否在场（密码会话或可静默重登的已存密码）：
+    /// WS 聊天与插件/dashboard 产品面只认它，不需要网关钥匙。
+    var hasDashboardAuth: Bool {
+        if isDemo { return true }
+        if passwordSession != nil || KeychainStore.readPasswordSession() != nil {
+            return true
+        }
+        return hasSavedPassword
+    }
+
     private var username: String? {
         if isDemo { return "" }
         return KeychainStore.read(account: CredentialKey.username)
@@ -1475,19 +1484,6 @@ final class AppState {
 
     // MARK: - 引导四步连接（欢迎/登录/连接中/成功面）
 
-    /// 新实例用面板密码会话访问网关，旧实例通过能力检查选择兼容认证。
-    private func supportsGatewayPasswordSession(
-        config: ServerConfig, token: String
-    ) async throws -> Bool {
-        do {
-            let capabilities = try await client.capabilities(config: config, apiKey: token)
-            return capabilities.authPasswordSession == true
-        } catch HermesError.unexpectedStatus(_, 404), HermesError.unexpectedStatus(_, 405),
-                HermesError.serverError(_, 404, _), HermesError.serverError(_, 405, _) {
-            return false
-        }
-    }
-
     func connectWithPassword(
         config: ServerConfig,
         username: String,
@@ -1514,95 +1510,42 @@ final class AppState {
                 )
             step = .serviceInfo
             onStep(step)
-            // 新本体密码管全部：capabilities 广告
-            // password_session 且 AT 真能过网关，则整链
-            // 无钥匙——不 reveal、不存 api.key。
-            if let sessionTokens, try await supportsGatewayPasswordSession(
-                config: config, token: sessionTokens.accessToken
-            ) {
-                let ids = try await client.models(config: config, apiKey: sessionTokens.accessToken)
-                if let first = ids.first { modelID = first }
-                let status = try? await client.status(config: config)
-                let options = try? await client.modelOptions(config: config)
-                var connectedConfig = config
-                connectedConfig.username = username
-                prepareForConnectedServer(
-                    connectedConfig, key: sessionTokens.accessToken
-                )
-                self.config = connectedConfig
-                sessionPassword = password
-                if !isDemo {
-                    KeychainStore.save(
-                        connectedConfig.baseString,
-                        account: CredentialKey.baseURL
-                    )
-                    KeychainStore.save(
-                        username, account: CredentialKey.username
-                    )
-                    rememberDashboardUsername(username)
-                    KeychainStore.save(
-                        password, account: CredentialKey.password
-                    )
-                }
-                adoptPasswordSession(
-                    sessionTokens, deleteStoredAPIKey: true
-                )
-                noteCredentialsRecovered()
-                return ConnectionServiceInfo(
-                    host: connectedConfig.host,
-                    hermesVersion: status?.version ?? health.version,
-                    modelCount: options?.count,
-                    latencyMs: latencyMs
-                )
-            }
-            // 演示模式：reveal 在演示客户端是冻结面——
-            // 用演示假钥（不出设备，与既有演示口径一致）
-            let fetchedKey: String
-            if isDemo {
-                fetchedKey = "demo-api-key"
-            } else {
-                do {
-                    fetchedKey = try await client.revealEnvVar(
-                        config: config, key: "API_SERVER_KEY"
-                    ).trimmingCharacters(in: .whitespacesAndNewlines)
-                } catch {
-                    // 密码已过、换钥失败（如只用环境变量部署的
-                    // Hermes，.env 里没有 API_SERVER_KEY、reveal
-                    // 回 404）：定性 keyUnavailable，失败面如实
-                    // 说明原因与出路，不许落进 other 的通用话术
-                    // （2026-12-02 用户亲令：错误必须说清是哪种错）。
-                    throw OnboardingFailure(
-                        step: .serviceInfo, kind: .keyUnavailable
-                    )
-                }
-            }
-            guard !fetchedKey.isEmpty else {
+            // 密码登录只认 Dashboard 会话（上游 basic provider 原生）：
+            // 聊天走 WS 票据、产品面走插件/dashboard 鉴权，整链不再
+            // 静默 reveal API_SERVER_KEY（0008/0009 退役口径）。
+            // 网关 Bearer 面（/v1/*）只认用户自备密钥登录的钥匙。
+            guard isDemo || sessionTokens != nil else {
                 throw OnboardingFailure(
                     step: .serviceInfo, kind: .keyUnavailable
                 )
             }
-            // 换来的钥必须真能用才算连上（不许拿空壳钥落盘）
-            let ids = try await client.models(
-                config: config, apiKey: fetchedKey
-            )
-            if let first = ids.first {
-                modelID = first
-            }
             let status = try? await client.status(config: config)
             let options = try? await client.modelOptions(config: config)
+            if let first = options?.first { modelID = first }
             var connectedConfig = config
             connectedConfig.username = username
-            prepareForConnectedServer(connectedConfig, key: fetchedKey)
-            self.config = connectedConfig
-            // 先落内存+钥匙串（可观察），再二次 reveal；失败不阻断已验证钥
-            persistGatewayCredentials(
-                apiKey: fetchedKey,
-                password: password,
-                username: username,
-                baseURL: connectedConfig.baseString
+            prepareForConnectedServer(
+                connectedConfig, key: sessionTokens?.accessToken ?? "demo-api-key"
             )
+            self.config = connectedConfig
+            sessionPassword = password
             if !isDemo {
-                _ = await syncAPIKeyFromDashboardSessionIfPossible()
+                KeychainStore.save(
+                    connectedConfig.baseString,
+                    account: CredentialKey.baseURL
+                )
+                KeychainStore.save(
+                    username, account: CredentialKey.username
+                )
+                rememberDashboardUsername(username)
+                KeychainStore.save(
+                    password, account: CredentialKey.password
+                )
+            }
+            if let sessionTokens {
+                adoptPasswordSession(
+                    sessionTokens, deleteStoredAPIKey: true
+                )
             }
             noteCredentialsRecovered()
             return ConnectionServiceInfo(
@@ -1698,7 +1641,7 @@ final class AppState {
         let existing = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !existing.isEmpty,
            (try? await client.models(config: config, apiKey: existing)) != nil {
-            // 现有钥可用：测试通过。顺带尽力刷新 cookie，失败不影响结论
+            // 现有钥可用：测试通过。顺带尽力刷新会话，失败不影响结论
             if let password, !password.isEmpty {
                 onStep(.login)
                 let user = resolvedDashboardUsername()
@@ -1713,9 +1656,8 @@ final class AppState {
             return
         }
 
-        // 无钥或钥失效：cookie → 密码 → reveal
-        guard let refreshed = await refreshGatewayAPIKeySilentlyIfPossible(),
-              (try? await client.models(config: config, apiKey: refreshed)) != nil
+        // 无钥或钥失效：恢复 Dashboard 会话即算通（聊天认 WS 票据）
+        guard await refreshGatewayAPIKeySilentlyIfPossible() != nil || hasDashboardAuth
         else {
             gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
                 hasSavedPassword: hasSavedPassword,
@@ -2032,7 +1974,7 @@ final class AppState {
             guard generation == accountGeneration, self.config == config else { throw CancellationError() }
             switch outcome {
             case .succeeded:
-                // 网关沿用本次重登签发的密码会话；旧服同步机器钥。
+                // 网关沿用本次重登签发的密码会话。
                 _ = await syncAPIKeyFromDashboardSessionIfPossible()
                 guard generation == accountGeneration, self.config == config else { throw CancellationError() }
                 do {
@@ -2072,36 +2014,15 @@ final class AppState {
         credentialsRecoveredEpoch += 1
     }
 
-    /// Dashboard 会话已有效时：reveal → 验钥 → 覆盖钥匙串。
-    /// 供「刚密码登录成功」与「静默重登成功」共用，避免漏同步 API_SERVER_KEY。
+    /// Dashboard 会话已有效时采纳密码会话（不再 reveal 网关钥匙）。
+    /// 供静默重登成功后共用；无会话返回 nil。
     @discardableResult
     func syncAPIKeyFromDashboardSessionIfPossible() async -> String? {
-        let generation = accountGeneration
         guard !isDemo, let config else { return nil }
-        if passwordSession != nil || KeychainStore.readPasswordSession() != nil {
-            guard let tokens = client.currentPasswordSession(config: config) else { return nil }
-            adoptPasswordSession(tokens, deleteStoredAPIKey: true)
-            return tokens.accessToken
-        }
-        guard let fetchedRaw = try? await client.revealEnvVar(
-            config: config, key: "API_SERVER_KEY"
-        ) else {
-            return nil
-        }
-        let fetchedKey = fetchedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !fetchedKey.isEmpty else { return nil }
-        guard (try? await client.models(config: config, apiKey: fetchedKey)) != nil else {
-            return nil
-        }
-        guard generation == accountGeneration, self.config == config else { return nil }
-        let previous = apiKey
-        persistGatewayCredentials(apiKey: fetchedKey)
-        if previous != fetchedKey {
-            noteCredentialsRecovered()
-        } else {
-            gatewayAuthIssueMessage = nil
-        }
-        return fetchedKey
+        guard passwordSession != nil || KeychainStore.readPasswordSession() != nil,
+              let tokens = client.currentPasswordSession(config: config) else { return nil }
+        adoptPasswordSession(tokens, deleteStoredAPIKey: true)
+        return tokens.accessToken
     }
 
     /// 现有对话钥是否仍被网关接受（只探 /v1/models，不打 reveal）。
@@ -2113,15 +2034,16 @@ final class AppState {
         return (try? await client.models(config: config, apiKey: candidate)) != nil
     }
 
-    /// 发送前就绪：有可用钥就过；否则换票。避免「服务器页已通、发送却报缺钥」。
+    /// 发送前就绪：WS 聊天认 Dashboard 鉴权（票据签发），
+    /// 网关钥匙不是发送前提。返回非 nil 即放行（空串＝纯
+    /// Dashboard 会话、无网关钥匙）；两者皆无才挂修复条。
     @discardableResult
     func ensureGatewayKeyReadyForSend() async -> String? {
-        // 由目标接口确认凭据；每次发消息前探测模型目录会引入一次往返，
-        // 并把目录暂不可用误报为聊天鉴权失败。
         if let key = apiKey, !key.isEmpty { return key }
-        if let refreshed = await refreshGatewayAPIKeySilentlyIfPossible() {
+        if hasDashboardAuth {
+            _ = await refreshGatewayAPIKeySilentlyIfPossible()
             gatewayAuthIssueMessage = nil
-            return refreshed
+            return apiKey ?? ""
         }
         gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
             hasSavedPassword: hasSavedPassword,
@@ -2130,10 +2052,9 @@ final class AppState {
         return nil
     }
 
-    /// 单飞静默换取最新网关 API_SERVER_KEY：
-    /// 0) 现有钥仍能过 /v1/models → 直接复用（避免 reveal 限流把好钥判死）
-    /// 1) cookie reveal
-    /// 2) 密码重登再 reveal
+    /// 单飞静默恢复登录态（不再 reveal API_SERVER_KEY）：
+    /// 0) 现有钥仍能过 /v1/models → 直接复用
+    /// 1) 密码会话 refresh / 密码重登重建会话
     @discardableResult
     func refreshGatewayAPIKeySilentlyIfPossible() async -> String? {
         guard !isDemo, config != nil else { return nil }
@@ -2175,23 +2096,9 @@ final class AppState {
                     return nil
                 }
             }
-            // ② cookie 仍有效：直接 reveal（旧服钥匙路）
-            if let key = await self.syncAPIKeyFromDashboardSessionIfPossible() {
-                return key
-            }
-            // ② cookie 冷了：有密码才静默重登再 reveal
-            guard self.accountGeneration == generation, let config = self.config,
-                  let password = self.password, !password.isEmpty else {
-                return nil
-            }
-            let loginOutcome = await self.performSilentReloginSingleFlight(
-                config: config,
-                password: password
-            )
-            guard self.accountGeneration == generation, case .succeeded = loginOutcome else {
-                return nil
-            }
-            return await self.syncAPIKeyFromDashboardSessionIfPossible()
+            // 无密码会话可恢复：纯 Dashboard cookie 仍可签 WS 票据，
+            // 不再 reveal 网关钥匙冒充登录态。
+            return nil
         }
         silentGatewayKeyRefreshTask = task
         let result = await task.value
@@ -2326,7 +2233,8 @@ final class AppState {
                 return true
             }
         } else {
-            if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
+            if await refreshGatewayAPIKeySilentlyIfPossible() != nil || hasDashboardAuth {
+                gatewayAuthIssueMessage = nil
                 return true
             }
             gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(

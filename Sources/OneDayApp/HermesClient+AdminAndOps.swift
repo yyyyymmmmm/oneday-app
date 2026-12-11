@@ -1141,7 +1141,7 @@ extension HermesClient {
         )
     }
 
-    // MARK: - 短时票据与会话管理（纯原生 Hermes 使用 Dashboard 会话 + API_SERVER_KEY，零 404）
+    // MARK: - 短时票据与会话管理（Dashboard 会话面）
 
     func exchangeShortLivedToken(
         config: ServerConfig, apiKey: String,

@@ -885,38 +885,38 @@ struct FileCatalogPage: Decodable, Sendable {
 }
 
 extension HermesClientProtocol {
-    func fileCatalog(config: ServerConfig, apiKey: String, before: Int64?) async throws -> FileCatalogPage {
+    func fileCatalog(config: ServerConfig, before: Int64?) async throws -> FileCatalogPage {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("资源库"), status: 404)
     }
 
-    func fileCatalogTicket(config: ServerConfig, apiKey: String, fileID: String) async throws -> FilePart {
+    func fileCatalogTicket(config: ServerConfig, fileID: String) async throws -> FilePart {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("下载"), status: 404)
     }
 
-    func hideCatalogFile(config: ServerConfig, apiKey: String, fileID: String) async throws {
+    func hideCatalogFile(config: ServerConfig, fileID: String) async throws {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("资源库"), status: 404)
     }
 }
 
 extension HermesClient {
-    func fileCatalog(config: ServerConfig, apiKey: String, before: Int64?) async throws -> FileCatalogPage {
-        let endpoint = config.gatewayEndpoint("/api/plugins/oneday/files/catalog")
+    func fileCatalog(config: ServerConfig, before: Int64?) async throws -> FileCatalogPage {
+        let endpoint = config.endpoint("/api/plugins/oneday/files/catalog")
         var url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
         if let before { url?.queryItems = [URLQueryItem(name: "before", value: String(before))] }
-        return try await fileCatalogJSON(url: url?.url ?? endpoint, apiKey: apiKey, method: "GET")
+        return try await fileCatalogJSON(url: url?.url ?? endpoint, method: "GET")
     }
 
-    func fileCatalogTicket(config: ServerConfig, apiKey: String, fileID: String) async throws -> FilePart {
+    func fileCatalogTicket(config: ServerConfig, fileID: String) async throws -> FilePart {
         let path = try Self.fileCatalogPath(fileID)
         return try await fileCatalogJSON(
-            url: config.gatewayEndpoint(path + "/ticket"), apiKey: apiKey, method: "POST"
+            url: config.endpoint(path + "/ticket"), method: "POST"
         )
     }
 
-    func hideCatalogFile(config: ServerConfig, apiKey: String, fileID: String) async throws {
+    func hideCatalogFile(config: ServerConfig, fileID: String) async throws {
         try await sendJSON(
             config: config, path: Self.fileCatalogPath(fileID), method: "DELETE",
-            endpoint: L10n.string("资源库"), bearer: apiKey, gatewaySurface: true
+            endpoint: L10n.string("资源库")
         )
     }
 
@@ -927,11 +927,10 @@ extension HermesClient {
         return "/api/plugins/oneday/files/catalog/" + fileID
     }
 
-    private func fileCatalogJSON<T: Decodable>(url: URL, apiKey: String, method: String) async throws -> T {
+    private func fileCatalogJSON<T: Decodable>(url: URL, method: String) async throws -> T {
         let endpoint = L10n.string("资源库")
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         let (data, http) = try await dataRequest(request)
         guard http.statusCode == 200 else {
             throw HermesError.fromHTTPResponse(endpoint: endpoint, status: http.statusCode, data: data)

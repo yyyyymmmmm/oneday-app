@@ -80,32 +80,32 @@ struct ActivityRunDetail: Codable, Sendable {
 }
 
 extension HermesClient {
-    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage {
+    // 插件活动面（近似账，basis=approximate）：Dashboard 鉴权，
+    // 不再走补丁面 /v1/activity/runs 网关 Bearer。
+    func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
         var query = [URLQueryItem(name: "limit", value: "100")]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await getJSON(config: config, path: "/v1/activity/runs", endpoint: L10n.string("活动记录"), query: query, bearer: apiKey)
+        return try await getJSON(config: config, path: "/api/plugins/oneday/activity/runs", endpoint: L10n.string("活动记录"), query: query)
     }
 
-    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail {
+    func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail {
         guard !runID.isEmpty, runID != ".", runID != "..", !runID.contains("/") else {
             throw HermesError.decodingFailed(endpoint: L10n.string("活动记录"))
         }
-        let url = config.gatewayEndpoint("/v1/activity/runs").appendingPathComponent(runID)
-        var request = URLRequest(url: url)
-        if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
-        let (data, http) = try await dataRequest(request)
-        guard http.statusCode == 200 else {
-            throw HermesError.fromHTTPResponse(endpoint: L10n.string("活动记录"), status: http.statusCode, data: data)
-        }
-        return try decoder.decode(ActivityRunDetail.self, from: data)
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        let encoded = runID.addingPercentEncoding(withAllowedCharacters: allowed) ?? runID
+        return try await getJSON(
+            config: config, path: "/api/plugins/oneday/activity/runs/\(encoded)",
+            endpoint: L10n.string("活动记录"))
     }
 }
 
 extension HermesClientProtocol {
-    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage {
+    func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
         throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
     }
-    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail {
+    func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail {
         throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
     }
 }

@@ -31,17 +31,19 @@ SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`�
 | PUT/GET/DELETE /push/devices/{installation}、POST /push/send | push.* | push |
 | GET /feed/status、GET /feed/units、GET /feed/brief | feed.* | feed |
 | GET/POST /ideas | ideas.* | ideas |
-| GET /activity | activity.list | activity |
+| GET /activity、GET /activity/runs、GET /activity/runs/{id} | activity.* | activity |
 | POST /cards/validate | cards.validate | cards |
 | GET/POST/DELETE /memory、POST /memory/import | memory.* | memory |
 | POST/GET /device/requests、GET/POST /device/requests/{id}/claim、POST /device/requests/{id}/result | device.* | device |
 
-口径明说：analytics 是插件估算（`basis:"estimate"`，aux 用量可能漏计），
-不是核心精确账；files 根目录由 `ONEDAY_FILES_ROOT` 指定（缺省插件数据目录
+口径明说：analytics 读 stock `sessions` 表只读聚合
+（`basis:"estimate"`、session_started_at 归因，aux 用量可能漏计），
+不是核心精确账；sessions 库路径 `ONEDAY_SESSIONS_DB` 或
+`$HERMES_HOME/state.db`，缺失时明示 `sessions_db_missing`；files 根目录由 `ONEDAY_FILES_ROOT` 指定（缺省插件数据目录
 下 `files/`），部署时须指向要暴露的工作区；官方原生 `/api/files`
 （列举/上传/删除）不在补丁面、App 继续直连原生，本插件只承接原补丁面的
-文件库 catalog 与其下载票据。activity 是 hook 近似账
-（`basis:"approximate"`），不冒充精确账。cards/validate 校验
+文件库 catalog 与其下载票据。activity/runs 由 sessions/messages
+派生（无库时 hook 事件兜底，`basis:"approximate"`），不冒充精确账。cards/validate 校验
 `oneday-card` 声明式围栏（kind 白名单，options/connect/html/
 vreq 拒绝）；文本标记族已删，旧历史降级纯文本。memory 为
 插件 CRUD（target=memory|user，import 按 id 幂等），App 记忆面

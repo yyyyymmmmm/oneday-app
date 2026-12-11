@@ -143,6 +143,14 @@ async def idea_run(iid: int):
     return r
 @router.get("/activity")
 async def activity(limit: int = 100): return feed_ideas.activity_list(db(), limit)
+@router.get("/activity/runs")
+async def activity_runs(cursor: str | None = None, limit: int = 100):
+    return feed_ideas.activity_runs(db(), cursor, limit)
+@router.get("/activity/runs/{run_id}")
+async def activity_run_detail(run_id: str):
+    r = feed_ideas.activity_run_detail(db(), run_id)
+    if r is None: raise HTTPException(404, "no such activity run")
+    return r
 
 @router.post("/cards/validate")
 async def card_validate(body: dict = Body(...)):

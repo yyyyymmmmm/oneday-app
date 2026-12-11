@@ -18,8 +18,8 @@ import EventSource
 /// 面以 2026-11-11 冻结清单为限，扩大须施工单点名；
 /// 新增桥 Client 一律不建 Demo 对应物。
 protocol HermesClientProtocol: Sendable {
-    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage
-    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail
+    func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage
+    func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail
 
     /// 探活一：GET /health（免鉴权）
     func health(config: ServerConfig) async throws -> HealthResponse
@@ -219,9 +219,9 @@ protocol HermesClientProtocol: Sendable {
     /// 被 Hermes 拒绝（503 owner_unavailable，源码
     /// gateway/runtime_ownership.py）时的回退路。只落行（可带
     /// model 锁），不带种子——种子仍走 import／后台同步。
-    func fileCatalog(config: ServerConfig, apiKey: String, before: Int64?) async throws -> FileCatalogPage
-    func fileCatalogTicket(config: ServerConfig, apiKey: String, fileID: String) async throws -> FilePart
-    func hideCatalogFile(config: ServerConfig, apiKey: String, fileID: String) async throws
+    func fileCatalog(config: ServerConfig, before: Int64?) async throws -> FileCatalogPage
+    func fileCatalogTicket(config: ServerConfig, fileID: String) async throws -> FilePart
+    func hideCatalogFile(config: ServerConfig, fileID: String) async throws
     func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws
     /// 种子导入（0.27.0）：POST /api/sessions/import
     /// （Dashboard 面 cookie 通道）一次落会话行＋全

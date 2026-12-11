@@ -506,8 +506,8 @@ final class LedgerStore {
                 if let capability, capability.featureFlag("activity_runs") == false {
                     throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
                 }
-                let page = try await appState.performGateway { client, config, key in
-                    try await client.activityRuns(config: config, apiKey: key, cursor: nil)
+                let page = try await appState.performAdmin { client, config in
+                    try await client.activityRuns(config: config, cursor: nil)
                 }
                 guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
                 legacyConfirmed = false
@@ -657,8 +657,8 @@ final class LedgerStore {
         loadInFlight = true
         defer { loadInFlight = false }
         do {
-            let page = try await appState.performGateway { client, config, key in
-                try await client.activityRuns(config: config, apiKey: key, cursor: cursor)
+            let page = try await appState.performAdmin { client, config in
+                try await client.activityRuns(config: config, cursor: cursor)
             }
             guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled,
                   nativeCursor == cursor, var cache = nativeCache else { return }
@@ -808,8 +808,8 @@ final class LedgerStore {
         let owner = appState.accountGeneration
         defer { if detailRequest == request { detailLoading = false } }
         do {
-            let fetched = try await appState.performGateway { client, cfg, key in
-                try await client.activityRunDetail(config: cfg, apiKey: key, runID: runID)
+            let fetched = try await appState.performAdmin { client, cfg in
+                try await client.activityRunDetail(config: cfg, runID: runID)
             }
             guard detailRequest == request, owner == appState.accountGeneration, appState.config == config,
                   fetched.run.runID == runID, !Task.isCancelled else { return }

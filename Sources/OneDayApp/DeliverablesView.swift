@@ -1326,11 +1326,11 @@ struct DeliverablesView: View {
         async let legacy = fetchLegacyLibraryPage(appState: appState, container: container, onUploadsPath: onUploadsPath)
         let catalog: [Deliverable]
         do {
-            catalog = try await appState.performGateway { client, config, key in
+            catalog = try await appState.performAdmin { client, config in
                 var cursor: Int64? = nil
                 var entries: [Deliverable] = []
                 repeat {
-                    let page = try await client.fileCatalog(config: config, apiKey: key, before: cursor)
+                    let page = try await client.fileCatalog(config: config, before: cursor)
                     entries += page.data.compactMap { item in
                         let part = item.part
                         guard part.isValid, part.isCatalogFile else { return nil }
@@ -2049,8 +2049,8 @@ struct DeliverablesView: View {
 
     private func deleteLibraryPath(_ path: String) async throws {
         if let fileID = path.split(separator: ":", maxSplits: 1).last, path.hasPrefix("file:") {
-            try await appState.performGateway { client, config, key in
-                try await client.hideCatalogFile(config: config, apiKey: key, fileID: String(fileID))
+            try await appState.performAdmin { client, config in
+                try await client.hideCatalogFile(config: config, fileID: String(fileID))
             }
         } else {
             try await appState.performAdmin { client, config in

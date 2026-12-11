@@ -328,12 +328,12 @@ struct ScriptedRunsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func activityRuns(config: ServerConfig, apiKey: String, cursor: String?) async throws -> ActivityRunPage {
+    func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
         if let error = runs.activityError { throw error }
         return runs.activityPage ?? ActivityRunPage(items: [], nextCursor: nil)
     }
 
-    func activityRunDetail(config: ServerConfig, apiKey: String, runID: String) async throws -> ActivityRunDetail {
+    func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail {
         if let error = runs.activityError { throw error }
         guard let detail = runs.activityDetail, detail.run.runID == runID else {
             throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)

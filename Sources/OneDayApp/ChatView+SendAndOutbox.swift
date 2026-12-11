@@ -352,13 +352,12 @@ extension ChatView {
     /// 待发巷同停泵（网络恢复等触发再跑）
     func runSubmitPump(thread: ChatThread) async {
         guard appState.config != nil else { return }
-        // 缺钥先换票；仍无钥才退出——禁止「本地时钟永久卡住、服务器零发送」
-        var key = (appState.apiKey ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty {
-            key = await appState.refreshGatewayAPIKeySilentlyIfPossible() ?? ""
+        // WS 发送认 Dashboard 鉴权；无会话无钥才退出——
+        // 禁止「本地时钟永久卡住、服务器零发送」
+        if (appState.apiKey ?? "").isEmpty && !appState.hasDashboardAuth {
+            _ = await appState.refreshGatewayAPIKeySilentlyIfPossible()
         }
-        guard !key.isEmpty else { return }
+        guard !(appState.apiKey ?? "").isEmpty || appState.hasDashboardAuth else { return }
         while !Task.isCancelled {
             surfaceSendingOrphans(in: thread)
             let ledgerIDs = Set(
@@ -1254,7 +1253,7 @@ extension ChatView {
     /// 费环：投递归泵（落盘即提交、严格保序）、已
     /// 受理轮次的驱动归消费环。
     ///
-    /// 关键：缺对话钥时绝不静默放弃——先静默换票再踢泵。
+    /// 关键：缺登录态时绝不静默放弃——先静默恢复会话再踢泵。
     /// 否则会出现「管理面读取全绿、消息永远不发到服务器」
     /// （泵 guard 直接 return，本地只剩灰色时钟）。
     func drainOutboxIfNeeded() {
@@ -1262,13 +1261,10 @@ extension ChatView {
               let thread = currentThread
         else { return }
         Task { @MainActor in
-            let key = (appState.apiKey ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.isEmpty {
+            if (appState.apiKey ?? "").isEmpty && !appState.hasDashboardAuth {
                 _ = await appState.refreshGatewayAPIKeySilentlyIfPossible()
             }
-            let ready = !((appState.apiKey ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            let ready = !(appState.apiKey ?? "").isEmpty || appState.hasDashboardAuth
             guard ready else { return }
             outboxHousekeeping(in: thread)
             kickSubmitPump(thread: thread)

@@ -145,8 +145,8 @@ final class FileDownloadStore: NSObject {
         guard tasks[id] == nil, ticketRequests[id] == nil else { return }
         ticketRenewals[id] = { [weak appState] in
             guard let appState else { throw CancellationError() }
-            return try await appState.performGateway { client, config, key in
-                let ticket = try await client.fileCatalogTicket(config: config, apiKey: key, fileID: id)
+            return try await appState.performAdmin { client, config in
+                let ticket = try await client.fileCatalogTicket(config: config, fileID: id)
                 guard ticket.fileID == id, let url = ticket.resolvedDownloadURL(using: config) else {
                     throw FileDownloadError.invalidTicket
                 }

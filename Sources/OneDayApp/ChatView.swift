@@ -1406,7 +1406,7 @@ struct ChatView: View {
             }
         }
         .padding(.top, nativeFedTopInset + 6)
-        // 横幅一出现立刻静默自愈一次（cookie reveal → 密码重登），成功则自动消条并重发
+        // 横幅一出现立刻静默自愈一次（会话 refresh → 密码重登），成功则自动消条并重发
         .task(id: appState.gatewayAuthIssueMessage) {
             guard appState.gatewayAuthIssueMessage != nil else { return }
             if await appState.refreshGatewayAPIKeySilentlyIfPossible() != nil {

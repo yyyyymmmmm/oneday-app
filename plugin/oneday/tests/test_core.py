@@ -48,6 +48,44 @@ class CoreTest(unittest.TestCase):
     def test_analytics_estimate_basis(self):
         self.assertEqual(core.analytics_usage()["basis"], "estimate")
 
+    def test_analytics_reads_sessions_aggregate(self):
+        import sqlite3, time as _t
+        path = Path(tempfile.mkdtemp()) / "state.db"
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE sessions(id TEXT, model TEXT, "
+                     "billing_provider TEXT, started_at REAL, ended_at REAL, "
+                     "input_tokens INT, output_tokens INT, cache_read_tokens INT, "
+                     "reasoning_tokens INT, estimated_cost_usd REAL, api_call_count INT)")
+        now = _t.time()
+        conn.executemany("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+            ("s1", "m-a", "p1", now - 3600, now - 3500, 100, 50, 10, 5, 0.5, 2),
+            ("s2", "m-b", "p2", now - 7200, None, 200, 80, 0, 0, 1.0, 3),
+            ("old", "m-a", "p1", now - 40 * 86400, now, 999, 999, 0, 0, 9.0, 9)])
+        conn.execute("CREATE TABLE messages(session_id TEXT, role TEXT, "
+                     "tool_name TEXT, timestamp REAL)")
+        conn.executemany("INSERT INTO messages VALUES(?,?,?,?)", [
+            ("s1", "tool", "search", now - 3550), ("s1", "tool", "read", now - 3540),
+            ("s2", "tool", "search", now - 7100)])
+        conn.commit(); conn.close()
+        os.environ["ONEDAY_SESSIONS_DB"] = str(path)
+        try:
+            usage = core.analytics_usage(7, "Asia/Shanghai")
+            self.assertEqual(usage["totals"]["total_input"], 300)
+            self.assertEqual(usage["totals"]["total_sessions"], 2)
+            self.assertEqual(usage["month_to_date"]["attribution"],
+                             "session_started_at_estimate")
+            models = core.analytics_models(7)["models"]
+            self.assertEqual([m["model"] for m in models], ["m-b", "m-a"])
+            import feed_ideas
+            page = feed_ideas.activity_runs(self.db)
+            self.assertEqual(page["basis"], "approximate")
+            self.assertEqual(len(page["items"]), 2)
+            detail = feed_ideas.activity_run_detail(self.db, "plugin:s1")
+            self.assertEqual(detail["run"]["tool_count"], 2)
+            self.assertEqual(len(detail["events"]), 2)
+        finally:
+            del os.environ["ONEDAY_SESSIONS_DB"]
+
 if __name__ == "__main__": unittest.main()
 
 class PluginApiImportTest(unittest.TestCase):
@@ -79,7 +117,7 @@ class PluginApiImportTest(unittest.TestCase):
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 46)
+        self.assertEqual(len(routes), 48)
         self.assertIn(("GET", "/context"), routes)
         self.assertIn(("POST", "/push/send"), routes)
 
