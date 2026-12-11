@@ -590,11 +590,56 @@ final class GatewaySyncClient {
     /// 订阅会话（submit 的前置：未订阅服务端拒 permission_denied）。
     /// session.resume 以 stored id 寻址，回 snapshot 带 runtime
     /// id / execution_generation / running / queue_held。
+    enum AttachOutcome {
+        case attached(AttachedSession)
+        case refused(CanonicalRPCRefusal)
+        case unknown
+    }
+
+    /// attach 三分：明确拒绝（存量会话已不存在等）
+    /// 与传输未知分开——拒绝要明确报错，未知停泊
+    /// 重试；旧口径两者都 nil 静默 .accepted，存量
+    /// 会话 resume 失败即无限卡住无文案。
+    func attachOutcome(
+        storedSessionID: String
+    ) async -> AttachOutcome {
+        if let hit = attached[storedSessionID],
+           isReady || rpcResponderOverride != nil {
+            return .attached(hit)
+        }
+        guard isReady || rpcResponderOverride != nil
+        else { return .unknown }
+        let outcome = await rpcOutcome(
+            method: "session.resume",
+            params: ["session_id": storedSessionID,
+                     "omit_messages": true])
+        switch outcome {
+        case .result(let r):
+            let snapshot = CanonicalSessionSnapshot.parse(r)
+            let session = AttachedSession(
+                storedID: storedSessionID,
+                runtimeID: snapshot.runtimeID ?? storedSessionID,
+                generation: snapshot.generation,
+                running: snapshot.running,
+                queueHeld: snapshot.queueHeld,
+                pending: snapshot.pending,
+                lastSequence: snapshot.lastSequence)
+            attached[storedSessionID] = session
+            return .attached(session)
+        case .refused(let refusal):
+            return .refused(refusal)
+        case .unknown:
+            return .unknown
+        }
+    }
+
     @discardableResult
     func attach(storedSessionID: String) async -> AttachedSession? {
-        if let hit = attached[storedSessionID],
-           isReady || rpcResponderOverride != nil { return hit }
-        return await refreshSnapshot(storedSessionID: storedSessionID)
+        if case .attached(let session) = await attachOutcome(
+            storedSessionID: storedSessionID) {
+            return session
+        }
+        return nil
     }
 
     /// Force a session.resume snapshot read (pending admissions,

@@ -374,6 +374,13 @@ extension ChatView {
             where isOutboxEntry(entry)
                 || ledgerIDs.contains(entry.id.uuidString) {
                 byID[entry.id] = entry
+                // 存量人工接管标记解除（旧版孤儿钉死）：
+                // 待发且无账本＝可同键自动续投
+                if entry.sendState == .pending,
+                   !ledgerIDs.contains(entry.id.uuidString) {
+                    appState.outboxRetry.clearManualOnly(
+                        entryID: entry.id)
+                }
                 let record = appState.outboxRetry.record(
                     for: entry.id
                 )
@@ -490,8 +497,13 @@ extension ChatView {
                     if registeredJob != nil {
                         presentSendFailure(kind: .offlineNotSent)
                     }
+                    // 停泊必有钟：无退避账时也排 15 秒后
+                    // 重踢——连接恢复不靠回前台/切线程等
+                    // 偶然触发，否则无限「等待发送」
                     armOutboxWake(
-                        earliestBackoff, threadID: thread.id
+                        earliestBackoff
+                            ?? Date().addingTimeInterval(15),
+                        threadID: thread.id
                     )
                     return
                 case .rejected, .prepareFailed:
@@ -808,14 +820,12 @@ extension ChatView {
         }
         appState.startGatewaySyncIfNeeded()
         guard await appState.gatewaySync.waitReady() else {
-            if prior != nil {
-                // Prior ledger = possibly already submitted before
-                // a crash; offline now does not prove not-sent.
-                // Keep the ledger (and strict-order gate) intact.
-                clearPendingDeliveryMark(entry: userEntry)
-                return .accepted
-            }
-            // 还没发出去（无 socket）：离线停泊，不是未知态
+            // 未就绪＝还没发出去或受理未知：同键
+            // （submission_id）续投只回同一 admission，
+            // 统一离线停泊交提交泵带钟重试。旧口径
+            // 有旧账本时静默 .accepted，消费环对账再
+            // 被 waitReady 挡回、无重试触发＝无限
+            // 「正在同步进度/等待发送」
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
             return .offlineParked
@@ -824,10 +834,28 @@ extension ChatView {
             markLedgerStopRequested(userEntryID: userEntry.id)
             return .stopped
         }
-        guard let attached = await appState.gatewaySync.attach(
-            storedSessionID: sessionID) else {
-            clearPendingDeliveryMark(entry: userEntry)
-            return .accepted
+        let attached: GatewaySyncClient.AttachedSession
+        switch await appState.gatewaySync.attachOutcome(
+            storedSessionID: sessionID) {
+        case .attached(let session):
+            attached = session
+        case .refused(let refusal):
+            // 存量会话 resume 被明确拒绝（如会话已不
+            // 存在）：明确报错落失败态，不许静默卡住
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            markTurnFailed(
+                entry: userEntry,
+                failureKind: CanonicalFailure.kind(
+                    code: refusal.code))
+            presentSendFailure(
+                kind: CanonicalFailure.kind(code: refusal.code),
+                message: "这个会话在服务器上已无法继续（\(refusal.code)），这条没发出去。请新建会话后重发。")
+            return .rejected
+        case .unknown:
+            // 传输未知：停泊带钟重试，同键续投安全
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            userEntry.markPendingSend(in: modelContext)
+            return .offlineParked
         }
         ledger.executionGeneration = attached.generation
         appState.runLedger.upsert(ledger)
@@ -943,8 +971,11 @@ extension ChatView {
                             jitterUnit: Double.random(in: 0...1))))
                     continue
                 }
-                clearPendingDeliveryMark(entry: userEntry)
-                return .accepted
+                // 受理未知：停泊交泵同键续投（只回同一
+                // admission），带唤醒钟，不静默转圈
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                userEntry.markPendingSend(in: modelContext)
+                return .offlineParked
             }
         }
     }
@@ -1292,11 +1323,13 @@ extension ChatView {
 
     /// 提交段孤儿浮现（DESIGN §336）：状态 sending
     /// 但 run 账本无此轮的条目——落账与提交之间极
-    /// 小窗口内进程身亡所致，服务端是否受理不可
-    /// 知。处置只两步：折回待发巷让它可见（未发送
-    /// 行）、打人工接管标记让自动链永不重发它，
-    /// 是否重发由用户看内容裁决。有账本在飞或正
-    /// 在驱动的 sending 不在此列（对账链管辖）
+    /// 小窗口内进程身亡/覆盖升级所致。折回待发巷
+    /// 由提交泵自动续投：submission_id=
+    /// clientMessageID 同键重投只回同一 admission
+    ///（与对账链无 admission 同键重投同口径），不
+    /// 双跑。旧版打人工接管标记钉死等手点、界面
+    /// 无区别呈现＝无限「等待发送」，已废。有账本
+    /// 在飞或正在驱动的 sending 不在此列
     func surfaceSendingOrphans(in thread: ChatThread) {
         for entry in thread.sortedEntries
         where entry.sendState == .sending
@@ -1314,9 +1347,6 @@ extension ChatView {
                 continue
             }
             entry.markPendingSend(in: modelContext)
-            appState.outboxRetry.markManualOnly(
-                entryID: entry.id
-            )
         }
     }
 

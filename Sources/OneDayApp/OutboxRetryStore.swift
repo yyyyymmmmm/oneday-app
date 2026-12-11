@@ -75,13 +75,16 @@ final class OutboxRetryStore {
         persist()
     }
 
-    /// 打人工接管标记（提交段孤儿浮现，见 Core 策
-    /// 略注）：保留已有次数，只加标记
-    func markManualOnly(entryID: UUID) {
-        var record = records[entryID.uuidString]
-            ?? OutboxRetryRecord()
-        guard !record.manualOnly else { return }
-        record.manualOnly = true
+    /// 解除人工接管标记：旧版把提交段孤儿钉死等
+    /// 手点，界面却无任何区别呈现，用户只看到无
+    /// 限「等待发送」（2026-12-12 真机截图）。同键
+    /// （submission_id=clientMessageID）重投只回
+    /// 同一 admission，自动续投安全，存量标记在
+    /// 提交泵见到待发条目时解除。
+    func clearManualOnly(entryID: UUID) {
+        guard var record = records[entryID.uuidString],
+              record.manualOnly else { return }
+        record.manualOnly = false
         records[entryID.uuidString] = record
         persist()
     }
