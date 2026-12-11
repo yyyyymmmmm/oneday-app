@@ -21,6 +21,17 @@ def main() -> int:
         for n in sorted(names):
             full = os.path.join(root, n)
             src_files[os.path.relpath(full, args.src).replace(os.sep, "/")] = full
+    # 部署包自带 OneDay 插件：母本在仓根 plugin/oneday，zip 内落 plugin/oneday/
+    plugin_src = os.path.join(os.path.dirname(os.path.normpath(args.src)), "plugin", "oneday")
+    if os.path.isdir(plugin_src):
+        for root, dirs, names in os.walk(plugin_src):
+            dirs[:] = [d for d in sorted(dirs) if d != "__pycache__"]
+            for n in sorted(names):
+                if n.endswith(".pyc"):
+                    continue
+                full = os.path.join(root, n)
+                arc = "plugin/oneday/" + os.path.relpath(full, plugin_src).replace(os.sep, "/")
+                src_files[arc] = full
 
     with zipfile.ZipFile(args.zip) as z:
         zip_infos = {i.filename: i for i in z.infolist() if not i.is_dir()}

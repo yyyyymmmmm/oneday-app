@@ -541,6 +541,37 @@ else
   fi
 fi
 
+# OneDay 插件：部署包自带 plugin/oneday，装到 $HERMES_HOME/plugins/oneday 并 enable。
+# 备份绝不放 plugins/ 内（会被 hub 扫成本体），旧版备份到 $DATA_DIR/plugin-backups/。
+echo ""
+echo "--- OneDay 插件 ---"
+SRC_PLUGIN="$SCRIPT_DIR/plugin/oneday"
+DST_PLUGIN="$DATA_DIR/plugins/oneday"
+if [ ! -d "$SRC_PLUGIN" ]; then
+  echo "  ⚠️ 包内无 plugin/oneday，跳过插件安装（动态/点子需另装插件）。"
+elif [ "$DRY_RUN" = true ]; then
+  echo "[预览模式] 将安装 OneDay 插件到 $DST_PLUGIN 并 enable"
+elif [ "$SKILLS_ONLY" = true ]; then
+  echo "  ⏭️ --skills-only 模式跳过插件安装"
+else
+  if [ -d "$DST_PLUGIN" ]; then
+    mkdir -p "$DATA_DIR/plugin-backups"
+    cp -R "$DST_PLUGIN" "$DATA_DIR/plugin-backups/oneday-$(date +%Y%m%d%H%M%S)"
+  fi
+  mkdir -p "$DST_PLUGIN"
+  cp -R "$SRC_PLUGIN/." "$DST_PLUGIN/"
+  echo "  ✅ OneDay 插件已装到 $DST_PLUGIN"
+  if command -v hermes >/dev/null 2>&1; then
+    if HERMES_HOME="$DATA_DIR" hermes plugins enable oneday; then
+      echo "  ✅ OneDay 插件已 enable（重启 Hermes 后生效）"
+    else
+      echo "  ⚠️ enable 失败，请手动运行：hermes plugins enable oneday 后重启"
+    fi
+  else
+    echo "  ⚠️ 未找到 hermes 命令，请手动运行：hermes plugins enable oneday 后重启"
+  fi
+fi
+
 echo ""
 echo "=================================================="
 if [ "$DRY_RUN" = true ]; then

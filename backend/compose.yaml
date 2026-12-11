@@ -7,8 +7,8 @@
 # INSTANCE_LOGIN / INSTANCE_PASSWORD_HASH / INSTANCE_SESSION_SECRET /
 # INSTANCE_DASHBOARD_PORT / INSTANCE_GATEWAY_PORT, then:
 #   docker compose -p <instance> -f backend/compose.yaml up -d
-# First boot: enable the plugin once (dashboard plugin page or
-# `hermes plugins enable oneday` in the gateway container), restart.
+# First boot: the plugin-init service enables the OneDay plugin
+# automatically (idempotent on every up); no manual step.
 # Host ports bind loopback only; a reverse proxy fronts the instance.
 
 x-hermes: &hermes
@@ -28,9 +28,21 @@ x-auth-env: &auth-env
   HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
 
 services:
+  # One-shot: writes plugins.enabled=[oneday] into config.yaml via the
+  # official CLI before gateway/dashboard start. Idempotent; safe on
+  # every `up`, and an upgrade keeps the entry (config lives in data).
+  plugin-init:
+    <<: *hermes
+    command: ["plugins", "enable", "oneday"]
+    restart: "no"
+    environment: *auth-env
+
   gateway:
     <<: *hermes
     command: ["gateway", "run"]
+    depends_on:
+      plugin-init:
+        condition: service_completed_successfully
     environment:
       <<: *auth-env
       API_SERVER_HOST: 0.0.0.0
@@ -41,7 +53,10 @@ services:
     <<: *hermes
     command: ["dashboard", "--host", "0.0.0.0", "--no-open"]
     depends_on:
-      - gateway
+      gateway:
+        condition: service_started
+      plugin-init:
+        condition: service_completed_successfully
     environment: *auth-env
     ports:
       - "127.0.0.1:${INSTANCE_DASHBOARD_PORT:?set the dashboard port}:9119"

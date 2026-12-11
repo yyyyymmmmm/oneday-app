@@ -42,7 +42,7 @@ Hodie runs on **stock Hermes (pinned release tag, currently v1.0.2) plus the One
    ```
 
 2. **In-app**: connect Hodie first; when the plugin is missing the app offers to install it for you via the official `plugins.manage` RPC (same identifier, official security scan, restart notice shown before you confirm).
-3. **Manual / compose**: place `plugin/oneday/` at `$HERMES_HOME/plugins/oneday` (or use the read-only mount in [`backend/compose.yaml`](../backend/compose.yaml)), run `hermes plugins enable oneday`, and restart.
+3. **Manual / compose**: place `plugin/oneday/` at `$HERMES_HOME/plugins/oneday` and run `hermes plugins enable oneday`, then restart. With [`backend/compose.yaml`](../backend/compose.yaml) this is automatic: the plugin is mounted read-only and the `plugin-init` service enables it on every `up` — new deployments need zero manual steps.
 
 Verify: `GET /api/plugins/oneday/context` (authenticated) returns `pluginVersion`, `features`, and `unavailable`; a 404 means the plugin is not installed or not enabled. Details: [`plugin/oneday/README.md`](../plugin/oneday/README.md).
 
@@ -91,7 +91,7 @@ Details: [getting-started.md](getting-started.md).
 - In-app: **Settings → search for 部署包**
 - Source tree for authors: [`hermes-native-skills-cn/`](../hermes-native-skills-cn/)
 
-The kit installs Chinese skills, standing-context templates, and cron presets onto **your** Hermes workspace. It does not replace Hermes itself.
+The kit installs Chinese skills, standing-context templates, cron presets, **and the OneDay plugin** (`plugin/oneday/` in the zip; `install-to-hermes.sh` copies it to `$HERMES_HOME/plugins/oneday` and enables it) onto **your** Hermes workspace. It does not replace Hermes itself.
 
 ### Path A — in-app (recommended)
 
