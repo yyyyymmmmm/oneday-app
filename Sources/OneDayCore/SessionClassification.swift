@@ -30,9 +30,13 @@ import Foundation
 /// 改为引用本表的 userChannels，本体值不变。
 public enum SessionSources {
     /// 用户通道来源：App API 与控制台——经这些面来
-    /// 的会话是「人开的」，关联线程可据此升层（R2）
+    /// 的会话是「人开的」，关联线程可据此升层（R2）。
+    /// "gui"＝canonical session.create 的出生源
+    /// （2026-12-12 真机实锤：建会话回 gui、首轮
+    /// submit 后服务端改写 source=local，见
+    /// isCanonicalLocalSession）
     public static let userChannels: Set<String> = [
-        "api_server", "api", "dashboard", "web",
+        "api_server", "api", "dashboard", "web", "gui",
     ]
 
     /// 结构性系统源（R5）：任务板与定时/调度本体。
@@ -45,9 +49,10 @@ public enum SessionSources {
         "kanban", "cron", "cron_job", "scheduler", "local",
     ]
 
-    /// Hermes 人工表面（R7）：网页控制台与命令行
+    /// Hermes 人工表面（R7）：网页控制台与命令行；
+    /// "gui"＝canonical 桌面面建会话的出生源
     public static let hermesSurfaces: Set<String> = [
-        "dashboard", "cli",
+        "dashboard", "cli", "gui",
     ]
 
     /// 外部平台源（R6）：Hermes 网关的平台名全集。
@@ -200,6 +205,35 @@ public enum SessionSources {
     public static func isNonUserChannel(_ effective: String?) -> Bool {
         guard let effective else { return false }
         return !userChannels.contains(effective)
+    }
+
+    /// canonical 本地会话（2026-12-12 真机实锤）：
+    /// session.create 铸 local-<hex>、出生 source=gui，
+    /// 首轮 prompt.submit 后服务端把 source 改写为
+    /// "local"。与 kanban 行 session_key 回落的
+    /// "local" 不是一回事——后者 id 非 local- 形态、
+    /// source 本体是 kanban/缺失。故判定须 id 形态
+    /// 与来源双认，单认 "local" 会把机器行放进来。
+    /// 不认此形则主线/旁聊切 canonical 后分类落
+    /// 系统层、抽屉旁聊行被过滤撤下（先生真机
+    /// 「主线和旁聊没有跟上」）
+    public static func isCanonicalLocalSession(
+        id: String, source: String?
+    ) -> Bool {
+        guard id.hasPrefix("local-") else { return false }
+        let value = normalized(source)
+        return value == "local" || value == "gui"
+    }
+
+    /// R2 例外谓词（带 id 形态）：canonical 本地
+    /// 会话是人开的，不因 source=local 被压层
+    public static func isNonUserChannel(
+        _ effective: String?, sessionID: String
+    ) -> Bool {
+        if isCanonicalLocalSession(id: sessionID, source: effective) {
+            return false
+        }
+        return isNonUserChannel(effective)
     }
 }
 
@@ -503,7 +537,7 @@ public enum SessionClassifier {
         // 级——线程本体保留、分类跟随会话继续往下判
         // （沿 DrawerSideChatFilter 现行口径）
         if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(effective) {
+           !SessionSources.isNonUserChannel(effective, sessionID: id) {
             return .mine
         }
         // R3 App 铸旁聊前缀（R2 未命中：本地线程已删
@@ -541,7 +575,10 @@ public enum SessionClassifier {
         // R5 结构性系统源（parent_session_id 分支未
         // 启用：该字段不在列表解码模型内，待 §9 实测）
         if let effective,
-           SessionSources.structuralSystem.contains(effective) {
+           SessionSources.structuralSystem.contains(effective),
+           !SessionSources.isCanonicalLocalSession(
+               id: id, source: effective
+           ) {
             return .system
         }
         // R6 平台源 → 对应外部频道：先按别名归一到

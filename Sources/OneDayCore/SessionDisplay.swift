@@ -543,13 +543,26 @@ public enum DrawerSideChatFilter {
     public static func threadListed(
         isMainThread: Bool,
         isLocallyArchived: Bool,
-        linkedSource: String?
+        linkedSource: String?,
+        linkedSessionID: String? = nil
     ) -> Bool {
         if isMainThread || isLocallyArchived { return false }
         guard let linkedSource, !linkedSource.isEmpty else {
             return true
         }
-        return userChannelSources.contains(linkedSource)
+        if userChannelSources.contains(linkedSource) {
+            return true
+        }
+        // canonical 本地会话首轮后 source=local
+        // （2026-12-12 真机实锤）：id 形态双认才放行，
+        // kanban 回落 local 不借此进抽屉
+        if let linkedSessionID,
+           SessionSources.isCanonicalLocalSession(
+               id: linkedSessionID, source: linkedSource
+           ) {
+            return true
+        }
+        return false
     }
 }
 

@@ -460,8 +460,29 @@ final class SessionDisplayTests: XCTestCase {
         }
     }
 
+    // canonical 旁聊首轮后 source=local（2026-12-12
+    // 真机旁聊行消失）：id 形态双认放行；无 id 形态
+    // 证据的 local 仍撤（kanban 回落不进抽屉）
+    func testDrawerSideChatFilterKeepsCanonicalLocal() {
+        XCTAssertTrue(DrawerSideChatFilter.threadListed(
+            isMainThread: false, isLocallyArchived: false,
+            linkedSource: "local",
+            linkedSessionID: "local-99a3c397c625e3f9529fa43e1e730d631099518560d34433faa9c05d0c0dff1e"
+        ))
+        XCTAssertFalse(DrawerSideChatFilter.threadListed(
+            isMainThread: false, isLocallyArchived: false,
+            linkedSource: "local",
+            linkedSessionID: "agent:main:local:dm:1"
+        ))
+        XCTAssertTrue(DrawerSideChatFilter.threadListed(
+            isMainThread: false, isLocallyArchived: false,
+            linkedSource: "gui",
+            linkedSessionID: "local-99a3c397c625e3f9529fa43e1e730d631099518560d34433faa9c05d0c0dff1e"
+        ))
+    }
+
     func testDrawerSideChatFilterKeepsUserChannelSources() {
-        for source in ["api_server", "api", "dashboard", "web"] {
+        for source in ["api_server", "api", "dashboard", "web", "gui"] {
             XCTAssertTrue(
                 DrawerSideChatFilter.threadListed(
                     isMainThread: false, isLocallyArchived: false,
