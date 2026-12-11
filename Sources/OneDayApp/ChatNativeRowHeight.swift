@@ -1866,7 +1866,8 @@ struct ChatNativeRowHeightComposer {
             return 64
         case .notFound:
             return plainHeight(
-                id, .callout, width: contentWidth
+                AssistantDeliveryItem.notFoundText(for: id),
+                .callout, width: contentWidth
             )
         case .loaded(let meta):
             if meta.status == .gone {
@@ -1876,6 +1877,12 @@ struct ChatNativeRowHeightComposer {
                     ),
                     .callout, width: contentWidth
                 )
+            }
+            if meta.resolvedCatalogPart != nil {
+                // Catalog SHA 卡＝FilePartCard 定高 64
+                // （下载进度条出现时行高 provisional
+                // 纠偏，与结构化 file part 同口径）
+                return 64
             }
             if meta.kind == "image" {
                 return ChatImageSizing.cardHeight

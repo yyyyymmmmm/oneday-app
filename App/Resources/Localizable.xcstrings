@@ -118617,6 +118617,15 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "附件載入失敗" } }
       }
     },
+    "附件已不在服务器上" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "This attachment is no longer on the server" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Cette pièce jointe n'est plus sur le serveur" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "附件已不在服务器上" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "附件已不在伺服器上" } }
+      }
+    },
     "附带脱敏诊断摘要" : {
       "extractionState" : "manual",
       "localizations" : {

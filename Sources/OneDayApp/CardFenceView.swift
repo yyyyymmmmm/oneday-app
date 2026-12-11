@@ -15,6 +15,7 @@ struct CardFenceStack: View {
     var onOpenImage: ((BridgeDelivery) -> Void)? = nil
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
+    var onPreviewFile: ((URL, String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
@@ -23,7 +24,8 @@ struct CardFenceStack: View {
                     card: card,
                     onOpenImage: onOpenImage,
                     onOpenFile: onOpenFile,
-                    onOpenURL: onOpenURL
+                    onOpenURL: onOpenURL,
+                    onPreviewFile: onPreviewFile
                 )
             }
         }
@@ -35,6 +37,7 @@ struct CardFenceView: View {
     var onOpenImage: ((BridgeDelivery) -> Void)? = nil
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
+    var onPreviewFile: ((URL, String) -> Void)? = nil
 
     private var data: [String: Any] {
         (try? JSONSerialization.jsonObject(
@@ -107,7 +110,8 @@ struct CardFenceView: View {
             AssistantDeliveryItem(
                 id: deliveryID,
                 onOpenImage: onOpenImage,
-                onOpenFile: onOpenFile
+                onOpenFile: onOpenFile,
+                onPreviewFile: onPreviewFile
             )
         } else {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {

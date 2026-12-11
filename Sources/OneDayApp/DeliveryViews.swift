@@ -119,6 +119,23 @@ struct AssistantDeliveryItem: View {
     let id: String
     let onOpenImage: (BridgeDelivery) -> Void
     let onOpenFile: (BridgeDelivery) -> Void
+    /// Catalog (SHA-id) cards download through
+    /// FileDownloadStore; once on disk, preview hands
+    /// the local URL to the host's QuickLook (same
+    ///落点 as structured file parts). Nil退分享表.
+    var onPreviewFile: ((URL, String) -> Void)? = nil
+
+    /// 查无此号的降级文案：路径 id 本身对用户有
+    /// 信息量、原样显示；登记号（dlv_）与 catalog
+    /// SHA 是机器号，露原文零信息量——只说人话，
+    /// 绝不把裸 SHA 摆进气泡。行高合成同源此文案。
+    static func notFoundText(for id: String) -> String {
+        if BridgeDelivery.isValidID(id)
+            || BridgeDelivery.isCatalogSHAID(id) {
+            return L10n.string("附件已不在服务器上")
+        }
+        return id
+    }
 
     private var client: DeliveryResourceClient { DeliveryResourceClient(appState: appState) }
 
@@ -128,7 +145,7 @@ struct AssistantDeliveryItem: View {
             case .loaded(let meta):
                 loadedBody(meta)
             case .notFound:
-                Text(id)
+                Text(Self.notFoundText(for: id))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .textSelection(.enabled)
@@ -211,6 +228,17 @@ struct AssistantDeliveryItem: View {
                 .font(.callout)
                 .foregroundStyle(DesignTokens.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let part = meta.resolvedCatalogPart {
+            // Catalog delivery (SHA id): the ticket part
+            // is the card — download/preview/share all
+            // reuse FileDownloadStore via FilePartCardView,
+            // images included (no snapshot档 to inline).
+            FilePartCardView(
+                part: part,
+                onPreview: onPreviewFile.map { handler in
+                    { url in handler(url, part.fileName) }
+                }
+            )
         } else if meta.kind == "image" {
             DeliveryImageView(meta: meta, client: client) {
                 onOpenImage(meta)

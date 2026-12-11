@@ -52,7 +52,13 @@ def register(ctx) -> None:
     ctx.register_tool(**_tool("oneday_post_card",
         "Validate a declarative static card and return its oneday-card "
         "fence; include the fence verbatim in the reply. Options use "
-        "clarify, connect uses connection.request, never a card.",
+        "clarify, connect uses connection.request, never a card. "
+        "For kind=file, data.delivery_id is required: first call "
+        "oneday_deliver_file, then post the file card with "
+        "delivery_id set to the returned sha256 (and name set to "
+        "file_name) — delivering alone only registers the file in "
+        "the library/inbox, the fence is what shows the file card "
+        "in the chat bubble.",
         {"id": {"type": "string"}, "kind": {"type": "string"},
          "title": {"type": "string"}, "data": {"type": "object"}},
         ["id", "kind", "data"], _post_card))
@@ -83,7 +89,14 @@ def register(ctx) -> None:
         {"target": {"type": "string"}, "content": {"type": "string"},
          "id": {"type": "string"}}, ["content"], _memory_save))
     ctx.register_tool(**_tool("oneday_deliver_file",
-        "Deliver a file to the user's OneDay library and inbox",
+        "Register a file in the user's OneDay library and inbox. "
+        "This alone does NOT show anything in the chat: after it "
+        "returns, you MUST call oneday_post_card with kind=file "
+        "and data={delivery_id: <returned sha256>, name: "
+        "<returned file_name>}, then include the returned "
+        "oneday-card fence verbatim in your reply so the user "
+        "sees a downloadable file card. Never write MEDIA: lines "
+        "or bare file paths as the delivery.",
         {"path": {"type": "string"}, "title": {"type": "string"}},
         ["path"], _deliver_file))
     ctx.register_tool(**_tool("oneday_feed_brief",

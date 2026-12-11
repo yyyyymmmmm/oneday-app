@@ -429,7 +429,15 @@ def deliver_file(db, path, title=None):
     nid = notify(db, "file", title or src.name,
                  f"文件已交付：{src.name}", action_kind="file")
     part = catalog_ticket(db, fid)
-    return {"delivered": True, "notification_id": nid, **(part or {})}
+    return {"delivered": True, "notification_id": nid,
+            "delivery_id": fid,
+            "next_step": ("call oneday_post_card with kind=file and "
+                          "data={delivery_id: sha256, name: file_name}, "
+                          "then include the returned oneday-card fence "
+                          "verbatim in the reply; without the fence the "
+                          "file only sits in the library/inbox and no "
+                          "file card appears in the chat"),
+            **(part or {})}
 
 # ---- push: registration + sealed sending -----------------------------------
 def push_register(db, installation, body):

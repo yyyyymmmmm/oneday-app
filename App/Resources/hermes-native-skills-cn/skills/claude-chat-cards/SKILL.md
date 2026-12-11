@@ -35,7 +35,7 @@ description: 在对话里发原生聊天卡片呈现地点、清单、日程与�
 | 正式简报/通知长文 | `letter` | 日常碎嘴不要套信封 |
 | 地点、路线、导航 | `map` | **不要**默认开浏览器网页地图；有坐标就发卡 |
 | 商品展示 | `product` | 无真实价/图就别发商品卡 |
-| 文件交付 | `file` | 文件先入插件 catalog，卡只带文件标识与真实元数据 |
+| 文件交付 | `file` | 先 `oneday_deliver_file` 登记、再 `oneday_post_card` 发 file 卡（`delivery_id`=返回的 sha256）；只登记不发卡＝气泡里没卡，禁止 `MEDIA:`/裸路径代替 |
 | 酒店房型与整段总价 | `hotel` | 标「整段总价」，不编造 |
 | 航班比选列表 | `flight` | 无真实查询勿编座位余量 |
 | 固定卡装不下的内容 | 文字或文件交付 | 不发 html 卡、无 JS/WebView |
@@ -110,7 +110,7 @@ kind 只许 file/list/map/schedule/letter/image_pick/product/hotel/flight；id �
 - 用户明确只要链接 → 可给系统地图链接，同时仍可附一张 `map` 卡。
 
 ## 自检清单（发卡前）
-- [ ] `kind` 拼写正确（`map` / `list` / `schedule` / `letter` / `image_pick` / `connect` / `product` / `cart` / `hotel` / `flight` / `html`）
+- [ ] `kind` 拼写正确（`file` / `list` / `map` / `schedule` / `letter` / `image_pick` / `product` / `hotel` / `flight`）；file 卡已先 `oneday_deliver_file` 且 `delivery_id`＝返回的 sha256
 - [ ] JSON 一行合法，字符串已转义，字段与 `references/schemas.md` 一致
 - [ ] 数据类字段有据；示例已标注
 - [ ] 没有用 Markdown 画假按钮/假地图

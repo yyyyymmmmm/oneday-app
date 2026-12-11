@@ -204,19 +204,50 @@ protocol DeliveryMetadataReading: Sendable {
     func delivery(config: ServerConfig, id: String) async throws -> BridgeDelivery
 }
 
-/// The legacy registry signed opaque dlv_ IDs. The native file catalog uses SHA-256 IDs.
+/// Three delivery_id shapes, three resolution routes:
+/// legacy registry dlv_ ids (bridge deliveries endpoint),
+/// plugin file-catalog SHA-256 ids (catalog ticket
+/// endpoint — oneday_deliver_file registers under the
+/// SHA, so a file fence carrying it must resolve here,
+/// not fall to recordGone and expose the bare SHA), and
+/// absolute workspace paths (official files listing).
 @MainActor
 struct DeliveryResourceClient: DeliveryMetadataReading {
     let appState: AppState
 
+    /// delivery_id 形态 → 解析路线（纯判定，钉测
+    /// 三形态）：dlv_ 走旧登记端点、64hex SHA 走
+    /// catalog 票据口、绝对路径走官方文件列表，
+    /// 其余形态查无此号
+    enum Route: Equatable {
+        case legacyRegistry
+        case catalogTicket
+        case workspacePath
+        case gone
+    }
+
+    nonisolated static func route(for id: String) -> Route {
+        if BridgeDelivery.isValidID(id) { return .legacyRegistry }
+        if BridgeDelivery.isCatalogSHAID(id) { return .catalogTicket }
+        if id.hasPrefix("/") { return .workspacePath }
+        return .gone
+    }
+
     func delivery(config: ServerConfig, id: String) async throws -> BridgeDelivery {
-        if BridgeDelivery.isValidID(id) {
+        switch Self.route(for: id) {
+        case .legacyRegistry:
             let data = try await legacy(config: config, id: id)
             let metadata = try JSONDecoder().decode(BridgeDelivery.self, from: data)
             guard metadata.id == id else { throw HermesError.decodingFailed(endpoint: "交付内容") }
             return metadata
+        case .catalogTicket:
+            let part = try await catalogTicket(config: config, id: id)
+            return BridgeDelivery(catalogPart: part)
+        case .gone:
+            throw OneDayBridgeError.recordGone
+        case .workspacePath:
+            break
         }
-        guard id.hasPrefix("/") else { throw OneDayBridgeError.recordGone }
         let parent = (id as NSString).deletingLastPathComponent
         let listing = try await appState.performAdmin { client, active in
             guard active == config else { throw CancellationError() }
@@ -231,10 +262,36 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
     }
 
     func snapshot(config: ServerConfig, id: String, variant: DeliveryImageVariant) async throws -> Data {
-        try await legacy(config: config, id: id, suffix: "/" + variant.rawValue)
+        // Catalog deliveries have no snapshot档: report
+        // missing so image rendering falls back to the
+        // ticket content bytes instead of probing the
+        // legacy registry with a SHA it never issued.
+        guard !BridgeDelivery.isCatalogSHAID(id) else {
+            throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+        }
+        return try await legacy(config: config, id: id, suffix: "/" + variant.rawValue)
     }
 
     func content(config: ServerConfig, id: String, path: String?) async throws -> Data {
+        if BridgeDelivery.isCatalogSHAID(id) {
+            // Ticket download口: renew the ticket, then
+            // fetch its first-party ticket URL. The ticket
+            // itself is the credential (same口径 as
+            // FileDownloadStore's background download).
+            let part = try await catalogTicket(config: config, id: id)
+            guard part.isFirstPartyTicketURL,
+                  let url = part.resolvedDownloadURL(using: config)
+            else {
+                throw HermesError.unexpectedStatus(endpoint: "交付内容", status: 404)
+            }
+            let (data, http) = try await OneDayNetworkTransport.shared
+                .performHTTPWithRetry(URLRequest(url: url))
+            guard (200...299).contains(http.statusCode) else {
+                throw HermesError.fromHTTPResponse(
+                    endpoint: "交付内容", status: http.statusCode, data: data)
+            }
+            return data
+        }
         if BridgeDelivery.isValidID(id) {
             do { return try await legacy(config: config, id: id, suffix: "/content") }
             catch HermesError.unexpectedStatus(_, 404) { }
@@ -245,6 +302,35 @@ struct DeliveryResourceClient: DeliveryMetadataReading {
         return try await appState.performAdmin { client, active in
             guard active == config else { throw CancellationError() }
             return try await client.fileData(config: active, path: path)
+        }
+    }
+
+    /// Catalog ticket for a SHA id. A catalog 404 (file
+    /// hidden/never registered) is recordGone — terminal,
+    /// same口径 as a legacy registry 404 — not a retryable
+    /// failure. A ticket naming a different file is a
+    /// decoding-class mismatch, never rendered.
+    private func catalogTicket(config: ServerConfig, id: String) async throws -> FilePart {
+        do {
+            let part = try await appState.performAdmin { client, active in
+                guard active == config else { throw CancellationError() }
+                return try await client.fileCatalogTicket(config: config, fileID: id)
+            }
+            guard part.fileID == id, part.isCatalogFile, !part.fileName.isEmpty else {
+                throw HermesError.decodingFailed(endpoint: "交付内容")
+            }
+            return part
+        } catch let error as HermesError where Self.isNotFound(error) {
+            throw OneDayBridgeError.recordGone
+        }
+    }
+
+    nonisolated static func isNotFound(_ error: HermesError) -> Bool {
+        switch error {
+        case .unexpectedStatus(_, 404), .serverError(_, 404, _):
+            return true
+        default:
+            return false
         }
     }
 

@@ -4480,6 +4480,10 @@ struct ChatView: View {
                                     },
                                     onOpenURL: { url in
                                         UIApplication.shared.open(url)
+                                    },
+                                    onPreviewFile: { url, name in
+                                        chatQuickLookItem = ChatQuickLookItem(
+                                            url: url, name: name)
                                     }
                                 )
                             }
@@ -6590,6 +6594,10 @@ struct ChatView: View {
                         },
                         onOpenURL: { url in
                             UIApplication.shared.open(url)
+                        },
+                        onPreviewFile: { url, name in
+                            chatQuickLookItem = ChatQuickLookItem(
+                                url: url, name: name)
                         }
                     )
                     .modifier(messageMenu(for: entry))
@@ -9385,13 +9393,35 @@ struct ComposerBarLayout: Layout {
     // MARK: - 附件接入
 
     /// 图片统一转 JPEG 再入列：data URL 的 mime 恒为
-    /// image/jpeg，多模态编码不说谎
+    /// image/jpeg，多模态编码不说谎。相机路与相册
+    /// 路同闸：转码后字节过 20MB 大小闸＋16 件件
+    /// 数闸，超限明示不入列（此前相机图无闸直入）
     func appendImage(_ rawData: Data) {
+        let payload: Data
         if let image = UIImage(data: rawData), let jpeg = image.jpegData(compressionQuality: 0.85) {
-            attachments.append(PendingAttachment(kind: .image(jpeg)))
+            payload = jpeg
         } else {
-            attachments.append(PendingAttachment(kind: .image(rawData)))
+            payload = rawData
         }
+        guard AttachmentPanel.photoFits(byteCount: payload.count) else {
+            showNotice(
+                AttachmentPanel.cameraOversizedNotice,
+                tier: .persistent
+            )
+            return
+        }
+        let capacity = AttachmentPanel.intakeCapacity(
+            existingCount: attachments.count, incomingCount: 1
+        )
+        guard capacity.accepted == 1 else {
+            if let notice = AttachmentPanel.overLimitNotice(
+                rejectedCount: capacity.rejected
+            ) {
+                showNotice(notice, tier: .persistent)
+            }
+            return
+        }
+        attachments.append(PendingAttachment(kind: .image(payload)))
     }
 
     /// 多选批量加载（0.36.23）：按用户点选顺序逐个
@@ -9427,9 +9457,16 @@ struct ComposerBarLayout: Layout {
             }
             validRaw.append(data)
         }
-        if !validRaw.isEmpty {
+        // 件数闸（16，对齐 HQ）：按序入到上限，超限
+        // 部分不转码、不入列，计数汇总明示
+        let capacity = AttachmentPanel.intakeCapacity(
+            existingCount: attachments.count,
+            incomingCount: validRaw.count
+        )
+        let acceptedRaw = Array(validRaw.prefix(capacity.accepted))
+        if !acceptedRaw.isEmpty {
             let encoded: [Data] = await Task.detached(priority: .userInitiated) {
-                validRaw.map { raw in
+                acceptedRaw.map { raw in
                     if let image = UIImage(data: raw),
                        let jpeg = image.jpegData(compressionQuality: 0.85) {
                         return jpeg
@@ -9444,6 +9481,8 @@ struct ComposerBarLayout: Layout {
         let notices = [
             AttachmentPanel.oversizedPhotosNotice(count: oversized),
             AttachmentPanel.failedPhotosNotice(count: failed),
+            AttachmentPanel.overLimitNotice(
+                rejectedCount: capacity.rejected),
         ].compactMap { $0 }
         if !notices.isEmpty {
             showNotice(notices.joined(), tier: .persistent)
@@ -9493,7 +9532,14 @@ struct ComposerBarLayout: Layout {
     func loadPickedVideos(_ items: [PhotosPickerItem]) async {
         var oversized: [String] = []
         var unreadable: [String] = []
+        var overLimit = 0
         for item in items {
+            // 件数闸先行：已满 16 件不再读数据入列
+            guard attachments.count
+                < AttachmentPanel.maxAttachments else {
+                overLimit += 1
+                continue
+            }
             let name = AttachmentPanel.videoFileName(
                 preferredExtension: item.supportedContentTypes
                     .first?.preferredFilenameExtension
@@ -9512,10 +9558,14 @@ struct ComposerBarLayout: Layout {
                 PendingAttachment(kind: .file(name: name, data: data))
             )
         }
-        if let notice = FileIntake.rejectionNotice(
-            oversized: oversized, unreadable: unreadable
-        ) {
-            showNotice(notice, tier: .persistent)
+        let notices = [
+            FileIntake.rejectionNotice(
+                oversized: oversized, unreadable: unreadable
+            ),
+            AttachmentPanel.overLimitNotice(rejectedCount: overLimit),
+        ].compactMap { $0 }
+        if !notices.isEmpty {
+            showNotice(notices.joined(), tier: .persistent)
         }
     }
 
@@ -9534,7 +9584,15 @@ struct ComposerBarLayout: Layout {
             let outcome = await Self.loadPickedFilesDetached(
                 urls: urls
             )
-            for file in outcome.accepted {
+            // 件数闸（16，对齐 HQ）：按序入到上限，
+            // 超限计数汇总明示，不静默丢
+            let capacity = AttachmentPanel.intakeCapacity(
+                existingCount: attachments.count,
+                incomingCount: outcome.accepted.count
+            )
+            let included = Array(
+                outcome.accepted.prefix(capacity.accepted))
+            for file in included {
                 attachments.append(
                     PendingAttachment(
                         kind: .file(name: file.name, data: file.data)
@@ -9556,6 +9614,16 @@ struct ComposerBarLayout: Layout {
                     transcoded: outcome.transcoded,
                     undecodable: outcome.undecodable
                 ),
+                // 二进制入列明示（不硬拒）：智能体读
+                // 不了内容，只收到文件本身
+                FileIntake.binaryNotice(
+                    names: included.filter {
+                        FileIntake.isBinary(
+                            fileName: $0.name, data: $0.data)
+                    }.map(\.name)
+                ),
+                AttachmentPanel.overLimitNotice(
+                    rejectedCount: capacity.rejected),
             ].compactMap { $0 }
             if !summaries.isEmpty {
                 showNotice(summaries.joined(), tier: .persistent)
