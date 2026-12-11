@@ -179,7 +179,7 @@ final class SchemaFoundationAppTests: XCTestCase {
 
     // MARK: - ① 指纹（V1/V2/V3 冻结＋V4 现行，全集钉死）
 
-    func testSchemaFingerprintsPinnedForV1V2V3AndV4() {
+    func testSchemaFingerprintsPinnedForV1ThroughV6() {
         // 存储属性全集钉死：原地改任一版模型（加/删/
         // 改名字段）必然在此触发红——冻结的机械守卫
         let allowedExtras: Set<String> = [
@@ -275,13 +275,14 @@ final class SchemaFoundationAppTests: XCTestCase {
         // 逐属性一致、全集＝V3＋vaultReceiptService
         let plain = Schema([ChatThread.self, ChatEntry.self])
         let v4 = Schema(versionedSchema: ChatSchemaV4.self)
-        let v5 = Schema(versionedSchema: CurrentChatSchema.self)
+        let v5 = Schema(versionedSchema: ChatSchemaV5.self)
+        let v6 = Schema(versionedSchema: CurrentChatSchema.self)
         XCTAssertEqual(
             Set(plain.entities.map(\.name)),
             Set(v4.entities.map(\.name))
         )
         for entity in plain.entities {
-            let counterpart = v5.entities.first {
+            let counterpart = v6.entities.first {
                 $0.name == entity.name
             }
             XCTAssertNotNil(counterpart, entity.name)
@@ -304,10 +305,20 @@ final class SchemaFoundationAppTests: XCTestCase {
             allowedExtras: allowedExtras
         )
 
-        // 迁移链：四版在册、V1→V2→V3→V4 三段轻量迁移
-        assertStoredSet(v5, entity: "ChatEntry", expected: expectedEntryV4.union(["turnOwnerID", "turnPartRole", "steerTargetRunID"]), allowedExtras: allowedExtras)
-        XCTAssertEqual(ChatMigrationPlan.schemas.count, 5)
-        XCTAssertEqual(ChatMigrationPlan.stages.count, 4)
+        let expectedEntryV5 = expectedEntryV4.union([
+            "turnOwnerID", "turnPartRole", "steerTargetRunID",
+        ])
+        assertStoredSet(
+            v5, entity: "ChatEntry", expected: expectedEntryV5,
+            allowedExtras: allowedExtras)
+        assertStoredSet(
+            v6, entity: "ChatEntry",
+            expected: expectedEntryV5.subtracting(["deliveryState"]),
+            allowedExtras: allowedExtras)
+        XCTAssertEqual(ChatSchemaV5.versionIdentifier, Schema.Version(5, 0, 0))
+        XCTAssertEqual(ChatSchemaV6.versionIdentifier, Schema.Version(6, 0, 0))
+        XCTAssertEqual(ChatMigrationPlan.schemas.count, 6)
+        XCTAssertEqual(ChatMigrationPlan.stages.count, 5)
     }
 
     /// 存储属性全集断言（两版共用）：期望集须全在、
@@ -917,5 +928,50 @@ final class SchemaFoundationAppTests: XCTestCase {
         XCTAssertFalse(ledger.stateReadFailurePendingRediscovery)
         XCTAssertNotNil(ledger.localStateReadFailureNote)
         XCTAssertNotNil(ledger.mainLinkLastError)
+    }
+
+    func testV5PendingEntryMigratesToV6PendingState() throws {
+        let dir = try tempDir()
+        let sourceURL = dir.appendingPathComponent("v5.store")
+        let v5Schema = Schema(versionedSchema: ChatSchemaV5.self)
+        let writer = try ModelContainer(
+            for: v5Schema,
+            configurations: [ModelConfiguration(
+                schema: v5Schema, url: sourceURL
+            )]
+        )
+        swiftDataMount.retain(writer)
+        let writeContext = ModelContext(writer)
+        let thread = ChatSchemaV5.ChatThread(title: "V5")
+        let pending = ChatSchemaV5.ChatEntry(
+            role: "user", content: "parked", thread: thread)
+        pending.deliveryState = "pending"
+        pending.sendStateRaw = ChatSendState.queued.rawValue
+        let delivered = ChatSchemaV5.ChatEntry(
+            role: "user", content: "done", thread: thread)
+        delivered.sendStateRaw = ChatSendState.delivered.rawValue
+        writeContext.insert(thread)
+        writeContext.insert(pending)
+        writeContext.insert(delivered)
+        try writeContext.save()
+
+        let drillURL = dir.appendingPathComponent("v6.store")
+        try copyStoreSet(from: sourceURL, to: drillURL)
+        let bootstrap = ChatModelContainerBootstrapFactory
+            .makePersistent(storeURL: drillURL)
+        XCTAssertFalse(bootstrap.usesFallback)
+        let container = try XCTUnwrap(bootstrap.container)
+        swiftDataMount.retain(container)
+        let entries = try ModelContext(container).fetch(
+            FetchDescriptor<ChatEntry>())
+        XCTAssertEqual(
+            entries.first { $0.content == "parked" }?.sendState,
+            .pending)
+        XCTAssertTrue(
+            entries.first { $0.content == "parked" }?
+                .isPendingSend == true)
+        XCTAssertEqual(
+            entries.first { $0.content == "done" }?.sendState,
+            .delivered)
     }
 }

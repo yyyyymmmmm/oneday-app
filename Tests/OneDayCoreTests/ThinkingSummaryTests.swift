@@ -38,6 +38,17 @@ final class ThinkingSummaryTests: XCTestCase {
         XCTAssertEqual(response.sourceMessageIDs, [2401, 2405, 2409])
     }
 
+    func testCanonicalMessageStartTurnID() {
+        let event = CanonicalEventParser.parse([
+            "method": "event",
+            "params": [
+                "type": "message.start", "session_id": "s",
+                "seq": 1, "payload": ["turn_id": "turn-1"],
+            ],
+        ])
+        XCTAssertEqual(event?.segment, .messageStart(turnID: "turn-1"))
+    }
+
     func testGeneratingAndTerminalStates() throws {
         for (raw, expected) in [
             ("generating", ThinkingSummaryStatus.generating),
@@ -134,23 +145,6 @@ final class ThinkingLiveTitleTests: XCTestCase {
         XCTAssertEqual(unknown.seq, 0)
     }
 
-    func testEventParserTurnIDSeam() {
-        var parser = RunEventParser()
-        let withTurn = parser.consume(
-            line: #"data: {"event": "tool.started", "run_id": "r1", "seq": 1, "tool": "terminal", "preview": "ls", "turn_id": "s1:s1:39f19168"}"#
-        )
-        XCTAssertEqual(withTurn?.turnID, "s1:s1:39f19168")
-
-        let without = parser.consume(
-            line: #"data: {"event": "message.delta", "run_id": "r1", "seq": 2, "delta": "好"}"#
-        )
-        XCTAssertNil(without?.turnID)
-
-        let empty = parser.consume(
-            line: #"data: {"event": "message.delta", "run_id": "r1", "seq": 3, "delta": "好", "turn_id": ""}"#
-        )
-        XCTAssertNil(empty?.turnID)
-    }
 }
 
 

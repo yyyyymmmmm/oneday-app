@@ -66,7 +66,7 @@ basic 登录均为上游原生，不再有自家等价实现。逐项覆盖与�
 | 自家 webui 本体与视觉层 | 官方 Webapp 为 Web 入口 | 二期 |
 | 文件入站 transfer tier、票据 TTL 改核心部 | WS `file.attach` 原生 | 二期 |
 | env reveal（含收窄逻辑） | 删；WS 鉴权后不再需要静默取密钥 | 二期 |
-| `POST /v1/runs` 投递及 runs 事件/状态/steer | WS canonical `prompt.submit` + `submission_id` 幂等 | 二期删投递，四期整套清仓 |
+| `POST /v1/runs` 投递及 runs 事件/状态/steer（已退役） | WS canonical `prompt.submit` + `submission_id` 幂等；事件/控制走 canonical verbs | 二期已删 App 投递/事件/状态/控制面；服务端旧面四期清仓 |
 | `/api/feed`、点子补丁面 | 插件命名空间（见上表） | 二期 |
 | 文本标记族（卡片/交付/凭据标记） | 声明式围栏块 + clarify/connection.request 分流 | 三期 |
 | Box 自家实现 | 上游插件目录原生 | 二至三期随文件面收口 |

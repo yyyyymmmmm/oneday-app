@@ -454,8 +454,8 @@ final class AppState {
     /// 记账不持有抽屉状态
     private(set) var drawerRefreshTick = 0
 
-    /// WS 只读同步连接层（一期第 3/4 条）：sessions.changed
-    /// 驱动名单同步替代轮询；发送仍走 runs。
+    /// Canonical WS 连接层：sessions.changed 驱动名单
+    /// 同步，prompt.submit/事件/控制动词共用同一长连接。
     let gatewaySync = GatewaySyncClient()
 
     /// WS 同步信号：名单新鲜度作废 + 抽屉重拉令牌。
@@ -480,11 +480,55 @@ final class AppState {
             // 本层只作废名单新鲜度并触发抽屉重拉
             self?.noteGatewaySyncChanged()
         }
+        gatewaySync.onServerRequest = { [weak self] method, sessionID, params in
+            self?.recordCanonicalServerRequest(
+                method: method, storedSessionID: sessionID, params: params)
+        }
         gatewaySync.start(config: config) { [weak self] in
             guard let self else { throw HermesError.sessionExpired }
             return try await self.performAdmin { client, cfg in
                 try await client.issueWebSocketTicket(config: cfg)
             }
+        }
+    }
+
+    /// Approval/clarify prompts are durable ledger state, not
+    /// foreground-view state: a background thread must still show
+    /// and answer them after navigation or relaunch.
+    func recordCanonicalServerRequest(
+        method: String, storedSessionID: String,
+        params: [String: Any]
+    ) {
+        let candidates = runLedger.entries
+            .filter { $0.sessionID == storedSessionID && $0.runID != nil }
+            .sorted { $0.submittedAt < $1.submittedAt }
+        guard let entry = candidates.first(where: { !$0.queueHeld })
+                ?? candidates.first,
+              let admissionID = entry.runID else { return }
+        let generation = (params["execution_generation"] as? NSNumber)?.intValue
+            ?? entry.executionGeneration
+            ?? gatewaySync.attachedSession(
+                storedSessionID: storedSessionID)?.generation
+        if method == "approval",
+           let requestID = params["request_id"] as? String {
+            runLedger.setApproval(RunApprovalPrompt(
+                requestID: requestID,
+                command: params["command"] as? String ?? "",
+                description: params["description"] as? String
+                    ?? L10n.string("需要你确认执行此操作"),
+                choices: params["choices"] as? [String]
+                    ?? ["once", "session", "deny"],
+                executionGeneration: generation), runID: admissionID)
+            liveActivityPhrase = "需要批准"
+        } else if method == "clarify",
+                  let first = (params["questions"] as? [[String: Any]])?.first,
+                  let qid = first["qid"] as? String {
+            runLedger.setClarify(RunClarifyPrompt(
+                requestID: qid,
+                question: first["question"] as? String ?? "",
+                options: first["choices"] as? [String] ?? [],
+                executionGeneration: generation), runID: admissionID)
+            liveActivityPhrase = "等待选择"
         }
     }
 
@@ -607,10 +651,8 @@ final class AppState {
         backgroundRunWatchers[id] = nil
     }
 
-    /// 后台进度流（轮询哨兵已删，一期第 4 条）：用户从
-    /// 正在生成的旁聊切走后，只挂 run 事件流记进度；
-    /// 终态由流内 terminal 帧或 WS sessions.changed
-    /// 触发的 App 级对账收口，不再 2.5 秒轮询 runStatus。
+    /// 后台 canonical 事件哨兵：只记进度并在终态回铃
+    /// App 级 receipt/transcript 对账；不轮询、不落成品。
     func watchBackgroundThreadRun(
         threadID: UUID,
         runID: String?,
@@ -618,10 +660,9 @@ final class AppState {
     ) {
         backgroundRunWatchers[threadID]?.cancel()
         backgroundRunWatchers[threadID] = nil
-        guard !isDemo,
-              let config,
-              let apiKey = self.apiKey,
-              let runID, !runID.isEmpty
+        guard !isDemo, let config,
+              let admissionID = runID, !admissionID.isEmpty,
+              let storedSessionID = sessionID, !storedSessionID.isEmpty
         else {
             runningThreadIDs.remove(threadID)
             return
@@ -637,48 +678,60 @@ final class AppState {
             }
             guard let entry = self.runLedger.entries(
                 forThreadID: threadID
-            ).first(where: { $0.runID == runID }) else { return }
+            ).first(where: { $0.runID == admissionID }) else { return }
             let ledger = self.sharedLedgerStore()
             ledger.openArchive(config)
             var cursor = ledger.receipts.values.first {
-                $0.run == runID && $0.session == entry.sessionID
+                $0.run == admissionID && $0.session == entry.sessionID
             }?.lastProgressSequence ?? -1
-            while !Task.isCancelled && self.accountGeneration == generation {
-                let stream = self.client.runEvents(
-                    config: config, apiKey: apiKey,
-                    runID: runID, lastSeq: cursor, onEnd: nil
-                )
-                for await envelope in stream {
-                    guard !Task.isCancelled,
-                          self.accountGeneration == generation,
-                          self.runLedger.entries(forThreadID: threadID)
-                              .contains(where: { $0.runID == runID })
-                    else { return }
-                    if let seq = envelope.seq {
-                        if seq <= cursor { continue }
-                        cursor = seq
+            self.startGatewaySyncIfNeeded()
+            _ = await self.gatewaySync.waitReady(seconds: 8)
+            _ = await self.gatewaySync.attach(
+                storedSessionID: storedSessionID)
+            for await event in self.gatewaySync.canonicalEvents(
+                storedSessionID: storedSessionID,
+                admissionID: admissionID) {
+                guard !Task.isCancelled,
+                      self.accountGeneration == generation,
+                      self.runLedger.entries(forThreadID: threadID)
+                          .contains(where: { $0.runID == admissionID })
+                else { return }
+                if let frameAdmission = event.admissionID,
+                   frameAdmission != admissionID { continue }
+                if let seq = event.seq {
+                    if seq <= cursor, event.admissionID == admissionID {
+                        continue
                     }
+                    cursor = max(cursor, seq)
+                }
+                if let envelope = event.envelope {
                     ledger.recordProgress(
-                        envelope, entry: entry, config: config
-                    )
+                        envelope, entry: entry, config: config)
                     if case .terminal(let kind, _) = envelope.event {
                         let failed = kind == .failed || kind == .cancelled
                         self.finishThreadRun(
                             threadID,
                             currentVisibleThreadID: nil,
-                            failed: failed
-                        )
-                        if !failed, sessionID != nil,
+                            failed: failed)
+                        if !failed,
                            threadID != self.sessionLedger.mainThreadID {
                             self.noteLinkedSideChatTurnFinished()
                         }
                         self.noteBackgroundRunTerminal()
                         return
                     }
+                } else if event.type == "session.info",
+                          event.running == false,
+                          event.admissionID == admissionID {
+                    self.finishThreadRun(
+                        threadID, currentVisibleThreadID: nil,
+                        failed: false)
+                    if threadID != self.sessionLedger.mainThreadID {
+                        self.noteLinkedSideChatTurnFinished()
+                    }
+                    self.noteBackgroundRunTerminal()
+                    return
                 }
-                // 流断开：等 WS sessions.changed / 回前台
-                // 对账收口；此处只做有界重挂防终态帧丢失
-                try? await Task.sleep(for: .seconds(4))
             }
         }
     }
@@ -2178,7 +2231,7 @@ final class AppState {
             let detail = error.diagnosticDetail ?? String(describing: error)
             ChatDiagTrace.record("gateway 鉴权拒绝 \(detail)")
             // 先换票再试：/v1/models 可能被缓存/CDN 误报仍有效，不能据此
-            // 把 /v1/runs 的真 401 改写成假 502 gateway_route_rejected。
+            // 把网关真 401 改写成假 502 gateway_route_rejected。
             if let refreshedKey = await refreshGatewayAPIKeySilentlyIfPossible() {
                 let changed = refreshedKey != initialKey
                 let refreshedStillValid: Bool

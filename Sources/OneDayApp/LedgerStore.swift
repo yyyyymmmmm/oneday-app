@@ -283,7 +283,6 @@ final class LedgerStore {
                 (callID, name, preview, result, failed) = (identifier, tool, "", output.text, error || output.failed)
             case .approvalRequest: noteAction("请求审批", entry: entry, config: config); return
             case .clarifyRequest: noteAction("提供了选项", entry: entry, config: config); return
-            case .clientToolRequest: noteAction("请求本机操作", entry: entry, config: config); return
             default: return
             }
         }

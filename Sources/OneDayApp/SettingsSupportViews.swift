@@ -371,7 +371,7 @@ struct HelpView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(DesignTokens.cardSurface, in: Capsule())
-                            if item.deliveryState == .confirmed {
+                            if item.submissionState == .confirmed {
                                 Text(item.lastStatus.displayName)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(statusBadgeColor(item.lastStatus))
@@ -382,10 +382,10 @@ struct HelpView: View {
                                 // 未确认送达/确认中：送达状态
                                 // 优先于工单状态（工单号还是
                                 // 占位、状态无从谈起）
-                                Text(item.deliveryState.displayName)
+                                Text(item.submissionState.displayName)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(
-                                        item.deliveryState == .unconfirmed
+                                        item.submissionState == .unconfirmed
                                             ? DesignTokens.danger
                                             : DesignTokens.secondaryText
                                     )

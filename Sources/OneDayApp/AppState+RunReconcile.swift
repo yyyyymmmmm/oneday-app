@@ -4,7 +4,7 @@ import OneDayCore
 
 /// App 级对账驱动（同步归 App 不归页面）：回前台/
 /// 网络恢复/后台哨兵回铃三处触发（RootView），把
-/// 账本里全部未落定 run 在数据层逐条落定＋拉尾
+/// 账本里全部未落定 admission 在数据层逐条落定＋拉尾
 /// ——用户停在任何页面（动态/点子/目标/资源库）都
 /// 先落齐，点进聊天页时成品已在本地，聊天页只渲
 /// 染已落定状态（大厂口径：同步是 App 的义务、不
@@ -134,30 +134,23 @@ extension AppState {
         thread: ChatThread, entry: RunLedgerEntry,
         context: ModelContext
     ) async -> AppRunReconcileOutcome {
-        // runID 缺失＝提交回执丢失：取回靠前台同
-        // key 重演（提交面动作、幂等不双跑），App
-        // 级不碰提交面——账本保留待前台处置
-        guard let runID = entry.runID else {
+        guard let admissionID = entry.runID else {
             return .deferred
         }
+        if entry.queueHeld { return .deferred }
         let generation = accountGeneration
-        let status: RunStatusResponse?
-        do {
-            status = try await performGateway { client, cfg, key in
-                try await client.runStatus(
-                    config: cfg, apiKey: key,
-                    runID: runID
-                )
-            }
-        } catch {
-            // 查询抛错＝无证据（网络抖动/鉴权/5xx
-            // 同罪）：保持未知，不定性
-            return .deferred
+        startGatewaySyncIfNeeded()
+        _ = await gatewaySync.waitReady(seconds: 5)
+        guard accountGeneration == generation else { return .deferred }
+        if entry.stopRequested {
+            _ = await gatewaySync.interrupt(
+                storedSessionID: entry.sessionID,
+                generation: entry.executionGeneration,
+                holdQueue: true)
         }
-        // 落定前最后一道分工复核：状态查询在途期
-        // 间前台可能已接管本线程（认领在席→让行，
-        // 成品归前台落）或已落定摘账（账已摘→本轮
-        // 已有着落，按已落定收口触发拉尾即可）
+        let receipt = await gatewaySync.receipt(
+            storedSessionID: entry.sessionID,
+            admissionID: admissionID)
         guard accountGeneration == generation else { return .deferred }
         if foregroundRunThreadIDs.contains(thread.id) {
             return .deferred
@@ -166,50 +159,52 @@ extension AppState {
            runLedger.entry(forUserEntryID: uid) == nil {
             return .settled
         }
-        if let status { reconcileRunApprovals(status, entry: entry) }
-        switch RunReconcileDecision.decide(
-            status: status?.status
-        ) {
-        case .settleTerminal:
-            guard let value = status else {
+        guard let receipt else {
+            // No receipt is no evidence: never invent a terminal
+            // state from a socket/RPC failure.
+            return .deferred
+        }
+        var updated = entry
+        updated.executionGeneration = receipt.generation
+            ?? updated.executionGeneration
+        updated.userRowID = receipt.userRowID ?? updated.userRowID
+        updated.queueHeld = receipt.queueHeld
+        runLedger.upsert(updated)
+        switch receipt.status {
+        case .terminal, .cancelled:
+            let hint = receipt.terminalHint(
+                stopRequested: entry.stopRequested)
+            runLedger.clearApproval(runID: admissionID)
+            runLedger.clearClarify(runID: admissionID)
+            if await settleRunFromTranscriptAtAppLevel(
+                thread: thread, entry: updated,
+                statusHint: hint, context: context) {
+                return .settled
+            }
+            guard accountGeneration == generation else {
                 return .deferred
             }
-            if let pending = value.pendingSteer?.trimmingCharacters(in: .whitespacesAndNewlines), !pending.isEmpty {
-                // Prepare the durable outbox entry only; background reconciliation never submits.
-                _ = BusyModeStore.prepareUnconsumedSteer(thread: thread, runID: runID, text: pending, context: context)
-            }
-            if await settleRunFromTranscriptAtAppLevel(
-                thread: thread, entry: entry,
-                statusHint: value, context: context
-            ) {
-                return .settled
-            }
-            guard accountGeneration == generation else { return .deferred }
+            guard let hint else { return .deferred }
             return settleRunFromStatusOutputAtAppLevel(
-                thread: thread, entry: entry,
-                status: value, context: context
-            ) ? .settled : .deferred
-        case .watchWhileRunning:
-            // 仍在生成：挂后台哨兵续跟——终态到达
-            // 时哨兵回铃（backgroundRunTerminal-
-            // Tick）触发下一轮 App 级对账落定
-            watchBackgroundThreadRun(
-                threadID: thread.id, runID: runID,
-                sessionID: entry.sessionID
-            )
-            return .deferred
-        case .transcriptOrKeepUnknown:
-            // 状态记录查不到（404）：transcript 单
-            // 独定性；无段保持未知——不记 missing
-            // 访问、不下终局裁决（归前台跨访问累计）
+                thread: thread, entry: updated,
+                status: hint, context: context)
+                ? .settled : .deferred
+        case .unknown:
+            _ = await gatewaySync.resolveUnknown(
+                storedSessionID: entry.sessionID,
+                admissionID: admissionID,
+                generation: receipt.generation
+                    ?? entry.executionGeneration)
             if await settleRunFromTranscriptAtAppLevel(
-                thread: thread, entry: entry,
-                statusHint: nil, context: context
-            ) {
+                thread: thread, entry: updated,
+                statusHint: nil, context: context) {
                 return .settled
             }
             return .deferred
-        case .keepUnknown:
+        case .queued, .started, .steered:
+            watchBackgroundThreadRun(
+                threadID: thread.id, runID: admissionID,
+                sessionID: entry.sessionID)
             return .deferred
         }
     }
@@ -222,7 +217,7 @@ extension AppState {
     /// 回 false，调用方按保持未知处置
     func settleRunFromTranscriptAtAppLevel(
         thread: ChatThread, entry: RunLedgerEntry,
-        statusHint: RunStatusResponse?,
+        statusHint: CanonicalTerminalHint?,
         context: ModelContext
     ) async -> Bool {
         guard let messages = try? await performAdmin(
@@ -273,7 +268,7 @@ extension AppState {
     /// 配器可作 fallbackText），无 output 保持未知
     private func settleRunFromStatusOutputAtAppLevel(
         thread: ChatThread, entry: RunLedgerEntry,
-        status: RunStatusResponse,
+        status: CanonicalTerminalHint,
         context: ModelContext
     ) -> Bool {
         if let config, [.failed, .interrupted, .cancelled].contains(status.status) {
@@ -373,7 +368,7 @@ extension AppState {
     private func applySettledTurnAtAppLevel(
         thread: ChatThread, entry: RunLedgerEntry,
         settled incoming: SettledRunTurn,
-        statusHint: RunStatusResponse?,
+        statusHint: CanonicalTerminalHint?,
         context: ModelContext
     ) {
         var settled = incoming
@@ -746,246 +741,101 @@ extension AppState {
             }
         }
     }
-    func reconcileRunApprovals(_ status: RunStatusResponse, entry: RunLedgerEntry) {
-        guard let runID = entry.runID, status.runID == nil || status.runID == runID,
-              let live = runLedger.entries.first(where: { $0.runID == runID }) else { return }
-        guard status.status.isTerminal || (entry.approvalEventSeq == live.approvalEventSeq && entry.pendingApprovals == live.pendingApprovals) else { return }
-        let controls = status.pendingControls.filter { $0.kind == "approval" }
-        let knownIDs = Set(controls.compactMap(\.promptID) + [status.approvalRequestID].compactMap { $0 })
-        for pending in live.pendingApprovals {
-            let prompt = pending.prompt
-            if (prompt.requestID.hasPrefix("fallback:") && !knownIDs.isEmpty) || RunControlReceiptReconcile.promptStillPending(
-                kind: .approval, promptRequestID: prompt.requestID, promptGeneration: prompt.executionGeneration,
-                status: status
-            ) == false {
-                runLedger.clearApproval(runID: runID, requestID: prompt.requestID)
-            }
-        }
-        guard status.status == .waitingForApproval else { return }
-        let current = runLedger.entries.first { $0.runID == runID }?.pendingApprovals ?? []
-        let ids = knownIDs.isEmpty && current.isEmpty ? ["fallback:" + runID] : knownIDs.sorted()
-        for id in ids {
-            if hubRecentToolDecisions.contains(where: { $0.runID == runID && $0.requestID == id }) { continue }
-            let previous = current.first { $0.prompt.requestID == id }?.prompt
-            let primary = id == status.approvalRequestID || knownIDs.count <= 1
-            let generation = controls.first { $0.promptID == id }?.executionGeneration ?? (primary ? status.approvalExecutionGeneration : nil)
-            let prompt = RunApprovalPrompt(requestID: id, command: (primary ? status.approvalCommand : nil) ?? previous?.command ?? "",
-                description: (primary ? status.approvalDescription : nil) ?? previous?.description ?? L10n.string("任务正在等待确认"),
-                choices: id.hasPrefix("fallback:") ? [] : (primary ? status.approvalChoices : nil) ?? previous?.choices ?? [],
-                executionGeneration: generation ?? previous?.executionGeneration)
-            runLedger.setApproval(prompt, runID: runID)
-        }
-        if let config { sharedLedgerStore().noteAction("请求审批", entry: entry, config: config) }
-    }
-
-    func submitToolApproval(_ record: ExecApprovalRecord, choice: String, serverListed: Bool = false) async -> ChatSyncEngine.ControlSendOutcome {
+    func submitToolApproval(
+        _ record: ExecApprovalRecord, choice: String,
+        serverListed: Bool = false
+    ) async -> ApprovalSendOutcome {
         let ledger = runLedger
-        guard record.isPending, record.answerable, record.choices.contains(choice),
-              !hubRecentToolDecisions.contains(where: { $0.runRequestKey == record.runRequestKey }),
-              ledger.beginApprovalSubmission(record.runRequestKey) else {
+        guard record.isPending, record.answerable,
+              record.choices.contains(choice),
+              !hubRecentToolDecisions.contains(where: {
+                  $0.runRequestKey == record.runRequestKey
+              }),
+              ledger.beginApprovalSubmission(record.runRequestKey)
+        else {
             return .unconfirmed(originalError: CancellationError())
         }
         let owner = accountGeneration
         defer { ledger.endApprovalSubmission(record.runRequestKey) }
-        let outcome: ChatSyncEngine.ControlSendOutcome
-        var submittedPrompt: RunApprovalPrompt?
-        if let run = record.runID, let pending = runLedger.entries.first(where: { $0.runID == run })?.pendingApprovals.first(where: { $0.prompt.requestID == record.id }) {
-            submittedPrompt = pending.prompt
-            guard pending.prompt.choices.contains(choice) else { return .unconfirmed(originalError: CancellationError()) }
-            outcome = await ChatSyncEngine.submitRunControlWithReconcile(appState: self, kind: .approval,
-                traceTag: "run_approval", runID: run, promptRequestID: record.id,
-                promptGeneration: pending.prompt.executionGeneration) {
-                try await self.postRunApprovalWithFallbacks(runID: run, requestID: record.id,
-                    generation: pending.prompt.executionGeneration, primaryChoice: choice)
+        let outcome: ApprovalSendOutcome
+        if let admissionID = record.runID,
+           let entry = runLedger.entries.first(where: {
+               $0.runID == admissionID
+           }),
+           let pending = entry.pendingApprovals.first(where: {
+               $0.prompt.requestID == record.id
+           }) {
+            guard pending.prompt.choices.contains(choice) else {
+                return .unconfirmed(originalError: CancellationError())
+            }
+            startGatewaySyncIfNeeded()
+            _ = await gatewaySync.waitReady(seconds: 5)
+            switch await gatewaySync.approveOutcome(
+                storedSessionID: entry.sessionID,
+                generation: pending.prompt.executionGeneration
+                    ?? entry.executionGeneration,
+                promptID: record.id, choice: choice) {
+            case .result:
+                outcome = .sent
+            case .refused(let refusal):
+                // A refusal that proves the prompt is no longer
+                // live is a delivered-after-reconcile outcome;
+                // other refusals leave the card pending.
+                if ["4001", "4007", "4009", "not_found",
+                    "session_not_found", "stale_generation"]
+                    .contains(refusal.code) {
+                    outcome = .deliveredAfterReconcile
+                } else {
+                    outcome = .stillPending(
+                        originalError: HermesError.unexpectedStatus(
+                            endpoint: L10n.string("运行审批接口"),
+                            status: 400))
+                }
+            case .unknown:
+                outcome = .unconfirmed(
+                    originalError: URLError(.networkConnectionLost))
             }
         } else {
-            guard serverListed else { return .unconfirmed(originalError: CancellationError()) }
+            guard serverListed else {
+                return .unconfirmed(originalError: CancellationError())
+            }
             do {
                 try await performGateway { client, config, key in
-                    try await client.resolveApproval(config: config, apiKey: key, requestID: record.id, choice: choice, reason: nil)
+                    try await client.resolveApproval(
+                        config: config, apiKey: key,
+                        requestID: record.id, choice: choice,
+                        reason: nil)
                 }
                 outcome = .sent
-            } catch { outcome = .unconfirmed(originalError: error) }
+            } catch {
+                outcome = .unconfirmed(originalError: error)
+            }
         }
-        guard owner == accountGeneration else { return .unconfirmed(originalError: CancellationError()) }
-        if let run = record.runID, let submittedPrompt,
-           let current = runLedger.entries.first(where: { $0.runID == run })?.pendingApprovals.first(where: { $0.prompt.requestID == record.id }),
-           current.prompt.executionGeneration != submittedPrompt.executionGeneration {
-            return .deliveredAfterReconcile
+        guard owner == accountGeneration else {
+            return .unconfirmed(originalError: CancellationError())
         }
         switch outcome {
         case .sent:
-            clearHubLiveToolApproval(requestID: record.id, runID: record.runID, decidedChoice: choice, confirmedRecord: record)
+            clearHubLiveToolApproval(
+                requestID: record.id, runID: record.runID,
+                decidedChoice: choice, confirmedRecord: record)
         case .deliveredAfterReconcile:
-            if let run = record.runID { runLedger.clearApproval(runID: run, requestID: record.id) }
-        case .stillPending, .unconfirmed: break
+            if let admissionID = record.runID {
+                runLedger.clearApproval(
+                    runID: admissionID, requestID: record.id)
+            }
+        case .stillPending, .unconfirmed:
+            break
         }
         return outcome
     }
-
-    private func postRunApprovalWithFallbacks(
-        runID: String,
-        requestID: String?,
-        generation: Int?,
-        primaryChoice: String
-    ) async throws {
-        let owner = accountGeneration
-        let choices = approvalChoiceCandidates(for: primaryChoice)
-        var lastError: Error?
-        for candidate in choices {
-            guard owner == accountGeneration else { throw CancellationError() }
-            do {
-                try await performGateway { client, cfg, key in
-                    try await client.respondRunApproval(
-                        config: cfg,
-                        apiKey: key,
-                        runID: runID,
-                        requestID: requestID,
-                        choice: candidate,
-                        executionGeneration: generation
-                    )
-                }
-                return
-            } catch {
-                lastError = error
-                // 仅对 400 做候选重试；鉴权/网络等直接抛出
-                if !isHTTP400(error) {
-                    throw error
-                }
-            }
-        }
-        if let lastError {
-            throw lastError
-        }
-    }
-
-    private func approvalChoiceCandidates(for primary: String) -> [String] {
-        let normalized = primary.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch normalized {
-        case "once":
-            return ["once", "allow", "approve", "allow_once", "approve_once"]
-        case "session":
-            return ["session", "allow_session", "approve_session"]
-        case "deny":
-            return ["deny", "reject", "refuse", "disallow"]
-        default:
-            return [normalized]
-        }
-    }
-
-    private func isHTTP400(_ error: Error) -> Bool {
-        guard let hermes = error as? HermesError else { return false }
-        switch hermes {
-        case .unexpectedStatus(_, let status):
-            return status == 400
-        case .serverError(_, let status, _):
-            return status == 400
-        default:
-            return false
-        }
-    }
-
 }
 
-// MARK: - System 4: 无头 Run 控制与对账引擎（ChatSyncEngine，脱离 SwiftUI View 独立运行）
-
-@MainActor
-enum ChatSyncEngine {
-    enum ControlSendOutcome {
-        case sent
-        case deliveredAfterReconcile
-        case stillPending(originalError: Error)
-        case unconfirmed(originalError: Error)
-    }
-
-    /// 查一次 run 状态并三分成对账口的 StatusLookup（供 ChatView 与无头控制面共用）
-    static func fetchRunStatusLookup(
-        appState: AppState,
-        runID: String
-    ) async -> RunControlReceiptReconcile.StatusLookup {
-        do {
-            let fresh = try await appState.performGateway { client, cfg, key in
-                try await client.runStatus(config: cfg, apiKey: key, runID: runID)
-            }
-            if let fresh {
-                return .some(fresh)
-            }
-            return .runGone
-        } catch {
-            return .queryFailed
-        }
-    }
-
-    /// 统一 run 控制面回执提交 + 失败对账（审批 / 澄清 / 停止共用）
-    static func submitRunControlWithReconcile(
-        appState: AppState,
-        kind: RunControlPromptKind,
-        traceTag: String,
-        runID: String,
-        promptRequestID: String?,
-        promptGeneration: Int?,
-        post: () async throws -> Void
-    ) async -> ControlSendOutcome {
-        let generation = appState.accountGeneration
-        do {
-            try await post()
-            return .sent
-        } catch {
-            guard generation == appState.accountGeneration else { return .unconfirmed(originalError: CancellationError()) }
-            if RunControlReceiptReconcile.errorProvesResolved(error) {
-                ChatDiagTrace.record("\(traceTag)_reconciled_by_error: \(error.localizedDescription)")
-                return .deliveredAfterReconcile
-            }
-            let lookup = await fetchRunStatusLookup(appState: appState, runID: runID)
-            switch RunControlReceiptReconcile.verdictAfterSendFailure(
-                kind: kind,
-                promptRequestID: promptRequestID,
-                promptGeneration: promptGeneration,
-                lookup: lookup
-            ) {
-            case .delivered:
-                ChatDiagTrace.record("\(traceTag)_reconciled_by_status: \(error.localizedDescription)")
-                return .deliveredAfterReconcile
-            case .stillPending:
-                return .stillPending(originalError: error)
-            case .unconfirmed:
-                return .unconfirmed(originalError: error)
-            }
-        }
-    }
-
-    /// 无头尽力停止服务端 Run（带重试与状态对账回执）
-    static func requestBestEffortStopRun(
-        appState: AppState,
-        runID: String?,
-        onStillActive: @escaping @MainActor () -> Void
-    ) {
-        guard let runID else { return }
-        Task { @MainActor in
-            for attempt in 1...ClientRunHangPolicy.stopRetryCount {
-                do {
-                    try await appState.performGateway { client, cfg, key in
-                        try await client.stopRun(config: cfg, apiKey: key, runID: runID)
-                    }
-                    return
-                } catch {
-                    if attempt < ClientRunHangPolicy.stopRetryCount {
-                        try? await Task.sleep(
-                            for: .seconds(ClientRunHangPolicy.stopRetryDelaySeconds)
-                        )
-                    }
-                }
-            }
-            let lookup = await fetchRunStatusLookup(appState: appState, runID: runID)
-            switch RunControlReceiptReconcile.stopVerdict(lookup: lookup) {
-            case .confirmedStopped:
-                ChatDiagTrace.record("run_stop_reconciled_stopped: \(runID)")
-            case .unconfirmed:
-                ChatDiagTrace.record("run_stop_unconfirmed: \(runID)")
-            case .stillActive:
-                ChatDiagTrace.record("run_stop_not_landed: \(runID)")
-                onStillActive()
-            }
-        }
-    }
+/// Approval answer outcome. Explicit canonical refusal and
+/// unknown transport failure stay distinct; neither is success.
+enum ApprovalSendOutcome {
+    case sent
+    case deliveredAfterReconcile
+    case stillPending(originalError: Error)
+    case unconfirmed(originalError: Error)
 }

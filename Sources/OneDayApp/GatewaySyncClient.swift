@@ -23,6 +23,37 @@ final class GatewaySyncClient {
     var onReady: (() -> Void)?
     /// canonical 直播事件（message/tool/session.info 等原始帧字典）。
     var onCanonicalEvent: (([String: Any]) -> Void)?
+    /// approval/clarify server request（method, storedSessionID, params）。
+    var onServerRequest: ((String, String, [String: Any]) -> Void)?
+    /// Test-only scripted canonical RPC responder. Production
+    /// never sets it; when set, waitReady/rpcOutcome use it
+    /// instead of a socket so pump/approval tests exercise
+    /// the real canonical verb layer without a server.
+    var rpcResponderOverride:
+        (@MainActor (String, [String: Any]) async -> RPCOutcome)?
+
+    struct CanonicalServerRequest: @unchecked Sendable {
+        var method: String
+        var params: [String: Any]
+    }
+
+    func ingestFrameForTesting(_ root: [String: Any]) {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: root) else { return }
+        handleFrame(data)
+    }
+
+    struct AttachedSession: Equatable {
+        var storedID: String
+        var runtimeID: String
+        var generation: Int?
+        var running: Bool
+        var queueHeld: Bool
+    }
+    private var attached: [String: AttachedSession] = [:]
+    private var eventBuffer: [CanonicalLiveEvent] = []
+    private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
+    private var requestSubscribers: [UUID: (String, String, [String: Any]) -> Void] = [:]
 
     private var loopTask: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -72,7 +103,20 @@ final class GatewaySyncClient {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         isReady = false
+        attached = [:]
         failAllPending()
+    }
+
+    /// 发送前等 WS 就绪（有界）：未就绪＝还没发出去，
+    /// 调用方按离线停泊处置，不冒充未知态。
+    func waitReady(seconds: Double = 8) async -> Bool {
+        if rpcResponderOverride != nil { return true }
+        let deadline = Date().addingTimeInterval(seconds)
+        while !isReady, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return false }
+        }
+        return isReady
     }
 
     /// 切后台：调用方先 flush 落盘，本层 grace 内保连接，
@@ -127,6 +171,7 @@ final class GatewaySyncClient {
             }
             isReady = false
             socket = nil
+            attached = [:]
             failAllPending()
             if Task.isCancelled { break }
             let delay = GatewayReconnectLadder.delay(
@@ -230,36 +275,107 @@ final class GatewaySyncClient {
     }
 
     private func handleFrame(_ data: Data) {
+        guard let root = try? JSONSerialization.jsonObject(with: data)
+            as? [String: Any] else { return }
         if let changed = GatewaySessionsChanged.parse(data) {
             let verdict = gate.admit(changed)
             if verdict != .duplicate {
                 onSessionsChanged?(verdict)
             }
-            return
         }
-        if let root = try? JSONSerialization.jsonObject(with: data)
-            as? [String: Any], root["method"] != nil || root["type"] != nil {
+        if var event = CanonicalEventParser.parse(root) {
+            // runtime id -> stored id for consumers keyed by ledger
+            if let hit = attached.values.first(
+                where: { $0.runtimeID == event.sessionID }) {
+                event.sessionID = hit.storedID
+            }
+            eventBuffer.append(event)
+            if eventBuffer.count > 1000 {
+                eventBuffer.removeFirst(eventBuffer.count - 1000)
+            }
+            for handler in eventSubscribers.values { handler(event) }
             onCanonicalEvent?(root)
-        }
-        if let event = GatewaySessionEvent.parseLiveFrame(data) {
-            book.record(
-                sessionID: event.sessionID,
-                seq: event.seq,
-                epoch: event.epoch
-            )
-            saveBook()
+            if let live = GatewaySessionEvent.parseLiveFrame(data) {
+                book.record(
+                    sessionID: live.sessionID,
+                    seq: live.seq,
+                    epoch: live.epoch
+                )
+                saveBook()
+            }
             return
         }
-        // RPC 回帧：按 id 交续体（error 帧交 nil）
-        guard let root = try? JSONSerialization.jsonObject(with: data)
-            as? [String: Any],
-              let id = (root["id"] as? NSNumber)?.intValue
+        if let request = CanonicalEventParser.parseServerRequest(root) {
+            let stored = attached.values.first(
+                where: { $0.runtimeID == request.sessionID })?.storedID
+                ?? request.sessionID
+            onServerRequest?(request.method, stored, request.params)
+            for handler in requestSubscribers.values {
+                handler(request.method, stored, request.params)
+            }
+            return
+        }
+        // RPC 回帧：按 id 交续体（error 帧交 refusal）
+        guard let id = (root["id"] as? NSNumber)?.intValue
         else { return }
-        let result = GatewayRPCResultBox(dict: root["result"] as? [String: Any])
+        let result: GatewayRPCResultBox
+        if let error = root["error"] as? [String: Any] {
+            result = GatewayRPCResultBox(
+                dict: nil, refusal: CanonicalRPCRefusal.parse(error))
+        } else {
+            result = GatewayRPCResultBox(
+                dict: root["result"] as? [String: Any], refusal: nil)
+        }
         if let cont = pending.removeValue(forKey: id) {
             cont.resume(returning: result)
         } else {
             earlyResults[id] = result
+        }
+    }
+
+    func canonicalServerRequests(
+        storedSessionID: String
+    ) -> AsyncStream<CanonicalServerRequest> {
+        AsyncStream { continuation in
+            let key = UUID()
+            requestSubscribers[key] = { method, stored, params in
+                if stored == storedSessionID {
+                    continuation.yield(CanonicalServerRequest(method: method, params: params))
+                }
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor in
+                    self?.requestSubscribers[key] = nil
+                }
+            }
+        }
+    }
+
+    /// 直播事件流：先回放缓冲里同 admission 的帧（排队轮
+    /// 在前轮驱动期到达的帧不丢），再接直播。无 admission
+    /// 键的帧只走直播、不回放（防旧轮帧串入新轮）。
+    func canonicalEvents(
+        storedSessionID: String, admissionID: String?
+    ) -> AsyncStream<CanonicalLiveEvent> {
+        AsyncStream { continuation in
+            let key = UUID()
+            if let admissionID {
+                for event in eventBuffer
+                where event.sessionID == storedSessionID
+                    && event.admissionID == admissionID {
+                    continuation.yield(event)
+                }
+            }
+            eventSubscribers[key] = { event in
+                if event.sessionID == storedSessionID {
+                    continuation.yield(event)
+                }
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor in
+                    self?.eventSubscribers[key] = nil
+                }
+            }
         }
     }
 
@@ -380,67 +496,222 @@ final class GatewaySyncClient {
 
     // MARK: - canonical RPC（二期发送/忙时/未知态/停止/附件）
 
-    /// 通用 canonical RPC：回帧 result 字典，超时/断线返回 nil
-    /// （调用方按未知态处置：同 submission_id 重发或 receipt 查账，
-    /// 不做文本对账）。error 帧同样返回 nil 并记 lastError。
-    func rpc(_ verb: CanonicalVerb, params: [String: Any],
-             timeout: Double = 15) async -> [String: Any]? {
-        guard let socket, isReady else { return nil }
+    enum RPCOutcome {
+        case result([String: Any])
+        case refused(CanonicalRPCRefusal)
+        case unknown
+    }
+
+    /// 通用 canonical RPC：明确拒绝与未知态分开——拒绝才
+    /// 证明未受理，超时/断线一律未知（同键重发/receipt 收口）。
+    func rpcOutcome(
+        method: String, params: [String: Any], timeout: Double = 30
+    ) async -> RPCOutcome {
+        if let rpcResponderOverride {
+            return await rpcResponderOverride(method, params)
+        }
+        guard let socket, isReady else { return .unknown }
         let id = claimID()
         let resultTask = Task { await awaitResult(id: id) }
         guard let frame = GatewayHandshake.requestFrame(
-            id: id, method: verb.rawValue, params: params) else { return nil }
-        do { try await socket.send(.data(frame)) } catch { return nil }
+            id: id, method: method, params: params) else { return .unknown }
+        do { try await socket.send(.data(frame)) } catch { return .unknown }
         guard let box = await awaitWithTimeout(resultTask, seconds: timeout)
-        else { return nil }
-        return box.dict
+        else { return .unknown }
+        if let refusal = box.refusal { return .refused(refusal) }
+        guard let dict = box.dict else { return .unknown }
+        return .result(dict)
     }
 
-    func submit(sessionID: String, submissionID: String, text: String,
-                attachments: [CanonicalAttachment] = []) async -> CanonicalAdmission? {
-        guard let r = await rpc(.submit, params: CanonicalWire.params(
-            .submit, sessionID: sessionID, submissionID: submissionID,
-            text: text, attachments: attachments)) else { return nil }
+    private func rpcResult(_ verb: CanonicalVerb, params: [String: Any],
+                           timeout: Double = 15) async -> [String: Any]? {
+        if case .result(let dict) = await rpcOutcome(
+            method: verb.rawValue, params: params, timeout: timeout) {
+            return dict
+        }
+        return nil
+    }
+
+    /// 订阅会话（submit 的前置：未订阅服务端拒 permission_denied）。
+    /// session.resume 以 stored id 寻址，回 snapshot 带 runtime
+    /// id / execution_generation / running / queue_held。
+    @discardableResult
+    func attach(storedSessionID: String) async -> AttachedSession? {
+        if let hit = attached[storedSessionID],
+           isReady || rpcResponderOverride != nil { return hit }
+        guard isReady || rpcResponderOverride != nil else { return nil }
+        let outcome = await rpcOutcome(
+            method: "session.resume",
+            params: ["session_id": storedSessionID,
+                     "omit_messages": true])
+        guard case .result(let r) = outcome else { return nil }
+        let runtime = r["session_id"] as? String ?? storedSessionID
+        let session = AttachedSession(
+            storedID: storedSessionID, runtimeID: runtime,
+            generation: (r["execution_generation"] as? NSNumber)?.intValue,
+            running: r["running"] as? Bool ?? false,
+            queueHeld: r["queue_held"] as? Bool ?? false)
+        attached[storedSessionID] = session
+        return session
+    }
+
+    func attachedSession(storedSessionID: String) -> AttachedSession? {
+        attached[storedSessionID]
+    }
+
+    enum SubmitOutcome {
+        case admission(CanonicalAdmission)
+        case refused(CanonicalRPCRefusal)
+        case unknown
+    }
+
+    func submit(
+        storedSessionID: String, submissionID: String, text: String,
+        apiText: String? = nil, model: String? = nil,
+        provider: String? = nil, queued: Bool = false,
+        attachments: [CanonicalAttachment] = []
+    ) async -> SubmitOutcome {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return .unknown }
+        let params = CanonicalWire.params(
+            .submit, sessionID: session.runtimeID,
+            submissionID: submissionID, text: text,
+            attachments: attachments, queued: queued,
+            apiText: apiText, model: model, provider: provider)
+        switch await rpcOutcome(method: CanonicalVerb.submit.rawValue,
+                                params: params) {
+        case .result(let r):
+            if r["voice_stopped"] as? Bool == true {
+                return .refused(CanonicalRPCRefusal(
+                    code: "invalid_submission", message: "voice stopped"))
+            }
+            guard let admission = CanonicalAdmission.parse(r)
+            else { return .unknown }
+            if let generation = admission.generation {
+                attached[storedSessionID]?.generation = generation
+            }
+            return .admission(admission)
+        case .refused(let refusal):
+            // 会话已被回收：摘订阅缓存，调用方同键重投时重挂
+            if refusal.code == "4007" || refusal.code == "4001" {
+                attached[storedSessionID] = nil
+            }
+            return .refused(refusal)
+        case .unknown:
+            return .unknown
+        }
+    }
+
+    func receipt(storedSessionID: String, admissionID: String)
+        async -> CanonicalAdmission? {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return nil }
+        var params = CanonicalWire.params(
+            .receipt, sessionID: session.runtimeID,
+            admissionID: admissionID)
+        params["include_result"] = true
+        guard let r = await rpcResult(.receipt, params: params)
+        else { return nil }
         return CanonicalAdmission.parse(r)
     }
-    func receipt(sessionID: String, admissionID: String) async -> CanonicalAdmission? {
-        guard let r = await rpc(.receipt, params: CanonicalWire.params(
-            .receipt, sessionID: sessionID, admissionID: admissionID)) else { return nil }
-        return CanonicalAdmission.parse(r)
-    }
-    func resolveUnknown(sessionID: String, admissionID: String,
+
+    func resolveUnknown(storedSessionID: String, admissionID: String,
                         generation: Int?) async -> CanonicalAdmission? {
-        guard let r = await rpc(.resolveUnknown, params: CanonicalWire.params(
-            .resolveUnknown, sessionID: sessionID, admissionID: admissionID,
-            generation: generation)) else { return nil }
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let gen = generation ?? session.generation,
+              let r = await rpcResult(.resolveUnknown, params: CanonicalWire.params(
+                .resolveUnknown, sessionID: session.runtimeID,
+                admissionID: admissionID, generation: gen))
+        else { return nil }
         return CanonicalAdmission.parse(r)
     }
-    func steer(sessionID: String, text: String, generation: Int?) async -> Bool {
-        await rpc(.steer, params: CanonicalWire.params(
-            .steer, sessionID: sessionID, text: text, generation: generation)) != nil
+
+    /// session.steer 回执 status：queued/redirected/rejected；
+    /// nil＝未知（不许冒充未注入诱导重发）。
+    func steer(storedSessionID: String, text: String,
+               generation: Int?) async -> String? {
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let gen = generation ?? session.generation,
+              let r = await rpcResult(.steer, params: CanonicalWire.params(
+                .steer, sessionID: session.runtimeID,
+                text: text, generation: gen))
+        else { return nil }
+        return r["status"] as? String
     }
-    func interrupt(sessionID: String, generation: Int?,
+
+    func interrupt(storedSessionID: String, generation: Int?,
                    holdQueue: Bool = true) async -> Bool {
-        await rpc(.interrupt, params: CanonicalWire.params(
-            .interrupt, sessionID: sessionID, generation: generation,
-            holdQueue: holdQueue)) != nil
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let gen = generation ?? session.generation
+        else { return false }
+        return await rpcResult(.interrupt, params: CanonicalWire.params(
+            .interrupt, sessionID: session.runtimeID,
+            generation: gen, holdQueue: holdQueue)) != nil
     }
-    func cancelQueued(sessionID: String, admissionID: String) async -> Bool {
-        await rpc(.cancel, params: CanonicalWire.params(
-            .cancel, sessionID: sessionID, admissionID: admissionID)) != nil
+
+    func cancelQueued(storedSessionID: String, admissionID: String) async -> Bool {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return false }
+        return await rpcResult(.cancel, params: CanonicalWire.params(
+            .cancel, sessionID: session.runtimeID,
+            admissionID: admissionID)) != nil
     }
-    func resumeQueue(sessionID: String) async -> Bool {
-        await rpc(.resumeQueue, params: CanonicalWire.params(
-            .resumeQueue, sessionID: sessionID)) != nil
+
+    func resumeQueue(storedSessionID: String) async -> Bool {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return false }
+        return await rpcResult(.resumeQueue, params: CanonicalWire.params(
+            .resumeQueue, sessionID: session.runtimeID)) != nil
     }
-    /// 结构化附件：图片字节经 image.attach_bytes 上传，文件经
-    /// file.attach，submit 只带 attachments[{path,mime}]。
-    func attachImageBytes(sessionID: String, base64: String) async -> CanonicalAttachment? {
-        var params = CanonicalWire.params(.imageAttachBytes, sessionID: sessionID)
+
+    func approveOutcome(storedSessionID: String, generation: Int?,
+                        promptID: String, choice: String)
+        async -> RPCOutcome {
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let gen = generation ?? session.generation
+        else { return .unknown }
+        var params = CanonicalWire.params(
+            .submit, sessionID: session.runtimeID, generation: gen)
+        params.removeValue(forKey: "attachments")
+        params["prompt_id"] = promptID
+        params["choice"] = choice
+        return await rpcOutcome(method: "approval.respond", params: params)
+    }
+
+    func approve(storedSessionID: String, generation: Int?,
+                 promptID: String, choice: String) async -> Bool {
+        await approveOutcome(
+            storedSessionID: storedSessionID, generation: generation,
+            promptID: promptID, choice: choice).isResult
+    }
+
+    func clarifyRespond(storedSessionID: String, generation: Int?,
+                        promptID: String, answer: String) async -> Bool {
+        guard let session = await attach(storedSessionID: storedSessionID),
+              let gen = generation ?? session.generation
+        else { return false }
+        var params = CanonicalWire.params(
+            .submit, sessionID: session.runtimeID, generation: gen)
+        params.removeValue(forKey: "attachments")
+        params["prompt_id"] = promptID
+        params["answer"] = answer
+        return await rpcOutcome(method: "clarify.respond",
+                                params: params).isResult
+    }
+
+    /// 结构化附件：图片字节经 image.attach_bytes 上传，
+    /// submit 只带 attachments[{path,mime}]。
+    func attachImageBytes(storedSessionID: String, base64: String)
+        async -> CanonicalAttachment? {
+        guard let session = await attach(storedSessionID: storedSessionID)
+        else { return nil }
+        var params = CanonicalWire.params(
+            .imageAttachBytes, sessionID: session.runtimeID)
         params["content_base64"] = base64
-        guard let r = await rpc(.imageAttachBytes, params: params),
+        guard let r = await rpcResult(.imageAttachBytes, params: params),
               let path = r["path"] as? String else { return nil }
-        return CanonicalAttachment(path: path, mime: r["mime"] as? String)
+        return CanonicalAttachment(
+            path: path, mime: r["mime"] as? String ?? "image/jpeg")
     }
 
     // MARK: - 工具
@@ -468,7 +739,7 @@ final class GatewaySyncClient {
         pending = [:]
         earlyResults = [:]
         for cont in all.values {
-            cont.resume(returning: GatewayRPCResultBox(dict: nil))
+            cont.resume(returning: GatewayRPCResultBox(dict: nil, refusal: nil))
         }
     }
 
@@ -526,4 +797,12 @@ final class GatewaySyncClient {
 /// RPC result 字典的 Sendable 盒（MainActor 内传递用）。
 struct GatewayRPCResultBox: @unchecked Sendable {
     let dict: [String: Any]?
+    var refusal: CanonicalRPCRefusal? = nil
+}
+
+extension GatewaySyncClient.RPCOutcome {
+    var isResult: Bool {
+        if case .result = self { return true }
+        return false
+    }
 }

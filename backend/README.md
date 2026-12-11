@@ -64,3 +64,18 @@ OneDay iOS（SwiftUI）
 服务端首次读取会从私有卷的 `workspace/ideas/INBOX.md` 或历史根目录的 `ideas/INBOX.md` 导入旧条目，保留原文件。结构化存储启用后，新客户端和技能写同一份 SQLite。旧客户端继续改旧文件中的已有条目，这些改名和归档不会覆盖结构化记录。涉及多台设备时应一起升级客户端。切换前使用 Hermes 的实例备份保留旧状态。
 
 [两实例实测和复现命令](MANAGEMENT.md) · [远程通知与签名](PUSH.md) · [全部待办](TASKS.md)
+
+### 平台面补丁处置（治本二期主链切换，2026-12-12）
+
+判据分两层：①现行服不断——删补丁文件不改运行中容器/进程，
+仓内亦无构建/compose 路径自动套用 `backend/patches/*.patch`，
+故删文件本身不影响现行服；②重建/回滚不断——只有能力已由
+原装 Hermes + 插件部署证明可替代、或该面已明确退役且回滚
+不再需要时才删。混合补丁（平台面与未证明可替代面同文件）
+在 hunk 级归属与替代证明齐备前保留，不为清零冒险。
+
+本批已删：`0003-instance-ideas.patch`（ideas 已插件化，
+`plugin/oneday/feed_ideas.py`）、`0010-hermes-web-chat-shell.patch`
+与 `0011-hodie-webui-visual-pass.patch`（官方 Webapp 替代自研
+web shell/视觉面）。保留：`0001`、`0002`、`0004`–`0009`
+（混合面，含 feed 等未证明可由原装+插件替代的部分）。

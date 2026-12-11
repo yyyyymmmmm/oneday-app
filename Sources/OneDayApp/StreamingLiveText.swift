@@ -23,6 +23,8 @@ final class ChatLiveTurnStore {
     var machine = RunTurnStateMachine()
     var reasoningStartedAt: Date?
     @ObservationIgnored var lastEventSeq = -1
+    /// Canonical part fold (live == history RowBuilder input).
+    @ObservationIgnored var segmentReducer = SegmentReducer()
     @ObservationIgnored private var queue = StreamingSmoothQueue()
     @ObservationIgnored private var queuedPartID: String?
     @ObservationIgnored private var publishedStructure = -1
@@ -100,6 +102,7 @@ final class ChatLiveTurnStore {
     }
 
     func reset() {
+        segmentReducer = SegmentReducer()
         turnParts.reset()
         publishedText = ""
         publishedSegments = [:]

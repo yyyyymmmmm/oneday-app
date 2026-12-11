@@ -54,10 +54,10 @@ final class BasicsFixBatchAppTests: XCTestCase {
         stored.markSendState(.delivered, in: readContext)
         XCTAssertEqual(stored.sendState, .delivered)
         XCTAssertFalse(stored.sendFailed)
-        XCTAssertNil(stored.deliveryState)
+        XCTAssertNotEqual(stored.sendState, .pending)
     }
 
-    func testLegacyPendingEntryRestoresQueuedState() throws {
+    func testLegacyPendingEntryRestoresPendingState() throws {
         let container = try makeContainer()
         let context = container.mainContext
         let thread = ChatThread(title: "存量")
@@ -66,11 +66,12 @@ final class BasicsFixBatchAppTests: XCTestCase {
             role: "user", content: "旧待发", thread: thread
         )
         context.insert(entry)
-        // 存量形态：只有旧 deliveryState、无新字段
-        entry.deliveryState = "pending"
+        // Pending is the single parked-state source.
+        entry.sendStateRaw = ChatSendState.pending.rawValue
         try context.save()
-        XCTAssertNil(entry.sendStateRaw)
-        XCTAssertEqual(entry.sendState, .queued)
+        XCTAssertEqual(entry.sendStateRaw, ChatSendState.pending.rawValue)
+        XCTAssertEqual(entry.sendState, .pending)
+        XCTAssertTrue(entry.isPendingSend)
     }
 
     func testBootstrapUsesPrimaryWhenHealthy() throws {

@@ -379,7 +379,7 @@ extension ChatSchemaV1 {
             case .accepted, .delivered:
                 sendFailed = false
                 deliveryState = nil
-            case .queued, .uploading, .linking, .sending:
+            case .pending, .queued, .uploading, .linking, .sending:
                 break
             }
             try? context.save()

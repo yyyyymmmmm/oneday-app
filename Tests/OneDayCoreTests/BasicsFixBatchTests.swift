@@ -189,7 +189,7 @@ final class BasicsFixBatchTests: XCTestCase {
                 rawValue: nil, sendFailed: false,
                 deliveryState: "pending"
             ),
-            .queued
+            .pending
         )
         XCTAssertNil(
             ChatSendState.restored(

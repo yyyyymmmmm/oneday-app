@@ -119,7 +119,7 @@ final class RewindActionAssemblyTests: XCTestCase {
         )
         // 待发/失败不是已落定
         let pending = entry(role: "user", rowID: 11)
-        pending.deliveryState = "pending"
+        pending.sendStateRaw = ChatSendState.pending.rawValue
         XCTAssertFalse(pending.canEditSent)
         let failed = entry(role: "user", rowID: 11)
         failed.sendFailed = true
@@ -150,7 +150,7 @@ final class RewindActionAssemblyTests: XCTestCase {
                 .canRegenerateCandidate
         )
         let pending = entry(role: "assistant", rowID: 12)
-        pending.deliveryState = "pending"
+        pending.sendStateRaw = ChatSendState.pending.rawValue
         XCTAssertFalse(pending.canRegenerateCandidate)
     }
 

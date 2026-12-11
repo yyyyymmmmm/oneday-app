@@ -14,6 +14,9 @@ import Foundation
 /// - 上传进度只认 URLSession 实际已发送字节，聚合
 ///   后单调递增，不用计时器伪造百分比。
 public enum ChatSendState: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Parked before submission (offline/prepare failure):
+    /// durable outbox state, distinct from an in-pump queue.
+    case pending
     case queued
     case uploading
     case linking
@@ -37,14 +40,21 @@ public enum ChatSendState: String, Codable, CaseIterable, Equatable, Sendable {
     /// 旧字段兼容读口：新字段缺失时，依次按失败标
     /// 记、待发标记还原。两者都没有即无待发状态。
     public static func restored(
-        rawValue: String?, sendFailed: Bool, deliveryState: String?
+        rawValue: String?, sendFailed: Bool
     ) -> ChatSendState? {
         if let rawValue, let state = ChatSendState(rawValue: rawValue) {
             return state
         }
         if sendFailed { return .failed }
-        if deliveryState == "pending" { return .queued }
         return nil
+    }
+
+    /// Frozen-schema compatibility only (V1-V5 models).
+    public static func restored(
+        rawValue: String?, sendFailed: Bool, deliveryState: String?
+    ) -> ChatSendState? {
+        if deliveryState == "pending" { return .pending }
+        return restored(rawValue: rawValue, sendFailed: sendFailed)
     }
 
     /// 进程重启后仍应留在待发队列里的状态。`failed`
@@ -52,7 +62,7 @@ public enum ChatSendState: String, Codable, CaseIterable, Equatable, Sendable {
     /// 状态可由恢复逻辑重新接管。
     public var remainsInQueue: Bool {
         switch self {
-        case .queued, .uploading, .linking, .sending,
+        case .pending, .queued, .uploading, .linking, .sending,
              .accepted, .failed:
             return true
         case .delivered:
@@ -62,7 +72,7 @@ public enum ChatSendState: String, Codable, CaseIterable, Equatable, Sendable {
 
     public var mayAutoResume: Bool {
         switch self {
-        case .queued, .uploading, .linking:
+        case .pending, .queued, .uploading, .linking:
             return true
         case .sending, .accepted, .failed, .delivered:
             return false

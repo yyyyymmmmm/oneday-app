@@ -174,20 +174,3 @@ public struct MemoryInsightItem: Decodable, Equatable, Sendable, Identifiable {
         }
     }
 }
-
-
-/// 中途插话纠偏回执（POST /v1/runs/{run_id}/steer）
-public struct RunSteerReceipt: Decodable, Equatable, Sendable {
-    public let runID: String
-    public let accepted: Bool
-
-    private enum CodingKeys: String, CodingKey {
-        case runID = "run_id"
-        case accepted
-    }
-
-    public init(runID: String, accepted: Bool) {
-        self.runID = runID
-        self.accepted = accepted
-    }
-}

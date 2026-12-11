@@ -31,16 +31,6 @@ import XCTest
 @MainActor
 final class ChatNativeRowHeightFittingTests: XCTestCase {
 
-    func testImagePreparationPreservesQuotedMultilineTailAndPhotoOrder() async throws {
-        let text = "引用上一条\n第一行\n第二行"
-        let encoded = try await ChatView.attachOutgoingImages(
-            [Data([0x01]), Data([0x02])], to: ChatMessage(role: "user", content: text)
-        )
-        XCTAssertEqual(encoded, ChatMessage(role: "user", text: text, imageDataURLs: [
-            "data:image/jpeg;base64,AQ==", "data:image/jpeg;base64,Ag=="
-        ]))
-    }
-
     private let screenW: CGFloat = 402
     private var contentW: CGFloat { screenW - 40 }
     private var textW: CGFloat {

@@ -321,7 +321,7 @@ final class ChatReliabilityOfflineTests: XCTestCase {
         )
         context.insert(entry)
         try context.save()
-        XCTAssertNil(entry.deliveryState)
+        XCTAssertNotEqual(entry.sendState, .pending)
         XCTAssertFalse(entry.isPendingSend)
 
         entry.markPendingSend(in: context)
@@ -330,7 +330,7 @@ final class ChatReliabilityOfflineTests: XCTestCase {
         let fetched = try fresh.fetch(FetchDescriptor<ChatEntry>())
         XCTAssertEqual(fetched.count, 1)
         XCTAssertEqual(fetched.first?.content, "断网时写下的消息")
-        XCTAssertEqual(fetched.first?.deliveryState, "pending")
+        XCTAssertEqual(fetched.first?.sendState, .pending)
         XCTAssertTrue(fetched.first?.isPendingSend == true)
     }
 

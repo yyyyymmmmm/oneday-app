@@ -8,17 +8,10 @@ import SwiftData
 /// 0.4.0（审计 §3.4）：服务端会话与本地线程的映射打通
 /// ——续聊导入时把服务端会话 id 落在 serverSessionID，
 /// 再点同一条服务端会话按 id 找回本线程、不重复导入。
-/// §332（根治版包 3）版本链：本文件两模型（Chat-
-/// Thread/ChatEntry）是**现行版本 ChatSchemaV4** 的
-/// 模型集（凭据回执升版：ChatEntry 加 vault-
-/// ReceiptService 可选字段）。V1/V2/V3 已复制冻结
-/// 在 ChatSchemaV1Models.swift／ChatSchemaV2-
-/// Models.swift／ChatSchemaV3Models.swift、永不再
-/// 改；下一次结构变更同规程：冻结 V4、新模型进
-/// ChatSchemaV5 并在 ChatMigrationPlan 追加迁移段
-/// （见 ChatSchema.swift）。指纹由 Schema-
-/// FoundationAppTests 钉死，原地改动必然在 CI 触
-/// 发红。
+/// §332 版本链：本文件两模型是现行 ChatSchemaV6。
+/// V6 删除 ChatEntry 旧待发双写字段，待发只认
+/// ChatSendState.pending；V1-V5 已复制冻结、永不再
+/// 改。下一次结构变更同规程冻结 V6 并追加迁移段。
 @Model
 final class ChatThread {
     var id: UUID
@@ -267,16 +260,13 @@ final class ChatEntry {
     /// （默认 false、SwiftData 轻量迁移，同 isPinned
     /// 先例）
     var sendFailed: Bool = false
-    /// §237（基础正解批 P1）：发送队列状态原值
-    /// （Core ChatSendState）——待发/上传中/链接中/
-    /// 发送中/失败/已投递的唯一新口径。sendFailed
-    /// 与 deliveryState 只作存量兼容读口，新写入走
-    /// markSendState 同步维护，不许再散写状态字面量
-    /// （可选＋默认 nil、SwiftData 轻量迁移）
+    /// 发送队列状态原值（Core ChatSendState）：
+    /// pending/queued/uploading/linking/sending/
+    /// accepted/failed/delivered 唯一口径。
     var sendStateRaw: String? = nil
     /// 台账 154（DESIGN §383）：消息级幂等身份——
     /// 本条用户消息的 client_message_id：首轮驱动
-    /// （driveRun）时铸造并落盘，此后一切重发（发
+    /// （performSubmit）时铸造并落盘，此后一切重发（发
     /// 件箱自动重试/手点重发/中段复制重发）复用同
     /// 一 id 出队，服务端（hermes-deploy 1.5.0 起）
     /// 按此 id 在 24h 窗口内回原 run，治「已受理而
@@ -308,17 +298,6 @@ final class ChatEntry {
         guard let turnOwnerID, turnPartRole == "answer" || turnPartRole == "partialAnswer" else { return nil }
         return StreamingRowIdentity.streamRowKey(userEntryID: turnOwnerID.uuidString)
     }
-    /// 聊天可靠性包（2026-11-13）：发送投递状态——
-    /// nil＝已投递/不适用；"pending"＝本条已在本地
-    /// 落盘成形、但服务端尚未受理（发送准备阶段的
-    /// 上传/链接失败）。旧口径下这类失败直接删条目
-    /// （用户原话「网络断开之后就消失了」的一条实
-    /// 证路径：断网点发送、消息先上屏、链接失败后
-    /// 被删）；新口径条目保留、气泡下挂「未发送 ·
-    /// 点按重发」，重发受理后由 driveRun 清回 nil
-    /// （可选＋默认 nil、SwiftData 轻量迁移，同
-    /// imageDatasData 先例）
-    var deliveryState: String? = nil
     var createdAt: Date
     var thread: ChatThread?
 
@@ -473,19 +452,14 @@ final class ChatEntry {
             && !(sendState?.remainsInQueue ?? false)
     }
 
-    /// 待发条目（聊天可靠性包）：deliveryState 的
-    /// 读口收口在此——呈现（气泡下「未发送」行）、
-    /// 守卫（种子排除／整段替换跳过）与重发入口共
-    /// 用，不许散写字面量比对
+    /// Parked-before-submission entry. Single source:
+    /// ChatSendState.pending in sendStateRaw.
     var isPendingSend: Bool {
-        deliveryState == "pending"
+        sendState == .pending
     }
 
-    /// 未获服务端确认的在途发送（§414 增补，断网
-    /// 发送态规格 5.3）：呈现层单点谓词——气泡浅
-    /// 色态共用此口，不再读 deliveryState（该字段
-    /// 保留存量兼容与种子/半截守卫语义，不再承担
-    /// 呈现）。判据只认发送状态机：remainsInQueue
+    /// 未获服务端确认的在途发送：呈现层单点谓词。
+    /// 判据只认发送状态机：remainsInQueue
     /// 四态（queued/uploading/linking/sending）在途
     /// 未确认；败态由泡下失败行分工、泡体回正常
     /// 色，故同式排除 sendFailed（.failed 的
@@ -506,26 +480,18 @@ final class ChatEntry {
     /// 本轮条目＋输入退回发送舱，断网时用户眼里即
     /// 「刚发的消息没了」）
     func markPendingSend(in context: ModelContext) {
-        deliveryState = "pending"
-        sendStateRaw = ChatSendState.queued.rawValue
+        sendStateRaw = ChatSendState.pending.rawValue
+        sendFailed = false
         try? context.save()
     }
 
-    /// §237 发送状态读口：新字段优先，存量条目按
-    /// sendFailed/deliveryState 兼容还原（Core
-    /// ChatSendState.restored 单点裁决）。
     var sendState: ChatSendState? {
         ChatSendState.restored(
-            rawValue: sendStateRaw,
-            sendFailed: sendFailed,
-            deliveryState: deliveryState
-        )
+            rawValue: sendStateRaw, sendFailed: sendFailed)
     }
 
-    /// §237 发送状态统一写口：状态原值落盘，并同步
-    /// 旧失败标记，避免新旧呈现读到两本账。queued
-    /// 不改 deliveryState——它另有种子/半截守卫的
-    /// 既有语义，不许状态字段顺手改变它们。
+    /// 发送状态统一写口：状态原值落盘，并同步
+    /// sendFailed 呈现标记。
     func markSendState(
         _ state: ChatSendState, in context: ModelContext, save: Bool = true
     ) {
@@ -538,8 +504,7 @@ final class ChatEntry {
             // 待发标记（§426 呈现口径）；两者的差别
             // 只在发件箱记账语义（Core remainsInQueue）
             sendFailed = false
-            deliveryState = nil
-        case .queued, .uploading, .linking, .sending:
+        case .pending, .queued, .uploading, .linking, .sending:
             break
         }
         if save {

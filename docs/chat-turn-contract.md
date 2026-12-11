@@ -1,8 +1,9 @@
 # Chat turn contract (canonical authority, phase 2)
 
 Retired: the old runs contract (`POST /v1/runs`, busy_mode wire, status
-polling + transcript guessing) is superseded by this document; code paths
-still on runs are tracked as phase-2 remaining work, not as contract.
+polling + transcript guessing) is superseded by this document. The main
+ChatView send/event/control chain now uses canonical verbs; runs delivery,
+events, status polling and control endpoints are deleted from Sources.
 
 ## Wire behavior
 - One dialect: WS `/api/ws`, `client.capabilities` on every socket,
@@ -38,7 +39,21 @@ still on runs are tracked as phase-2 remaining work, not as contract.
   whole-turn fold. Streaming: adaptive apply 50/90/150ms, layout throttle,
   precise change set, anchor/follow, tail-160 windowing.
 
-## Known gaps
-- Main ChatView send chain still drives runs until canonical event
-  consumption replaces runEvents; core + WS RPC verbs landed first so the
-  swap is one seam. Real-device busy/stop/attachment proof pending device.
+## Implementation notes / known gaps
+- Ledger identity: `RunLedgerEntry.runID` is retained as the persisted
+  field name but now stores the canonical admission_id. Submission identity
+  remains clientMessageID = submission_id.
+- Approval/clarify server requests are durable ledger state
+  (`pendingApprovals` / `pendingClarify`) and restore in the foreground
+  dock after navigation or process death.
+- Parked sends use the single `ChatSendState.pending` state (schema V6);
+  the old dual-write field survives only in frozen V1–V5 schema copies and
+  the legacy feedback JSON decode key.
+- Historical transcript `@file:` expanded-block parsing remains for old
+  messages; new sends never assemble `@file:` text.
+- Client-tool/device-tool pilot deleted: upstream canonical has no
+  client-tool verb. Local device-context injection remains send-time
+  `api_text`; model-invoked `set_appearance` has no canonical replacement
+  yet and is a real feature gap.
+- Real-device busy/stop/attachment proof remains pending device evidence;
+  simulator/scripted-gateway tests do not substitute for it.

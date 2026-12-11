@@ -81,7 +81,7 @@ final class RowIncrementalEquivalenceS2Tests: XCTestCase {
         entry.reactionsData = Data([9, 9])
         entry.sendFailed = false
         entry.sendStateRaw = "sent"
-        entry.deliveryState = nil
+        entry.sendStateRaw = nil
         entry.createdAt = Date(
             timeIntervalSinceReferenceDate: 780_000_000
         )
@@ -262,7 +262,7 @@ final class RowIncrementalEquivalenceS2Tests: XCTestCase {
             ("reactionsData", { $0.reactionsData = Data([8]) }),
             ("sendFailed", { $0.sendFailed = true }),
             ("sendStateRaw", { $0.sendStateRaw = "failed" }),
-            ("deliveryState", { $0.deliveryState = "pending" }),
+            ("sendStateRaw", { $0.sendStateRaw = ChatSendState.pending.rawValue }),
             ("createdAt", { e in
                 e.createdAt = e.createdAt.addingTimeInterval(60)
             }),

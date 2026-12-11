@@ -107,8 +107,8 @@ final class StreamingPresentation485Tests: XCTestCase {
             seal.contains("sealCurrentText("),
             "封段拍须先由有序部件封段")
         XCTAssertTrue(
-            seal.contains("streamQueue.reset()"),
-            "封段须复位匀速队列")
+            seal.contains("flushStreamPublish()"),
+            "封段须全量发布")
         for retired in [
             "promoteSealedSegmentToTimeline",
             "modelContext.insert",
@@ -154,7 +154,7 @@ final class StreamingPresentation485Tests: XCTestCase {
         XCTAssertFalse(rows.contains("liveTurnStore.publishedText."))
         let live = try segment(
             chatView,
-            from: "func liveStreamingRow(",
+            from: "func liveStreamingRows(",
             to: "func liveStreamRowKey()"
         )
         XCTAssertFalse(live.contains("liveTurnStore.publishedText."))
@@ -164,26 +164,26 @@ final class StreamingPresentation485Tests: XCTestCase {
 
     /// 行集组装：直播行优先于占位行（同 if 分
     /// 支内先问直播行、回落占位行）
-    func testNativeRowsPreferLiveRowOverPlaceholder() throws {
+    func testNativeRowsPreferLiveRowOverActivity() throws {
         let rows = try segment(
             chatView,
             from: "func nativeRows()",
             to: "func nativeEntryRow("
         )
         let liveIndex = try XCTUnwrap(
-            rows.range(of: "liveStreamingRow(")?.lowerBound)
-        let placeholderIndex = try XCTUnwrap(
-            rows.range(of: "livePlaceholderRow(")?.lowerBound)
+            rows.range(of: "liveStreamingRows(")?.lowerBound)
+        let activityIndex = try XCTUnwrap(
+            rows.range(of: "liveActivityRow(")?.lowerBound)
         XCTAssertLessThan(
-            liveIndex, placeholderIndex,
-            "直播行须先于占位行判定")
+            liveIndex, activityIndex,
+            "直播行须先于活动行判定")
     }
 
     /// 直播行四守卫与行键/临界高口径
     func testLiveRowGuardsKeyAndProvisionalHeight() throws {
         let row = try segment(
             chatView,
-            from: "func liveStreamingRow(",
+            from: "func liveStreamingRows(",
             to: "func liveStreamRowKey()"
         )
         // 0.51.0 改钉（判读 B2）：gen4StreamingEnabled
@@ -219,8 +219,8 @@ final class StreamingPresentation485Tests: XCTestCase {
     func testLiveWidthFollowsSettledClassification() throws {
         let content = try segment(
             chatView,
-            from: "func liveStreamingContent(",
-            to: "static func liveHeightBucket"
+            from: "func liveStreamingRows(",
+            to: "struct TurnStepsSummary"
         )
         XCTAssertTrue(
             content.contains("assistantBubble"),
@@ -266,26 +266,6 @@ final class StreamingPresentation485Tests: XCTestCase {
     /// tionArmed 随思考呈现二修整根删除——新发轮
     /// 改以有序部件/呈现态复位待发，心跳改独立
     /// startPublishTicker 任务在 driveRun 内启停）
-    func testDriveRunArmsPresentationAndTicker() throws {
-        let drive = try segment(
-            chatView,
-            from: "func driveRun(",
-            to: "func followRunEvents("
-        )
-        XCTAssertFalse(
-            drive.contains("streamAssembler"),
-            "旧段有序部件不许复活")
-        XCTAssertTrue(
-            drive.contains("resetStreamPresentation()"),
-            "新发轮须复位呈现态待发")
-        XCTAssertTrue(
-            drive.contains("startPublishTicker()"),
-            "发布心跳须由 driveRun 启动")
-        XCTAssertTrue(
-            drive.contains("tickStreamPublish()"),
-            "心跳须在 driveRun 期驱动队列排空")
-    }
-
     /// 呈现视图：只走块级切分、逐词元件不复活
     func testLiveTextViewUsesBlockSegmenterOnly() throws {
         let view = try source(

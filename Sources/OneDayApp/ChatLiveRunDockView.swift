@@ -11,10 +11,6 @@ struct ChatLiveRunDockView: View {
     let pendingApproval: RunApprovalPrompt?
     var approvalSubmitting = false
     let pendingClarify: RunClarifyPrompt?
-    /// 客户端工具现调的只读状态卡数据（2026-12-02
-    /// 试点）：执行自动完成、卡只负责「让用户看见
-    /// 在读什么」，无按钮、不等点按（设计稿 §3.4）
-    var pendingClientTool: RunClientToolPrompt? = nil
     let onRespondApproval: (RunApprovalPrompt, String) -> Void
     let onRespondClarify: (RunClarifyPrompt, String) -> Void
 
@@ -133,7 +129,7 @@ struct ChatLiveRunDockView: View {
                 .transition(.opacity)
             }
 
-            // 运行中实时审批卡片（POST /v1/runs/{id}/approval）
+            // 运行中实时审批卡片（approval.respond）
             if let approval = pendingApproval {
                 liveApprovalCard(approval)
                     .disabled(approvalSubmitting)
@@ -144,7 +140,7 @@ struct ChatLiveRunDockView: View {
                     )
             }
 
-            // 运行中多选澄清卡片（POST /v1/runs/{id}/clarify）
+            // 运行中多选澄清卡片（clarify.respond）
             if let clarify = pendingClarify {
                 liveClarifyCard(clarify)
                     .transition(
@@ -152,13 +148,6 @@ struct ChatLiveRunDockView: View {
                             ? .opacity
                             : .move(edge: .top).combined(with: .opacity)
                     )
-            }
-
-            // 客户端工具现调状态卡（只读：让用户看见
-            // 正在读什么，执行完由事件流自动收起）
-            if let clientTool = pendingClientTool {
-                liveClientToolCard(clientTool)
-                    .transition(.opacity)
             }
 
             // 展开的实时工具流（分身 / CLI / 云电脑原生卡片）
@@ -239,42 +228,6 @@ struct ChatLiveRunDockView: View {
                 .background(primary ? DesignTokens.accent : DesignTokens.cardSurface, in: Capsule())
         }
         .buttonStyle(.odPressable)
-    }
-
-    /// 客户端工具状态卡：图标随类目（定位/日历/提
-    /// 醒），文案走 RunClientToolPrompt.statusText
-    /// 的人话句；无任何按钮——只读免审批，关供靠
-    /// 系统权限与 App 内开关（单一真源）
-    @ViewBuilder
-    private func liveClientToolCard(
-        _ prompt: RunClientToolPrompt
-    ) -> some View {
-        let icon: String = {
-            switch prompt.toolName {
-            case ClientToolName.location: return "location.fill"
-            case ClientToolName.calendar: return "calendar"
-            case ClientToolName.reminders: return "checklist"
-            default: return "iphone"
-            }
-        }()
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(DesignTokens.accent)
-            Text(prompt.statusText)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(DesignTokens.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            ProgressView().controlSize(.mini)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            DesignTokens.cardSurface,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
     }
 
     @ViewBuilder

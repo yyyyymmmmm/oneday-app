@@ -18,7 +18,7 @@ final class FeedbackIdempotencyTests: XCTestCase {
     private let cid = "123e4567-e89b-12d3-a456-426614174000"
 
     private func pendingEntry(
-        deliveryState: FeedbackDeliveryState = .pending
+        submissionState: FeedbackSubmissionState = .pending
     ) -> FeedbackHistoryEntry {
         FeedbackHistoryEntry(
             ticketID: "OD-ABC123",
@@ -29,7 +29,7 @@ final class FeedbackIdempotencyTests: XCTestCase {
             submittedAt: Date(timeIntervalSince1970: 800_000_000),
             id: cid,
             clientSubmissionID: cid,
-            deliveryState: deliveryState,
+            submissionState: submissionState,
             resendMessage: "测试正文全文",
             resendContact: nil
         )
@@ -134,7 +134,7 @@ final class FeedbackIdempotencyTests: XCTestCase {
         // 不变，upsert 才能按 id 找到同一条替换
         var confirmed = pendingEntry()
         confirmed.ticketID = "OD-20261202-EEEE"
-        confirmed.deliveryState = .confirmed
+        confirmed.submissionState = .confirmed
         XCTAssertEqual(confirmed.id, cid)
         XCTAssertEqual(confirmed.clientSubmissionID, cid)
         XCTAssertEqual(confirmed.ticketID, "OD-20261202-EEEE")
@@ -156,20 +156,20 @@ final class FeedbackIdempotencyTests: XCTestCase {
         FeedbackHistoryStore.upsert(pendingEntry())
         var confirmed = pendingEntry()
         confirmed.ticketID = "OD-20261202-FFFF"
-        confirmed.deliveryState = .confirmed
+        confirmed.submissionState = .confirmed
         FeedbackHistoryStore.upsert(confirmed)
         let loaded = FeedbackHistoryStore.load()
         XCTAssertEqual(loaded.count, 1)
         XCTAssertEqual(loaded.first?.ticketID, "OD-20261202-FFFF")
-        XCTAssertEqual(loaded.first?.deliveryState, .confirmed)
+        XCTAssertEqual(loaded.first?.submissionState, .confirmed)
         FeedbackHistoryStore.remove(id: cid)
         XCTAssertTrue(FeedbackHistoryStore.load().isEmpty)
     }
 
     func testCanResendOnlyForUnconfirmedWithPayload() {
-        XCTAssertTrue(pendingEntry(deliveryState: .unconfirmed).canResend)
-        XCTAssertFalse(pendingEntry(deliveryState: .pending).canResend)
-        XCTAssertFalse(pendingEntry(deliveryState: .confirmed).canResend)
+        XCTAssertTrue(pendingEntry(submissionState: .unconfirmed).canResend)
+        XCTAssertFalse(pendingEntry(submissionState: .pending).canResend)
+        XCTAssertFalse(pendingEntry(submissionState: .confirmed).canResend)
     }
 
     // MARK: - 送达对账（纯函数）
@@ -179,12 +179,12 @@ final class FeedbackIdempotencyTests: XCTestCase {
             ticketID: "OD-20261202-GGGG", status: .received
         )
         let (entries, fetched) = FeedbackStatusSync.resolveDeliveries(
-            entries: [pendingEntry(deliveryState: .unconfirmed)],
+            entries: [pendingEntry(submissionState: .unconfirmed)],
             resolutions: [cid: resolution]
         )
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries[0].ticketID, "OD-20261202-GGGG")
-        XCTAssertEqual(entries[0].deliveryState, .confirmed)
+        XCTAssertEqual(entries[0].submissionState, .confirmed)
         XCTAssertEqual(entries[0].id, cid)
         XCTAssertEqual(fetched, ["OD-20261202-GGGG": .received])
     }
@@ -199,17 +199,17 @@ final class FeedbackIdempotencyTests: XCTestCase {
             submittedAt: Date(timeIntervalSince1970: 800_000_000)
         )
         let (entries, fetched) = FeedbackStatusSync.resolveDeliveries(
-            entries: [pendingEntry(deliveryState: .unconfirmed), confirmedEntry],
+            entries: [pendingEntry(submissionState: .unconfirmed), confirmedEntry],
             resolutions: [:]
         )
-        XCTAssertEqual(entries[0].deliveryState, .unconfirmed)
+        XCTAssertEqual(entries[0].submissionState, .unconfirmed)
         XCTAssertEqual(entries[1], confirmedEntry)
         XCTAssertTrue(fetched.isEmpty)
     }
 
     func testRefreshListsSplitByDeliveryState() {
         let entries = [
-            pendingEntry(deliveryState: .unconfirmed),
+            pendingEntry(submissionState: .unconfirmed),
             FeedbackHistoryEntry(
                 ticketID: "OD-20261201-OLD2",
                 category: .other,
@@ -243,16 +243,16 @@ final class FeedbackIdempotencyTests: XCTestCase {
             [FeedbackHistoryEntry].self, from: Data(legacy.utf8)
         )
         XCTAssertEqual(decoded.count, 1)
-        XCTAssertEqual(decoded[0].deliveryState, .confirmed)
+        XCTAssertEqual(decoded[0].submissionState, .confirmed)
         XCTAssertNil(decoded[0].clientSubmissionID)
         XCTAssertFalse(decoded[0].canResend)
     }
 
     func testDeliveryStateContractRawValues() {
-        XCTAssertEqual(FeedbackDeliveryState.pending.rawValue, "pending")
-        XCTAssertEqual(FeedbackDeliveryState.confirmed.rawValue, "confirmed")
-        XCTAssertEqual(FeedbackDeliveryState.unconfirmed.rawValue, "unconfirmed")
-        XCTAssertEqual(FeedbackDeliveryState.unconfirmed.displayName, "未确认送达")
+        XCTAssertEqual(FeedbackSubmissionState.pending.rawValue, "pending")
+        XCTAssertEqual(FeedbackSubmissionState.confirmed.rawValue, "confirmed")
+        XCTAssertEqual(FeedbackSubmissionState.unconfirmed.rawValue, "unconfirmed")
+        XCTAssertEqual(FeedbackSubmissionState.unconfirmed.displayName, "未确认送达")
     }
 
     // MARK: - 接线结构钉

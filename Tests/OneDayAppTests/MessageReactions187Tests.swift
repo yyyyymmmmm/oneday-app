@@ -60,9 +60,9 @@ final class MessageReactions187Tests: XCTestCase {
         )
         user.serverRowID = 7
         XCTAssertTrue(user.canReact)
-        user.deliveryState = "pending"
+        user.sendStateRaw = ChatSendState.pending.rawValue
         XCTAssertFalse(user.canReact, "待发条目不可反应")
-        user.deliveryState = nil
+        user.sendStateRaw = nil
         user.sendFailed = true
         XCTAssertFalse(user.canReact, "发送失败条目不可反应")
         // 工具卡数据在身的条目不是发言行

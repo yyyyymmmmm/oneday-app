@@ -39,7 +39,7 @@
 
 ## 客户端交付与待验事项
 
-- [x] **网页端产品化视觉**　保留 Hermes 原生 PTY/TUI 能力，补齐聊天工作区顶栏、连接状态、新建会话、面板切换和小屏布局；同时更新实际挂载的 `webui/` 用户入口，使侧栏、聊天消息、输入区、内容卡片和中枢抽屉与 iOS 产品表面统一。改动分别保存在 `backend/patches/0010-hermes-web-chat-shell.patch` 与 `backend/patches/0011-hodie-webui-visual-pass.patch`。
+- [x] **网页端产品化视觉**　保留 Hermes 原生 PTY/TUI 能力，补齐聊天工作区顶栏、连接状态、新建会话、面板切换和小屏布局；同时更新实际挂载的 `webui/` 用户入口，使侧栏、聊天消息、输入区、内容卡片和中枢抽屉与 iOS 产品表面统一。改动曾保存在 0010/0011 补丁；二期主链切换已删两补丁文件，官方 Webapp 替代该表面（现行服判据见 backend/README.md）。
 - [x] **网页端静态校验**　`git diff --check` 和 `node --check backend/hermes/webui/app.js` 通过。当前环境没有可用浏览器，网页视觉尚未做浏览器截图验收。
 - [x] **本地 Hermes 实例**　NAS `hermes-web-dev` 已更新并重启，Dashboard 返回 302、Gateway 返回 200；更新前数据已保存为一致性备份 `data-consistent-before-20261208.tar.gz`。
 - [x] **客户端分支推送**　`codex/oneday-hermes-local-1.0.7` 已通过 SSH 推送到 GitHub，远端已接受提交 `7768b1fb`。

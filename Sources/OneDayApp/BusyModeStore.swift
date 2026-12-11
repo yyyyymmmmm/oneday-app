@@ -10,22 +10,6 @@ import SwiftData
 /// 已打断上一轮）。全走 UserDefaults 小账——条目本体不加
 /// SwiftData 字段、不动 schema；账丢了只丢徽标与模式记忆，不丢消息。
 enum BusyModeStore {
-    enum RequeueResult { case prepared(ChatEntry), alreadyPrepared, ambiguous }
-
-    @MainActor static func prepareUnconsumedSteer(thread: ChatThread, runID: String, text: String, context: ModelContext) -> RequeueResult {
-        let matches = thread.entries.filter {
-            $0.role == "user" && $0.steerTargetRunID == runID && $0.content.trimmingCharacters(in: .whitespacesAndNewlines) == text
-        }
-        guard matches.count == 1, let entry = matches.first else { return .ambiguous }
-        guard entry.turnPartRole != "requeuedSteer" else { return .alreadyPrepared }
-        entry.turnPartRole = "requeuedSteer"
-        entry.turnOwnerID = entry.id
-        entry.clientMessageID = UUID().uuidString
-        setEntryMode(.queue, for: entry.id)
-        setBadge(.degradedQueue, for: entry.id)
-        entry.markPendingSend(in: context)
-        return .prepared(entry)
-    }
     private static let entryModesKey = "busyMode.entryModes"
     private static let badgesKey = "busyMode.badges"
     private static let cap = 300

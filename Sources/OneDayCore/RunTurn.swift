@@ -1,33 +1,21 @@
 import Foundation
 
-/// 任务制生成通道（/v1/runs）的客户端契约与状态机
-/// （0.31.0，DESIGN-V4 §58）。本质依据：生成与连接分
-/// 家——提交返回 run_id、生成在服务端独立跑完、结果
-/// 落服务端会话 transcript；客户端断线/切后台/被杀
-/// 都不取消生成，回来只做对账（status 轮询＋events
-/// 重挂＋transcript 落定）。判定与实证见
-/// oneday-design-review/hermes-generation-lifecycle-
-/// analysis-20261110.md 与 §58 探针实录。
-///
-/// 本文件全部为纯值类型/纯函数：线上 DTO 的宽容解
-/// 码、events SSE 帧解析、轮次状态机转移、待对账账
-/// 本的增删查、transcript 本轮落定提取。网络动作在
-/// App 层 HermesClient，驱动在 ChatView。
+/// Canonical admission 轮次的本地状态机与账本。
+/// 生成与连接分家：prompt.submit 返回 admission，
+/// 生成在服务端独立跑完、结果落 transcript；客户端
+/// 断线/切后台/被杀都不取消生成，回来以 prompt.receipt
+/// 定命运、canonical 事件直播、transcript 落定成品。
+/// 本文件只放纯值类型/纯函数；网络动作在
+/// GatewaySyncClient，驱动在 ChatView/AppState。
 
 // MARK: - Run 状态
 
-/// GET /v1/runs/{id} 与终态事件共用的状态词表（生
-/// 产实测：queued/running/waiting_for_approval/
-/// stopping/completed/failed/cancelled/interrupted）。
-/// 未知词一律归 .unknown，不猜。
+/// 本地呈现/落定共用的轮次状态词表。canonical
+/// receipt/event 映射到此词表；未知词归 .unknown。
 public enum RunStatusKind: String, Sendable, Equatable {
     case queued
     case running
     case waitingForApproval = "waiting_for_approval"
-    /// 客户端工具协议（2026-12-02 试点）：模型现调
-    /// 手机本地数据、run 挂起等 App 执行后经答复门
-    /// 回结果（设计稿 §1.2 的运行状态投影）
-    case waitingForClientTool = "waiting_for_client_tool"
     case stopping
     case completed
     case failed
@@ -47,7 +35,7 @@ public enum RunStatusKind: String, Sendable, Equatable {
         case .completed, .failed, .cancelled, .interrupted:
             return true
         case .queued, .running, .waitingForApproval,
-             .waitingForClientTool, .stopping, .unknown:
+             .stopping, .unknown:
             return false
         }
     }
@@ -57,7 +45,7 @@ public enum RunStatusKind: String, Sendable, Equatable {
     public var isActive: Bool {
         switch self {
         case .queued, .running, .waitingForApproval,
-             .waitingForClientTool, .stopping:
+             .stopping:
             return true
         case .completed, .failed, .cancelled, .interrupted,
              .unknown:
@@ -66,425 +54,9 @@ public enum RunStatusKind: String, Sendable, Equatable {
     }
 }
 
-// MARK: - 线上 DTO
+// MARK: - Canonical 提示载荷
 
-/// POST /v1/runs 的 202 回执（生产实测形态：
-/// {run_id, status: "started", replayed: bool}；幂等
-/// 重演时 status 带当下状态、replayed=true）
-public struct RunSubmitResponse: Decodable, Sendable, Equatable {
-    public let runID: String
-    public let statusRaw: String
-    public let replayed: Bool
-    /// 客户端工具协议的接受回执（设计稿 §1.3）：增
-    /// 强版服务端在回执里带 `client_tools: {protocol,
-    /// accepted: [...]}`，accepted 为实际接受的工具
-    /// 名子集。**字段缺席＝原装服务端不支持**（nil 与
-    /// 空集严格分开：空集＝支持但本轮一件不收、同样
-    /// 回落注入；缺席＝连协议都不认识）。能力缓存据
-    /// 此落账（ClientToolCapabilityStore）
-    public let clientToolsAccepted: [String]?
-    public let clientToolProtocolVersion: Int?
-    /// 忙时三选回执（2026-12-05 后端契约）：实际生
-    /// 效模式／请求模式／转向目标 run／降级来源与原
-    /// 因／被打断的 run 集。旧服务端全缺席（nil），
-    /// 客户端据此走旧排队呈现，不猜
-    public let busyMode: BusyInputMode?
-    public let requestedBusyMode: BusyInputMode?
-    public let targetRunID: String?
-    public let degradedFrom: BusyInputMode?
-    public let degradedReason: String?
-    public let interruptedRunIDs: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case runID = "run_id"
-        case statusRaw = "status"
-        case replayed
-        case clientTools = "client_tools"
-        case busyMode = "busy_mode"
-        case requestedBusyMode = "requested_busy_mode"
-        case targetRunID = "target_run_id"
-        case degradedFrom = "degraded_from"
-        case degradedReason = "degraded_reason"
-        case interruptedRunIDs = "interrupted_run_ids"
-    }
-
-    private struct ClientToolsReceipt: Decodable, Sendable, Equatable {
-        let accepted: [String]?
-        let protocolVersion: Int?
-
-        enum CodingKeys: String, CodingKey {
-            case accepted
-            case protocolVersion = "protocol"
-        }
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(
-            keyedBy: CodingKeys.self
-        )
-        runID = try container.decode(String.self, forKey: .runID)
-        statusRaw = try container.decodeIfPresent(
-            String.self, forKey: .statusRaw
-        ) ?? ""
-        replayed = try container.decodeIfPresent(
-            Bool.self, forKey: .replayed
-        ) ?? false
-        let receipt = try container.decodeIfPresent(
-            ClientToolsReceipt.self, forKey: .clientTools
-        )
-        if let receipt {
-            // 字段在席但 accepted 缺失＝支持协议、本
-            // 轮一件不收，按空集落账（与字段缺席的
-            // 「不认识协议」分开）
-            clientToolsAccepted = receipt.accepted ?? []
-            clientToolProtocolVersion = receipt.protocolVersion
-        } else {
-            clientToolsAccepted = nil
-            clientToolProtocolVersion = nil
-        }
-        busyMode = try container.decodeIfPresent(
-            BusyInputMode.self, forKey: .busyMode
-        )
-        requestedBusyMode = try container.decodeIfPresent(
-            BusyInputMode.self, forKey: .requestedBusyMode
-        )
-        targetRunID = try container.decodeIfPresent(
-            String.self, forKey: .targetRunID
-        )
-        degradedFrom = try container.decodeIfPresent(
-            BusyInputMode.self, forKey: .degradedFrom
-        )
-        degradedReason = try container.decodeIfPresent(
-            String.self, forKey: .degradedReason
-        )
-        interruptedRunIDs = try container.decodeIfPresent(
-            [String].self, forKey: .interruptedRunIDs
-        ) ?? []
-    }
-
-    public init(
-        runID: String, statusRaw: String, replayed: Bool,
-        clientToolsAccepted: [String]? = nil,
-        clientToolProtocolVersion: Int? = nil,
-        busyMode: BusyInputMode? = nil,
-        requestedBusyMode: BusyInputMode? = nil,
-        targetRunID: String? = nil,
-        degradedFrom: BusyInputMode? = nil,
-        degradedReason: String? = nil,
-        interruptedRunIDs: [String] = []
-    ) {
-        self.runID = runID
-        self.statusRaw = statusRaw
-        self.replayed = replayed
-        self.clientToolsAccepted = clientToolsAccepted
-        self.clientToolProtocolVersion = clientToolProtocolVersion
-        self.busyMode = busyMode
-        self.requestedBusyMode = requestedBusyMode
-        self.targetRunID = targetRunID
-        self.degradedFrom = degradedFrom
-        self.degradedReason = degradedReason
-        self.interruptedRunIDs = interruptedRunIDs
-    }
-
-    /// 转向已被当前轮接受（回执 status=steered 且
-    /// 实际模式 steer）：本条不建自己的 run，旧轮
-    /// 继续跑、下一工具步吸收
-    public var isSteerAccepted: Bool {
-        statusRaw == "steered" && busyMode == .steer
-    }
-}
-
-/// GET /v1/runs/{id} 的状态回执（宽容解码：字段随
-/// 轮次阶段增减，缺失不打死整页）。status 之外，
-/// output 是终态的完整回复（也是 failed 时服务端给
-/// 的人话说明），error 为失败原文。
-public struct RunStatusResponse: Decodable, Sendable, Equatable {
-    public let runID: String?
-    public let status: RunStatusKind
-    public let output: String?
-    public let error: String?
-    public let sessionID: String?
-    public let approvalRequestID: String?
-    public let approvalCommand: String?
-    public let approvalDescription: String?
-    public let approvalChoices: [String]?
-    public let approvalExecutionGeneration: Int?
-    /// 挂起控制快照（设计稿 §1.2）：GET run 投影通
-    /// 用列出全部 pending controls；客户端工具的恢
-    /// 复路径（App 重进聊天找回挂起请求）只认这里
-    public let pendingControls: [RunPendingControl]
-    /// 未被吸收的转向文本（终态回执带出）：转向注入
-    /// 后轮次先结束、模型没来得及吸收时服务端在此
-    /// 交回原文，客户端回队重发、不许吞掉
-    public let pendingSteer: String?
-
-    /// 恢复用：当前挂起的客户端工具请求（无则 nil）
-    public var clientToolPrompt: RunClientToolPrompt? {
-        pendingControls.first(where: { $0.kind == "client_tool" })?
-            .clientTool
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case runID = "run_id"
-        case status
-        case output
-        case error
-        case sessionID = "session_id"
-        case requestID = "request_id"
-        case pendingRequestID = "pending_request_id"
-        case approvalRequestID = "approval_request_id"
-        case command
-        case description
-        case reason
-        case choices
-        case executionGeneration = "execution_generation"
-        case generation
-        case approval
-        case approvalRequest = "approval_request"
-        case pendingApproval = "pending_approval"
-        case pendingControls = "pending_controls"
-        case pendingSteer = "pending_steer"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(
-            keyedBy: CodingKeys.self
-        )
-        runID = try container.decodeIfPresent(
-            String.self, forKey: .runID
-        )
-        status = RunStatusKind.from(
-            try container.decodeIfPresent(
-                String.self, forKey: .status
-            )
-        )
-        output = try container.decodeIfPresent(
-            String.self, forKey: .output
-        )
-        error = try container.decodeIfPresent(
-            String.self, forKey: .error
-        )
-        sessionID = try container.decodeIfPresent(
-            String.self, forKey: .sessionID
-        )
-        let topRequestID = try container.decodeIfPresent(
-            String.self, forKey: .requestID
-        ) ?? container.decodeIfPresent(
-            String.self, forKey: .pendingRequestID
-        ) ?? container.decodeIfPresent(
-            String.self, forKey: .approvalRequestID
-        )
-        let topCommand = try container.decodeIfPresent(
-            String.self, forKey: .command
-        )
-        let topDescription = try container.decodeIfPresent(
-            String.self, forKey: .description
-        ) ?? container.decodeIfPresent(
-            String.self, forKey: .reason
-        )
-        let topChoices = try container.decodeIfPresent(
-            [String].self, forKey: .choices
-        )
-        let topGeneration = try container.decodeIfPresent(
-            Int.self, forKey: .executionGeneration
-        ) ?? container.decodeIfPresent(
-            Int.self, forKey: .generation
-        )
-        let nested = try container.decodeIfPresent(
-            ApprovalPayload.self, forKey: .approval
-        ) ?? container.decodeIfPresent(
-            ApprovalPayload.self, forKey: .approvalRequest
-        ) ?? container.decodeIfPresent(
-            ApprovalPayload.self, forKey: .pendingApproval
-        )
-        approvalRequestID = topRequestID ?? nested?.requestID
-        approvalCommand = topCommand ?? nested?.command
-        approvalDescription = topDescription ?? nested?.description ?? nested?.reason
-        approvalChoices = topChoices ?? nested?.choices
-        approvalExecutionGeneration = topGeneration
-            ?? nested?.executionGeneration
-            ?? nested?.generation
-        // 单项解坏不许打死整页状态：整组 try? 兜底
-        // 成空集（恢复路径失效但状态判定不受影响）
-        let rawControls = (try? container.decodeIfPresent(
-            [PendingControlPayload].self, forKey: .pendingControls
-        )) ?? nil
-        pendingControls = (rawControls ?? []).map { $0.control }
-        pendingSteer = try container.decodeIfPresent(
-            String.self, forKey: .pendingSteer
-        )
-    }
-
-    public init(
-        runID: String?, status: RunStatusKind, output: String?,
-        error: String?, sessionID: String?, approvalRequestID: String? = nil,
-        approvalCommand: String? = nil, approvalDescription: String? = nil,
-        approvalChoices: [String]? = nil, approvalExecutionGeneration: Int? = nil,
-        pendingControls: [RunPendingControl] = [],
-        pendingSteer: String? = nil
-    ) {
-        self.runID = runID
-        self.status = status
-        self.output = output
-        self.error = error
-        self.sessionID = sessionID
-        self.approvalRequestID = approvalRequestID
-        self.approvalCommand = approvalCommand
-        self.approvalDescription = approvalDescription
-        self.approvalChoices = approvalChoices
-        self.approvalExecutionGeneration = approvalExecutionGeneration
-        self.pendingControls = pendingControls
-        self.pendingSteer = pendingSteer
-    }
-
-    /// pending_controls 单项的宽容解码：键名随服务
-    /// 端投影口径多源并存（prompt_id/request_id、
-    /// tool/tool_name、arguments/args），逐键回落、
-    /// 解不出整项丢弃不打死整页（数组元素解码失败
-    /// 由上层 try? 兜底成空集的口径在 init 里处理）
-    private struct PendingControlPayload: Decodable, Sendable, Equatable {
-        let control: RunPendingControl
-
-        enum CodingKeys: String, CodingKey {
-            case kind
-            case promptID = "prompt_id"
-            case requestID = "request_id"
-            case id
-            case executionGeneration = "execution_generation"
-            case generation
-            case tool
-            case toolName = "tool_name"
-            case name
-            case arguments
-            case args
-            case params
-            case timeoutSeconds = "timeout_s"
-            case timeout
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            let kind = try c.decodeIfPresent(
-                String.self, forKey: .kind
-            ) ?? ""
-            let promptID = try c.decodeIfPresent(
-                String.self, forKey: .promptID
-            ) ?? c.decodeIfPresent(String.self, forKey: .requestID)
-                ?? c.decodeIfPresent(String.self, forKey: .id)
-            let generation = try c.decodeIfPresent(
-                Int.self, forKey: .executionGeneration
-            ) ?? c.decodeIfPresent(Int.self, forKey: .generation)
-            var clientTool: RunClientToolPrompt?
-            if kind == "client_tool", let promptID {
-                let toolName = try c.decodeIfPresent(
-                    String.self, forKey: .tool
-                ) ?? c.decodeIfPresent(String.self, forKey: .toolName)
-                    ?? c.decodeIfPresent(String.self, forKey: .name)
-                    ?? ""
-                let arguments = try c.decodeIfPresent(
-                    [String: JSONValue].self, forKey: .arguments
-                ) ?? c.decodeIfPresent(
-                    [String: JSONValue].self, forKey: .args
-                ) ?? c.decodeIfPresent(
-                    [String: JSONValue].self, forKey: .params
-                ) ?? [:]
-                let timeout = try c.decodeIfPresent(
-                    Int.self, forKey: .timeoutSeconds
-                ) ?? c.decodeIfPresent(Int.self, forKey: .timeout)
-                clientTool = RunClientToolPrompt(
-                    requestID: promptID,
-                    toolName: toolName,
-                    arguments: arguments,
-                    timeoutSeconds: timeout,
-                    executionGeneration: generation
-                )
-            }
-            control = RunPendingControl(
-                kind: kind,
-                promptID: promptID,
-                executionGeneration: generation,
-                clientTool: clientTool
-            )
-        }
-    }
-
-    private struct ApprovalPayload: Decodable, Sendable, Equatable {
-        let requestID: String?
-        let command: String?
-        let description: String?
-        let reason: String?
-        let choices: [String]?
-        let executionGeneration: Int?
-        let generation: Int?
-
-        enum CodingKeys: String, CodingKey {
-            case requestID = "request_id"
-            case pendingRequestID = "pending_request_id"
-            case approvalRequestID = "approval_request_id"
-            case command
-            case description
-            case reason
-            case choices
-            case executionGeneration = "execution_generation"
-            case generation
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            requestID = try c.decodeIfPresent(String.self, forKey: .requestID)
-                ?? c.decodeIfPresent(String.self, forKey: .pendingRequestID)
-                ?? c.decodeIfPresent(String.self, forKey: .approvalRequestID)
-            command = try c.decodeIfPresent(String.self, forKey: .command)
-            description = try c.decodeIfPresent(String.self, forKey: .description)
-            reason = try c.decodeIfPresent(String.self, forKey: .reason)
-            choices = try c.decodeIfPresent([String].self, forKey: .choices)
-            executionGeneration = try c.decodeIfPresent(Int.self, forKey: .executionGeneration)
-            generation = try c.decodeIfPresent(Int.self, forKey: .generation)
-        }
-    }
-}
-
-/// 一轮 run 的输入：纯文本走字符串形态；带图尾条走
-/// 单元素消息数组形态（服务端 _run_user_message 取
-/// 末元素 content，parts 数组原样透传——0.31.0 探针
-/// 实测图片问答成立）。编码产物直接作请求体的
-/// "input" 值。
-public enum RunInput: Sendable {
-    case text(String)
-    case message(ChatMessage)
-
-    public func encodedValue() throws -> Any {
-        switch self {
-        case .text(let text):
-            return text
-        case .message(let message):
-            let data = try JSONEncoder().encode(message)
-            let object = try JSONSerialization
-                .jsonObject(with: data)
-            guard let dict = object as? [String: Any] else {
-                return [["role": message.role,
-                         "content": message.content]]
-            }
-            return [dict]
-        }
-    }
-}
-
-// MARK: - Events 流
-
-/// runs events 的一帧（data: JSON，键序为线上格式：
-/// {event, run_id, timestamp, ...fields, seq}）。
-/// 与现行渲染的映射（§58 探针实测）：
-/// - message.delta＝正文增量；message.interim＝工具
-///   旁白正文（现行 chat 通道里同为正文增量、无从区
-///   分，合并同路）；
-/// - tool.started/completed＝工具卡的起/落（complet-
-///   ed 带 ≤500 字结果预览，全文以 transcript 为准）；
-/// - reasoning.available＝思考的 500 字有损预览（生
-///   产 admission 路径实测不发；思考全文以 transcr-
-///   ipt 的 reasoning_content 对账回填为准）；
-/// - run.<终态>＝轮次终态（completed 带 output）。
-/// 运行中工具审批请求载荷（SSE `approval.request`）
+/// 运行中工具审批请求载荷（canonical approval server request）
 public struct RunApprovalPrompt: Codable, Sendable, Equatable, Identifiable {
     public let requestID: String
     public let command: String
@@ -506,95 +78,8 @@ public struct RunApprovalPrompt: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// 运行中客户端工具请求载荷（SSE `client_tool.
-/// request`；客户端工具协议，设计稿 §1.2）：模型现
-/// 调手机本地数据，服务端登记挂起、等发起 run 的
-/// App 在本地执行后经 POST /v1/runs/{id}/client-
-/// tool 答复。参数只收目录内的标量（v1 三工具的参
-/// 数面：fresh/days_ahead/limit/include_completed），
-/// 以 JSONValue 原样承载、执行器按工具名取值。
-public struct RunClientToolPrompt: Sendable, Equatable, Identifiable {
-    public let requestID: String
-    public let toolName: String
-    public let arguments: [String: JSONValue]
-    public let timeoutSeconds: Int?
-    public let executionGeneration: Int?
-
-    public var id: String { requestID }
-
-    public init(
-        requestID: String, toolName: String,
-        arguments: [String: JSONValue] = [:],
-        timeoutSeconds: Int? = nil,
-        executionGeneration: Int? = nil
-    ) {
-        self.requestID = requestID
-        self.toolName = toolName
-        self.arguments = arguments
-        self.timeoutSeconds = timeoutSeconds
-        self.executionGeneration = executionGeneration
-    }
-
-    /// 参数取值（执行器口径：范围钳制在执行器侧做，
-    /// 这里只做类型宽容读取）
-    public func intArgument(_ key: String) -> Int? {
-        arguments[key]?.intValue
-    }
-
-    public func stringArgument(_ key: String) -> String? {
-        arguments[key]?.stringValue
-    }
-
-    public func boolArgument(_ key: String) -> Bool? {
-        arguments[key]?.boolValue
-    }
-
-    /// 只读状态卡的人话句（直播坞呈现口径，设计稿
-    /// §3.4）：只写参数里真有的范围，取不到不编
-    public var statusText: String {
-        switch toolName {
-        case ClientToolName.location:
-            return "正在读取你的位置"
-        case ClientToolName.calendar:
-            let days = intArgument("days_ahead") ?? 4
-            return "正在读取你的日历（今起 \(days) 天）"
-        case ClientToolName.reminders:
-            return "正在读取你的提醒事项"
-        case ClientToolName.setAppearance:
-            return "正在切换外观"
-        default:
-            return "正在读取你手机上的数据"
-        }
-    }
-}
-
-/// GET run 投影里的一个挂起控制项（`pending_
-/// controls` 快照，设计稿 §1.2）：snapshot 是通用
-/// 的——approval/clarify/client_tool 同列。客户端只
-/// 对 client_tool 做恢复执行，其余 kind 原样保留
-/// 形状、不解读。
-public struct RunPendingControl: Sendable, Equatable {
-    public let kind: String
-    public let promptID: String?
-    public let executionGeneration: Int?
-    /// kind == "client_tool" 时的请求载荷；其余 kind
-    /// 为 nil
-    public let clientTool: RunClientToolPrompt?
-
-    public init(
-        kind: String, promptID: String?,
-        executionGeneration: Int?,
-        clientTool: RunClientToolPrompt? = nil
-    ) {
-        self.kind = kind
-        self.promptID = promptID
-        self.executionGeneration = executionGeneration
-        self.clientTool = clientTool
-    }
-}
-
-/// 运行中多选澄清请求载荷（SSE `clarify.request`）
-public struct RunClarifyPrompt: Sendable, Equatable, Identifiable {
+/// 运行中多选澄清请求载荷（canonical clarify server request）
+public struct RunClarifyPrompt: Codable, Sendable, Equatable, Identifiable {
     public let requestID: String
     public let question: String
     public let options: [String]
@@ -630,10 +115,6 @@ public enum RunStreamEvent: Sendable, Equatable {
     case approvalResponded(requestID: String?, choice: String?)
     case clarifyRequest(RunClarifyPrompt)
     case clarifyResponded
-    /// 客户端工具协议：模型现调本机数据（设计稿
-    /// §1.2）；settled＝答复已落账/挂起已退役
-    case clientToolRequest(RunClientToolPrompt)
-    case clientToolResponded
     case terminal(kind: RunStatusKind, output: String?)
     case other(name: String)
 }
@@ -645,6 +126,16 @@ public struct RunChildProgress: Sendable, Equatable {
     public let summary: String?
     public let state: String?
     public let sessionID: String?
+    public init(
+        id: String, goal: String, summary: String?,
+        state: String?, sessionID: String?
+    ) {
+        self.id = id
+        self.goal = goal
+        self.summary = summary
+        self.state = state
+        self.sessionID = sessionID
+    }
 }
 
 public struct RunEventEnvelope: Sendable, Equatable {
@@ -665,182 +156,6 @@ public struct RunEventEnvelope: Sendable, Equatable {
     public init(seq: Int?, event: RunStreamEvent) {
         self.seq = seq
         self.event = event
-    }
-}
-
-/// events 订阅收尾原因（大厂口径）：缓冲没了要走
-/// 状态／transcript 快照续屏，不能当「还在直播」空转。
-public enum RunEventsEndReason: Sendable, Equatable {
-    case liveEnded
-    case bufferUnavailable
-    case disconnected
-}
-
-/// runs events 的逐行解析器（SSE：data: 行承 JSON、
-/// id: 行与注释行忽略——seq 以 JSON 内字段为准，
-/// 实测每帧都带）。解不出的数据行回 nil，不打死整
-/// 条流。
-public struct RunEventParser: Sendable {
-    public init() {}
-
-    public mutating func consume(
-        line: String
-    ) -> RunEventEnvelope? {
-        guard line.hasPrefix("data:") else { return nil }
-        let payload = line.dropFirst(5)
-            .trimmingCharacters(in: .whitespaces)
-        guard !payload.isEmpty, payload != "[DONE]",
-              let data = payload.data(using: .utf8),
-              let object = try? JSONSerialization
-                .jsonObject(with: data),
-              let dict = object as? [String: Any],
-              let name = dict["event"] as? String
-        else { return nil }
-        let seq = (dict["seq"] as? NSNumber)?.intValue
-        func string(_ key: String) -> String? {
-            dict[key] as? String
-        }
-        let event: RunStreamEvent
-        switch name {
-        case "message.delta":
-            event = .contentDelta(string("delta") ?? "")
-        case "message.interim":
-            event = (dict["already_streamed"] as? Bool == true) ? .interimBoundary : .interim(string("text") ?? "")
-        case "tool.started":
-            event = .toolStarted(
-                id: string("tool_call_id") ?? "",
-                name: string("tool") ?? "",
-                preview: string("preview") ?? ""
-            )
-        case "tool.completed":
-            event = .toolCompleted(
-                id: string("tool_call_id") ?? "",
-                name: string("tool") ?? "",
-                preview: string("preview") ?? "",
-                failed: (dict["error"] as? Bool) ?? false
-            )
-        case "reasoning.available":
-            event = .reasoningPreview(string("text") ?? "")
-        case "message.part":
-            // 文件部件：part 字典为主（{"type": "file",
-            // file_id/file_name/file_size/mime_type/sha256/
-            // download_url}）；顶层平铺字段为兜底。非
-            // file 类型或解不出 → other，不打死整条流
-            let partDict = (dict["part"] as? [String: Any])
-                ?? (dict["file"] as? [String: Any])
-            let partObject: [String: Any]? = partDict ?? (
-                (dict["file_id"] as? String) != nil ? dict : nil
-            )
-            if let partObject,
-               (partObject["type"] as? String ?? "file") == "file"
-               || (partObject["type"] as? String) == "input_file",
-               JSONSerialization.isValidJSONObject(partObject),
-               let data = try? JSONSerialization.data(withJSONObject: partObject),
-               let file = try? JSONDecoder().decode(FilePart.self, from: data),
-               file.isValid {
-                event = .filePart(file)
-            } else {
-                event = .other(name: name)
-            }
-        case "approval.request":
-            let requestID = string("request_id") ?? string("prompt_id") ?? UUID().uuidString
-            let command = string("command") ?? ""
-            let description = string("description") ?? string("reason") ?? "需要你确认执行此操作"
-            let rawChoices = (dict["choices"] as? [String]) ?? ["once", "session", "deny"]
-            let gen = (dict["execution_generation"] as? NSNumber)?.intValue
-                ?? (dict["generation"] as? NSNumber)?.intValue
-            event = .approvalRequest(RunApprovalPrompt(
-                requestID: requestID,
-                command: command,
-                description: description,
-                choices: rawChoices,
-                executionGeneration: gen
-            ))
-        case "approval.responded":
-            event = .approvalResponded(requestID: string("request_id"), choice: string("choice"))
-        case "clarify.request":
-            let requestID = string("request_id") ?? string("prompt_id") ?? string("clarify_id") ?? UUID().uuidString
-            let question = string("question") ?? string("prompt") ?? "请补充说明或选择一个选项"
-            let options = (dict["options"] as? [String]) ?? (dict["choices"] as? [String]) ?? []
-            let gen = (dict["execution_generation"] as? NSNumber)?.intValue
-                ?? (dict["generation"] as? NSNumber)?.intValue
-            event = .clarifyRequest(RunClarifyPrompt(
-                requestID: requestID,
-                question: question,
-                options: options,
-                executionGeneration: gen
-            ))
-        case "clarify.responded":
-            event = .clarifyResponded
-        case "client_tool.request":
-            let requestID = string("request_id") ?? string("prompt_id") ?? UUID().uuidString
-            let toolName = string("tool") ?? string("tool_name") ?? string("name") ?? ""
-            let rawArgs = (dict["arguments"] as? [String: Any])
-                ?? (dict["args"] as? [String: Any])
-                ?? (dict["params"] as? [String: Any])
-                ?? [:]
-            let arguments: [String: JSONValue] = {
-                guard JSONSerialization.isValidJSONObject(rawArgs),
-                      let data = try? JSONSerialization.data(
-                        withJSONObject: rawArgs
-                      ),
-                      let decoded = try? JSONDecoder().decode(
-                        [String: JSONValue].self, from: data
-                      )
-                else { return [:] }
-                return decoded
-            }()
-            let timeout = (dict["timeout_s"] as? NSNumber)?.intValue
-                ?? (dict["timeout"] as? NSNumber)?.intValue
-            let gen = (dict["execution_generation"] as? NSNumber)?.intValue
-                ?? (dict["generation"] as? NSNumber)?.intValue
-            event = .clientToolRequest(RunClientToolPrompt(
-                requestID: requestID,
-                toolName: toolName,
-                arguments: arguments,
-                timeoutSeconds: timeout,
-                executionGeneration: gen
-            ))
-        case "client_tool.settled", "client_tool.responded":
-            event = .clientToolResponded
-        case "run.completed":
-            event = .terminal(
-                kind: .completed, output: string("output")
-            )
-        case "run.failed":
-            event = .terminal(
-                kind: .failed, output: string("output")
-            )
-        case "run.cancelled":
-            event = .terminal(kind: .cancelled, output: nil)
-        case "run.interrupted":
-            event = .terminal(kind: .interrupted, output: nil)
-        default:
-            event = .other(name: name)
-        }
-        let isText = name == "message.delta" || name == "message.interim"
-        let hidden = isText && (string("phase") == "analysis" || string("display_kind") == "hidden" || dict["hidden"] as? Bool == true)
-        var envelope = RunEventEnvelope(seq: seq, event: hidden ? .other(name: name) : event)
-        if name == "message.delta" && !hidden {
-            switch string("phase") {
-            case "final_answer", "final": envelope.textPhase = .final
-            case "commentary": envelope.textPhase = .narration
-            default: break
-            }
-        }
-        envelope.timestamp = (dict["timestamp"] as? NSNumber)?.doubleValue
-        envelope.turnID = string("turn_id").flatMap {
-            $0.isEmpty ? nil : $0
-        }
-        if name == "subagent.start" || name == "subagent.complete" {
-            let id = string("subagent_id") ?? string("child_session_id")
-            if let id, !id.isEmpty {
-                envelope.child = RunChildProgress(id: id, goal: string("goal") ?? "",
-                    summary: string("summary") ?? string("preview"), state: string("status"),
-                    sessionID: string("child_session_id"))
-            }
-        }
-        return envelope
     }
 }
 
@@ -987,44 +302,9 @@ public struct RunTurnStateMachine: Sendable, Equatable {
         case .failed: return .failed
         case .cancelled, .interrupted: return .cancelled
         case .queued, .running, .waitingForApproval,
-             .waitingForClientTool, .stopping, .unknown:
+             .stopping, .unknown:
             return stopRequested ? .cancelled : .finished
         }
-    }
-}
-
-// MARK: - App 级对账决策
-
-/// App 级对账的单轮决策（纯函数）：回前台/网络恢
-/// 复时对账本里全部未落定 run 逐条定动作——与前
-/// 台 reconcileRun 的落定语义同源（状态只报命运、
-/// transcript 才是成品），但 App 级无「访问」概念：
-/// 查不到/无证据一律保持未知，不记 missing 访问、
-/// 不下终局裁决（那归前台对账的跨访问累计），更
-/// 不许据此定性失败/中断。查询抛错＝无证据，由调
-/// 用方直接按 .keepUnknown 处理、不经本函数。
-public enum RunReconcileDecision: Sendable, Equatable {
-    /// 服务端终态已定：transcript 落定；段缺失时
-    /// 再按状态合成兜底（失败判失败、completed 有
-    /// output 才合成、interrupted/cancelled 静默关账）
-    case settleTerminal
-    /// 仍在生成：挂后台哨兵续跟，落定等终态到达
-    case watchWhileRunning
-    /// 状态记录查不到（404）：先 transcript 定性，
-    /// 无段保持未知（账本保留、下次触发续查）
-    case transcriptOrKeepUnknown
-    /// 未知状态词：无证据，保持未知
-    case keepUnknown
-
-    public static func decide(
-        status: RunStatusKind?
-    ) -> RunReconcileDecision {
-        guard let status else {
-            return .transcriptOrKeepUnknown
-        }
-        if status.isTerminal { return .settleTerminal }
-        if status.isActive { return .watchWhileRunning }
-        return .keepUnknown
     }
 }
 
@@ -1045,8 +325,11 @@ public struct PendingRunApproval: Codable, Sendable, Equatable {
 }
 
 public struct RunLedgerEntry: Codable, Sendable, Equatable {
-    public var wireBusyMode: BusyInputMode?
+    public var executionGeneration: Int?
+    public var userRowID: String?
+    public var queueHeld: Bool = false
     public var pendingApprovals: [PendingRunApproval] = []
+    public var pendingClarify: RunClarifyPrompt?
     public var approvalEventSeq: Int?
     public var threadID: String
     public var sessionID: String
@@ -1099,10 +382,10 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case threadID, sessionID, runID, idempotencyKey, wireBusyMode
+        case threadID, sessionID, runID, idempotencyKey, executionGeneration, userRowID, queueHeld
         case userEntryID, userText, instructions, submittedAt
         case stopRequested
-        case pendingApprovals, approvalEventSeq, missingReconcileCount, firstMissingAt
+        case pendingApprovals, pendingClarify, approvalEventSeq, missingReconcileCount, firstMissingAt
     }
 
     /// 存量落盘 JSON 无丢失累计二字段：缺键按零账
@@ -1112,8 +395,11 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
             keyedBy: CodingKeys.self
         )
         approvalEventSeq = try container.decodeIfPresent(Int.self, forKey: .approvalEventSeq)
-        wireBusyMode = try container.decodeIfPresent(BusyInputMode.self, forKey: .wireBusyMode)
+        executionGeneration = try container.decodeIfPresent(Int.self, forKey: .executionGeneration)
+        userRowID = try container.decodeIfPresent(String.self, forKey: .userRowID)
+        queueHeld = try container.decodeIfPresent(Bool.self, forKey: .queueHeld) ?? false
         pendingApprovals = try container.decodeIfPresent([PendingRunApproval].self, forKey: .pendingApprovals) ?? []
+        pendingClarify = try container.decodeIfPresent(RunClarifyPrompt.self, forKey: .pendingClarify)
         threadID = try container.decode(
             String.self, forKey: .threadID
         )
@@ -1155,8 +441,11 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
             keyedBy: CodingKeys.self
         )
         try container.encodeIfPresent(approvalEventSeq, forKey: .approvalEventSeq)
-        try container.encodeIfPresent(wireBusyMode, forKey: .wireBusyMode)
+        try container.encodeIfPresent(executionGeneration, forKey: .executionGeneration)
+        try container.encodeIfPresent(userRowID, forKey: .userRowID)
+        if queueHeld { try container.encode(queueHeld, forKey: .queueHeld) }
         if !pendingApprovals.isEmpty { try container.encode(pendingApprovals, forKey: .pendingApprovals) }
+        try container.encodeIfPresent(pendingClarify, forKey: .pendingClarify)
         try container.encode(threadID, forKey: .threadID)
         try container.encode(sessionID, forKey: .sessionID)
         try container.encodeIfPresent(runID, forKey: .runID)
@@ -1262,8 +551,7 @@ public enum RunLedger {
     }
 }
 
-/// §451 提交错误分型（与 driveRun 提交段同口径单
-/// 源）：提交泵 performSubmit 与 driveRun 共用同一
+/// §451 提交错误分型：提交泵 performSubmit 共用同一
 /// 分型——确定未发出（设备无网、请求没出设备）折
 /// 回待发巷；瞬断（transientNetwork）有界重试、同
 /// key 重演回原 run；其余为明确拒绝，但回执不明
@@ -1295,7 +583,7 @@ public enum RunSubmitRetry {
         case rejected
     }
 
-    /// 瞬态重试上限（driveRun 同值：首投之外至多
+    /// 瞬态重试上限（首投之外至多
     /// 再试 2 次，恒同幂等键）
     public static let maxTransientRetries = 2
 

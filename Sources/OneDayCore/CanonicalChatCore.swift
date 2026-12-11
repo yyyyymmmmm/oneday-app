@@ -25,9 +25,8 @@ public struct CanonicalAttachment: Equatable, Sendable {
     public var mime: String?
     public init(path: String, mime: String? = nil) { self.path = path; self.mime = mime }
     public var wire: [String: Any] {
-        var d: [String: Any] = ["path": path]
-        if let mime { d["mime"] = mime }
-        return d
+        // CanonicalAttachment.mime is required upstream.
+        ["path": path, "mime": mime ?? "application/octet-stream"]
     }
 }
 
@@ -37,7 +36,9 @@ public enum CanonicalWire {
         submissionID: String? = nil, admissionID: String? = nil,
         text: String? = nil, generation: Int? = nil,
         holdQueue: Bool? = nil,
-        attachments: [CanonicalAttachment] = []
+        attachments: [CanonicalAttachment] = [],
+        queued: Bool? = nil, apiText: String? = nil,
+        model: String? = nil, provider: String? = nil
     ) -> [String: Any] {
         var p: [String: Any] = ["session_id": sessionID]
         if let submissionID { p["submission_id"] = submissionID }
@@ -45,7 +46,17 @@ public enum CanonicalWire {
         if let text { p["text"] = text }
         if let generation { p["execution_generation"] = generation }
         if let holdQueue { p["hold_queue"] = holdQueue }
-        if !attachments.isEmpty { p["attachments"] = attachments.map(\.wire) }
+        if let queued { p["queued"] = queued }
+        if let apiText, !apiText.isEmpty { p["api_text"] = apiText }
+        if let model, !model.isEmpty {
+            var override: [String: Any] = ["model": model]
+            if let provider, !provider.isEmpty {
+                override["provider"] = provider
+            }
+            p["model_override"] = override
+        }
+        // Explicit attachments (even empty) stops staged-image pickup.
+        if verb == .submit { p["attachments"] = attachments.map(\.wire) }
         return p
     }
 
@@ -73,6 +84,32 @@ public struct CanonicalAdmission: Equatable, Sendable {
     public var userRowID: String?
     public var generation: Int?
     public var queueHeld: Bool
+    public var outcome: String?
+    public var sequence: Int?
+    public var resultText: String?
+    public var errorText: String?
+    public var resultFailed: Bool
+    public var resultInterrupted: Bool
+
+    public func terminalKind(stopRequested: Bool = false) -> RunStatusKind? {
+        guard status.isTerminal else { return nil }
+        if status == .cancelled || outcome == "cancelled" || stopRequested {
+            return .cancelled
+        }
+        if resultInterrupted || outcome == "interrupted" { return .interrupted }
+        if resultFailed || outcome == "failed" || outcome == "error" {
+            return .failed
+        }
+        return .completed
+    }
+
+    public func terminalHint(stopRequested: Bool = false)
+        -> CanonicalTerminalHint? {
+        guard let kind = terminalKind(stopRequested: stopRequested)
+        else { return nil }
+        return CanonicalTerminalHint(
+            status: kind, output: resultText, error: errorText)
+    }
 
     /// Three-way acceptance presentation (bighelp shape, our ledger):
     /// accepted without turn identity / bound to user row / unknown.
@@ -97,15 +134,42 @@ public struct CanonicalAdmission: Equatable, Sendable {
         case "steered": status = .steered
         default: status = .terminal
         }
+        let result = dict["result"] as? [String: Any]
+        let outcome = dict["outcome"] as? String
+        let resolvedStatus: AdmissionStatus =
+            outcome == "cancelled" && status == .terminal
+                ? .cancelled : status
         return CanonicalAdmission(
             admissionID: dict["admission_id"] as? String,
             submissionID: dict["submission_id"] as? String,
-            status: status,
+            status: resolvedStatus,
             userRowID: (dict["user_row_id"] as? String)
                 ?? (dict["user_row_id"] as? NSNumber).map { "\($0)" },
             generation: (dict["execution_generation"] as? NSNumber)?.intValue
                 ?? (dict["generation"] as? NSNumber)?.intValue,
-            queueHeld: dict["queue_held"] as? Bool ?? false)
+            queueHeld: dict["queue_held"] as? Bool ?? false,
+            outcome: outcome,
+            sequence: (dict["sequence"] as? NSNumber)?.intValue,
+            resultText: result?["final_response"] as? String
+                ?? dict["output"] as? String,
+            errorText: result?["error"] as? String
+                ?? dict["error"] as? String,
+            resultFailed: result?["failed"] as? Bool ?? false,
+            resultInterrupted: result?["interrupted"] as? Bool ?? false)
+    }
+}
+
+/// Terminal facts shared by foreground/background settlement.
+/// Transcript remains the finished product; this only carries the
+/// canonical receipt/event outcome and its saved result as fallback.
+public struct CanonicalTerminalHint: Equatable, Sendable {
+    public var status: RunStatusKind
+    public var output: String?
+    public var error: String?
+    public init(status: RunStatusKind, output: String?, error: String?) {
+        self.status = status
+        self.output = output
+        self.error = error
     }
 }
 
@@ -239,5 +303,175 @@ public enum CanonicalStreamPolicy {
     public static func shouldFollow(distanceFromBottom: Double,
                                     userScrolledUp: Bool) -> Bool {
         !userScrolledUp && distanceFromBottom <= 48
+    }
+}
+
+
+/// One canonical live frame, parsed once for both the segment fold
+/// (SegmentReducer) and the existing live presentation store.
+/// Wire shape (upstream contracts/events.py + phase-0 capture):
+/// {method:"event", params:{type, session_id, seq, payload,
+/// admission_id?, execution_generation?, replay_epoch?}}
+public struct CanonicalLiveEvent: Sendable {
+    public var type: String
+    public var sessionID: String
+    public var seq: Int?
+    public var admissionID: String?
+    public var generation: Int?
+    public var segment: SegmentEvent?
+    public var envelope: RunEventEnvelope?
+    public var completeText: String?
+    public var completeStatus: String?
+    public var running: Bool?
+    public var userRowID: String?
+    public var isTerminal: Bool {
+        type == "message.complete"
+            || (type == "session.info" && running == false)
+            || type == "error"
+    }
+}
+
+public enum CanonicalEventParser {
+    public static func parse(_ root: [String: Any]) -> CanonicalLiveEvent? {
+        guard root["method"] as? String == "event",
+              let params = root["params"] as? [String: Any],
+              let type = params["type"] as? String,
+              let sessionID = params["session_id"] as? String
+        else { return nil }
+        let payload = params["payload"] as? [String: Any] ?? [:]
+        func str(_ key: String) -> String? { payload[key] as? String }
+        var event = CanonicalLiveEvent(
+            type: type, sessionID: sessionID,
+            seq: (params["seq"] as? NSNumber)?.intValue,
+            admissionID: params["admission_id"] as? String
+                ?? payload["admission_id"] as? String,
+            generation: (params["execution_generation"] as? NSNumber)?.intValue,
+            segment: nil, envelope: nil,
+            completeText: nil, completeStatus: nil,
+            running: nil, userRowID: nil)
+        func envelope(_ e: RunStreamEvent) {
+            event.envelope = RunEventEnvelope(seq: event.seq, event: e)
+        }
+        switch type {
+        case "message.start":
+            event.segment = .messageStart(turnID: str("turn_id"))
+        case "message.delta":
+            if str("display_kind") == "hidden"
+                || str("phase") == "analysis" {
+                // Hidden analysis never becomes visible text.
+                envelope(.other(name: type))
+            } else if let text = str("text") {
+                event.segment = .messageDelta(text)
+                envelope(.contentDelta(text))
+                event.envelope?.textPhase = switch str("phase") {
+                case "commentary": .narration
+                case "final_answer": .final
+                default: nil
+                }
+            } else {
+                // null text = segment boundary before tool lines
+                event.segment = .messageInterim("")
+                envelope(.interimBoundary)
+            }
+        case "message.interim":
+            let text = str("text") ?? ""
+            event.segment = .messageInterim(text)
+            envelope(payload["already_streamed"] as? Bool == true
+                ? .interimBoundary : .interim(text))
+        case "message.complete":
+            let text = str("text")
+            event.completeText = text
+            event.completeStatus = str("status")
+                ?? (payload["error"] != nil ? "error" : "complete")
+            event.segment = .messageComplete(text)
+            if let persisted = payload["persisted_turn"] as? [String: Any] {
+                event.userRowID = (persisted["user_row_id"] as? NSNumber)
+                    .map { "\($0.intValue)" }
+            }
+            let kind: RunStatusKind = switch event.completeStatus {
+            case "interrupted": .interrupted
+            case "error": .failed
+            default: .completed
+            }
+            envelope(.terminal(kind: kind, output: text))
+        case "reasoning.delta", "thinking.delta":
+            let text = str("text") ?? ""
+            event.segment = .reasoningDelta(text)
+            envelope(.reasoningPreview(text))
+        case "reasoning.available":
+            let text = str("text") ?? ""
+            event.segment = .reasoningAvailable(text)
+            envelope(.reasoningPreview(text))
+        case "tool.start":
+            let id = str("tool_id") ?? ""
+            let name = str("name") ?? ""
+            let preview = str("context") ?? str("preview") ?? ""
+            event.segment = .toolStart(
+                id: id, name: name, title: nil,
+                summary: preview, silent: false)
+            envelope(.toolStarted(id: id, name: name, preview: preview))
+        case "tool.complete":
+            let id = str("tool_id") ?? ""
+            let name = str("name") ?? ""
+            let preview = str("summary") ?? str("result_text") ?? ""
+            let failed = (payload["result"] as? [String: Any])?["error"] != nil
+                || (payload["error"] as? Bool) == true
+            event.segment = .toolComplete(
+                id: id, failed: failed, summary: preview)
+            envelope(.toolCompleted(
+                id: id, name: name, preview: preview, failed: failed))
+        case "session.info":
+            event.running = payload["running"] as? Bool
+            if let running = event.running {
+                event.segment = .sessionInfo(running: running)
+            }
+        case "error":
+            event.completeStatus = "error"
+            event.completeText = str("message") ?? str("text")
+            envelope(.terminal(kind: .failed, output: event.completeText))
+        default:
+            envelope(.other(name: type))
+        }
+        return event
+    }
+
+    /// Server→client request frame (approval / clarify): the answer
+    /// goes back as approval.respond / clarify.respond RPCs fenced
+    /// by execution_generation, not as a socket reply.
+    public static func parseServerRequest(
+        _ root: [String: Any]
+    ) -> (method: String, sessionID: String, params: [String: Any])? {
+        guard let method = root["method"] as? String,
+              method == "approval" || method == "clarify",
+              let params = root["params"] as? [String: Any],
+              let sessionID = params["session_id"] as? String
+        else { return nil }
+        return (method, sessionID, params)
+    }
+}
+
+/// Explicit RPC refusal vs unknown: only a refusal frame proves
+/// not-accepted; timeout/disconnect stays unknown-unconfirmed.
+public struct CanonicalRPCRefusal: Equatable, Sendable {
+    public var code: String
+    public var message: String
+    public init(code: String, message: String) {
+        self.code = code
+        self.message = message
+    }
+    public static func parse(_ error: [String: Any]) -> CanonicalRPCRefusal {
+        let data = error["data"] as? [String: Any]
+        let code = (data?["code"] as? String)
+            ?? (data?["reason"] as? String)
+            ?? (error["code"] as? NSNumber).map { "\($0.intValue)" }
+            ?? "unknown"
+        return CanonicalRPCRefusal(
+            code: code,
+            message: error["message"] as? String ?? code)
+    }
+    public var provesNotAccepted: Bool {
+        CanonicalFailure.provesNotAccepted(code: code)
+            || ["4001", "4007", "4009", "permission_denied",
+                "session_not_found", "not_found"].contains(code)
     }
 }

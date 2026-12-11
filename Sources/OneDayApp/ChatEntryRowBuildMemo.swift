@@ -43,7 +43,6 @@ struct ChatEntryRevisionSnapshot: Equatable {
     let reactionsData: Data?
     let sendFailed: Bool
     let sendStateRaw: String?
-    let deliveryState: String?
     let createdAt: Date
 
     /// 字段读取单点：条目现值逐项摘入快照（只读
@@ -81,7 +80,6 @@ struct ChatEntryRevisionSnapshot: Equatable {
             reactionsData: entry.reactionsData,
             sendFailed: entry.sendFailed,
             sendStateRaw: entry.sendStateRaw,
-            deliveryState: entry.deliveryState,
             createdAt: entry.createdAt
         )
     }
@@ -125,7 +123,6 @@ struct ChatEntryRevisionSnapshot: Equatable {
         revision.addData(reactionsData)
         revision.addFlag(sendFailed)
         revision.addText(sendStateRaw)
-        revision.addText(deliveryState)
         revision.parts.append(
             .real(createdAt.timeIntervalSinceReferenceDate)
         )

@@ -114,7 +114,7 @@ public enum OutboxAutoRetryPolicy {
             return .manualOnly
         }
         switch state {
-        case .queued, .uploading, .linking:
+        case .pending, .queued, .uploading, .linking:
             // 准备段接管（横扫 P1-2 关账）：首次接管
             // 立即（进程中断孤儿从未抵达提交段，§237
             // mayAutoResume 口径）；已有自动记账在身

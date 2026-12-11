@@ -191,7 +191,7 @@ enum FeedbackSubmissionResult: Sendable, Equatable {
 /// 发出后对账无果落 unconfirmed（未确认送达，保留
 /// 同 id 重发）。旧版留底只在成功时写、出生即
 /// confirmed，解码兜底同此
-enum FeedbackDeliveryState: String, Codable, Sendable, Equatable, CaseIterable {
+enum FeedbackSubmissionState: String, Codable, Sendable, Equatable, CaseIterable {
     case pending
     case confirmed
     case unconfirmed
@@ -291,9 +291,9 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
     /// 这类条目出生即 confirmed、无从对账也不需要）
     let clientSubmissionID: String?
     /// 送达状态（2026-12-02 幂等）：见
-    /// FeedbackDeliveryState；旧版留底解码兜底
+    /// FeedbackSubmissionState；旧版留底解码兜底
     /// confirmed（它们只在提交成功时才写）
-    var deliveryState: FeedbackDeliveryState
+    var submissionState: FeedbackSubmissionState
     /// 重发所需的正文全文与联系方式（excerpt 只有
     /// 64 字、不够重发）：仅本机留底、从不展示；
     /// 旧版留底无此字段（nil，这类条目不可重发，
@@ -312,7 +312,7 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
         hasUnseenStatusChange: Bool = false,
         id: String? = nil,
         clientSubmissionID: String? = nil,
-        deliveryState: FeedbackDeliveryState = .confirmed,
+        submissionState: FeedbackSubmissionState = .confirmed,
         resendMessage: String? = nil,
         resendContact: String? = nil
     ) {
@@ -326,7 +326,7 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
         self.lastStatus = lastStatus
         self.hasUnseenStatusChange = hasUnseenStatusChange
         self.clientSubmissionID = clientSubmissionID
-        self.deliveryState = deliveryState
+        self.submissionState = submissionState
         self.resendMessage = resendMessage
         self.resendContact = resendContact
     }
@@ -335,7 +335,8 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
         case id, ticketID, category, excerpt
         case includedDiagnostics, screenshotCount, submittedAt
         case lastStatus, hasUnseenStatusChange
-        case clientSubmissionID, deliveryState
+        case clientSubmissionID, submissionState
+        case legacySubmissionState = "deliveryState"
         case resendMessage, resendContact
     }
 
@@ -357,8 +358,11 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
         clientSubmissionID = try container.decodeIfPresent(
             String.self, forKey: .clientSubmissionID
         )
-        deliveryState = try container.decodeIfPresent(
-            FeedbackDeliveryState.self, forKey: .deliveryState
+        submissionState = try container.decodeIfPresent(
+            FeedbackSubmissionState.self, forKey: .submissionState
+        ) ?? container.decodeIfPresent(
+            FeedbackSubmissionState.self,
+            forKey: .legacySubmissionState
         ) ?? .confirmed
         resendMessage = try container.decodeIfPresent(
             String.self, forKey: .resendMessage
@@ -368,10 +372,33 @@ struct FeedbackHistoryEntry: Codable, Identifiable, Sendable, Equatable {
         )
     }
 
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(ticketID, forKey: .ticketID)
+        try container.encode(category, forKey: .category)
+        try container.encode(excerpt, forKey: .excerpt)
+        try container.encode(
+            includedDiagnostics, forKey: .includedDiagnostics)
+        try container.encode(
+            screenshotCount, forKey: .screenshotCount)
+        try container.encode(submittedAt, forKey: .submittedAt)
+        try container.encode(lastStatus, forKey: .lastStatus)
+        try container.encode(
+            hasUnseenStatusChange, forKey: .hasUnseenStatusChange)
+        try container.encodeIfPresent(
+            clientSubmissionID, forKey: .clientSubmissionID)
+        try container.encode(submissionState, forKey: .submissionState)
+        try container.encodeIfPresent(
+            resendMessage, forKey: .resendMessage)
+        try container.encodeIfPresent(
+            resendContact, forKey: .resendContact)
+    }
+
     /// 是否可同 id 重发：未确认送达且留有提交 id 与
     /// 正文（服务端按 id 去重，重发不会双单）
     var canResend: Bool {
-        deliveryState == .unconfirmed
+        submissionState == .unconfirmed
             && clientSubmissionID != nil
             && resendMessage != nil
     }

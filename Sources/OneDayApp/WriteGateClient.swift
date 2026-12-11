@@ -71,7 +71,7 @@ protocol WriteGateClientProtocol: Sendable {
 /// 读不到钥匙一律以 noKey 落「通道未接通」诚实态，
 /// 不发任何请求、不冒充已接通。
 /// 纯原生 Hermes 模式占位实现：旧私有伴生写闸桥 `/api/write-gate` 已废除，
-/// 不再发起任何网络请求；实时工具审批走官方 `/v1/runs/{id}/approval`，
+/// 不再发起任何网络请求；实时工具审批走 canonical `approval.respond`，
 /// 平台配对审批走官方 `/api/pairing`。
 final class WriteGateClient: WriteGateClientProtocol, @unchecked Sendable {
     func gateStatus(config: ServerConfig) async throws -> WriteGateStatus {

@@ -60,7 +60,7 @@ public struct ConnectionLiveness: Equatable, Sendable {
 /// 保证判定可钉测。尝试上限与提交步同量级（首发＋2
 /// 次重试），只许一层退避、不叠乘。
 public enum RetryBackoff {
-    /// 总尝试上限（含首发）：与提交步 submitRun 的
+    /// 总尝试上限（含首发）：与提交步 prompt.submit 的
     /// 「同 key 重试至多 2 次」同量级
     public static let maxAttempts = 3
 

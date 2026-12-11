@@ -81,4 +81,141 @@ final class CanonicalChatCoreTests: XCTestCase {
                        ["b"])
         XCTAssertFalse(CanonicalStreamPolicy.shouldFollow(distanceFromBottom: 0, userScrolledUp: true))
     }
+
+    func testSubmitWireExplicitAttachmentsAPITextAndModel() {
+        let empty = CanonicalWire.params(
+            .submit, sessionID: "s", submissionID: "cm",
+            text: "hi", attachments: [], queued: true,
+            apiText: "ctx\n\nhi", model: "m", provider: "p")
+        XCTAssertEqual((empty["attachments"] as? [Any])?.count, 0)
+        XCTAssertEqual(empty["queued"] as? Bool, true)
+        XCTAssertEqual(empty["api_text"] as? String, "ctx\n\nhi")
+        let override = empty["model_override"] as? [String: Any]
+        XCTAssertEqual(override?["model"] as? String, "m")
+        XCTAssertEqual(override?["provider"] as? String, "p")
+        let withFile = CanonicalWire.params(
+            .submit, sessionID: "s", submissionID: "cm2",
+            text: "hi",
+            attachments: [CanonicalAttachment(path: "/tmp/a.bin")])
+        let attachment = (withFile["attachments"] as? [[String: Any]])?.first
+        XCTAssertEqual(
+            attachment?["mime"] as? String,
+            "application/octet-stream")
+    }
+
+    func testCanonicalEventParserFrames() {
+        func parse(
+            _ type: String, _ payload: [String: Any]
+        ) -> CanonicalLiveEvent? {
+            CanonicalEventParser.parse([
+                "method": "event",
+                "params": [
+                    "type": type, "session_id": "s", "seq": 7,
+                    "admission_id": "a1",
+                    "execution_generation": 2,
+                    "payload": payload,
+                ],
+            ])
+        }
+        let delta = parse("message.delta", ["text": "hi"])
+        XCTAssertEqual(delta?.admissionID, "a1")
+        XCTAssertEqual(delta?.generation, 2)
+        XCTAssertEqual(delta?.segment, .messageDelta("hi"))
+        XCTAssertEqual(
+            parse("message.delta", ["text": NSNull()])?
+                .envelope?.event,
+            .interimBoundary)
+        XCTAssertEqual(
+            parse("message.interim", [
+                "text": "draft", "already_streamed": true,
+            ])?.envelope?.event,
+            .interimBoundary)
+        let complete = parse("message.complete", [
+            "text": "done", "status": "complete",
+            "persisted_turn": ["user_row_id": 42],
+        ])
+        XCTAssertEqual(complete?.userRowID, "42")
+        XCTAssertTrue(complete?.isTerminal == true)
+        XCTAssertEqual(
+            parse("tool.start", [
+                "tool_id": "t", "name": "terminal",
+                "preview": "ls",
+            ])?.envelope?.event,
+            .toolStarted(id: "t", name: "terminal", preview: "ls"))
+        XCTAssertEqual(
+            parse("tool.complete", [
+                "tool_id": "t", "name": "terminal",
+                "summary": "boom", "error": true,
+            ])?.envelope?.event,
+            .toolCompleted(
+                id: "t", name: "terminal", preview: "boom",
+                failed: true))
+        let idle = parse("session.info", ["running": false])
+        XCTAssertEqual(idle?.running, false)
+        XCTAssertTrue(idle?.isTerminal == true)
+        XCTAssertEqual(
+            parse("error", ["message": "bad"])?.envelope?.event,
+            .terminal(kind: .failed, output: "bad"))
+    }
+
+    func testServerRequestAndRefusalParsing() {
+        let approval = CanonicalEventParser.parseServerRequest([
+            "method": "approval",
+            "params": [
+                "session_id": "s", "request_id": "r1",
+                "command": "ls",
+            ],
+        ])
+        XCTAssertEqual(approval?.method, "approval")
+        XCTAssertEqual(approval?.sessionID, "s")
+        let clarify = CanonicalEventParser.parseServerRequest([
+            "method": "clarify",
+            "params": [
+                "session_id": "s",
+                "questions": [["qid": "q1", "question": "?"]],
+            ],
+        ])
+        XCTAssertEqual(clarify?.method, "clarify")
+        let refusal = CanonicalRPCRefusal.parse([
+            "code": -32000, "message": "busy",
+            "data": ["code": "session_busy"],
+        ])
+        XCTAssertEqual(refusal.code, "session_busy")
+        XCTAssertTrue(refusal.provesNotAccepted)
+        XCTAssertFalse(CanonicalRPCRefusal(
+            code: "weird", message: "x").provesNotAccepted)
+    }
+
+    func testReceiptTerminalResultAndCancelledOutcome() {
+        let done = CanonicalAdmission.parse([
+            "admission_id": "a1", "status": "terminal",
+            "outcome": "completed", "sequence": 9,
+            "result": ["final_response": "answer"],
+        ])!
+        XCTAssertEqual(done.sequence, 9)
+        XCTAssertEqual(done.resultText, "answer")
+        XCTAssertEqual(
+            done.terminalHint(stopRequested: false)?.status,
+            .completed)
+        XCTAssertEqual(
+            done.terminalHint(stopRequested: false)?.output,
+            "answer")
+        let failed = CanonicalAdmission.parse([
+            "admission_id": "a2", "status": "terminal",
+            "outcome": "failed",
+            "result": ["error": "boom", "failed": true],
+        ])!
+        XCTAssertTrue(failed.resultFailed)
+        XCTAssertEqual(
+            failed.terminalHint(stopRequested: false)?.error,
+            "boom")
+        let cancelled = CanonicalAdmission.parse([
+            "admission_id": "a3", "status": "terminal",
+            "outcome": "cancelled",
+        ])!
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertEqual(
+            cancelled.terminalHint(stopRequested: true)?.status,
+            .cancelled)
+    }
 }

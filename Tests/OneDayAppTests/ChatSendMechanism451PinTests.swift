@@ -11,11 +11,11 @@ import XCTest
 /// 载环境不可达，钉走生产同路的消费面——播种与
 /// send() 落盘形态逐字同的待发条目（.queued＋待
 /// 发双写＋幂等键预置），挂载后由提交泵真提交，
-/// 服务端半边由 ScriptedRunsClient＋RunsScript
-/// 出演（受理回 run_id、同 key 回原 run、状态恒
-/// 在飞）。主线会话 id 预绑定（setMainServerSess-
-/// ionID），链接段走 .session 直发计划、真抵达
-/// submitRun——与离线桩套件「链接段落败」的落点
+/// 服务端半边由 RunsScript canonical responder 出演
+/// （受理回 admission_id、同 submission_id 回原
+/// admission、receipt 恒 started）。主线会话 id
+/// 预绑定，链接段走 .session 直发计划、真抵达
+/// prompt.submit——与离线桩套件落点
 /// 刻意不同，本套钉的是提交段本体。
 /// 钉 A（连发受理）：首轮在飞不落定，后两条照常
 /// 被提交受理——三条提交键序＝落盘序、三条账本
@@ -159,6 +159,8 @@ final class ChatSendMechanism451PinTests: XCTestCase {
             "oneday-main-451-pin-session"
         )
         appState.sideChats.setLastThreadID(mainThreadID)
+        appState.gatewaySync.rpcResponderOverride =
+            script.gatewayResponder()
         ledgerStore = appState.runLedger
         connectedState = appState
 
@@ -188,8 +190,7 @@ final class ChatSendMechanism451PinTests: XCTestCase {
     }
 
     /// 播种：一问一答已落定＋N 条待发落位（形态与
-    /// send() 落盘逐字同：markSendState(.queued)
-    /// 后 markPendingSend 双写；幂等键预置为首投
+    /// send() 落盘逐字同：markPendingSend 单写 pending；幂等键预置为首投
     /// 铸造后的恒定值形态）
     private func seedPendingScene(
         in container: ModelContainer,
@@ -215,6 +216,7 @@ final class ChatSendMechanism451PinTests: XCTestCase {
             entry.clientMessageID = "sendmech-pin-msg-\(index)"
             entry.markSendState(.queued, in: context)
             entry.markPendingSend(in: context)
+            BusyModeStore.setEntryMode(.queue, for: entry.id)
             ids.append(entry.id)
         }
         try context.save()
@@ -333,7 +335,7 @@ final class ChatSendMechanism451PinTests: XCTestCase {
             entries.first { $0.id == secondID }
         )
         XCTAssertTrue(second.isPendingSend)
-        XCTAssertEqual(second.sendState, .queued)
+        XCTAssertEqual(second.sendState, .pending)
         XCTAssertNil(
             appState.runLedger.entry(forUserEntryID: secondID),
             "后条未提交却有账本"

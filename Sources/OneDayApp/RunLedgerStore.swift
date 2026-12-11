@@ -57,6 +57,9 @@ final class RunLedgerStore {
         var entry = snapshot
         if let current = entries.first(where: { $0.userEntryID == entry.userEntryID && $0.runID == entry.runID }) {
             entry.pendingApprovals = current.pendingApprovals
+            if entry.pendingClarify == nil {
+                entry.pendingClarify = current.pendingClarify
+            }
             entry.approvalEventSeq = current.approvalEventSeq
         }
         entries = RunLedger.upsert(entries, entry)
@@ -91,6 +94,22 @@ final class RunLedgerStore {
         entries[index].pendingApprovals.removeAll { requestID == nil || $0.prompt.requestID == requestID }
         if sequence != nil || entries[index].pendingApprovals.count != before { persist() }
         return true
+    }
+
+    func setClarify(_ prompt: RunClarifyPrompt, runID: String) {
+        guard let index = entries.firstIndex(where: { $0.runID == runID }),
+              entries[index].pendingClarify != prompt else { return }
+        entries[index].pendingClarify = prompt
+        persist()
+    }
+
+    func clearClarify(runID: String, requestID: String? = nil) {
+        guard let index = entries.firstIndex(where: { $0.runID == runID }),
+              requestID == nil
+                || entries[index].pendingClarify?.requestID == requestID,
+              entries[index].pendingClarify != nil else { return }
+        entries[index].pendingClarify = nil
+        persist()
     }
 
     func remove(threadID: UUID) {

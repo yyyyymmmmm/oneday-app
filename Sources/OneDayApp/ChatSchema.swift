@@ -1,3 +1,5 @@
+import Foundation
+import OneDayCore
 import SwiftData
 
 /// 本地库版本化迁移链（根治版包 3，DESIGN §332；
@@ -26,9 +28,11 @@ import SwiftData
 ///   立定义（ChatSchemaV3Models.swift，嵌套于
 ///   本枚举），永不再改。
 /// - V4（4.0.0）：凭据回执呈现——ChatEntry 加
-///   vaultReceiptService（密码卡回执条目标记，
-///   可选带默认值，V3→V4 走轻量迁移段）。现
-///   行模型本体在 ChatStore.swift。
+///   vaultReceiptService。
+/// - V5（5.0.0）：turn ownership 三字段。
+/// - V6（6.0.0）：删除旧待发双写字段；V5 pending
+///   经自定义迁移映射为 ChatSendState.pending。
+///   现行模型本体在 ChatStore.swift。
 enum ChatSchemaV1: VersionedSchema {
     static var versionIdentifier: Schema.Version {
         Schema.Version(1, 0, 0)
@@ -84,21 +88,39 @@ enum ChatSchemaV4: VersionedSchema {
     static let versionTag = "4.0.0"
 
     static var models: [any PersistentModel.Type] {
-        // 现行模型本体（ChatStore.swift）：本枚举无
-        // 嵌套同名类型，无限定名解到全局现行模型
+        // 嵌套冻结副本（ChatSchemaV4Models.swift）
         [ChatThread.self, ChatEntry.self]
     }
 }
 
-/// 当前版本别名：容器工厂只许引用本别名指向的版
-/// 本立 Schema；升版时改指新版一处即可
 enum ChatSchemaV5: VersionedSchema {
     static let versionIdentifier = Schema.Version(5, 0, 0)
     static let versionTag = "5.0.0"
-    static var models: [any PersistentModel.Type] { [ChatThread.self, ChatEntry.self] }
+    static var models: [any PersistentModel.Type] {
+        // Nested frozen copy (ChatSchemaV5Models.swift).
+        [ChatThread.self, ChatEntry.self]
+    }
 }
 
-typealias CurrentChatSchema = ChatSchemaV5
+enum ChatSchemaV6: VersionedSchema {
+    static let versionIdentifier = Schema.Version(6, 0, 0)
+    static let versionTag = "6.0.0"
+    static var models: [any PersistentModel.Type] {
+        // Current models in ChatStore.swift.
+        [ChatThread.self, ChatEntry.self]
+    }
+}
+
+/// Current-version alias: container factory references
+/// only this alias; bump by retargeting one line.
+typealias CurrentChatSchema = ChatSchemaV6
+
+/// Carries V5 parked-entry IDs across the custom stage.
+/// Migration stages run sequentially in one process.
+private final class PendingSendMigrationBox: @unchecked Sendable {
+    static let shared = PendingSendMigrationBox()
+    var entryIDs: Set<UUID> = []
+}
 
 /// 迁移计划（§332）：版本序列与逐级迁移段的唯一
 /// 声明处。V1→V2、V2→V3、V3→V4 都只有带默认
@@ -106,7 +128,7 @@ typealias CurrentChatSchema = ChatSchemaV5
 /// 断迁移）——不许绕过计划直接换 Schema 打开旧库
 enum ChatMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [ChatSchemaV1.self, ChatSchemaV2.self, ChatSchemaV3.self, ChatSchemaV4.self, ChatSchemaV5.self]
+        [ChatSchemaV1.self, ChatSchemaV2.self, ChatSchemaV3.self, ChatSchemaV4.self, ChatSchemaV5.self, ChatSchemaV6.self]
     }
 
     static var stages: [MigrationStage] {
@@ -124,6 +146,29 @@ enum ChatMigrationPlan: SchemaMigrationPlan {
                 toVersion: ChatSchemaV4.self
             ),
             .lightweight(fromVersion: ChatSchemaV4.self, toVersion: ChatSchemaV5.self),
+            .custom(
+                fromVersion: ChatSchemaV5.self,
+                toVersion: ChatSchemaV6.self,
+                willMigrate: { context in
+                    let entries = try context.fetch(
+                        FetchDescriptor<ChatSchemaV5.ChatEntry>())
+                    PendingSendMigrationBox.shared.entryIDs = Set(
+                        entries.filter { $0.isPendingSend }.map(\.id))
+                },
+                didMigrate: { context in
+                    let ids = PendingSendMigrationBox.shared.entryIDs
+                    guard !ids.isEmpty else { return }
+                    let entries = try context.fetch(
+                        FetchDescriptor<ChatEntry>())
+                    for entry in entries where ids.contains(entry.id) {
+                        entry.sendStateRaw =
+                            ChatSendState.pending.rawValue
+                        entry.sendFailed = false
+                    }
+                    try context.save()
+                    PendingSendMigrationBox.shared.entryIDs = []
+                }
+            ),
         ]
     }
 }

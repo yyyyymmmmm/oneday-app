@@ -59,29 +59,6 @@ final class ChatSendConfirmPinTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(settled.entries.first).pendingApprovals.isEmpty)
     }
 
-    func testStatusReconcilesOnlyItsOwnRunAndNeverInventsDecision() throws {
-        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
-        let entry = RunLedgerEntry(threadID: "thread", sessionID: "session", runID: "A",
-            idempotencyKey: "key", userEntryID: UUID().uuidString, submittedAt: Date())
-        state.runLedger.upsert(entry)
-        let waiting = RunStatusResponse(runID: "A", status: .waitingForApproval, output: nil, error: nil,
-            sessionID: "session", approvalRequestID: "p", approvalChoices: ["once", "deny"])
-        state.reconcileRunApprovals(waiting, entry: entry)
-        XCTAssertEqual(state.hubLiveToolApprovals.first?.choices, ["once", "deny"])
-        let activity = state.sharedLedgerStore().allItems.first { $0.runId == "A" && $0.origin == "task_receipt" }
-        XCTAssertEqual(activity?.status, .blockedApproval)
-        XCTAssertNil(activity?.endedAt)
-        let oldRunning = RunStatusResponse(runID: "A", status: .running, output: nil, error: nil, sessionID: "session")
-        state.reconcileRunApprovals(oldRunning, entry: entry)
-        XCTAssertEqual(state.hubLiveToolApprovals.count, 1, "An earlier poll cannot clear an approval received later")
-        for (run, expected) in [("B", 1), ("A", 0)] {
-            let status = RunStatusResponse(runID: run, status: .completed, output: nil, error: nil, sessionID: "session")
-            state.reconcileRunApprovals(status, entry: entry)
-            XCTAssertEqual(state.hubLiveToolApprovals.count, expected)
-        }
-        XCTAssertTrue(state.hubRecentToolDecisions.isEmpty)
-    }
-
     func testReplayedToolStartKeepsCompletedStepAndTimestampAfterRestart() throws {
         let config = try XCTUnwrap(ServerConfig(rawInput: "https://replay-\(UUID().uuidString).invalid"))
         let entry = RunLedgerEntry(threadID: "thread", sessionID: "s", runID: "run", idempotencyKey: "k",
@@ -110,11 +87,12 @@ final class ChatSendConfirmPinTests: XCTestCase {
     func testChatAndHubSendOneDecisionAndOnlyRecordAcknowledgedChoice() async throws {
         let script = RunsScript()
         let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .connected)
+        state.gatewaySync.rpcResponderOverride = script.gatewayResponder()
         let started = expectation(description: "first decision reached gateway")
         let (release, continuation) = AsyncStream<Void>.makeStream()
         defer { continuation.finish() }
         script.approvalHandler = { run, request, choice, generation in
-            XCTAssertEqual(run, "R")
+            XCTAssertEqual(run, "session")
             XCTAssertEqual(request, "first")
             XCTAssertEqual(choice, "deny")
             XCTAssertEqual(generation, 7)
@@ -198,13 +176,22 @@ final class ChatSendConfirmPinTests: XCTestCase {
         let config = try XCTUnwrap(ServerConfig(rawInput: "https://child.invalid"))
         let entry = RunLedgerEntry(threadID: "thread", sessionID: "root", runID: "run",
             idempotencyKey: "k", userEntryID: UUID().uuidString, submittedAt: Date())
-        var parser = RunEventParser()
         let store = LedgerStore(archiveEnabled: false)
-        for line in [
-            #"data: {"event":"subagent.start","seq":1,"timestamp":10,"subagent_id":"agent","child_session_id":"child","goal":"校对资料"}"#,
-            #"data: {"event":"subagent.complete","seq":2,"timestamp":20,"subagent_id":"agent","child_session_id":"child","status":"completed","summary":"校对完成"}"#
-        ] {
-            store.recordProgress(try XCTUnwrap(parser.consume(line: line)), entry: entry, config: config)
+        var started = RunEventEnvelope(
+            seq: 1, event: .other(name: "subagent.start"))
+        started.timestamp = 10
+        started.child = RunChildProgress(
+            id: "agent", goal: "校对资料", summary: nil,
+            state: "running", sessionID: "child")
+        var completed = RunEventEnvelope(
+            seq: 2, event: .other(name: "subagent.complete"))
+        completed.timestamp = 20
+        completed.child = RunChildProgress(
+            id: "agent", goal: "校对资料", summary: "校对完成",
+            state: "completed", sessionID: "child")
+        for envelope in [started, completed] {
+            store.recordProgress(
+                envelope, entry: entry, config: config)
         }
         let step = try XCTUnwrap(store.receipts.values.first?.savedSteps?.first)
         XCTAssertEqual(step.sessionID, "child")
@@ -216,7 +203,6 @@ final class ChatSendConfirmPinTests: XCTestCase {
 
     func testAwayFromChatToolStartAppearsBeforeCompletionOrReply() async throws {
         let script = RunsScript()
-        script.progressEvents = [.init(seq: 1, event: .toolStarted(id: "file", name: "read_file", preview: "report.md"))]
         let started = Date().timeIntervalSince1970
         script.activityPage = ActivityRunPage(items: [
             ActivityRunRecord(runID: "r", sessionID: "s", status: "running",
@@ -224,6 +210,7 @@ final class ChatSendConfirmPinTests: XCTestCase {
                 toolNames: ["read_file"], toolCount: 1, fileCount: 0, approvalCount: 0)
         ], nextCursor: nil)
         let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .off)
+        state.gatewaySync.rpcResponderOverride = script.gatewayResponder()
         let config = try XCTUnwrap(ServerConfig(rawInput: "https://progress-\(UUID().uuidString).invalid"))
         try await state.connectDirect(config: config, apiKey: "fixture")
         let thread = UUID()
@@ -232,6 +219,18 @@ final class ChatSendConfirmPinTests: XCTestCase {
             idempotencyKey: "key", userEntryID: UUID().uuidString, submittedAt: Date())
         state.runLedger.upsert(entry)
         state.watchBackgroundThreadRun(threadID: thread, runID: "r", sessionID: "s")
+        try await Task.sleep(for: .milliseconds(100))
+        state.gatewaySync.ingestFrameForTesting([
+            "method": "event",
+            "params": [
+                "type": "tool.start", "session_id": "s", "seq": 1,
+                "admission_id": "r",
+                "payload": [
+                    "tool_id": "file", "name": "read_file",
+                    "preview": "report.md",
+                ],
+            ],
+        ])
         let store = state.sharedLedgerStore()
         await store.load(appState: state)
         let clock = ContinuousClock()

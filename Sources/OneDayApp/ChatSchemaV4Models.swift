@@ -516,7 +516,7 @@ extension ChatSchemaV4 {
                 // 只在发件箱记账语义（Core remainsInQueue）
                 sendFailed = false
                 deliveryState = nil
-            case .queued, .uploading, .linking, .sending:
+            case .pending, .queued, .uploading, .linking, .sending:
                 break
             }
             if save {

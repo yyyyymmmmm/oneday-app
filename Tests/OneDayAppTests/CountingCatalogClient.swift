@@ -83,38 +83,6 @@ struct CountingCatalogClient: HermesClientProtocol {
     }
 
 
-    func submitRun(
-        config: ServerConfig, apiKey: String, sessionID: String,
-        input: RunInput, model: String, provider: String?,
-        idempotencyKey: String, instructions: String?,
-        busyMode: BusyInputMode?
-    ) async throws -> RunSubmitResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func runStatus(
-        config: ServerConfig, apiKey: String, runID: String
-    ) async throws -> RunStatusResponse? {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func runEvents(
-        config: ServerConfig, apiKey: String, runID: String,
-        lastSeq: Int,
-        onEnd: (@Sendable (RunEventsEndReason) -> Void)?
-    ) -> AsyncStream<RunEventEnvelope> {
-        return AsyncStream { continuation in
-            onEnd?(.liveEnded)
-            continuation.finish()
-        }
-    }
-
-    func stopRun(
-        config: ServerConfig, apiKey: String, runID: String
-    ) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func clearCookies(config: ServerConfig) {}
 
     func memoryStatus(config: ServerConfig) async throws -> MemoryStatus {

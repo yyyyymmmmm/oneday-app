@@ -37,7 +37,7 @@ enum FeedbackStatusSync {
         from entries: [FeedbackHistoryEntry]
     ) -> [String] {
         entries
-            .filter { $0.deliveryState == .confirmed && !$0.lastStatus.isClosed }
+            .filter { $0.submissionState == .confirmed && !$0.lastStatus.isClosed }
             .map(\.ticketID)
     }
 
@@ -49,7 +49,7 @@ enum FeedbackStatusSync {
         from entries: [FeedbackHistoryEntry]
     ) -> [String] {
         entries.compactMap { entry in
-            entry.deliveryState == .confirmed ? nil : entry.clientSubmissionID
+            entry.submissionState == .confirmed ? nil : entry.clientSubmissionID
         }
     }
 
@@ -65,13 +65,13 @@ enum FeedbackStatusSync {
     ) -> (entries: [FeedbackHistoryEntry], fetched: [String: FeedbackTicketStatus]) {
         var fetched: [String: FeedbackTicketStatus] = [:]
         let resolved = entries.map { entry -> FeedbackHistoryEntry in
-            guard entry.deliveryState != .confirmed,
+            guard entry.submissionState != .confirmed,
                   let clientID = entry.clientSubmissionID,
                   let resolution = resolutions[clientID]
             else { return entry }
             var next = entry
             next.ticketID = resolution.ticketID
-            next.deliveryState = .confirmed
+            next.submissionState = .confirmed
             fetched[resolution.ticketID] = resolution.status
             return next
         }

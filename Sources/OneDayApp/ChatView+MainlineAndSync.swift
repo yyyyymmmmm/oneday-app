@@ -279,7 +279,7 @@ extension ChatView {
     }
 
     /// 当前连接配置（链接动作的网关面直发用；未连接
-    /// 时以 sessionExpired 抛——与 driveRun 的未连
+    /// 时以 sessionExpired 抛——与 performSubmit 的未连
     /// 接处理同错误面）
     func requireConfig() throws -> ServerConfig {
         guard let config = appState.config else {
@@ -1617,7 +1617,7 @@ extension ChatView {
         // 径亦排除待发、不双账），先触发旧轮对账；
         // 旧轮落定后由发件箱 drain 按落盘序自动真
         // 发（派发钩子在 launchTurn/resendPending 的
-        // driveRun 收尾与 resumeRunIfNeeded 出口）。
+        // 消费环收尾与 resumeRunIfNeeded 出口）。
         // 0.31.0「同会话同时至多一轮在飞」的互斥不
         // 变——改的是投递面（落位排队），不是取消
         // 互斥
@@ -1641,38 +1641,15 @@ extension ChatView {
         // 普通聊天 0ms 直发；命中本地意图且已授权时优先 0ms 读缓存/系统上次定位无痕注入，UI 气泡始终保持用户原话。
         // 带外通道包（2026-12-02）：上下文块不再拼进
         // 正文——outcome.outgoingText 恒为原话，块经
-        // launchTurn 的 instructions 交 runs 带外字
-        // 段（服务端作本轮系统提示、不落存档）
+        // launchTurn 的 instructions 交 canonical
+        // api_text（模型可见、正文存档仍为原话）
         if !appState.isDemo {
             ClientDeviceContextInjector.warmLocationCacheIfAuthorized()
         }
-        // 客户端工具分流（2026-12-02 用户亲定「客
-        // 户端优先调用，没有则注入」）：本轮想要的
-        // 类目里、被该服务器 accepted 的只走现调
-        // （模型运行中经 client_tool 来取），注入整
-        // 体跳过对应类目——不双发、不附带；未
-        // accepted（含能力未知/原装不支持）才走注
-        // 入回落。判定材料＝能力缓存的实测回执账
-        // （ClientToolCapabilityStore），未知按空集
-        // ＝全量注入，与原装行为逐字一致
-        let clientToolRouting: ClientToolRouting = {
-            let intent = ClientDeviceContextInjector.detectIntent(
-                in: text
-            )
-            var wanted: Set<DeviceSourceID> = []
-            if intent.location { wanted.insert(.location) }
-            if intent.calendar { wanted.insert(.calendar) }
-            if intent.reminders { wanted.insert(.reminders) }
-            let accepted = appState.isDemo
-                ? Set<String>()
-                : ClientToolCapabilityStore.shared.acceptedTools(
-                    serverKey: appState.config?.baseString
-                ) ?? []
-            return ClientToolRouting.decide(
-                wanted: wanted, acceptedTools: accepted
-            )
-        }()
-        let injectionExclusions = clientToolRouting.callOnlySources
+        // Canonical 上游无 client-tool 动词：本机数据
+        // 只走发送前带外注入，不再按旧 accepted 缓存
+        // 抑制注入（否则会静默丢上下文）。
+        let injectionExclusions: Set<DeviceSourceID> = []
         if !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
             Task { @MainActor in
                 let outcome = await ClientDeviceContextInjector.enrichOutgoingText(
@@ -1797,7 +1774,7 @@ extension ChatView {
     /// 由泵按线程内序串行执行（performSubmission/
     /// performSubmit），受理后的事件消费与对账由消
     /// 费环按提交序逐轮接（kickConsumer）。旧形态
-    /// （本函数内联「上传→定形→driveRun 一条龙＋
+    /// （本函数内联「上传→定形→驱动一条龙＋
     /// sendTask 承载」）退役：它把投递与消费焊死，
     /// 是「同会话至多一轮在飞」客户端排队的结构根
     /// 源。回滚路见 DESIGN §451（不设旗开关、
@@ -1813,22 +1790,10 @@ extension ChatView {
         // 原模式，新发取输入区当前选择
         let busyMode = BusyModeStore.entryMode(userEntry.id)
             ?? BusyInputMode.default
-        // Demo conversations use an in-memory store and a local client. The
-        // persistent submission pump deliberately skips them.
-        if appState.isDemo, let client = appState.client as? DemoHermesClient,
-           let config = appState.config {
-            Task {
-                do {
-                    _ = try await client.submitRun(
-                        config: config, apiKey: "", sessionID: thread.serverSessionID ?? "",
-                        input: .text(text), model: "", provider: nil,
-                        idempotencyKey: userEntry.id.uuidString, instructions: instructions, busyMode: busyMode
-                    )
-                    userEntry.markSendState(.delivered, in: modelContext)
-                } catch {
-                    userEntry.markSendState(.failed, in: modelContext)
-                }
-            }
+        // Demo conversations are local-only. The persistent
+        // submission pump and canonical gateway deliberately skip them.
+        if appState.isDemo {
+            userEntry.markSendState(.delivered, in: modelContext)
             return
         }
         BusyModeStore.setEntryMode(busyMode, for: userEntry.id)
@@ -1968,7 +1933,7 @@ extension ChatView {
     /// 用户点按气泡旁待发时钟标记（§407）触发——
     /// 不新建条目，用同一条目再投一次。§451 起只组
     /// 装工单入泵（launchTurn）：旧「本页复刻上传＋
-    /// 定形＋driveRun 一条龙」退役，上传/定形/提交
+    /// 定形＋驱动一条龙」退役，上传/定形/提交
     /// 由泵按同口径执行（上传回填远端路径、暂存清
     /// 理、大小记账都在泵的提交段同点处理）；与
     /// send() 的互斥口径同步退役——同线程未落定

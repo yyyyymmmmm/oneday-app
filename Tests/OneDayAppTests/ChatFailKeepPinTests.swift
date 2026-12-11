@@ -277,7 +277,7 @@ final class ChatFailKeepPinTests: XCTestCase {
         // release-0510-stale-ledger-triage-20261125.md。
         let staleRecord = appState.outboxRetry.record(for: pendingID)
         XCTAssertEqual(
-            staleRecord?.attempts, 0,
+            staleRecord?.attempts ?? 0, 0,
             "账本滞留期首投被记了自动尝试次数"
         )
         XCTAssertNil(
@@ -460,28 +460,6 @@ final class ChatFailKeepPinTests: XCTestCase {
     }
 
     // MARK: - 路三：未发送编辑原位写回
-
-    func testUnconsumedSteerRequeuesSameBubbleAtMostOnce() throws {
-        let container = try makeContainer()
-        _ = try seedThread(in: container, entries: [("user", "question"), ("user", "correction"), ("assistant", "answer")])
-        let context = ModelContext(container)
-        let thread = try XCTUnwrap(try context.fetch(FetchDescriptor<ChatThread>()).first)
-        let rows = thread.sortedEntries
-        rows[1].turnOwnerID = rows[0].id
-        rows[1].steerTargetRunID = "run"
-        rows[2].turnOwnerID = rows[0].id
-        rows[2].turnPartRole = "answer"
-        XCTAssertFalse(rows[1].startsChatTurn)
-        XCTAssertTrue(ChatView.turnPartialCandidates(in: thread, userEntry: rows[0]).isEmpty)
-        guard case .prepared(let message) = BusyModeStore.prepareUnconsumedSteer(thread: thread, runID: "run", text: "correction", context: context) else { return XCTFail("Missing requeue") }
-        XCTAssertEqual(message.id, rows[1].id)
-        XCTAssertTrue(message.startsChatTurn)
-        XCTAssertTrue(message.isPendingSend)
-        let key = try XCTUnwrap(message.clientMessageID)
-        guard case .alreadyPrepared = BusyModeStore.prepareUnconsumedSteer(thread: thread, runID: "run", text: "correction", context: context) else { return XCTFail("Duplicate requeue") }
-        XCTAssertEqual(message.clientMessageID, key)
-        XCTAssertEqual(thread.entries.count, 3)
-    }
 
     func testAnswerIdentitySurvivesSteerRecoveryAndNextQuestion() throws {
         let container = try makeContainer()

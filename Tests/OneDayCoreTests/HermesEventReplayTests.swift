@@ -1,32 +1,25 @@
 import XCTest
 @testable import OneDayCore
 
-/// Hermes 0.23.5 runs 事件回放钉测（2026-12-06）。
-///
-/// 每个用例都是按服务端源码的真实发送序构造的事件流，
-/// 喂给 `RunEventParser` → `OrderedTurnParts`，断言最终
-/// 呈现「不重复、不错序」。服务端依据：
-/// - `agent/stream_delivery.py` `_fire_stream_delta`：工具轮
-///   后首个增量前置 "\n\n"
-/// - `agent/stream_delivery.py` `_emit_interim_assistant_message`：
-///   本步旁白未流尽时以 `message.interim`（already_streamed
-///   =false）**全文**重发
-/// - `agent/turn_response_intake.py` `_relay_thinking`：
-///   `reasoning.available` 是本步思考快照（≤500 字），在本
-///   步正文之后、工具之前到达
-/// - `gateway/platforms/api_server_runs.py` `_execute_run`：
-///   `run.completed.output` = 最后一步 final_response
+/// Canonical event replay into OrderedTurnParts:
+/// interim replacement, tool boundaries and terminal
+/// output must not duplicate or reorder presentation.
 final class HermesEventReplayTests: XCTestCase {
 
     // MARK: - 回放驱动（与 App 事件分支同一映射）
 
     private func replay(_ lines: [String]) -> OrderedTurnParts {
-        var parser = RunEventParser()
         var turn = OrderedTurnParts()
         var now: TimeInterval = 0
         for line in lines {
             now += 1
-            guard let envelope = parser.consume(line: line) else {
+            let jsonText = line.hasPrefix("data: ")
+                ? String(line.dropFirst(6)) : line
+            guard let data = jsonText.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(
+                    with: data) as? [String: Any],
+                  let envelope = CanonicalEventParser.parse(root)?
+                    .envelope else {
                 continue
             }
             switch envelope.event {
@@ -75,9 +68,35 @@ final class HermesEventReplayTests: XCTestCase {
     }
 
     private func json(_ object: [String: Any]) -> String {
+        var payload = object
+        let type = payload.removeValue(forKey: "event") as? String ?? ""
+        let seq = payload.removeValue(forKey: "seq")
+        if let delta = payload.removeValue(forKey: "delta") {
+            payload["text"] = delta
+        }
+        if type == "tool.started" || type == "tool.completed" {
+            payload["tool_id"] = payload.removeValue(
+                forKey: "tool_call_id")
+            payload["name"] = payload.removeValue(forKey: "tool")
+        }
+        if type == "run.completed" {
+            payload["text"] = payload.removeValue(forKey: "output")
+            payload["status"] = "complete"
+        }
+        let canonicalType = switch type {
+        case "tool.started": "tool.start"
+        case "tool.completed": "tool.complete"
+        case "run.completed": "message.complete"
+        default: type
+        }
+        var params: [String: Any] = [
+            "type": canonicalType, "session_id": "s",
+            "payload": payload,
+        ]
+        if let seq { params["seq"] = seq }
         let data = try! JSONSerialization.data(
-            withJSONObject: object, options: [.sortedKeys]
-        )
+            withJSONObject: ["method": "event", "params": params],
+            options: [.sortedKeys])
         return "data: " + String(data: data, encoding: .utf8)!
     }
 

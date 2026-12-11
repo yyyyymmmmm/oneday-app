@@ -1,19 +1,9 @@
 import XCTest
 @testable import OneDayCore
 
-/// 0.31.0（DESIGN-V4 §58）：/v1/runs 任务制生成的
-/// 客户端契约钉死——状态机全转移（提交三路/流断＝
-/// 未知/对账收敛/真取消/落定三态）、事件解析（形态
-/// 以阶段 A 探针实测为准）、DTO 解码、幂等输入编码、
-/// 持久账本、transcript 段落定（锚点/失败段/hidden
-/// 排除/思考回填）。
+/// Canonical turn contract: state machine, canonical
+/// event parsing, durable ledger, transcript settlement.
 final class RunTurnTests: XCTestCase {
-
-    func testHiddenDeltaIsNotVisibleText() {
-        var parser = RunEventParser()
-        let hidden = parser.consume(line: #"data: {"event":"message.delta","display_kind":"hidden","delta":"internal"}"#)
-        XCTAssertEqual(hidden?.event, .other(name: "message.delta"))
-    }
 
     func testRecoveryControlRowsDoNotSplitTurnsOrBecomeUserBubbles() {
         let control = "[System: The previous response was cut off by a network error mid-stream — a transport interruption, NOT a change in your capabilities. Your tools are still fully available; call them as normal and ignore any earlier claim that you lack tool access. Continue the task from where you left off. Do not restart or repeat prior text.]"
@@ -210,7 +200,6 @@ final class RunTurnTests: XCTestCase {
         XCTAssertTrue(RunStatusKind.queued.isActive)
         XCTAssertTrue(RunStatusKind.running.isActive)
         XCTAssertTrue(RunStatusKind.waitingForApproval.isActive)
-        XCTAssertTrue(RunStatusKind.waitingForClientTool.isActive)
         XCTAssertTrue(RunStatusKind.stopping.isActive)
         XCTAssertTrue(RunStatusKind.completed.isTerminal)
         XCTAssertTrue(RunStatusKind.failed.isTerminal)
@@ -223,96 +212,42 @@ final class RunTurnTests: XCTestCase {
     // App 级对账决策纯函数（同步上提 App 级）：
     // 终态才落定、活跃只挂哨兵、404 查 transcript、
     // 其余一律保持未知——不定性失败/中断
-    func testRunReconcileDecisionMapping() {
-        // 404（状态查不到）→ transcript 单独定性
-        XCTAssertEqual(
-            RunReconcileDecision.decide(status: nil),
-            .transcriptOrKeepUnknown
-        )
-        // 终态 → 落定
-        for terminal: RunStatusKind in [
-            .completed, .failed, .cancelled, .interrupted
-        ] {
-            XCTAssertEqual(
-                RunReconcileDecision.decide(status: terminal),
-                .settleTerminal, "\(terminal)"
-            )
-        }
-        // 活跃态（含停止中）→ 挂哨兵续跟，不落定
-        for active: RunStatusKind in [
-            .queued, .running, .waitingForApproval,
-            .waitingForClientTool, .stopping
-        ] {
-            XCTAssertEqual(
-                RunReconcileDecision.decide(status: active),
-                .watchWhileRunning, "\(active)"
-            )
-        }
-        // 未知状态词 → 保持未知
-        XCTAssertEqual(
-            RunReconcileDecision.decide(status: .unknown),
-            .keepUnknown
-        )
-    }
-
     // MARK: - DTO 解码
 
-    func testSubmitResponseDecoding() throws {
-        let json = #"{"run_id":"run_abc","status":"started","replayed":true}"#
-        let response = try JSONDecoder().decode(
-            RunSubmitResponse.self, from: Data(json.utf8)
-        )
-        XCTAssertEqual(response.runID, "run_abc")
-        XCTAssertEqual(response.replayed, true)
-    }
+    // MARK: - Canonical event parsing
 
-    func testStatusResponseDecoding() throws {
-        let json = #"{"run_id":"run_abc","status":"waiting_for_approval","output":null,"error":"oops","usage":{"x":1}}"#
-        let response = try JSONDecoder().decode(
-            RunStatusResponse.self, from: Data(json.utf8)
-        )
-        XCTAssertEqual(response.status, .waitingForApproval)
-        XCTAssertNil(response.output)
-        XCTAssertEqual(response.error, "oops")
-    }
-
-    func testStatusResponseMissingFields() throws {
-        let json = #"{"run_id":"run_abc","status":"completed"}"#
-        let response = try JSONDecoder().decode(
-            RunStatusResponse.self, from: Data(json.utf8)
-        )
-        XCTAssertEqual(response.status, .completed)
-        XCTAssertNil(response.output)
-        XCTAssertNil(response.error)
-    }
-
-    // MARK: - 事件解析（探针实测帧形态：data: 行＋
-    // event 键，seq 在 JSON 内）
-
-    private func parse(_ line: String) -> RunEventEnvelope? {
-        var parser = RunEventParser()
-        return parser.consume(line: line)
+    private func parse(
+        type: String, seq: Int? = nil,
+        payload: [String: Any] = [:]
+    ) -> CanonicalLiveEvent? {
+        var params: [String: Any] = [
+            "type": type, "session_id": "s", "payload": payload,
+        ]
+        if let seq { params["seq"] = seq }
+        return CanonicalEventParser.parse([
+            "method": "event", "params": params,
+        ])
     }
 
     func testParseMessageDelta() {
-        let envelope = parse(
-            #"data: {"event":"message.delta","run_id":"r","seq":3,"delta":"你好"}"#
-        )
-        XCTAssertEqual(envelope?.seq, 3)
-        XCTAssertEqual(envelope?.event, .contentDelta("你好"))
+        let event = parse(
+            type: "message.delta", seq: 3, payload: ["text": "你好"])
+        XCTAssertEqual(event?.seq, 3)
+        XCTAssertEqual(event?.envelope?.event, .contentDelta("你好"))
     }
 
     func testParseInterim() {
-        let envelope = parse(
-            #"data: {"event":"message.interim","text":"阶段稿"}"#
-        )
-        XCTAssertEqual(envelope?.event, .interim("阶段稿"))
+        let event = parse(
+            type: "message.interim", payload: ["text": "阶段稿"])
+        XCTAssertEqual(event?.envelope?.event, .interim("阶段稿"))
     }
 
     func testAlreadyStreamedInterimDoesNotAppendTextAgain() {
-        let replay = parse(#"data: {"seq":12,"event":"message.interim","text":"处理中","already_streamed":true}"#)
+        let replay = parse(
+            type: "message.interim", seq: 12,
+            payload: ["text": "处理中", "already_streamed": true])
         XCTAssertEqual(replay?.seq, 12)
-        XCTAssertEqual(replay?.event, .interimBoundary)
+        XCTAssertEqual(replay?.envelope?.event, .interimBoundary)
     }
 
     func testRepeatedRowIDDoesNotDuplicateBubbleAndDifferentIDsRemainDistinct() {
@@ -326,17 +261,19 @@ final class RunTurnTests: XCTestCase {
 
     func testParseToolStartedAndCompleted() {
         let started = parse(
-            #"data: {"event":"tool.started","tool":"terminal","preview":"sleep 30","tool_call_id":"tc1"}"#
-        )
+            type: "tool.start",
+            payload: ["tool_id": "tc1", "name": "terminal",
+                      "preview": "sleep 30"])
         XCTAssertEqual(
-            started?.event,
+            started?.envelope?.event,
             .toolStarted(id: "tc1", name: "terminal", preview: "sleep 30")
         )
         let completed = parse(
-            #"data: {"event":"tool.completed","tool":"terminal","error":true,"tool_call_id":"tc1","preview":"boom"}"#
-        )
+            type: "tool.complete",
+            payload: ["tool_id": "tc1", "name": "terminal",
+                      "error": true, "summary": "boom"])
         XCTAssertEqual(
-            completed?.event,
+            completed?.envelope?.event,
             .toolCompleted(
                 id: "tc1", name: "terminal", preview: "boom",
                 failed: true
@@ -344,56 +281,38 @@ final class RunTurnTests: XCTestCase {
         )
     }
 
-    func testParseRunCompletedTerminal() {
-        let envelope = parse(
-            #"data: {"event":"run.completed","seq":9,"output":"最终答复"}"#
-        )
-        XCTAssertEqual(envelope?.seq, 9)
+    func testParseMessageCompleteTerminal() {
+        let event = parse(
+            type: "message.complete", seq: 9,
+            payload: ["text": "最终答复", "status": "complete",
+                      "persisted_turn": ["user_row_id": 42]])
+        XCTAssertEqual(event?.seq, 9)
+        XCTAssertEqual(event?.userRowID, "42")
         XCTAssertEqual(
-            envelope?.event,
-            .terminal(kind: .completed, output: "最终答复")
-        )
+            event?.envelope?.event,
+            .terminal(kind: .completed, output: "最终答复"))
     }
 
-    func testParseRunFailedTerminal() {
-        let envelope = parse(
-            #"data: {"event":"run.failed","output":"上游 503"}"#
-        )
+    func testParseErrorTerminal() {
+        let event = parse(
+            type: "error", payload: ["message": "上游 503"])
         XCTAssertEqual(
-            envelope?.event,
-            .terminal(kind: .failed, output: "上游 503")
-        )
+            event?.envelope?.event,
+            .terminal(kind: .failed, output: "上游 503"))
     }
 
     func testParseIgnoresNoise() {
-        XCTAssertNil(parse(""))
-        XCTAssertNil(parse(": ping"))
-        XCTAssertNil(parse("event: message.delta"))
-        XCTAssertNil(parse("data: {not json"))
-        XCTAssertNil(parse("data: [DONE]"))
-        let unknown = parse(
-            #"data: {"event":"run.queued"}"#
-        )
-        XCTAssertEqual(unknown?.event, .other(name: "run.queued"))
-    }
-
-    // MARK: - 输入编码（探针契约）
-
-    func testTextInputEncodesAsString() throws {
-        let value = try RunInput.text("你好").encodedValue()
-        XCTAssertEqual(value as? String, "你好")
-    }
-
-    func testMessageInputEncodesAsArray() throws {
-        let message = ChatMessage(
-            role: "user", text: "这是什么颜色",
-            imageDataURLs: ["data:image/png;base64,AAAA"]
-        )
-        let value = try RunInput.message(message)
-            .encodedValue()
-        let array = try XCTUnwrap(value as? [[String: Any]])
-        XCTAssertEqual(array.count, 1)
-        XCTAssertEqual(array.first?["role"] as? String, "user")
+        XCTAssertNil(CanonicalEventParser.parse([:]))
+        XCTAssertNil(CanonicalEventParser.parse([
+            "method": "event", "params": ["type": "message.delta"],
+        ]))
+        let unknown = parse(type: "agent.step")
+        XCTAssertEqual(
+            unknown?.envelope?.event, .other(name: "agent.step"))
+        let boundary = parse(
+            type: "message.delta", payload: ["text": NSNull()])
+        XCTAssertEqual(
+            boundary?.envelope?.event, .interimBoundary)
     }
 
     // MARK: - 账本

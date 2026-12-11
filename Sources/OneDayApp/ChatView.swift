@@ -62,12 +62,12 @@ struct ChatView: View {
     }
     var activeRunApproval: RunApprovalPrompt? { visibleRunEntry?.pendingApprovals.first?.prompt }
     @State var activeRunClarify: RunClarifyPrompt?
-    /// 客户端工具协议（2026-12-02 试点）：挂起中
-    /// 的本机数据现调请求——直播坞只读状态卡的数
-    /// 据源，执行由 clientToolExecutor 自动完成、
-    /// 不等点按（只读免审批口径，设计稿 §3.3）
-    @State var activeRunClientTool: RunClientToolPrompt?
-    @State var clientToolExecutor = ClientToolExecutor()
+    /// Durable clarify restoration: ledger prompt survives
+    /// navigation/process death; local state is only the
+    /// optimistic foreground copy.
+    var visibleClarify: RunClarifyPrompt? {
+        activeRunClarify ?? visibleRunEntry?.pendingClarify
+    }
     // （§449 退役：顶栏模型选择面开关 showModel-
     // Picker 与隐藏服务商待确认 pendingHideGroup
     // 随顶栏模型胶囊整件删除——模型入口唯一收中
@@ -191,7 +191,7 @@ struct ChatView: View {
         /// context 正文；无注入恒 nil
         var instructions: String? = nil
         /// 本条发送时捕获的忙时模式（launchTurn 落
-        /// 账）：忙时提交按此走 busy_mode，排队模式
+        /// 账）：忙时提交按此选 canonical 动词，排队模式
         /// 由提交泵扣留到轮终
         var busyMode: BusyInputMode = .default
     }
@@ -213,7 +213,7 @@ struct ChatView: View {
     }
     /// 本轮 run 的状态机（0.31.0）：相位与终态证据的
     /// 单一出处（Core RunTurnStateMachine），驱动见
-    /// driveRun/reconcileRun。0.20.0 的切后台记账＋待
+    /// reconcileRun。0.20.0 的切后台记账＋待
     /// 恢复账（内存版）就此退役——记账改走持久账本
     /// （AppState.runLedger），恢复不再靠「是否经历
     /// 过后台」分型：断线恒为结果未知、恒走对账
@@ -238,7 +238,7 @@ struct ChatView: View {
     /// 成落定兜底；failed 时是服务端说明原文）
     @State var terminalOutputHint: String?
     /// 终态状态回执（合成落定与失败文案的证据源）
-    @State var terminalStatusHint: RunStatusResponse?
+    @State var terminalStatusHint: CanonicalTerminalHint?
 
     /// 外观·聊天主题/形象大小（0.26.0）：本页观察主题＋
     /// 覆盖键——主题/自定义色一变即重渲本页（气泡/强调重
@@ -855,7 +855,7 @@ struct ChatView: View {
     /// 见 noteTextSelection 与账本注）
     /// 0.8.0（P1 富内容）：图片全屏查看与文件 QuickLook
     /// 预览的呈现载荷；流式工具卡列（累积完成即入列、
-    /// 本轮收尾落盘，见 driveRun）
+    /// 本轮收尾落盘，见 reconcileRun）
     @State var imageViewerSession: ImageViewerSession?
     /// 单图快看（Stringers B32 变形查看器）：单图点按走它，多图仍走图库会话
     @State private var imageZoomItem: ImageZoomItem?
@@ -2469,16 +2469,14 @@ struct ChatView: View {
             )
                 && (isStreaming || activeRunThreadID == currentThread?.id)
                 && (activeRunApproval != nil
-                    || activeRunClarify != nil
-                    || activeRunClientTool != nil
+                    || visibleClarify != nil
                     || !userFacingInteractiveCards.isEmpty),
             liveRunDockView: {
                 guard activeRunThreadID == nil
                     || activeRunThreadID == currentThread?.id,
                       (isStreaming || activeRunThreadID == currentThread?.id),
                       (activeRunApproval != nil
-                        || activeRunClarify != nil
-                        || activeRunClientTool != nil
+                        || visibleClarify != nil
                         || !userFacingInteractiveCards.isEmpty) else { return nil }
                 let activeRunID = visibleRunEntry?.runID
                 return AnyView(
@@ -2486,8 +2484,7 @@ struct ChatView: View {
                         interactiveCards: userFacingInteractiveCards,
                         pendingApproval: activeRunApproval,
                         approvalSubmitting: appState.hubLiveToolApprovals.contains { $0.runID == activeRunID && $0.id == activeRunApproval?.requestID && appState.runLedger.approvalSubmissions.contains($0.runRequestKey) },
-                        pendingClarify: activeRunClarify,
-                        pendingClientTool: activeRunClientTool,
+                        pendingClarify: visibleClarify,
                         onRespondApproval: { prompt, choice in
                             if let activeRunID {
                                 respondActiveRunApproval(
@@ -3999,7 +3996,7 @@ struct ChatView: View {
     /// D3 发送段（DESIGN §352）：待发条目落盘→乐
     /// 观隐藏 target 起条目→rewind→成功真删旧段
     /// 并汇入既有发送管线（launchTurn，幂等键由
-    /// driveRun 现铸）；失败全回滚——服务端未动
+    /// performSubmit 现铸）；失败全回滚——服务端未动
     /// （rewind 未成）、用户改过的字回填发送舱一
     /// 字不丢。rewind 成功后禁止回滚：其后失败走
     /// 既有失败标记＋重发链（不再重复 rewind）
@@ -4771,7 +4768,8 @@ struct ChatView: View {
     /// 状态标记——排队由泡体浅色表达、状态由泡下文字
     /// 行表达、失败由失败行表达；此处只余分类谓词
     static func isOutboxWaitingState(_ state: ChatSendState?) -> Bool {
-        state == .queued || state == .uploading || state == .linking
+        state == .pending || state == .queued
+            || state == .uploading || state == .linking
     }
 
     static func outboxWaitingStatusText(for state: ChatSendState?) -> String {
@@ -5842,7 +5840,7 @@ struct ChatView: View {
     /// 的整行菜单另有发件箱动作面承接
     /// §414 增补（断网规格 5.3）：时钟条件改挂发
     /// 送状态机谓词 isUnconfirmedSend（与气泡浅
-    /// 色态同口），不再读 deliveryState——首发在
+    /// 色态同口）——首发在
     /// 飞全程（queued→sending）时钟在席（在飞期
     /// 钮由 isStreaming 禁用、落定/折回待发后可
     /// 点），旧读口下首发从第一帧到落定无任何标

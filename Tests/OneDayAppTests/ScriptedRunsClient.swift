@@ -5,17 +5,10 @@ import UIKit
 #endif
 @testable import OneDayApp
 
-/// §451 runs 脚本盒（引用型，跨客户端值拷贝存活）：
-/// ScriptedRunsClient 的提交/状态/停止/transcript
-/// 四口查它出演服务端。出演规则照生产真行为：
-/// - submitRun 受理即回 run_id（状态 queued）；同
-///   幂等键重投回原 run 并标 replayed（154 服务端
-///   幂等出演——同条重投不双跑的服务端半边）；
-/// - submitError 非空时提交先抛它（明确拒绝出演）；
-/// - runStatus 恒回 statusKind（默认 .running：在
-///   飞不落定，供「前轮在飞、后轮已受理」场景）；
-/// - sessionMessages 回 messages（默认空：对账取
-///   不到落定段，消费环保持等待）。
+/// Canonical script box: records prompt.submit calls made
+/// through GatewaySyncClient.rpcResponderOverride and
+/// supplies transcript/activity fixtures to the HTTP stub.
+/// Same submission_id returns the same admission_id.
 final class RunsScript: @unchecked Sendable {
     private let lock = NSLock()
     private var submissionLog: [(key: String, text: String)] = []
@@ -34,42 +27,85 @@ final class RunsScript: @unchecked Sendable {
     func noteSessionRead() { lock.withLock { sessionListReads += 1 } }
     var messages: [SessionMessage] = []
 
-    func submit(
-        key: String, input: RunInput
-    ) throws -> RunSubmitResponse {
-        let text: String
-        switch input {
-        case .text(let value): text = value
-        case .message(let message): text = message.content
-        }
-        lock.lock()
-        defer { lock.unlock() }
+    func recordSubmission(key: String, text: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
         submissionLog.append((key: key, text: text))
-        if let submitError { throw submitError }
-        if let existing = runIDByKey[key] {
-            return RunSubmitResponse(
-                runID: existing, statusRaw: "queued",
-                replayed: true
-            )
-        }
+        if submitError != nil { return nil }
+        if let existing = runIDByKey[key] { return existing }
         counter += 1
-        let runID = "run-scripted-\(counter)"
-        runIDByKey[key] = runID
-        return RunSubmitResponse(
-            runID: runID, statusRaw: "queued",
-            replayed: false
-        )
+        let admissionID = "admission-scripted-\(counter)"
+        runIDByKey[key] = admissionID
+        return admissionID
     }
 
-    func status(runID: String) -> RunStatusResponse? {
-        RunStatusResponse(
-            runID: runID, status: statusKind, output: nil,
-            error: nil, sessionID: nil
-        )
+    func recordStop(admissionID: String) {
+        lock.withLock { stopLog.append(admissionID) }
     }
 
-    func recordStop(runID: String) {
-        lock.withLock { stopLog.append(runID) }
+    /// Canonical RPC responder for GatewaySyncClient tests.
+    @MainActor
+    func gatewayResponder(
+    ) -> @MainActor @Sendable (String, [String: Any]) async
+        -> GatewaySyncClient.RPCOutcome {
+        { [self] method, params in
+            switch method {
+            case "session.resume":
+                return .result([
+                    "session_id": params["session_id"] as? String ?? "",
+                    "execution_generation": 1,
+                    "running": false,
+                    "queue_held": false,
+                ])
+            case "prompt.submit":
+                let key = params["submission_id"] as? String ?? ""
+                let text = params["text"] as? String ?? ""
+                guard let admissionID = recordSubmission(
+                    key: key, text: text) else {
+                    return .refused(CanonicalRPCRefusal(
+                        code: "invalid_submission",
+                        message: "scripted refusal"))
+                }
+                return .result([
+                    "admission_id": admissionID,
+                    "status": "queued",
+                    "execution_generation": 1,
+                    "sequence": counter,
+                ])
+            case "prompt.receipt":
+                return .result([
+                    "admission_id":
+                        params["admission_id"] as? String ?? "",
+                    "status": statusKind == .completed
+                        ? "terminal" : "started",
+                    "outcome": statusKind == .completed
+                        ? "completed" : "running",
+                    "execution_generation": 1,
+                ])
+            case "approval.respond":
+                guard let handler = approvalHandler else {
+                    return .unknown
+                }
+                do {
+                    try await handler(
+                        params["session_id"] as? String ?? "",
+                        params["prompt_id"] as? String,
+                        params["choice"] as? String ?? "",
+                        (params["execution_generation"] as? NSNumber)?
+                            .intValue)
+                    return .result([:])
+                } catch {
+                    return .refused(CanonicalRPCRefusal(
+                        code: "not_found",
+                        message: "approval not pending"))
+                }
+            case "session.interrupt":
+                recordStop(
+                    admissionID: params["session_id"] as? String ?? "")
+                return .result([:])
+            default:
+                return .result([:])
+            }
+        }
     }
 
     /// 全部提交记录（到达序，含同 key 重演）
@@ -93,11 +129,9 @@ final class RunsScript: @unchecked Sendable {
     var stops: [String] { lock.withLock { stopLog } }
 }
 
-/// §451 脚本化 runs 客户端：由 CountingCatalog-
-/// Client 机械变换生成（同 ScriptedSessionsClient
-/// 生成口径）——协议全方法默认与计数桩同（目录四
-/// 口计数应答、health ok、余口 unreachable），只
-/// 把 runs 四口换成查 RunsScript 出演。
+/// Scripted HTTP stub paired with RunsScript. Canonical
+/// send/control verbs do not pass through HermesClient;
+/// tests install RunsScript.gatewayResponder on AppState.
 struct ScriptedRunsClient: HermesClientProtocol {
     func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
         throw HermesError.unreachable("离线桩")
@@ -154,46 +188,6 @@ struct ScriptedRunsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-
-    func submitRun(
-        config: ServerConfig, apiKey: String, sessionID: String,
-        input: RunInput, model: String, provider: String?,
-        idempotencyKey: String, instructions: String?,
-        busyMode: BusyInputMode?
-    ) async throws -> RunSubmitResponse {
-        recorder.record("submitRun")
-        return try runs.submit(key: idempotencyKey, input: input)
-    }
-
-    func respondRunApproval(config: ServerConfig, apiKey: String, runID: String, requestID: String?,
-                            choice: String, executionGeneration: Int?) async throws {
-        guard let handler = runs.approvalHandler else { throw HermesError.unreachable("离线桩") }
-        try await handler(runID, requestID, choice, executionGeneration)
-    }
-
-    func runStatus(
-        config: ServerConfig, apiKey: String, runID: String
-    ) async throws -> RunStatusResponse? {
-        runs.status(runID: runID)
-    }
-
-    func runEvents(
-        config: ServerConfig, apiKey: String, runID: String,
-        lastSeq: Int,
-        onEnd: (@Sendable (RunEventsEndReason) -> Void)?
-    ) -> AsyncStream<RunEventEnvelope> {
-        return AsyncStream { continuation in
-            for event in runs.progressEvents where event.seq.map({ $0 > lastSeq }) ?? true { continuation.yield(event) }
-            onEnd?(.liveEnded)
-            continuation.finish()
-        }
-    }
-
-    func stopRun(
-        config: ServerConfig, apiKey: String, runID: String
-    ) async throws {
-        runs.recordStop(runID: runID)
-    }
 
     func clearCookies(config: ServerConfig) {}
 

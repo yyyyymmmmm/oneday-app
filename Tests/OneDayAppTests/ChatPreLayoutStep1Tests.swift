@@ -10,7 +10,7 @@ import XCTest
 /// 定高）钉测组。判定与出处见施工图
 /// chat-telegram-alignment-20261123.md 步骤 1：
 /// ① 发送状态翻转不换高——同内容在 已发送/待发
-///    （deliveryState=pending）/失败（sendFailed）
+///    （pending）/失败（sendFailed）
 ///    三态下合成高逐值相等（旧码：待发加一槽
 ///    caption1、失败扣列宽 52 并 max 44，本测红）；
 /// ② 交付文件卡封面形态只认登记旗
@@ -71,7 +71,7 @@ final class ChatPreLayoutStep1Tests: XCTestCase {
             let pending = ChatEntry(
                 role: "user", content: content, thread: nil
             )
-            pending.deliveryState = "pending"
+            pending.sendStateRaw = ChatSendState.pending.rawValue
             XCTAssertEqual(
                 composer.entryHeight(
                     pending, dividerText: nil
@@ -93,7 +93,7 @@ final class ChatPreLayoutStep1Tests: XCTestCase {
             let pendingFailed = ChatEntry(
                 role: "user", content: content, thread: nil
             )
-            pendingFailed.deliveryState = "pending"
+            pendingFailed.sendStateRaw = ChatSendState.pending.rawValue
             pendingFailed.sendFailed = true
             XCTAssertEqual(
                 composer.entryHeight(
@@ -332,8 +332,8 @@ final class ChatPreLayoutStep1Tests: XCTestCase {
             to: "func nativeEntryRow"
         )
         XCTAssertTrue(
-            rowsSeg.contains("livePlaceholderRow("),
-            "nativeRows 未喂入占位行"
+            rowsSeg.contains("liveStreamingRows("),
+            "nativeRows 未喂入直播行"
         )
         XCTAssertFalse(
             rowsSeg.contains("nativeLiveRow(item"),

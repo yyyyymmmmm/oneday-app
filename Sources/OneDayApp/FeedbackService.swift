@@ -267,7 +267,7 @@ enum FeedbackService {
             screenshotCount: attachments.count,
             id: clientSubmissionID,
             clientSubmissionID: clientSubmissionID,
-            deliveryState: .pending,
+            submissionState: .pending,
             resendMessage: trimmedMessage,
             resendContact: finalContact
         )
@@ -315,7 +315,7 @@ enum FeedbackService {
             submittedAt: SharedFormatterPool.shared.formatISO8601()
         )
         var pending = entry
-        pending.deliveryState = .pending
+        pending.submissionState = .pending
         FeedbackHistoryStore.upsert(pending)
         return await deliver(
             payload: payload, entry: pending, endpointURL: endpointURL
@@ -420,7 +420,7 @@ enum FeedbackService {
         case .confirmed(let ticketID):
             var confirmed = entry
             confirmed.ticketID = ticketID
-            confirmed.deliveryState = .confirmed
+            confirmed.submissionState = .confirmed
             if let resolvedStatus { confirmed.lastStatus = resolvedStatus }
             FeedbackHistoryStore.upsert(confirmed)
             return .submitted(ticketID: ticketID)
@@ -429,7 +429,7 @@ enum FeedbackService {
             return .fallbackRequired(reason: reason)
         case .unconfirmed:
             var unconfirmed = entry
-            unconfirmed.deliveryState = .unconfirmed
+            unconfirmed.submissionState = .unconfirmed
             FeedbackHistoryStore.upsert(unconfirmed)
             return .unconfirmed(clientSubmissionID: clientSubmissionID)
         }
