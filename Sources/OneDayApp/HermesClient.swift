@@ -441,6 +441,10 @@ protocol HermesClientProtocol: Sendable {
     func deleteAgentPlugin(config: ServerConfig, name: String) async throws
     func pluginsAutoUpdate(config: ServerConfig) async throws -> PluginAutoUpdateState
     func setPluginsAutoUpdate(config: ServerConfig, enabled: Bool) async throws -> PluginAutoUpdateState
+    /// GET /api/plugins/oneday/context（纯 cookie，勿带
+    /// 旧 Bearer）：OneDay 插件能力探测，404=未装/未
+    /// 启用。状态判定归 OneDayPluginSetupStore。
+    func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext
     /// GET /api/audio/voice-live/status
     func voiceLiveStatus(config: ServerConfig) async throws -> VoiceLiveStatus
     /// POST /api/audio/transcribe（服务端录音转写）
@@ -1270,6 +1274,10 @@ extension HermesClientProtocol {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("插件自动更新设置"), status: 501)
     }
 
+    func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("OneDay 插件状态"), status: 501)
+    }
+
     func voiceLiveStatus(config: ServerConfig) async throws -> VoiceLiveStatus {
         throw HermesError.unexpectedStatus(endpoint: L10n.string("实时语音状态"), status: 501)
     }
@@ -1473,6 +1481,18 @@ enum UploadBodyFile {
             throw error
         }
         return url
+    }
+}
+
+extension HermesClient {
+    /// OneDay 插件能力探测：纯 cookie（getJSON 不传
+    /// bearer，gatewayBearer 亦会拦下插件面的 Bearer），
+    /// 404 由调用方按未装/未启用分流，不在此吞。
+    func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
+        try await getJSON(
+            config: config, path: "/api/plugins/oneday/context",
+            endpoint: L10n.string("OneDay 插件状态")
+        )
     }
 }
 

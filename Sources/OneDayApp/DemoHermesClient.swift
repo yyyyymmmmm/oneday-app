@@ -628,6 +628,7 @@ struct DemoHermesClient: HermesClientProtocol {
     func deleteAgentPlugin(config: ServerConfig, name: String) async throws { throw HermesError.demoLimitReached }
     func pluginsAutoUpdate(config: ServerConfig) async throws -> PluginAutoUpdateState { throw HermesError.demoLimitReached }
     func setPluginsAutoUpdate(config: ServerConfig, enabled: Bool) async throws -> PluginAutoUpdateState { throw HermesError.demoLimitReached }
+    func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext { throw HermesError.demoLimitReached }
     func voiceLiveStatus(config: ServerConfig) async throws -> VoiceLiveStatus { throw HermesError.demoLimitReached }
     func transcribeAudio(config: ServerConfig, dataURL: String, mimeType: String?) async throws -> AudioTranscribeReceipt { throw HermesError.demoLimitReached }
     func customEndpoints(config: ServerConfig) async throws -> CustomEndpointsResponse { throw HermesError.demoLimitReached }

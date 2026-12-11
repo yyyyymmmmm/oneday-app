@@ -14,6 +14,9 @@ struct AgentPluginsView: View {
     @State private var busyNames: Set<String> = []
     @State private var isUpdatingAll = false
     @State private var showCustomInstall = false
+    /// 卸载确认候选（落点④）：左滑与按钮都先过确认框，
+    /// 不再左滑直删
+    @State private var uninstallCandidate: AgentPluginItem?
     @State private var errorMessage: String?
     @State private var notice: String?
     @State private var activeTab: PluginTab = .installed
@@ -123,6 +126,30 @@ struct AgentPluginsView: View {
         }
         .refreshable { await load() }
         .task { await load() }
+        .confirmAlert(
+            isPresented: Binding(
+                get: { uninstallCandidate != nil },
+                set: { if !$0 { uninstallCandidate = nil } }
+            ),
+            title: uninstallCandidate.map { "卸载插件「\($0.name)」？" } ?? "卸载插件？",
+            message: uninstallConfirmMessage,
+            actionTitle: "卸载"
+        ) {
+            if let plugin = uninstallCandidate {
+                uninstallCandidate = nil
+                Task { await deletePlugin(plugin) }
+            }
+        }
+    }
+
+    /// 卸载确认文案：讲清删文件、可重装；自家插件另讲
+    /// 动态点子将不可用（落点④）
+    private var uninstallConfirmMessage: String {
+        guard let plugin = uninstallCandidate else { return "" }
+        if plugin.name == "oneday" {
+            return "会删掉 Hermes 上的插件文件，之后可以随时重新安装。卸载后动态和点子将不可用，聊天不受影响；重启 Hermes 后生效。"
+        }
+        return "会删掉 Hermes 上的插件文件，之后可以随时重新安装。重启 Hermes 后生效。"
     }
 
     private var kpiSection: some View {
@@ -355,13 +382,31 @@ struct AgentPluginsView: View {
                     }
                 ))
                 .labelsHidden()
+                // 卸载按钮入口（与左滑同过确认框，落点④）
+                Menu {
+                    Button(role: .destructive) {
+                        uninstallCandidate = plugin
+                    } label: {
+                        Label("卸载插件", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .frame(
+                            width: OneDayMetrics.minTapTarget,
+                            height: OneDayMetrics.minTapTarget
+                        )
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("插件「\(plugin.name)」的更多操作")
             }
         }
         .padding(.vertical, 4)
         .frame(minHeight: OneDayMetrics.settingsRowHeight)
+        // doneTitle 为 nil＝不涨满、回弹后弹确认框（落点④）
         .springSwipeActions(trailing: [
-            .destructive("卸载", doneTitle: "已卸载") {
-                Task { await deletePlugin(plugin) }
+            .destructive("卸载") {
+                uninstallCandidate = plugin
             },
         ])
     }
@@ -474,6 +519,7 @@ struct AgentPluginsView: View {
             try await appState.performAdmin { client, config in
                 try await client.setAgentPluginEnabled(config: config, name: plugin.name, enabled: enabled)
             }
+            await refreshOneDayPluginState(plugin)
             await load()
         } catch {
             notice = (error as? HermesError)?.userMessage ?? "切换插件状态失败。"
@@ -488,6 +534,7 @@ struct AgentPluginsView: View {
                 try await client.updateAgentPlugin(config: config, name: plugin.name)
             }
             notice = "插件「\(plugin.name)」已更新。"
+            await refreshOneDayPluginState(plugin)
             await load()
         } catch {
             notice = (error as? HermesError)?.userMessage ?? "更新插件失败。"
@@ -511,6 +558,15 @@ struct AgentPluginsView: View {
     private func deletePlugin(_ plugin: AgentPluginItem) async {
         busyNames.insert(plugin.name)
         defer { busyNames.remove(plugin.name) }
+        // 自家插件走 B 线 store 卸载，状态同步回入口行与
+        // 动态/点子空态（卸载后回到安装引导，落点④验收）
+        if plugin.name == "oneday", let config = appState.config {
+            OneDayPluginSetupSession.shared.hasStarted = false
+            await OneDayPluginSetupSession.shared.store.uninstall(config: config)
+            notice = "已卸载插件「\(plugin.name)」。"
+            await load()
+            return
+        }
         do {
             try await appState.performAdmin { client, config in
                 try await client.deleteAgentPlugin(config: config, name: plugin.name)
@@ -520,6 +576,15 @@ struct AgentPluginsView: View {
         } catch {
             notice = (error as? HermesError)?.userMessage ?? "卸载插件失败。"
         }
+    }
+
+    /// 自家插件在通用面被启停/更新后，同步探测一次，
+    /// 免得入口行与空态还停在旧状态
+    private func refreshOneDayPluginState(_ plugin: AgentPluginItem) async {
+        guard plugin.name == "oneday" else { return }
+        await OneDayPluginSetupSession.shared.probeIfNeeded(
+            config: appState.config, force: true
+        )
     }
 
     private func installCatalog(_ entry: AgentPluginCatalogEntry) async {
