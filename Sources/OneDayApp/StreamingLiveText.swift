@@ -247,8 +247,8 @@ final class ChatLiveTurnStore {
 
     /// 正文增量：只写部件数组，不抬任何代次（新段首
     /// 字建部件时指纹变化、结构代次自抬）
-    func appendTextDelta(_ delta: String, now: TimeInterval, phase: TurnPartKind? = nil) {
-        turnParts.appendTextDelta(delta, now: now, phase: phase)
+    func appendTextDelta(_ delta: String, now: TimeInterval, phase: TurnPartKind? = nil, offset: Int? = nil) {
+        turnParts.appendTextDelta(delta, now: now, phase: phase, offset: offset)
         syncStructure()
     }
 

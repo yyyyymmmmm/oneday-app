@@ -876,8 +876,11 @@ final class GatewaySyncClient {
         // 事件更新，旧代次 steer 必吃 stale_generation
         let fresh = await refreshSnapshot(
             storedSessionID: storedSessionID)
-        guard let session = fresh
-                ?? attach(storedSessionID: storedSessionID),
+        var session = fresh
+        if session == nil {
+            session = await attach(storedSessionID: storedSessionID)
+        }
+        guard let session,
               let gen = fresh?.generation ?? generation
                 ?? session.generation,
               let r = await rpcResult(.steer, params: CanonicalWire.params(
@@ -891,8 +894,11 @@ final class GatewaySyncClient {
                    holdQueue: Bool = true) async -> Bool {
         let fresh = await refreshSnapshot(
             storedSessionID: storedSessionID)
-        guard let session = fresh
-                ?? attach(storedSessionID: storedSessionID),
+        var session = fresh
+        if session == nil {
+            session = await attach(storedSessionID: storedSessionID)
+        }
+        guard let session,
               let gen = fresh?.generation ?? generation
                 ?? session.generation
         else { return false }
