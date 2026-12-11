@@ -151,6 +151,61 @@ extension HermesClient {
         return response.entries
     }
 
+    /// 插件变更口专用发送（2026-12-12 NAS 真服代装实测）：
+    /// 服务端失败一律 400＋`{"detail":"<英文句子>"}`，通用
+    /// fromHTTPResponse 只认结构化码、会把真因原文丢成裸
+    /// unexpectedStatus，代装失败映射的关键词无从命中、只剩
+    /// generic。此口把 detail 原文原样带进 serverError.code，
+    /// 供失败分型与「真因原文」展示；只限插件变更面，不动
+    /// 全局错误映射（404 等 unexpectedStatus 语义不变）。
+    static func pluginMutationError(
+        endpoint: String, status: Int, data: Data
+    ) -> HermesError {
+        if let message = HermesErrorCodeCatalog.extractMessage(from: data),
+           !message.isEmpty {
+            return .serverError(
+                endpoint: endpoint, status: status,
+                code: String(message.prefix(300))
+            )
+        }
+        return HermesError.fromHTTPResponse(
+            endpoint: endpoint, status: status, data: data
+        )
+    }
+
+    private func sendPluginMutation(
+        config: ServerConfig, path: String, method: String,
+        endpoint: String, body: [String: JSONValue]? = nil,
+        timeout: TimeInterval? = nil
+    ) async throws {
+        var request = URLRequest(url: config.endpoint(path))
+        request.httpMethod = method
+        if let timeout {
+            request.timeoutInterval = timeout
+        }
+        if let body {
+            request.setValue(
+                "application/json", forHTTPHeaderField: "Content-Type"
+            )
+            request.httpBody = try encoder.encode(body)
+        }
+        let (data, http) = try await dataRequest(request)
+        guard (200...299).contains(http.statusCode) else {
+            throw Self.pluginMutationError(
+                endpoint: endpoint, status: http.statusCode, data: data
+            )
+        }
+        // 200 也可能带 ok=false（服务端把部分失败放回执体）：
+        // 不许当成功吞掉，真因原文同样上抛。
+        if let object = try? JSONSerialization.jsonObject(with: data),
+           let dict = object as? [String: Any],
+           (dict["ok"] as? Bool) == false {
+            throw Self.pluginMutationError(
+                endpoint: endpoint, status: http.statusCode, data: data
+            )
+        }
+    }
+
     func installAgentPlugin(
         config: ServerConfig, identifier: String?, catalogName: String?, enable: Bool
     ) async throws {
@@ -161,7 +216,7 @@ extension HermesClient {
         if let catalogName, !catalogName.isEmpty {
             body["catalog_name"] = .string(catalogName)
         }
-        try await sendJSON(
+        try await sendPluginMutation(
             config: config, path: "/api/dashboard/agent-plugins/install",
             method: "POST", endpoint: L10n.string("安装插件"),
             body: body, timeout: 120
@@ -169,14 +224,14 @@ extension HermesClient {
     }
 
     func setAgentPluginEnabled(config: ServerConfig, name: String, enabled: Bool) async throws {
-        try await sendJSON(
+        try await sendPluginMutation(
             config: config, path: pluginPath(name: name, suffix: enabled ? "/enable" : "/disable"),
             method: "POST", endpoint: L10n.string("插件开关")
         )
     }
 
     func updateAgentPlugin(config: ServerConfig, name: String) async throws {
-        try await sendJSON(
+        try await sendPluginMutation(
             config: config, path: pluginPath(name: name, suffix: "/update"),
             method: "POST", endpoint: L10n.string("更新插件"),
             body: [:], timeout: 120
@@ -184,7 +239,7 @@ extension HermesClient {
     }
 
     func updateAllAgentPlugins(config: ServerConfig) async throws {
-        try await sendJSON(
+        try await sendPluginMutation(
             config: config, path: "/api/dashboard/agent-plugins/update-all",
             method: "POST", endpoint: L10n.string("全部更新插件"),
             timeout: 180
@@ -192,7 +247,7 @@ extension HermesClient {
     }
 
     func deleteAgentPlugin(config: ServerConfig, name: String) async throws {
-        try await sendJSON(
+        try await sendPluginMutation(
             config: config, path: pluginPath(name: name),
             method: "DELETE", endpoint: L10n.string("卸载插件")
         )

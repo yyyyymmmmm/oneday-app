@@ -153,6 +153,28 @@ final class OneDayPluginSetupTests: XCTestCase {
         XCTAssertEqual(titles.count, kinds.count)
     }
 
+    /// 2026-12-12 NAS 真服代装实测原文：服务端 400 detail
+    /// 是英文句子、无结构化码。插件变更口须保留原文，
+    /// 失败分型才判得出 sourceUnreachable 而非 generic。
+    func testRealServerDetailSentenceMapsToSourceUnreachable() {
+        let body = Data(
+            #"{"detail":"Plugin subdirectory 'plugin/oneday' does not exist in the repository."}"#
+                .utf8
+        )
+        let error = HermesClient.pluginMutationError(
+            endpoint: "安装插件", status: 400, data: body
+        )
+        XCTAssertEqual(
+            OneDayPluginSetupStore.failureKind(for: error, operation: .install),
+            .sourceUnreachable
+        )
+        XCTAssertTrue(
+            OneDayPluginSetupStore.detail(for: error)
+                .contains("does not exist in the repository")
+        )
+        XCTAssertFalse(OneDayPluginSetupStore.looksAlreadyInstalled(error))
+    }
+
     func testDetailPreservesStatusAndCode() {
         let detail = OneDayPluginSetupStore.detail(
             for: HermesError.serverError(endpoint: "安装插件", status: 400, code: "scan_blocked")
