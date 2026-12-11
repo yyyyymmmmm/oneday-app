@@ -42,7 +42,6 @@ final class ModelManagementStore {
     private(set) var defaultAssignment: MainModelAssignment?
 
     private let presetStore = PresetStore()
-    private let legacyComboReader = LegacyComboReader()
 
     // MARK: - 派生
 
@@ -160,7 +159,7 @@ final class ModelManagementStore {
                 rawConfig["model"] = .string(model)
                 defaultAssignment = MainModelAssignment(owner: .gateway, model: model)
             }
-            await loadPresets(config: config, isCurrent: isCurrent)
+            loadPresets()
             guard isCurrent() else { return }
             recomputeAux()
             return
@@ -205,48 +204,14 @@ final class ModelManagementStore {
                 defaultAssignment = fetched
             }
         }
-        await loadPresets(config: config, isCurrent: isCurrent)
+        loadPresets()
         guard isCurrent() else { return }
         recomputeAux()
     }
 
-    /// 预设加载（第 5 项起走本地）：已迁移直接读本地
-    /// 文档；未迁移时做一次性迁移——最后读一次桥上
-    /// 旧档、Core 稠密化（A 案填跟随）、对账后落本地
-    /// 并置标记。旧档确认不存在（端点 404）按空文档
-    /// 迁移；网络/鉴权类失败本轮不置标记、下次加载
-    /// 再试，不拿空文档冒充迁完、丢了用户旧预设。
-    private func loadPresets(config: ServerConfig?, isCurrent: () -> Bool) async {
-        if presetStore.migrated {
-            comboDocument = presetStore.document
-            return
-        }
-        var legacy: ModelComboDocument?
-        if let config {
-            do {
-                legacy = try await legacyComboReader.loadDocument(
-                    config: config
-                )
-            } catch let error as OneDayBridgeError
-            where error == .bridgeMissing {
-                legacy = .empty
-            } catch {
-                legacy = nil
-            }
-        }
-        guard isCurrent() else { return }
-        guard let legacy else {
-            comboDocument = presetStore.document
-            return
-        }
-        let result = PresetMigration.migrate(legacy)
-        let stamp = SharedFormatterPool.shared.formatISO8601()
-        let report = "条数 \(result.report.comboCount)"
-            + "／填跟随 \(result.report.filledCount)"
-            + "／对账 \(result.report.isConsistent ? "一致" : "不一致")"
-            + "／\(stamp)"
-        presetStore.completeMigration(result.document, report: report)
-        comboDocument = result.document
+    /// 预设加载：直读本地文档（旧桥迁移已整删）
+    private func loadPresets() {
+        comboDocument = presetStore.document
     }
 
     // MARK: - 默认模型（旧行为平移：候选校验＋写回）

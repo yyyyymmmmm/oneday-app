@@ -146,11 +146,6 @@ public struct CapabilitiesResponse: Decodable, Sendable {
         featureFlag("self_reactions")
     }
 
-    /// 短时票据能力位（#1 短时票据）：features.short_lived_tokens
-    public var shortLivedTokensSupported: Bool? {
-        featureFlag("short_lived_tokens")
-    }
-
     /// 凭据库能力位（sj-07）：features.credential_vault
     public var credentialVaultSupported: Bool? {
         featureFlag("credential_vault")
@@ -685,7 +680,6 @@ public enum SelfCheckReportBuilder {
         status: SelfCheckFetch<ServerStatus>,
         approvals: SelfCheckFetch<ApprovalsListResponse>,
         grants: SelfCheckFetch<GrantsListResponse>,
-        enrollmentProbe: SelfCheckFetch<RouteProbeResult>,
         reactionsProbe: SelfCheckFetch<RouteProbeResult>?,
         checkedAt: Date
     ) -> SelfCheckReport {
@@ -699,7 +693,7 @@ public enum SelfCheckReportBuilder {
                 capabilityGroup(capabilities: capabilities),
                 extensionGroup(
                     approvals: approvals, grants: grants,
-                    enrollment: enrollmentProbe, reactions: reactionsProbe
+                    reactions: reactionsProbe
                 ),
             ],
             checkedAt: checkedAt
@@ -1052,7 +1046,6 @@ public enum SelfCheckReportBuilder {
     private static func extensionGroup(
         approvals: SelfCheckFetch<ApprovalsListResponse>,
         grants: SelfCheckFetch<GrantsListResponse>,
-        enrollment: SelfCheckFetch<RouteProbeResult>,
         reactions: SelfCheckFetch<RouteProbeResult>?
     ) -> SelfCheckGroup {
         var rows: [SelfCheckRow] = []
@@ -1135,38 +1128,6 @@ public enum SelfCheckReportBuilder {
         case .notAttempted:
             rows.append(SelfCheckRow(
                 id: "extGrants", title: "命令授权账本", status: .unprobed
-            ))
-        }
-
-        switch enrollment {
-        case .success(let probe):
-            // 判定单源在 CapabilityNegotiation（总表
-            // 157，§394），本行呈现文案不动
-            switch CapabilityNegotiation.enrollmentAvailability(probe) {
-            case .available:
-                rows.append(SelfCheckRow(
-                    id: "extEnrollment", title: "设备认领", status: .ok
-                ))
-            case .unavailable:
-                rows.append(SelfCheckRow(
-                    id: "extEnrollment", title: "设备认领", status: .off,
-                    reason: "服务器未开放"
-                ))
-            case .unknown:
-                rows.append(SelfCheckRow(
-                    id: "extEnrollment", title: "设备认领",
-                    status: .unprobed,
-                    reason: "回码 \(probe.status)，无法确认"
-                ))
-            }
-        case .failure(let failure):
-            rows.append(SelfCheckRow(
-                id: "extEnrollment", title: "设备认领", status: .unprobed,
-                reason: failure.reasonText
-            ))
-        case .notAttempted:
-            rows.append(SelfCheckRow(
-                id: "extEnrollment", title: "设备认领", status: .unprobed
             ))
         }
 

@@ -49,28 +49,6 @@ final class CapabilityNegotiationTests: XCTestCase {
 
     // MARK: - #1 认领探针
 
-    func testEnrollmentProbeMatrix() {
-        XCTAssertEqual(
-            CapabilityNegotiation.enrollmentAvailability(
-                RouteProbeResult(status: 405, errorCode: nil)
-            ), .available
-        )
-        XCTAssertEqual(
-            CapabilityNegotiation.enrollmentAvailability(
-                RouteProbeResult(status: 404, errorCode: nil)
-            ), .unavailable
-        )
-        XCTAssertEqual(
-            CapabilityNegotiation.enrollmentAvailability(
-                RouteProbeResult(status: 200, errorCode: nil)
-            ), .unknown
-        )
-        XCTAssertEqual(
-            CapabilityNegotiation.enrollmentAvailability(nil),
-            .unknown
-        )
-    }
-
     // MARK: - #2 反应探针
 
     func testReactionsProbeMatrix() {
@@ -151,24 +129,14 @@ final class CapabilityNegotiationTests: XCTestCase {
     func testVerdictsTableShapeAndAbsenceText() throws {
         let verdicts = CapabilityNegotiation.verdicts(
             capabilities: try capabilities(idempotencyBody: legacyBody),
-            enrollmentProbe: RouteProbeResult(
-                status: 404, errorCode: nil
-            ),
             reactionsProbe: RouteProbeResult(
                 status: 405, errorCode: nil
             )
         )
         XCTAssertEqual(
             verdicts.map(\.id),
-            ["enrollment", "reactionsWrite", "runIdempotency",
+            ["reactionsWrite", "runIdempotency",
              "optionsCard", "clientMessageId"]
-        )
-        let enrollment = CapabilityNegotiation.verdict(
-            id: "enrollment", in: verdicts
-        )
-        XCTAssertEqual(enrollment?.availability, .unavailable)
-        XCTAssertEqual(
-            enrollment?.absenceText, "扫码配对不可用，退回手填连接信息"
         )
         let reactions = CapabilityNegotiation.verdict(
             id: "reactionsWrite", in: verdicts
@@ -194,7 +162,7 @@ final class CapabilityNegotiationTests: XCTestCase {
 
     func testVerdictsAllUnknownWithoutEvidence() {
         let verdicts = CapabilityNegotiation.verdicts(
-            capabilities: nil, enrollmentProbe: nil,
+            capabilities: nil,
             reactionsProbe: nil
         )
         XCTAssertTrue(

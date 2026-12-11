@@ -257,9 +257,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, statusJSON)),
             approvals: .success(try approvals(pending: 0)),
             grants: .success(try grantsEmpty()),
-            enrollmentProbe: .success(
-                RouteProbeResult(status: 405, errorCode: nil)
-            ),
             reactionsProbe: .success(
                 RouteProbeResult(status: 405, errorCode: nil)
             ),
@@ -296,7 +293,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
         XCTAssertEqual(row(report, "extApprovals").status, .ok)
         XCTAssertEqual(row(report, "extApprovals").value, "无待批")
         XCTAssertEqual(row(report, "extGrants").value, "共 0 条授权")
-        XCTAssertEqual(row(report, "extEnrollment").status, .ok)
         XCTAssertEqual(row(report, "extReactions").status, .ok)
         // rewind 无只读探针：恒未探、不假探
         XCTAssertEqual(row(report, "extRewind").status, .unprobed)
@@ -314,9 +310,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, statusJSON)),
             approvals: .success(try approvals(pending: 2)),
             grants: .success(try grantsEmpty()),
-            enrollmentProbe: .success(
-                RouteProbeResult(status: 405, errorCode: nil)
-            ),
             reactionsProbe: nil,
             checkedAt: Date()
         )
@@ -343,9 +336,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, statusJSON)),
             approvals: .failure(.unauthorized),
             grants: .failure(.unauthorized),
-            enrollmentProbe: .success(
-                RouteProbeResult(status: 405, errorCode: nil)
-            ),
             reactionsProbe: .failure(.unauthorized),
             checkedAt: Date()
         )
@@ -358,7 +348,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
         XCTAssertEqual(row(report, "check-state_db").status, .unprobed)
         // 免鉴权面照常成立
         XCTAssertEqual(row(report, "reachable").status, .ok)
-        XCTAssertEqual(row(report, "extEnrollment").status, .ok)
     }
 
     func testBuilderMissingCredentials() throws {
@@ -369,9 +358,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, statusJSON)),
             approvals: .failure(.missingCredentials),
             grants: .failure(.missingCredentials),
-            enrollmentProbe: .success(
-                RouteProbeResult(status: 405, errorCode: nil)
-            ),
             reactionsProbe: nil,
             checkedAt: Date()
         )
@@ -407,9 +393,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, degradedStatus)),
             approvals: .success(try approvals(pending: 1, degraded: true)),
             grants: .success(try grantsEmpty()),
-            enrollmentProbe: .success(
-                RouteProbeResult(status: 404, errorCode: nil)
-            ),
             reactionsProbe: .success(
                 RouteProbeResult(status: 404, errorCode: "message_not_found")
             ),
@@ -426,8 +409,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
         XCTAssertEqual(dashboard.reason, "近期有 3 次未处理错误")
         // 待批账本降级：有结论但带警告，不冒充全好
         XCTAssertEqual(row(report, "extApprovals").status, .warn)
-        // 认领路由不在：未开放（补丁未装），不是异常
-        XCTAssertEqual(row(report, "extEnrollment").status, .off)
         // reactions 的 message_not_found 404 是在位实证
         XCTAssertEqual(row(report, "extReactions").status, .ok)
         XCTAssertEqual(report.warnCount, 4)
@@ -446,7 +427,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .success(try decode(ServerStatus.self, statusJSON)),
             approvals: .failure(.serverCode("approval_projection_unavailable")),
             grants: .failure(.serverCode("grant_projection_unavailable")),
-            enrollmentProbe: .failure(.unreachable),
             reactionsProbe: .success(
                 RouteProbeResult(status: 404, errorCode: nil)
             ),
@@ -459,7 +439,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
         XCTAssertEqual(grantsRow.status, .warn)
         XCTAssertEqual(grantsRow.reason, "授权投影不可用")
         // 探针传输失败：未探，不下结论
-        XCTAssertEqual(row(report, "extEnrollment").status, .unprobed)
         // reactions 裸 404（无在位错误码）：未开放
         XCTAssertEqual(row(report, "extReactions").status, .off)
     }
@@ -472,7 +451,6 @@ final class CapabilitySelfCheckTests: XCTestCase {
             status: .notAttempted,
             approvals: .notAttempted,
             grants: .notAttempted,
-            enrollmentProbe: .notAttempted,
             reactionsProbe: nil,
             checkedAt: Date()
         )

@@ -54,7 +54,7 @@ import Foundation
 /// 判死只针对明确竖向位移；仲裁关系收窄为只等滚
 /// 动、不等点按/长按（位移锁已解决共存）；触发
 /// 阈值维持 60pt、越线给 soft 触觉（带回程 re-arm
-/// 迟滞 55pt）。旧速度门 passesDirectionGate 退役。
+/// 迟滞 55pt）。旧速度门已退役。
 public enum SwipeReplyMotion {
     /// 起滑线：手势 minimumDistance 与「开始写
     /// 位移」的横向分量线同值（Stream 同式）
@@ -161,13 +161,4 @@ public enum SwipeReplyMotion {
         return .undetermined
     }
 
-    /// 方向门（退役，换代包 7）：速度式判定已改
-    /// 位移式方向锁，本方法保留供过渡期兼容、不
-    /// 再被桥消费
-    @available(*, deprecated, message: "已改位移式方向锁，本方法不再使用")
-    public static func passesDirectionGate(
-        velocityX: CGFloat, velocityY: CGFloat
-    ) -> Bool {
-        velocityX > 0 && abs(velocityX) > abs(velocityY)
-    }
 }

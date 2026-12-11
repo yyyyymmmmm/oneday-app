@@ -5,7 +5,6 @@ import UIKit
 #endif
 @testable import OneDayApp
 
-
 /// 工具集脚本盒（引用型，跨客户端值拷贝存活）：ScriptedToolsetsClient
 /// 的工具集八口＋rawConfig 查它出演「服务端真值」。出演规则照 34-S
 /// 真行为验收口径：
@@ -157,7 +156,6 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
     func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse {
         throw HermesError.unreachable("离线桩")
     }
-
 
     func clearCookies(config: ServerConfig) {}
 
@@ -596,24 +594,13 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func issueEnrollmentCode(config: ServerConfig, apiKey: String) async throws -> EnrollmentIssue {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func claimEnrollment(config: ServerConfig, code: String) async throws -> EnrollmentClaim {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse {
         throw HermesError.unreachable("离线桩")
     }
 
-
-
     func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
         nil
     }
-
 
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")

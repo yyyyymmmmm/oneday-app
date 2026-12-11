@@ -75,7 +75,7 @@ final class ConnectionSelfCheckStore {
         }
 
         // 纯官方 Hermes 模式：仅探测官方原生四面（health / status / capabilities / healthDetailed），
-        // 不再探测已废除的私有补丁路由（/v1/approvals、/v1/grants、/v1/enrollment/claim、/v1/reactions）。
+        // 不再探测已废除的私有补丁路由（/v1/approvals、/v1/grants、/v1/reactions）。
         let capabilitiesFetch: SelfCheckFetch<CapabilitiesResponse>
         let detailedFetch: SelfCheckFetch<HealthDetailedResponse>
         if let apiKey {
@@ -103,7 +103,6 @@ final class ConnectionSelfCheckStore {
             status: await statusFetch,
             approvals: .failure(.httpStatus(404)),
             grants: .failure(.httpStatus(404)),
-            enrollmentProbe: .failure(.httpStatus(404)),
             reactionsProbe: nil,
             checkedAt: Date()
         )

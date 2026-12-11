@@ -24,10 +24,6 @@ final class HermesErrorG03Tests: XCTestCase {
         XCTAssertEqual(HermesError.loginFailed(status: 401).category, .authentication)
         XCTAssertEqual(HermesError.apiKeyRejected.category, .authentication)
         XCTAssertEqual(HermesError.sessionExpired.category, .authentication)
-        XCTAssertEqual(HermesError.enrollmentCodeInvalid.category, .authentication)
-        XCTAssertEqual(HermesError.enrollmentCodeExpired.category, .authentication)
-        XCTAssertEqual(HermesError.enrollmentLocked.category, .authentication)
-        XCTAssertEqual(HermesError.enrollmentTooManyPending.category, .authentication)
     }
 
     func testCategoryTableServer() {

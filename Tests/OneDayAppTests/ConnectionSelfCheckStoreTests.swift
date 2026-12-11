@@ -100,7 +100,6 @@ final class ConnectionSelfCheckStoreTests: XCTestCase {
         XCTAssertEqual(row(report, "credential").status, .warn)
         XCTAssertEqual(row(report, "feature-skills_api").status, .unprobed)
         XCTAssertEqual(row(report, "check-state_db").status, .unprobed)
-        XCTAssertEqual(row(report, "extEnrollment").status, .unprobed)
         XCTAssertEqual(
             row(report, "extReactions").reason, "暂无会话可探"
         )

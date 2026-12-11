@@ -1142,28 +1142,6 @@ extension HermesClient {
         ))?.error?.code
     }
 
-    // MARK: - 设备认领（纯原生 Hermes 已退役旧伴生认领端点，零 404）
-
-    func issueEnrollmentCode(
-        config: ServerConfig, apiKey: String
-    ) async throws -> EnrollmentIssue {
-        throw HermesError.serverError(
-            endpoint: L10n.string("认领码"),
-            status: 404,
-            code: "native_hermes_unsupported"
-        )
-    }
-
-    func claimEnrollment(
-        config: ServerConfig, code: String
-    ) async throws -> EnrollmentClaim {
-        throw HermesError.serverError(
-            endpoint: L10n.string("认领"),
-            status: 404,
-            code: "native_hermes_unsupported"
-        )
-    }
-
     // MARK: - APNs 设备
 
     func registerPushToken(
@@ -1193,45 +1171,6 @@ extension HermesClient {
         try await sendJSON(
             config: config, path: "/api/plugins/oneday/push/devices/\(installation.uuidString)",
             method: "DELETE", endpoint: "取消推送登记"
-        )
-    }
-
-    // MARK: - 短时票据与会话管理（Dashboard 会话面）
-
-    func exchangeShortLivedToken(
-        config: ServerConfig, apiKey: String,
-        deviceName: String?, appVersion: String?
-    ) async throws -> ShortLivedTokenPair {
-        throw HermesError.serverError(
-            endpoint: L10n.string("短时票据签发"),
-            status: 404,
-            code: "native_hermes_unsupported"
-        )
-    }
-
-    func refreshShortLivedToken(
-        config: ServerConfig, refreshToken: String
-    ) async throws -> ShortLivedTokenPair {
-        throw HermesError.serverError(
-            endpoint: L10n.string("短时票据刷新"),
-            status: 404,
-            code: "native_hermes_unsupported"
-        )
-    }
-
-    func listAuthSessions(
-        config: ServerConfig, apiKey: String
-    ) async throws -> [AuthSessionSummary] {
-        []
-    }
-
-    func revokeAuthSession(
-        config: ServerConfig, apiKey: String, sessionID: String
-    ) async throws -> AuthRevokeReceipt {
-        throw HermesError.serverError(
-            endpoint: L10n.string("撤销登录会话"),
-            status: 404,
-            code: "native_hermes_unsupported"
         )
     }
 

@@ -256,11 +256,6 @@ struct OneDayApp: App {
         // 必须赶在任何本地通知到达前——前台呈现与点按
         // 落点都经它；装晚了首个前台通知会被系统静默
         NotificationCenterDelegate.install()
-        // 0.33.1：退役桥钥残项清理——0.32.1 写进 Keychain
-        // 的五条 bridge.key.* 分项钥在启动时删净（清单与
-        // 删除面见 RetiredBridgeKeyCleanup，只删这组键、
-        // 登录凭据不动）；每次启动跑一遍、幂等无害
-        RetiredBridgeKeyCleanup.purge()
         // §384（G-14）：崩溃/诊断采集订阅（MetricKit
         // 平台通道）——开关缺省开，关口在关于页内部
         // 实验节；记录过隐私门落本机、报告面回读

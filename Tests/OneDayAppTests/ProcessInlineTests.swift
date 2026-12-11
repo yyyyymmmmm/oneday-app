@@ -157,28 +157,7 @@ final class ProcessInlineTests: XCTestCase {
         XCTAssertLessThan(emptyHeight, shortHeight + 40)
     }
 
-    @MainActor
-    func testSummaryLedgerIdentity() {
-        let ledger = ChatRowStateLedger()
-        ledger.setThinkingSummary(
-            ThinkingSummaryState(
-                sessionID: "s1", replyMessageID: 42,
-                phase: .ready,
-                sections: [
-                    ThinkingSummarySection(title: "一节", body: "正文")
-                ]
-            ),
-            for: "thinking-x"
-        )
-        let state = ledger.thinkingSummary(for: "thinking-x")
-        XCTAssertEqual(state?.sessionID, "s1")
-        XCTAssertEqual(state?.replyMessageID, 42)
-        XCTAssertEqual(state?.phase, .ready)
-        XCTAssertEqual(state?.sections.count, 1)
-        XCTAssertNil(ledger.thinkingSummary(for: "thinking-y"))
-    }
 }
-
 
 /// 滚动标题活动行钉测：标题替尾巴、工具期短语
 /// 优先、无标题回落微光尾巴、正文优先不变；

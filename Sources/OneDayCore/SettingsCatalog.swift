@@ -153,17 +153,9 @@ public enum SettingsDestination: Equatable, Sendable {
     /// 四类开关＋实时活动总开关——提醒是呈现偏好、
     /// 与语音同族，归偏好与权限组、紧随语音行
     case notifications
-    /// 添加设备（配对一期，台账 153/160）：已登录侧
-    /// 出码面——向网关领一次性认领码、组二维码给新
-    /// 设备扫码入驻。台账 198 收敛 S13：连接引导属
-    /// 性，归服务器段与「当前服务器」同段（原维护
-    /// 尾段落位退役）
-    case addDevice
     /// 平台用户配对（H5，台账 35，DESIGN §359）：
     /// 网关消息平台的用户白名单——待批批准／已批准
-    /// 撤销／清待批。与 addDevice（设备 enrollment、
-    /// 管哪台手机连进来）是两物：本面管「谁能跟网
-    /// 关说话」，同段相邻、文案分清
+    /// 撤销／清待批：本面管「谁能跟网关说话」
     case pairingManagement
     /// 聊天诊断（台账 189/190）：本机聊天面探针的
     /// 可读面——卡顿探针汇总／量测台积压／诊断留
@@ -184,8 +176,6 @@ public enum SettingsDestination: Equatable, Sendable {
     /// 消息渠道：原抽屉频道区迁入——平台配对、连接
     /// 状态、服务器会话浏览；日常续聊仍走全部对话
     case messagingChannels
-    /// 登录设备与会话（账户安全管理）
-    case authSessions
     /// 安全护栏策略
     case appLock
     case securityGuardrails
@@ -344,7 +334,6 @@ public enum SettingsCatalog {
             keywords: ["服务器地址", "密码", "登录", "连接", "网关", "server", "gateway"],
             destination: .serverDetail, segment: .server
         ),
-        // 官方原生 Hermes 不支持私有扫码认领（/v1/enrollment），已移除 addDevice 搜索项
         // 设备配对（原名「平台用户配对」，§450 去黑
         // 话改名；H5，台账 35，DESIGN §359）：与添加
         // 设备同属「准入」语义但管辖不同（设备入驻
@@ -575,13 +564,6 @@ public enum SettingsCatalog {
             summary: "卡顿探针、量测积压与诊断留痕",
             keywords: ["诊断", "卡顿", "探针", "量测", "diagnostics", "lag"],
             destination: .chatDiagnostics, showsInBrowse: false
-        ),
-        SettingsCatalogEntry(
-            id: "authSessions", group: .serverAndWorkspace,
-            title: "登录设备与会话",
-            summary: "查看或吊销已签发短时票据的登录设备",
-            keywords: ["登录设备", "会话管理", "票据", "吊销", "auth", "sessions", "token"],
-            destination: .authSessions, showsInBrowse: false, segment: .server
         ),
         SettingsCatalogEntry(
             id: "securityGuardrails", group: .serverAndWorkspace,

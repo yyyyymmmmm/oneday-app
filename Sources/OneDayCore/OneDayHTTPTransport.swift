@@ -289,22 +289,6 @@ public final class ServerStorageScope: Sendable {
         }
     }
 
-    /// 清理历史遗留的全局未隔离共享缓存目录（切服时调用，防止旧版残留串数据）
-    public func purgeLegacySharedCaches() {
-        let fm = FileManager.default
-        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        for name in ["FileThumbnails", "ChatFileCache", "LibraryListSnapshot-v1.json"] {
-            let url = caches.appendingPathComponent(name)
-            if fm.fileExists(atPath: url.path) {
-                try? fm.removeItem(at: url)
-            }
-        }
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let legacyReportCards = appSupport.appendingPathComponent("ReportCards")
-        if fm.fileExists(atPath: legacyReportCards.path) {
-            try? fm.removeItem(atPath: legacyReportCards.path)
-        }
-    }
 }
 
 // MARK: - 按服务器命名空间隔离的 UserDefaults 底座（System 8: ScopedUserDefaults）

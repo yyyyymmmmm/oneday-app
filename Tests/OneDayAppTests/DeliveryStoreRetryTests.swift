@@ -275,13 +275,6 @@ final class MockFailingBridgeClient: OneDayBridgeClientProtocol {
         fatalError("Stub not implemented")
     }
 
-    func generateFeed(config: ServerConfig) async throws {
-        fatalError("Stub not implemented")
-    }
-    func generateIdeas(config: ServerConfig) async throws {
-        fatalError("Stub not implemented")
-    }
-
     func saveFeedText(config: ServerConfig, text: String) async throws -> BridgeBriefDoc {
         fatalError("Stub not implemented")
     }

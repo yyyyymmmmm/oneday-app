@@ -292,10 +292,6 @@ struct SettingsView: View {
             VoiceSettingsView()
         case .notifications:
             NotificationSettingsView()
-        case .addDevice:
-            AddDeviceView()
-        case .authSessions:
-            AuthSessionsView()
         case .pairingManagement:
             PairingManagementView()
         case .chatDiagnostics:
@@ -804,10 +800,8 @@ struct SettingsView: View {
         case "connectionSelfCheck": return "antenna.radiowaves.left.and.right"
         case "voice": return "speaker.wave.2"
         case "notifications": return "bell"
-        case "addDevice": return "qrcode"
         case "pairing": return "person.badge.key"
         case "disconnect": return "rectangle.portrait.and.arrow.right"
-        case "authSessions": return "iphone.badge.checkmark"
         case "appLock": return "lock.shield"
         case "securityGuardrails": return "shield.lefthalf.filled"
         case "aiSettingsAudit": return "checklist.checked"
@@ -1964,7 +1958,6 @@ struct SettingsValueRow: View {
 }
 
 // MARK: - 设置页状态与操作组件
-
 
 // MARK: - 2. 顶部 3 列 KPI 指标条（对齐 UsageDetailView）
 

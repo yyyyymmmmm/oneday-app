@@ -73,8 +73,6 @@ public enum FileOpenFailure: String, CaseIterable, Sendable {
              .modelNotUpstream, .cancelled,
              .demoLimitReached, .sessionBusy,
              .speechProviderUnavailable,
-             .enrollmentCodeInvalid, .enrollmentCodeExpired,
-             .enrollmentLocked, .enrollmentTooManyPending,
              .pushEndpointNotReady,
              .reactionTargetGone,
              .runBillingExhausted, .runServiceUnavailable,
@@ -93,9 +91,6 @@ public enum FileOpenFailure: String, CaseIterable, Sendable {
             // speechProviderUnavailable（H2-a）：朗读
             // 面的未开通信号，文件打开面不会收到；同
             // 理归 other 兜底
-            // enrollment 四态（配对一期）：设备认领面
-            // 的分型信号，文件打开面不会收到；同理归
-            // other 兜底
             // reactionTargetGone（台账 187）：反应面
             // 的目标行消失信号，文件打开面不会收到；
             // 同理归 other 兜底
