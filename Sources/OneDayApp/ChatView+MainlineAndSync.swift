@@ -13,20 +13,66 @@ import UniformTypeIdentifiers
 extension ChatView {
     // MARK: - 主线钦定（0.7.0，D1/M2）
 
+    /// 主线线程按 id 直查（2026-12-12 紧急排查）：
+    /// @Query 只带最近 200 条，主线不在名单内时旧
+    /// 口径对齐/回补/后台同步整段跳过——账本已改
+    /// 绑、线程仍绑旧 id，发送走账本落库、呈现读
+    /// 线程旧 id，回复不见。先查名单、未中按 id
+    /// 直查 SwiftData，不许以名单为条件
+    func mainThreadByID() -> ChatThread? {
+        guard let id = appState.sessionLedger.mainThreadID
+        else { return nil }
+        if let found = threads.first(where: { $0.id == id }) {
+            return found
+        }
+        var descriptor = FetchDescriptor<ChatThread>(
+            predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    /// 主线历史已验证标记（UserDefaults）：一轮全
+    /// 量回补拉齐后记现任会话 id；标记不等现任即
+    /// 欠一轮回补——覆盖 354 已改绑但回补被条数
+    /// 门挡掉的存量自愈，验证过后不再每启全拉
+    static let mainHistoryVerifiedKey =
+        "oneday.mainline.historyVerifiedSessionID"
+
+    func markMainHistoryVerifiedIfNeeded(
+        thread: ChatThread
+    ) {
+        guard thread.id
+                == appState.sessionLedger.mainThreadID,
+              let sessionID = thread.serverSessionID
+        else { return }
+        UserDefaults.standard.set(
+            sessionID, forKey: Self.mainHistoryVerifiedKey)
+    }
+
     /// 主线钦定落位：解析走 Core MainThreadDesignation——
     /// 存量钦定且线程还在则沿用（并把服务端绑定对齐到
     /// 持久的钦定会话 id）；否则新建本地主线：标题恒
     /// 「主线」、写入钦定。服务端绑定只对齐已知的钦
     /// 定 id（§330：不在此铸造）。服务端承载的实际
     /// 存在性由 ensureMainLink 异步链接，本函数纯本地
+
     @discardableResult
     func ensureMainThread() -> UUID? {
         let store = appState.sessionLedger
+        // 主线不在 @Query 最近 200 条内时按 id 直查
+        // 补进存在名单——否则误判 needsCreation 新
+        // 建主线、旧主线成孤儿（2026-12-12）
+        let directMain = mainThreadByID()
+        var existingIDs = threads.map(\.id)
+        if let directMain, !existingIDs.contains(directMain.id) {
+            existingIDs.append(directMain.id)
+        }
         switch MainThreadDesignation.resolve(
-            storedID: store.mainThreadID, existingIDs: threads.map(\.id)
+            storedID: store.mainThreadID, existingIDs: existingIDs
         ) {
         case .existing(let id):
-            if let main = threads.first(where: { $0.id == id }) {
+            if let main = threads.first(where: { $0.id == id })
+                ?? directMain {
                 // §330：绑定只对齐已知的钦定 id——本地
                 // 无 id 时不在此铸造（认领是登录后第一
                 // 动作）；对齐与迁账在认领/链接落定后
@@ -328,14 +374,19 @@ extension ChatView {
             if case .rebound(
                 let previousID, let sessionID, let messageCount
             ) = outcome,
-               let mainThread = store.mainThreadID.flatMap({ id in
-                   threads.first { $0.id == id }
-               }) {
+               let mainThread = mainThreadByID() {
                 appState.migrateSessionModelChoice(
                     fromServerSessionID: previousID,
                     toServerSessionID: sessionID)
                 mainThread.serverSessionID = sessionID
-                if messageCount > mainThread.entries.count {
+                // 改绑即无条件欠回补（2026-12-12）：旧
+                // 口径拿服务端条数比本地条目数，本地
+                // 含 local-* 时代工具/待发条目、口径
+                // 不同，本地 ≥ 服务端时原主线历史永
+                // 不回补。判定单点在 Core
+                if MainlineRebindPresentation
+                    .historyBackfillOwed(
+                        serverMessageCount: messageCount) {
                     mainThread.historyUnsynced = true
                     mainThread.historyServerCount = messageCount
                     mainThread.historyLoadedCount =
@@ -344,8 +395,47 @@ extension ChatView {
                 try? modelContext.save()
                 showNotice(
                     L10n.string("已切回原来的主线会话继续"),
-                    tier: .brief)
+                    tier: .extended)
             }
+        }
+        // 线程绑定无条件对齐＋历史验证自愈（2026-
+        // 12-12）：改绑只跑一轮，对齐错过（主线不
+        // 在 @Query 名单）或回补被旧条数门挡掉后，
+        // 账本已是 oneday-main-*、改绑块永不再进——
+        // 此处每轮 ensureMainLink 都对齐：绑定不等
+        // 账本即改绑线程＋欠回补；绑定已齐但本会
+        // 话历史没被全量回补验证过，同样欠一轮
+        if let mainThread = mainThreadByID(),
+           let ledgerID = store.mainServerSessionID {
+            var changed = false
+            if MainlineRebindPresentation
+                .bindingAlignmentOwed(
+                    ledgerSessionID: ledgerID,
+                    threadSessionID: mainThread.serverSessionID) {
+                appState.migrateSessionModelChoice(
+                    fromServerSessionID: mainThread.serverSessionID,
+                    toServerSessionID: ledgerID)
+                mainThread.serverSessionID = ledgerID
+                mainThread.historyUnsynced = true
+                mainThread.historyLoadedCount =
+                    mainThread.entries.count
+                changed = true
+                ChatDiagTrace.record(
+                    "主线线程绑定对齐账本 \(ledgerID)，历史回补置位")
+            } else if MainlineRebindPresentation
+                .historyVerificationOwed(
+                    verifiedSessionID: UserDefaults.standard
+                        .string(forKey: Self.mainHistoryVerifiedKey),
+                    currentSessionID: ledgerID),
+                !mainThread.historyUnsynced {
+                mainThread.historyUnsynced = true
+                mainThread.historyLoadedCount =
+                    mainThread.entries.count
+                changed = true
+                ChatDiagTrace.record(
+                    "主线历史未验证（\(ledgerID)），回补置位")
+            }
+            if changed { try? modelContext.save() }
         }
         // §331 快路：id 已知（认领落存/此前铸造）即已
         // 链——种子与历史回补都是后台义务、不再作进
@@ -373,15 +463,15 @@ extension ChatView {
             }
         }
         let wantedID = store.ensureMainServerSessionID()
-        let mainThread = store.mainThreadID.flatMap { id in
-            threads.first { $0.id == id }
-        }
-        // §331：认领记录里的服务端条数多于本地所持
-        // → 历史待回补先记账（回补由后台调度推进，
-        // 不等它齐、不拦发送）
+        let mainThread = mainThreadByID()
+        // §331：认领会话服务端有历史即记待回补（回
+        // 补由后台调度推进，不等它齐、不拦发送）；
+        // 旧「条数多于本地」门作废——口径不同不可
+        // 比（2026-12-12，判定单点在 Core）
         if let mainThread, let record = store.mainClaimRecord,
            record.sessionID == wantedID,
-           (record.messageCount ?? 0) > mainThread.entries.count {
+           MainlineRebindPresentation.historyBackfillOwed(
+               serverMessageCount: record.messageCount ?? 0) {
             mainThread.historyUnsynced = true
             mainThread.historyServerCount = record.messageCount ?? 0
             mainThread.historyLoadedCount = mainThread.entries.count
@@ -553,9 +643,7 @@ extension ChatView {
     /// 等待、从不拦路
     func scheduleMainBackgroundSync() {
         let store = appState.sessionLedger
-        guard let mainThread = store.mainThreadID.flatMap({ id in
-            threads.first { $0.id == id }
-        }) else { return }
+        guard let mainThread = mainThreadByID() else { return }
         // 认领落定的主线：服务端已持历史——种子义
         // 务按 serverHeld 结清（包 1 认领不碰种子记
         // 账，本包在此收口）；其余旧账走通用派生
@@ -613,7 +701,10 @@ extension ChatView {
                     thread: thread, context: modelContext
                 )
                 refreshMainSyncStatus(thread)
-                if outcome == .complete { break }
+                if outcome == .complete {
+                    markMainHistoryVerifiedIfNeeded(thread: thread)
+                    break
+                }
                 attempts += 1
                 if attempts < 3 {
                     let wait = RetryBackoff.delay(

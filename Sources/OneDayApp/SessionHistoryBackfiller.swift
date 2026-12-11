@@ -691,9 +691,16 @@ final class SessionHistoryBackfiller {
                 && !entry.isSystemAnchored
                 && (unverifiedStore.contains(entry.id) || entry.serverRowID == nil)
         }
-        let maxKnownRowID: Int? = hasPendingRepair
-            ? nil
-            : thread.entries.compactMap(\.serverRowID).max()
+        // 水位判定单点在 Core（2026-12-12）：回补
+        // 未齐时不带水位——混排线程（local-* 时代
+        // 大行号＋原主线旧行）带水位会把旧行与新
+        // 回复挡在尾页外，回复落定后对账拉不到
+        let maxKnownRowID = MainlineRebindPresentation
+            .tailAfterRowID(
+                pinnedRowIDs: thread.entries
+                    .compactMap(\.serverRowID),
+                hasPendingRepair: hasPendingRepair,
+                historyUnsynced: thread.historyUnsynced)
 
         let page: [SessionMessage]
         do {
