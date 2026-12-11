@@ -609,14 +609,14 @@ final class ConnectorsFacade {
         )
     }
 
-    /// 使用目标页和点子页的同一读取路径。
+    /// 使用点子页的同一读取路径（目标只认 kanban 板，
+    /// 不在本探针面内）。
     private func probeOneDayBridge(
         config: ServerConfig
     ) async -> LocalServiceProbeOutcome {
         do {
-            async let goals = feedIdeasClient.goals(config: config)
-            async let ideas = feedIdeasClient.ideas(config: config)
-            return try await .success(metric: "目标 \(goals.count) · 点子 \(ideas.count)")
+            let ideas = try await feedIdeasClient.ideas(config: config)
+            return .success(metric: "点子 \(ideas.count)")
         } catch {
             return .failure(error.localizedDescription)
         }
