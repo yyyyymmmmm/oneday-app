@@ -48,6 +48,13 @@ English is the default for the repository front door ([`README.md`](../README.md
 
 App ships a packaged zip as `App/Resources/hermes-kit-cn-v4.0.zip` (mother files in `hermes-native-skills-cn/`, 16 core skills and 46 optional skills). In-app path: **Settings → search for 部署包**.
 
+## Design principles (current)
+
+UI methodology canon: [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md)
+(content first, near-colorless, hierarchy from space, unified icon
+language, motion as breathing; 2026-12-12). Conflicts with older
+design records resolve in its favor.
+
 ## Design records (archive)
 
 Numbered design decisions live in `DESIGN-V4.md` and are cited from code
