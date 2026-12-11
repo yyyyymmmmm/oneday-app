@@ -188,3 +188,58 @@ private final class LegacyRequestProbe: @unchecked Sendable {
         return outcomes.removeFirst()
     }
 }
+
+/// 文件专题①：delivery_id 三形态路线判定＋查无
+/// 降级文案不露裸号（SHA 此前判 recordGone 且
+/// notFound 面把裸 SHA 摆进气泡）
+@MainActor
+final class DeliveryRouteTests: XCTestCase {
+    private let sha = String(repeating: "a1", count: 32)
+
+    func testRouteThreeShapes() {
+        XCTAssertEqual(
+            DeliveryResourceClient.route(for: sha), .catalogTicket)
+        XCTAssertEqual(
+            DeliveryResourceClient.route(
+                for: "dlv_0123456789abcdef0123"),
+            .legacyRegistry)
+        XCTAssertEqual(
+            DeliveryResourceClient.route(for: "/opt/data/报告.pdf"),
+            .workspacePath)
+    }
+
+    func testRouteGoneShapes() {
+        for id in ["", "relative/path.pdf", "dlv_invalid",
+                   String(repeating: "A", count: 64),
+                   String(repeating: "a", count: 63)] {
+            XCTAssertEqual(
+                DeliveryResourceClient.route(for: id), .gone, id)
+        }
+    }
+
+    func testNotFoundTextNeverExposesMachineIDs() {
+        XCTAssertEqual(
+            AssistantDeliveryItem.notFoundText(for: sha),
+            "附件已不在服务器上")
+        XCTAssertEqual(
+            AssistantDeliveryItem.notFoundText(
+                for: "dlv_0123456789abcdef0123"),
+            "附件已不在服务器上")
+        // 路径本身有信息量，原样显示
+        XCTAssertEqual(
+            AssistantDeliveryItem.notFoundText(
+                for: "/opt/data/报告.pdf"),
+            "/opt/data/报告.pdf")
+    }
+
+    func testCatalog404MapsToRecordGone() {
+        XCTAssertTrue(DeliveryResourceClient.isNotFound(
+            .unexpectedStatus(endpoint: "资源库", status: 404)))
+        XCTAssertTrue(DeliveryResourceClient.isNotFound(
+            .serverError(endpoint: "资源库", status: 404, code: "x")))
+        XCTAssertFalse(DeliveryResourceClient.isNotFound(
+            .unexpectedStatus(endpoint: "资源库", status: 500)))
+        XCTAssertFalse(DeliveryResourceClient.isNotFound(
+            .unexpectedStatus(endpoint: "资源库", status: 401)))
+    }
+}

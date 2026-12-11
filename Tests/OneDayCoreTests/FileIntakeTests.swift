@@ -184,4 +184,44 @@ final class FileIntakeTests: XCTestCase {
         XCTAssertNotNil(bad)
         XCTAssertTrue(bad!.contains("「坏文件.txt」"))
     }
+
+    // MARK: 二进制提示（文件专题⑤）
+
+    func testBinaryByExtension() {
+        for name in ["a.zip", "安装包.ipa", "doc.docx", "song.mp3",
+                     "lib.dylib", "data.sqlite"] {
+            XCTAssertTrue(
+                FileIntake.isBinary(fileName: name, data: Data()),
+                name)
+        }
+    }
+
+    func testTextImageAndPDFAreNotBinary() {
+        let nul = Data([0x41, 0x00, 0x42])
+        for name in ["a.txt", "a.md", "a.json", "图.png", "a.jpg",
+                     "报告.pdf"] {
+            XCTAssertFalse(
+                FileIntake.isBinary(fileName: name, data: nul), name)
+        }
+    }
+
+    func testBinaryByNULSniffForUnknownExtension() {
+        XCTAssertTrue(FileIntake.isBinary(
+            fileName: "blob.xyz", data: Data([0x01, 0x00, 0x02])))
+        XCTAssertFalse(FileIntake.isBinary(
+            fileName: "notes.xyz", data: Data("hello".utf8)))
+        XCTAssertFalse(FileIntake.isBinary(
+            fileName: "empty.xyz", data: Data()))
+    }
+
+    func testBinaryNotice() {
+        XCTAssertNil(FileIntake.binaryNotice(names: []))
+        XCTAssertEqual(
+            FileIntake.binaryNotice(names: ["a.zip"]),
+            "「a.zip」是二进制文件，智能体读不了里面的内容，"
+                + "只能收到文件本身；仍会随消息发送。")
+        XCTAssertTrue(
+            FileIntake.binaryNotice(names: ["a.zip", "b.ipa", "c.dmg"])?
+                .contains("等 3 个文件") == true)
+    }
 }

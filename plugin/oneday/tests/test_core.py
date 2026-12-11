@@ -181,12 +181,25 @@ class Phase3Test(unittest.TestCase):
         self.p3 = phase3
     def test_card_fence_validation(self):
         fence = self.p3.card_fence(
-            {"id": "c1", "kind": "file", "data": {"name": "a.pdf"}})
+            {"id": "c1", "kind": "file",
+             "data": {"delivery_id": "a1" * 32, "name": "a.pdf"}})
         self.assertIn("```oneday-card", fence)
+        self.assertIn("a1" * 32, fence)
+        # legacy dlv_ delivery_id also resolves client-side
+        self.p3.card_fence(
+            {"id": "c2", "kind": "file",
+             "data": {"delivery_id": "dlv_0123456789abcdef0123"}})
         for bad in ({"id": "x", "kind": "options", "data": {}},
                     {"id": "x", "kind": "connect", "data": {}},
                     {"id": "x", "kind": "list",
-                     "data": {"url": "javascript:alert(1)"}}):
+                     "data": {"url": "javascript:alert(1)"}},
+                    # file card without delivery_id: registering
+                    # alone shows no card, fence must carry the sha
+                    {"id": "x", "kind": "file", "data": {"name": "a.pdf"}},
+                    {"id": "x", "kind": "file",
+                     "data": {"delivery_id": "/opt/data/a.pdf"}},
+                    {"id": "x", "kind": "file",
+                     "data": {"delivery_id": "A1" * 32}}):
             with self.assertRaises(ValueError):
                 self.p3.card_fence(bad)
     def test_memory_crud_and_import_idempotent(self):
@@ -241,8 +254,20 @@ class Route3ProducerTest(unittest.TestCase):
         src.write_text("delivered-bytes")
         out = core.deliver_file(self.db, str(src))
         self.assertTrue(out["delivered"])
+        self.assertEqual(out["delivery_id"], out["sha256"])
+        self.assertIn("oneday_post_card", out["next_step"])
         self.assertEqual(core.catalog_list(self.db)["data"][0]["file_id"],
                          out["file_id"])
+        # the sequence the agent is told to run must validate
+        import phase3
+        fence = phase3.card_fence(
+            {"id": "file-" + out["sha256"], "kind": "file",
+             "title": out["file_name"],
+             "data": {"delivery_id": out["sha256"],
+                      "name": out["file_name"]}})
+        self.assertIn(out["sha256"], fence)
+        ticket = core.catalog_ticket(self.db, out["sha256"])
+        self.assertIn("ticket=" + out["sha256"], ticket["download_url"])
         notes = core.list_notifications(self.db)
         self.assertGreaterEqual(notes["unread"], 1)
         self.assertEqual(notes["notifications"][0]["kind"], "file")

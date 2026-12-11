@@ -194,4 +194,52 @@ final class AttachmentPanelTests: XCTestCase {
         )
         XCTAssertEqual(height, 112)
     }
+
+    // MARK: 件数上限与相机闸（文件专题④）
+
+    func testMaxAttachmentsIsSixteen() {
+        XCTAssertEqual(AttachmentPanel.maxAttachments, 16)
+    }
+
+    func testIntakeCapacityBoundaries() {
+        var c = AttachmentPanel.intakeCapacity(
+            existingCount: 0, incomingCount: 16)
+        XCTAssertEqual(c.accepted, 16)
+        XCTAssertEqual(c.rejected, 0)
+        c = AttachmentPanel.intakeCapacity(
+            existingCount: 0, incomingCount: 20)
+        XCTAssertEqual(c.accepted, 16)
+        XCTAssertEqual(c.rejected, 4)
+        c = AttachmentPanel.intakeCapacity(
+            existingCount: 15, incomingCount: 3)
+        XCTAssertEqual(c.accepted, 1)
+        XCTAssertEqual(c.rejected, 2)
+        c = AttachmentPanel.intakeCapacity(
+            existingCount: 16, incomingCount: 1)
+        XCTAssertEqual(c.accepted, 0)
+        XCTAssertEqual(c.rejected, 1)
+        c = AttachmentPanel.intakeCapacity(
+            existingCount: 3, incomingCount: 0)
+        XCTAssertEqual(c.accepted, 0)
+        XCTAssertEqual(c.rejected, 0)
+    }
+
+    func testOverLimitNotice() {
+        XCTAssertNil(AttachmentPanel.overLimitNotice(rejectedCount: 0))
+        XCTAssertEqual(
+            AttachmentPanel.overLimitNotice(rejectedCount: 2),
+            "一次最多带 16 个附件，有 2 个没加入待发列表，"
+                + "先发掉或移除一些再加。")
+    }
+
+    func testCameraOversizedNotice() {
+        XCTAssertEqual(
+            AttachmentPanel.cameraOversizedNotice,
+            "这张照片超过 20MB，未加入待发列表。")
+        // 相机与相册同闸：20MB 整放行、超 1 字节拒
+        XCTAssertTrue(AttachmentPanel.photoFits(
+            byteCount: AttachmentPanel.maxPhotoBytes))
+        XCTAssertFalse(AttachmentPanel.photoFits(
+            byteCount: AttachmentPanel.maxPhotoBytes + 1))
+    }
 }

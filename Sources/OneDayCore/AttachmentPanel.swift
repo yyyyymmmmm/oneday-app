@@ -68,6 +68,39 @@ public enum AttachmentPanel {
         return "有 \(count) 张图片读取失败，未加入待发列表。"
     }
 
+    /// 相机单张超限文案：相机路与相册路同走
+    /// maxPhotoBytes 一闸（相机图此前无闸、原图直
+    /// 入待发列表），超限明示不静默吞
+    public static var cameraOversizedNotice: String {
+        "这张照片超过 20MB，未加入待发列表。"
+    }
+
+    // MARK: - 附件件数上限（对齐 HQ）
+
+    /// 待发附件件数上限：图片/视频/文件/相机四路
+    /// 共用一闸（此前无上限，多选可无限堆进发送
+    /// 舱）；数值对齐 HQ 的 16 件
+    public static let maxAttachments = 16
+
+    /// 本批可入件数与被拒件数：已有件数占位先行，
+    /// 本批按序入到上限为止、余下整批计数明示，
+    /// 不许超限部分静默消失
+    public static func intakeCapacity(
+        existingCount: Int, incomingCount: Int
+    ) -> (accepted: Int, rejected: Int) {
+        let room = max(0, maxAttachments - max(0, existingCount))
+        let accepted = min(room, max(0, incomingCount))
+        return (accepted, max(0, incomingCount) - accepted)
+    }
+
+    /// 件数超限汇总文案：0 件不出声
+    public static func overLimitNotice(rejectedCount: Int) -> String? {
+        guard rejectedCount > 0 else { return nil }
+        return "一次最多带 \(maxAttachments) 个附件，"
+            + "有 \(rejectedCount) 个没加入待发列表，"
+            + "先发掉或移除一些再加。"
+    }
+
     // MARK: - 照片条多选（§152 修订二）
 
     /// 照片条点选切换：已选再点取消、未选点之加入；

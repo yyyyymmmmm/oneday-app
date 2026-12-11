@@ -2,6 +2,18 @@
 
 发卡：`oneday_post_card` 校验后返回 ```oneday-card 围栏，客户端复验渲染。非法 → 不渲卡。kind 白名单：file/list/map/schedule/letter/image_pick/product/hotel/flight。
 
+## file（文件交付，两步缺一不可）
+```json
+{
+  "delivery_id": "<oneday_deliver_file 返回的 sha256，64 位小写十六进制>",
+  "name": "<oneday_deliver_file 返回的 file_name>"
+}
+```
+- 顺序写死：① 先调 `oneday_deliver_file(path)` 把文件登记进插件 catalog（只登记＋进收件箱，气泡里什么都不显示）；② 再调 `oneday_post_card(id, kind="file", title=<file_name>, data={delivery_id: <①返回的 sha256>, name: <file_name>})`，把返回的围栏原样单独成段放进回复——用户看到的可下载文件卡（下载/预览/分享）只来自这张围栏卡。
+- `delivery_id` 必填且必须是 ① 返回的 `sha256`（旧登记号 `dlv_`＋20 位十六进制也认）；缺了或写错，插件校验直接拒绝发卡。不要自己编 id、不要把文件路径填进 `delivery_id`。
+- 禁止用 `MEDIA:` 行、裸文件路径、正文写「文件在 /opt/data/...」代替交付——客户端不解析这些写法，只会把原文露给用户。
+- 一条回复交付多个文件：每个文件各走一遍 ①②，各一张 file 卡。
+
 ## list
 ```json
 {

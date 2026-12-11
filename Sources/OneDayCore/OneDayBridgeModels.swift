@@ -1669,6 +1669,72 @@ public struct BridgeDelivery: Decodable, Equatable, Sendable {
         guard hex.count == 20 else { return false }
         return hex.allSatisfy { "0123456789abcdef".contains($0) }
     }
+
+    /// Plugin file-catalog id shape: the file's SHA-256
+    /// as 64 lowercase hex (oneday_deliver_file registers
+    /// under it and the catalog ticket endpoint keys on
+    /// it). Distinct from the legacy dlv_ registry id —
+    /// both are valid delivery_id values in a file fence,
+    /// they just resolve through different endpoints.
+    public static func isCatalogSHAID(_ id: String) -> Bool {
+        id.utf8.count == 64 && id.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    /// Catalog ticket part carried alongside the meta
+    /// when the delivery resolved through the plugin
+    /// file catalog (SHA id). Not on the wire: excluded
+    /// from CodingKeys, so legacy registry payloads
+    /// decode with it nil. Presentation renders it via
+    /// FilePartCardView/FileDownloadStore (ticket
+    /// download + QuickLook preview + share).
+    public var catalogPart: FilePart? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, status, name, path, size, mime, kind
+        case width, height, sha256, registeredAt, cover
+    }
+
+    /// Meta synthesized from a catalog ticket part:
+    /// name/size/mime are the catalog's measured values,
+    /// path is the catalog reference form ("file:<sha>",
+    /// same as DeliverablesView catalog entries), kind
+    /// follows mime/extension so image deliveries are
+    /// known to be images even though they render as
+    /// file cards.
+    public init(catalogPart part: FilePart) {
+        let ext = part.fileExtension
+        let isImage = (part.mimeType?.hasPrefix("image/") ?? false)
+            || ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"]
+                .contains(ext)
+        self.init(
+            id: part.fileID, status: .ok, name: part.fileName,
+            path: "file:" + part.fileID,
+            size: part.fileSize ?? 0, mime: part.mimeType,
+            kind: isImage ? "image" : "file",
+            sha256: part.sha256 ?? part.fileID,
+            cover: Cover(thumb: false, cover: false)
+        )
+        catalogPart = part
+    }
+
+    /// The FilePart to render/download for a catalog
+    /// (SHA-id) delivery: the ticket part when present,
+    /// otherwise synthesized from the meta itself (e.g.
+    /// meta ingested from a settled message projection
+    /// without a ticket round-trip — FileDownloadStore
+    /// renews the ticket on start). Nil for non-catalog
+    /// deliveries.
+    public var resolvedCatalogPart: FilePart? {
+        guard Self.isCatalogSHAID(id) else { return nil }
+        if let catalogPart { return catalogPart }
+        return FilePart(
+            fileID: id, fileName: name, fileSize: size,
+            mimeType: mime, sha256: sha256 ?? id,
+            isCatalogFile: true
+        )
+    }
     public let width: Int?
     public let height: Int?
     public let sha256: String?

@@ -47,6 +47,23 @@ def validate_card(card):
             "clarify, connect through connection.request")
     if not isinstance(data, dict) or _unsafe(data):
         raise ValueError("card data must be a safe object")
+    if kind == "file":
+        # A file card without a resolvable delivery_id
+        # renders as generic key/value lines, not a
+        # downloadable card. The id is the sha256
+        # oneday_deliver_file returned (catalog) or a
+        # legacy dlv_ registry id.
+        did = data.get("delivery_id")
+        ok = isinstance(did, str) and (
+            (len(did) == 64
+             and all(c in "0123456789abcdef" for c in did))
+            or (did.startswith("dlv_") and len(did) == 24
+                and all(c in "0123456789abcdef" for c in did[4:])))
+        if not ok:
+            raise ValueError(
+                "file card requires data.delivery_id: call "
+                "oneday_deliver_file first and pass its sha256 "
+                "as delivery_id (plus name=file_name)")
     body = json.dumps(card, ensure_ascii=False, sort_keys=True)
     if len(body.encode()) > MAX_CARD_BYTES:
         raise ValueError("card too large")
