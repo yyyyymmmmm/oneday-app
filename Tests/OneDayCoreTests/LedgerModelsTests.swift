@@ -321,7 +321,7 @@ final class LedgerModelsTests: XCTestCase {
         XCTAssertEqual(LedgerText.kindWord(.job, locale: Locale(identifier: "zh-Hans")), "定时作业")
         XCTAssertEqual(LedgerText.kindWord(.approval, locale: Locale(identifier: "zh-Hans")), "审批")
         XCTAssertEqual(LedgerText.kindWord(.device, locale: Locale(identifier: "zh-Hans")), "设备调用")
-        XCTAssertEqual(LedgerText.sourceWord(.app, locale: Locale(identifier: "zh-Hans")), "OneDay 发起")
+        XCTAssertEqual(LedgerText.sourceWord(.app, locale: Locale(identifier: "zh-Hans")), "有天 发起")
         XCTAssertEqual(LedgerText.sourceWord(.dashboard, locale: Locale(identifier: "zh-Hans")), "控制台")
         XCTAssertEqual(LedgerText.sourceWord(.cron, locale: Locale(identifier: "zh-Hans")), "定时任务")
         XCTAssertEqual(LedgerText.sourceWord(.bridge, locale: Locale(identifier: "zh-Hans")), "自动作业")

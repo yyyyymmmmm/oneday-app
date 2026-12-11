@@ -176,12 +176,15 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
         // holder 只剩原生列表的旧行清扫引用一处
         // 2026-12-05 原地展开：原生列表托管回报多一
         // 处键比较引用（非构造），钉改数构造形态
+        // 一期分段重构后活动行键改 activity-<直播键>
+        // 单点构造（旧 agent-activity 只剩原生列表
+        // 比较引用）
         XCTAssertEqual(
             chatView.components(
-                separatedBy: "key: \"agent-activity\""
+                separatedBy: "key: \"activity-\\(liveStreamRowKey())\""
             ).count - 1,
             1,
-            "agent-activity 键须单点构造"
+            "activity 行键须单点构造"
         )
         XCTAssertEqual(
             chatView.components(separatedBy: "\"live-placeholder\"")

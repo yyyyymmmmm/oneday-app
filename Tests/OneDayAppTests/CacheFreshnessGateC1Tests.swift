@@ -159,11 +159,12 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         )
         XCTAssertEqual(store.goals, loaded)
 
-        // 过期：再付一轮，仍 ready
+        // 过期：再付一轮，仍 ready（演示板时间戳
+        // 随生成时刻走，只比 id 序不比全等）
         await store.loadIfNeeded(
             appState: appState, now: t0.addingTimeInterval(61)
         )
         XCTAssertEqual(store.loadState, .ready)
-        XCTAssertEqual(store.goals, loaded)
+        XCTAssertEqual(store.goals.map(\.id), loaded.map(\.id))
     }
 }
