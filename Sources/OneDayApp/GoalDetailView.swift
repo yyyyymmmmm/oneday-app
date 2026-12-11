@@ -182,13 +182,6 @@ struct GoalDetailView: View {
             await loadAssociationStores(force: false)
             materializeGoalEchoes()
         }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                if Task.isCancelled { break }
-                await store.revalidateFingerprints(appState: appState)
-            }
-        }
         .sheet(isPresented: $showEdit) {
             GoalEditView(store: store, goalID: goalID)
         }

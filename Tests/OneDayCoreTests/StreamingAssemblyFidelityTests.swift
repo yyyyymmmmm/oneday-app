@@ -9,19 +9,18 @@ import XCTest
 /// original-20261114.md），丢字在 App 侧。本套
 /// 两层钉死：
 /// 1) 数据装配层——分片序列把闭合 ** 切成独立
-///    小 delta（故障形态签名）喂累积器（§409 步
-///    E 瘦身后形态：offer 逐拍入账、无 ticker/
-///    flush），任一时刻全文恒为已喂分片的精确拼
-///    接、收尾与原文逐字节一致；
+///    小 delta（故障形态签名）逐拍拼接，任一时刻
+///    全文恒为已喂分片的精确拼接、收尾与原文逐
+///    字节一致（旧累积器残壳已删，拼接即口径）；
 /// 2) 呈现装配层——落定/流式共用的装配链（块
 ///    解析→段落整形→行内解析）对完整原文的标
 ///    题行须产出 strong run 且可见文本无字面 **
 ///    残留（整形劈定界符的回归面）
 final class StreamingAssemblyFidelityTests: XCTestCase {
 
-    // MARK: - 1) 累积器装配逐字保真（§409 步 E 改形态）
+    // MARK: - 1) 分片拼接逐字保真
 
-    func testGateAssemblyIsByteExactWithTinyClosingDeltas() {
+    func testAssemblyIsByteExactWithTinyClosingDeltas() {
         // 分片即原文的构造源：闭合 ** 恒为独立
         // 小 delta、空行恒为独立小 delta——故障
         // 形态签名的分片序列
@@ -34,20 +33,19 @@ final class StreamingAssemblyFidelityTests: XCTestCase {
             "收尾段落。",
         ]
         let original = parts.joined()
-        var gate = StreamPublishGate()
+        var assembled = ""
         for (index, delta) in parts.enumerated() {
-            gate.offer(delta)
-            // 任一时刻：累积全文恒等于已喂入分片
-            // 的精确拼接（§409 步 E：无发布快照，
-            // fullText 即唯一口径、每拍精确）
+            assembled += delta
+            // 任一时刻：拼接全文恒等于已喂入分片
+            // 的精确拼接
             XCTAssertEqual(
-                gate.fullText,
+                assembled,
                 parts[...index].joined(),
-                "累积全文与已喂分片不一致")
+                "拼接全文与已喂分片不一致")
         }
         // 逐字节一致（utf8 序列直比，不走规范等价）
         XCTAssertEqual(
-            Array(gate.fullText.utf8), Array(original.utf8))
+            Array(assembled.utf8), Array(original.utf8))
     }
 
     // MARK: - 2) 呈现装配层保真

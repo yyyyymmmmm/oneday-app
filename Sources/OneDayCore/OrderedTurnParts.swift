@@ -8,9 +8,10 @@ import Foundation
 /// 不再是独立实体——它由末个运行部件派生；终条落定即
 /// 无活动行，机制上消灭「终条气泡下挂正在回复」。
 ///
-/// 持久化仍用既有 ChatEntry（不迁库）：历史条目读入时
-/// 映射为同一数组（见 `init(history:)`），直播与历史同
-/// 一呈现口径。
+/// 持久化仍用既有 ChatEntry（不迁库）。历史映射旧口
+/// 未接线部
+/// 已于治本一期整删，历史改走 SegmentReducer(history:)
+/// 与直播共用 SegmentProjection（docs/spec/segment-reducer.md）。
 public enum TurnPartKind: String, Equatable, Sendable {
     /// 旁白文本（工具前的中间文本；直播期未定性的文本
     /// 先以此入列，落定时最后一个文本晋升 final）。
@@ -134,65 +135,6 @@ public enum TurnActivity: Equatable, Sendable {
     }
 }
 
-/// 渲染投影项：渲染器只走它，不再自行排序。
-public enum TurnRenderItem: Equatable, Sendable, Identifiable {
-    case part(TurnPart)
-    /// 整轮过程折叠（settled）：连续 thinking/tool
-    /// 收成一行表头，展开态由调用方账本决定
-    /// 正文不进过程折叠，而是合并为一个答复区。
-    case processFold(parts: [TurnPart], expanded: Bool)
-    case activity(TurnActivity)
-
-    public var id: String {
-        switch self {
-        case .part(let part): return part.id
-        case .processFold(let parts, _):
-            return "process-fold-" + (parts.first?.id ?? "empty")
-        case .activity: return "turn-activity"
-        }
-    }
-}
-
-/// 历史条目 → 部件的输入描述（App 层从 ChatEntry 组装，
-/// Core 只认值快照）。输入序即呈现序，不在此重排。
-public struct OrderedTurnHistoryItem: Equatable, Sendable {
-    public var kind: TurnPartKind
-    public var id: String
-    public var text: String
-    public var toolCard: ToolCard?
-    /// 文件引用载荷（file 部件专用）
-    public var file: FilePart?
-    public var sourceID: String?
-    public var serverRowID: Int?
-    public var startedAt: TimeInterval
-    public var endedAt: TimeInterval?
-    public var failed: Bool
-
-    public init(
-        kind: TurnPartKind,
-        id: String,
-        text: String = "",
-        toolCard: ToolCard? = nil,
-        file: FilePart? = nil,
-        sourceID: String? = nil,
-        serverRowID: Int? = nil,
-        startedAt: TimeInterval,
-        endedAt: TimeInterval? = nil,
-        failed: Bool = false
-    ) {
-        self.kind = kind
-        self.id = id
-        self.text = text
-        self.toolCard = toolCard
-        self.file = file
-        self.sourceID = sourceID
-        self.serverRowID = serverRowID
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.failed = failed
-    }
-}
-
 /// 断线恢复/续屏回填的一项（最小事实，开闭由模型维护）。
 public enum OrderedTurnRestoreItem: Equatable, Sendable {
     case thinking(String)
@@ -211,42 +153,6 @@ public struct OrderedTurnParts: Equatable, Sendable {
         self.parts = parts
         self.isSettled = isSettled
         serial = parts.count
-    }
-
-    /// 历史映射：输入序即部件序；最后一个文本部件晋升
-    /// final、其余文本定格 narration（输入已标 final 的
-    /// 尊重输入，但多 final 时只留最后一个）。
-    public init(history items: [OrderedTurnHistoryItem]) {
-        var built: [TurnPart] = []
-        var textSerial = 0
-        for item in items {
-            var part = TurnPart(
-                id: item.id,
-                kind: item.kind,
-                status: item.failed ? .failed : .completed,
-                text: item.text,
-                toolID: item.toolCard?.id,
-                toolName: item.toolCard?.toolName,
-                toolTitle: item.toolCard?.title,
-                toolSummary: item.toolCard?.summary,
-                toolCard: item.toolCard,
-                file: item.file,
-                sourceID: item.sourceID,
-                serverRowID: item.serverRowID,
-                segmentIndex: item.kind.isText ? textSerial : nil,
-                startedAt: item.startedAt,
-                endedAt: item.endedAt ?? item.startedAt
-            )
-            if item.kind.isText { textSerial += 1 }
-            if part.kind == .final { part.kind = .narration }
-            built.append(part)
-        }
-        if let lastText = built.lastIndex(where: { $0.kind.isText }) {
-            built[lastText].kind = .final
-        }
-        parts = built
-        isSettled = true
-        serial = built.count
     }
 
     public var isEmpty: Bool { parts.isEmpty }
@@ -820,58 +726,6 @@ public struct OrderedTurnParts: Equatable, Sendable {
             return .replying
         }
         return .phase
-    }
-
-    /// 渲染投影：直播按有序部件成项＋活动行
-    /// （replying 不成行）；落定的连续过程部件收 fold，
-    /// 正文部件各保留原顺序。userExpandedProcess 为用户账本值。
-    public func renderItems(
-        userExpandedProcess: Bool = false,
-        liveTitle: String? = nil,
-        hasPublishedText: Bool = false
-    ) -> [TurnRenderItem] {
-        if !isSettled {
-            var items: [TurnRenderItem] = parts.compactMap { part in
-                guard !part.kind.isText || !part.text.isEmpty else {
-                    return nil
-                }
-                return .part(part)
-            }
-            let activity = activity(
-                liveTitle: liveTitle,
-                hasPublishedText: hasPublishedText
-            )
-            if activity.rendersAsRow {
-                items.append(.activity(activity))
-            }
-            return items
-        }
-        var items: [TurnRenderItem] = []
-        var processBuffer: [TurnPart] = []
-        func flushProcess() {
-            // 322：缓冲里只剩思考／工具（旁白不再是
-            // 过程件，见 isProcess），有缓冲即成折叠
-            guard !processBuffer.isEmpty else { return }
-            items.append(.processFold(
-                parts: processBuffer,
-                expanded: userExpandedProcess
-            ))
-            processBuffer = []
-        }
-        for part in parts {
-            if part.kind.isText {
-                guard !part.text.isEmpty else { continue }
-                flushProcess()
-                items.append(.part(part))
-            } else if part.kind.isProcess {
-                processBuffer.append(part)
-            } else {
-                flushProcess()
-                items.append(.part(part))
-            }
-        }
-        flushProcess()
-        return items
     }
 
 }

@@ -258,26 +258,22 @@ final class HermesEventReplayTests: XCTestCase {
         XCTAssertEqual(thinking.map(\.text), ["想法 v2"])
     }
 
-    // MARK: - 落定形态：折叠在外、终条唯一
+    // MARK: - 落定形态：终条唯一
 
-    func testSettledProjectionHasSingleFinalOutsideFold() {
+    func testSettledHasSingleFinal() {
         let turn = replay([
             delta(1, "我查"),
             reasoning(2, "需要 ls"),
             toolStart(3, "a"), toolDone(4, "a"),
-            delta(5, "\n\n完成"),
+            delta(5, "
+
+完成"),
             completed(6, "完成"),
         ])
-        let items = turn.renderItems()
-        let folded = items.flatMap { item -> [TurnPartKind] in
-            guard case .processFold(let fold, _) = item else { return [] }
-            return fold.map(\.kind)
-        }
-        let bubbles = items.compactMap { item -> TurnPart? in
-            guard case .part(let part) = item, part.kind.isText else { return nil }
-            return part
-        }
-        XCTAssertEqual(folded, [.thinking, .tool])
+        XCTAssertEqual(
+            turn.parts.filter { $0.kind.isProcess }.map(\.kind),
+            [.thinking, .tool])
+        let bubbles = turn.parts.filter { $0.kind.isText }
         XCTAssertEqual(bubbles.map(\.kind), [.narration, .final])
         XCTAssertEqual(bubbles.map(\.text), ["我查", "完成"])
     }

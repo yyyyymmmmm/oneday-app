@@ -1,25 +1,22 @@
 import Foundation
 import OneDayCore
 
-/// 动态/点子 composite client：新本体（原生
-/// /api/feed/*、/api/ideas*）优先，旧工作区回落
-/// NativeWorkspaceBridgeClient。探活以 /api/feed/status
-/// 为准并按服务器缓存；目标/交付恒走工作区适配层。
+/// 动态/点子原生客户端（治本一期第 7 条）：只走
+/// 服务端原生面（/api/feed/*、/api/ideas*），工作区
+/// 文件回落路整删——服务端未开通时如实报
+/// bridgeMissing，不拿旧文件冒充现值。探活以
+/// /api/feed/status 为准并按服务器缓存。目标只认
+/// kanban 板（GoalsStore），不在本客户端范围内。
 /// 鉴权：密码会话 AT 作 Bearer（新服），无会话时
 /// cookie 仍随 URLSession 共享存储同行。
 final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendable {
     private let hermes: HermesClient
-    private let workspace: NativeWorkspaceBridgeClient
     private let lock = NSLock()
-    private enum ContentAPI { case workspace, feed, structuredIdeas }
+    private enum ContentAPI { case feed, structuredIdeas }
     private var capabilityCache: [String: (api: ContentAPI, checked: Date)] = [:]
 
-    init(
-        hermes: HermesClient = HermesClient(),
-        workspace: NativeWorkspaceBridgeClient = NativeWorkspaceBridgeClient()
-    ) {
+    init(hermes: HermesClient = HermesClient()) {
         self.hermes = hermes
-        self.workspace = workspace
     }
 
     private var bearer: String? {
@@ -45,16 +42,13 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             )
             api = status.manualIdeaCapture ? .structuredIdeas : .feed
         } catch HermesError.unexpectedStatus(_, let code) where code == 404 || code == 405 {
-            api = .workspace
+            // 未开通不缓存：插件装上后下一次读即恢复。
+            throw OneDayBridgeError.bridgeMissing
         } catch {
             throw mapError(error)
         }
         lock.withLock { capabilityCache[key] = (api, Date()) }
         return api
-    }
-
-    private func isNative(config: ServerConfig) async throws -> Bool {
-        try await contentAPI(config: config) != .workspace
     }
 
     private func mapError(_ error: Error) -> OneDayBridgeError {
@@ -72,12 +66,9 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
 
     private func native<T>(
         _ config: ServerConfig,
-        _ body: () async throws -> T,
-        fallback: () async throws -> T
+        _ body: () async throws -> T
     ) async throws -> T {
-        guard try await isNative(config: config) else {
-            return try await fallback()
-        }
+        _ = try await contentAPI(config: config)
         do {
             return try await body()
         } catch {
@@ -88,56 +79,53 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     // MARK: - 动态
 
     func feedPosts(config: ServerConfig) async throws -> [BridgeFeedPost] {
-        try await native(config, {
+        try await native(config) {
             let response: NativeFeedUnitsResponse = try await hermes.getJSON(
                 config: config, path: "/api/feed/units",
                 endpoint: L10n.string("动态列表"),
                 query: [URLQueryItem(name: "limit", value: "50")],
                 bearer: bearer
             )
-            let nativePosts = response.units.map(\.bridgePost)
-            let archivedPosts = (try? await workspace.feedPosts(config: config)) ?? []
-            let nativeTitles = Set(nativePosts.map { $0.title.lowercased() })
-            return nativePosts + archivedPosts.filter { !nativeTitles.contains($0.title.lowercased()) }
-        }, fallback: { try await workspace.feedPosts(config: config) })
+            return response.units.map(\.bridgePost)
+        }
     }
 
     func feedGeneration(
         config: ServerConfig
     ) async throws -> BridgeFeedGeneration {
-        try await native(config, {
+        try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
                 config: config, path: "/api/feed/status",
                 endpoint: L10n.string("动态状态"), bearer: bearer
             )
             return status.bridgeFeedGeneration
-        }, fallback: { try await workspace.feedGeneration(config: config) })
+        }
     }
 
     func feedBrief(config: ServerConfig) async throws -> BridgeBriefDoc {
-        try await native(config, {
+        try await native(config) {
             let brief: NativeFeedBrief = try await hermes.getJSON(
                 config: config, path: "/api/feed/brief",
                 endpoint: L10n.string("动态提示词"), bearer: bearer
             )
             return brief.bridgeDoc()
-        }, fallback: { try await workspace.feedBrief(config: config) })
+        }
     }
 
     func generateFeed(config: ServerConfig) async throws {
-        try await native(config, {
+        try await native(config) {
             try await hermes.sendJSON(
                 config: config, path: "/api/feed/regenerate",
                 method: "POST", endpoint: L10n.string("生成动态"),
                 bearer: bearer
             )
-        }, fallback: { try await workspace.generateFeed(config: config) })
+        }
     }
 
     func saveFeedText(
         config: ServerConfig, text: String
     ) async throws -> BridgeBriefDoc {
-        try await native(config, {
+        try await native(config) {
             let receipt: NativeFeedBriefSaveResponse =
                 try await hermes.sendJSONDecoding(
                     config: config, path: "/api/feed/brief",
@@ -146,49 +134,39 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                 )
             return receipt.brief?.bridgeDoc()
                 ?? BridgeBriefDoc(brief: text, interest: text, text: text)
-        }, fallback: {
-            throw OneDayBridgeError.failed(L10n.string("未能确认服务器支持自动更新话题。请检查连接及服务器版本后重试。"))
-        })
+        }
     }
 
     func markFeedPostRead(
         config: ServerConfig, id: String
     ) async throws -> BridgeFeedPost {
         guard let unitID = NativeFeedIdeasID.feedID(id) else {
-            return try await workspace.markFeedPostRead(config: config, id: id)
+            throw OneDayBridgeError.recordGone
         }
-        return try await native(config, {
+        return try await native(config) {
             try await hermes.sendJSON(
                 config: config, path: "/api/feed/units/\(unitID)/seen",
                 method: "POST", endpoint: L10n.string("动态已读"),
                 bearer: bearer
             )
             return try await fetchUnit(config: config, unitID: unitID)
-        }, fallback: {
-            try await workspace.markFeedPostRead(config: config, id: id)
-        })
+        }
     }
 
     func setFeedPostLiked(
         config: ServerConfig, id: String, liked: Bool
     ) async throws -> BridgeFeedPost {
         guard let unitID = NativeFeedIdeasID.feedID(id) else {
-            return try await workspace.setFeedPostLiked(
-                config: config, id: id, liked: liked
-            )
+            throw OneDayBridgeError.recordGone
         }
-        return try await native(config, {
+        return try await native(config) {
             try await hermes.sendJSON(
                 config: config, path: "/api/feed/units/\(unitID)/love",
                 method: "POST", endpoint: L10n.string("动态喜欢"),
                 body: ["loved": .bool(liked)], bearer: bearer
             )
             return try await fetchUnit(config: config, unitID: unitID)
-        }, fallback: {
-            try await workspace.setFeedPostLiked(
-                config: config, id: id, liked: liked
-            )
-        })
+        }
     }
 
     private func fetchUnit(
@@ -204,19 +182,15 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     func sendFeedDiscussSignal(
         config: ServerConfig, id: String, note: String?
     ) async throws {
-        guard try await isNative(config: config) else {
-            try await workspace.sendFeedDiscussSignal(
-                config: config, id: id, note: note
-            )
-            return
-        }
+        // 原生面由 discuss/love 端点记账；旧口味文件
+        // 账随工作区回落路一并退役，本口无操作。
     }
 
     func discussFeedPost(
         config: ServerConfig, id: String
     ) async throws -> NativeDispatchReceipt? {
-        guard let unitID = NativeFeedIdeasID.feedID(id),
-              try await isNative(config: config) else { return nil }
+        guard let unitID = NativeFeedIdeasID.feedID(id) else { return nil }
+        _ = try await contentAPI(config: config)
         do {
             let receipt: NativeDispatchReceipt =
                 try await hermes.sendJSONDecoding(
@@ -232,12 +206,12 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     }
 
     func deleteFeedPost(config: ServerConfig, id: String) async throws {
-        guard let unitID = NativeFeedIdeasID.feedID(id),
-              try await isNative(config: config) else {
+        guard let unitID = NativeFeedIdeasID.feedID(id) else {
             throw OneDayBridgeError.failed(
                 L10n.string("这台服务器还不支持删除动态。")
             )
         }
+        _ = try await contentAPI(config: config)
         do {
             try await hermes.sendJSON(
                 config: config, path: "/api/feed/units/\(unitID)",
@@ -252,8 +226,8 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     func feedPostWhy(
         config: ServerConfig, post: BridgeFeedPost
     ) async throws -> BridgeFeedPost? {
-        guard let unitID = NativeFeedIdeasID.feedID(post.id),
-              try await isNative(config: config) else { return nil }
+        guard let unitID = NativeFeedIdeasID.feedID(post.id) else { return nil }
+        _ = try await contentAPI(config: config)
         do {
             let why: NativeFeedWhyResponse = try await hermes.getJSON(
                 config: config, path: "/api/feed/units/\(unitID)/why",
@@ -270,13 +244,16 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     // MARK: - 点子
 
     func ideas(config: ServerConfig) async throws -> [BridgeIdea] {
-        try await native(config, {
-            let includeArchive = try await contentAPI(config: config) == .structuredIdeas
-            let records = try await fetchIdeas(config: config, includeArchive: includeArchive)
-            if includeArchive { return records.map(\.bridgeIdea) }
-            let recordedIdeas = try await workspace.ideas(config: config)
-            return records.map(\.bridgeIdea) + recordedIdeas
-        }, fallback: { try await workspace.ideas(config: config) })
+        let api = try await contentAPI(config: config)
+        do {
+            let records = try await fetchIdeas(
+                config: config,
+                includeArchive: api == .structuredIdeas
+            )
+            return records.map(\.bridgeIdea)
+        } catch {
+            throw mapError(error)
+        }
     }
 
     private func fetchIdeas(config: ServerConfig, includeArchive: Bool) async throws -> [NativeIdea] {
@@ -299,20 +276,22 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     }
 
     func generateIdeas(config: ServerConfig) async throws {
-        try await native(config, {
+        try await native(config) {
             try await hermes.sendJSON(
                 config: config, path: "/api/feed/regenerate",
                 method: "POST", endpoint: L10n.string("生成点子"),
                 bearer: bearer
             )
-        }, fallback: { try await workspace.generateIdeas(config: config) })
+        }
     }
 
     func createIdea(
         config: ServerConfig, request body: BridgeIdeaCreateRequest
     ) async throws -> BridgeIdea {
         guard try await contentAPI(config: config) == .structuredIdeas else {
-            return try await workspace.createIdea(config: config, request: body)
+            throw OneDayBridgeError.failed(
+                L10n.string("请更新服务器后新建点子。")
+            )
         }
         var fields: [String: JSONValue] = [
             "request_id": .string((body.requestID ?? UUID()).uuidString),
@@ -333,7 +312,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         let api = try await contentAPI(config: config)
         do {
             guard let number = try await ideaID(id, api: api, config: config) else {
-                return try await workspace.deleteIdea(config: config, id: id)
+                throw OneDayBridgeError.recordGone
             }
             guard api == .structuredIdeas else {
                 throw OneDayBridgeError.failed(L10n.string("请更新服务器后删除这条点子。"))
@@ -349,7 +328,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         let api = try await contentAPI(config: config)
         do {
             guard let number = try await ideaID(id, api: api, config: config) else {
-                return try await workspace.patchIdea(config: config, id: id, request: body)
+                throw OneDayBridgeError.recordGone
             }
             if api != .structuredIdeas {
                 guard api == .feed, body.status == .dismissed, body.taskId == nil, body.resultGoalID == nil else {
@@ -384,13 +363,13 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     func generationInfo(
         config: ServerConfig
     ) async throws -> BridgeGenerationInfo {
-        try await native(config, {
+        try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
                 config: config, path: "/api/feed/status",
                 endpoint: L10n.string("动态状态"), bearer: bearer
             )
             return status.generationInfo
-        }, fallback: { try await workspace.generationInfo(config: config) })
+        }
     }
 
     func runIdea(
@@ -398,7 +377,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     ) async throws -> NativeDispatchReceipt? {
         let api = try await contentAPI(config: config)
         do {
-            guard api != .workspace, let ideaID = try await ideaID(id, api: api, config: config) else { return nil }
+            guard let ideaID = try await ideaID(id, api: api, config: config) else { return nil }
             let receipt: NativeDispatchReceipt =
                 try await hermes.sendJSONDecoding(
                     config: config, path: "/api/ideas/\(ideaID)/run",
@@ -411,100 +390,11 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         }
     }
 
-    // MARK: - 目标/交付（恒工作区适配层）
+    // MARK: - 交付
 
-    func goals(config: ServerConfig) async throws -> [BridgeGoal] {
-        try await workspace.goals(config: config)
-    }
-    func createGoal(
-        config: ServerConfig, request body: BridgeGoalCreateRequest
-    ) async throws -> BridgeGoal {
-        try await workspace.createGoal(config: config, request: body)
-    }
-    func patchGoal(
-        config: ServerConfig, id: String,
-        request body: BridgeGoalPatchRequest
-    ) async throws -> BridgeGoal {
-        try await workspace.patchGoal(config: config, id: id, request: body)
-    }
-    func deleteGoal(config: ServerConfig, id: String) async throws {
-        try await workspace.deleteGoal(config: config, id: id)
-    }
-    func patchGoalStatus(
-        config: ServerConfig, id: String, status: GoalStatus
-    ) async throws -> BridgeGoal {
-        try await workspace.patchGoalStatus(
-            config: config, id: id, status: status
-        )
-    }
-    func goalEntries(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeGoalEntry] {
-        try await workspace.goalEntries(config: config, goalID: goalID)
-    }
-    func createGoalEntry(
-        config: ServerConfig, goalID: String,
-        request body: BridgeGoalEntryCreateRequest
-    ) async throws -> BridgeGoalEntry {
-        try await workspace.createGoalEntry(
-            config: config, goalID: goalID, request: body
-        )
-    }
-    func deleteGoalEntry(
-        config: ServerConfig, goalID: String, entryID: String
-    ) async throws {
-        try await workspace.deleteGoalEntry(
-            config: config, goalID: goalID, entryID: entryID
-        )
-    }
-    func goalBriefings(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeBriefing] {
-        try await workspace.goalBriefings(config: config, goalID: goalID)
-    }
-    func markBriefingOpened(
-        config: ServerConfig, goalID: String, briefingID: String
-    ) async throws -> BridgeBriefing {
-        try await workspace.markBriefingOpened(
-            config: config, goalID: goalID, briefingID: briefingID
-        )
-    }
-    func goalTasks(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeGoalTask] {
-        try await workspace.goalTasks(config: config, goalID: goalID)
-    }
-    func ungroupedTasks(
-        config: ServerConfig
-    ) async throws -> BridgeUngroupedTasksResponse {
-        try await workspace.ungroupedTasks(config: config)
-    }
-    func patchGoalCategory(
-        config: ServerConfig, id: String, category: GoalCategory?
-    ) async throws -> BridgeGoal {
-        try await workspace.patchGoalCategory(
-            config: config, id: id, category: category
-        )
-    }
-    func delegateGoalTask(
-        config: ServerConfig, goalID: String,
-        request body: BridgeGoalDelegateRequest
-    ) async throws -> BridgeGoalDelegateResponse {
-        try await workspace.delegateGoalTask(
-            config: config, goalID: goalID, request: body
-        )
-    }
-    func setTaskGoal(
-        config: ServerConfig, taskID: String,
-        request body: BridgeTaskGoalWrite
-    ) async throws -> BridgeTaskGoalAssignment {
-        try await workspace.setTaskGoal(
-            config: config, taskID: taskID, request: body
-        )
-    }
     func delivery(
         config: ServerConfig, id: String
     ) async throws -> BridgeDelivery {
-        try await workspace.delivery(config: config, id: id)
+        throw OneDayBridgeError.recordGone
     }
 }

@@ -670,7 +670,7 @@ struct ChatView: View {
     /// 直播行恒走块级增量、入场计划恒启渐显（仍
     /// 服从 Reduce Motion 恒压过）；两键存量值惰
     /// 性不读（Core 侧 ChatStreamingFeature 已删、
-    /// StreamingTypewriterFeature 只留键名档案）
+    /// 打字动画开关枚举已整删、存量键惰性不读）
     /// 反应浮排开关（DESIGN §343；Core ChatReactions-
     /// FloatingBarFeature 单一事实源，缺省开）：设置
     /// →外观→回复呈现写、本页 messageMenu 读；关＝

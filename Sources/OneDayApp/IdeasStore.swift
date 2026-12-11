@@ -54,9 +54,8 @@ final class IdeasStore: TenantResettable {
 
     // MARK: - 回写待核账（2026-12-02）
 
-    /// 标记期望：与 ideas/INBOX.md 的标记格式一一对
-    /// 应——「已落地」看分节状态、「已转」看 taskId
-    /// 落字（格式单源在 NativeWorkspaceBridgeClient）
+    /// 标记期望：回写后回读判定的期望态——
+    /// 「已落地」看状态、「已转」看 taskId 落字
     enum MarkerExpectation: Equatable {
         case adopted
         case resultGoal(String)
@@ -368,11 +367,11 @@ final class IdeasStore: TenantResettable {
             }
             loadState = .failed(L10n.string("点子没读出来，可能是网络或服务暂时没响应"))
         }
-        // 附带面：目标列表与生成账面，失败只降级对应呈现
-        if let fetched = try? await client.goals(config: config) {
-            guard current() else { return }
-            goals = fetched
-        }
+        // 附带面：目标列表（只认 kanban，经共享
+        // GoalsStore 投影）与生成账面，失败只降级
+        await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
+        guard current() else { return }
+        goals = appState.sharedGoalsStore().goals
         if let fetched = try? await client.generationInfo(
             config: config
         ) {
@@ -401,10 +400,9 @@ final class IdeasStore: TenantResettable {
             )
             reconcilePendingMarkers(appState: appState)
         }
-        if let fetched = try? await client.goals(config: config) {
-            guard appState.accountGeneration == generation else { return }
-            goals = fetched
-        }
+        await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
+        guard appState.accountGeneration == generation else { return }
+        goals = appState.sharedGoalsStore().goals
         if let fetched = try? await client.generationInfo(
             config: config
         ) {
@@ -440,9 +438,8 @@ final class IdeasStore: TenantResettable {
         contentUpdatedAt = Date()
         lastRefreshFailed = false
         freshness.stamp(configKey: config.baseString, now: Date())
-        if let fetched = try? await client.goals(config: config) {
-            goals = fetched
-        }
+        await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
+        goals = appState.sharedGoalsStore().goals
         if let fetched = try? await client.generationInfo(
             config: config
         ) {

@@ -2449,7 +2449,6 @@ extension AppState {
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await reconcileAllRunsAtAppLevel(context: modelContext)
         guard generation == accountGeneration, !Task.isCancelled else { return }
-        await flushTasteSignalOutboxIfNeeded()
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await pushRegistration.synchronize(appState: self)
     }

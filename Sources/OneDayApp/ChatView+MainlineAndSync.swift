@@ -767,16 +767,12 @@ extension ChatView {
         )
     }
 
-    /// 消费首次登录引导完成后的「初次见面」首聊惊艳请求：
-    /// 立即清零防重入 → 自动新建一条独立的「初次见面」旁聊并切入 →
-    /// 若引导收尾阶段已在后台预热好首轮问候，0ms 直接写入助手首条气泡呈现（零空白等待）；
-    /// 否则回落标准 `send()` 发起实时流式生成。
+    /// 消费首次登录引导完成后的「初次见面」首聊请求：
+    /// 立即清零防重入 → 自动新建独立旁聊并切入 →
+    /// 标准 `send()` 发起首轮生成。
     func consumePendingFirstWowOnboarding() async {
         guard appState.router.pendingFirstWowOnboarding else { return }
         appState.router.pendingFirstWowOnboarding = false
-        let prefetchedReply = appState.router.pendingFirstWowPrefetchedReply?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        appState.router.pendingFirstWowPrefetchedReply = nil
         guard !appState.isDemo, appState.config != nil else { return }
 
         let welcomeThread = ChatThread(title: L10n.string("初次见面"))
@@ -784,19 +780,6 @@ extension ChatView {
         try? modelContext.save()
         currentThreadID = welcomeThread.id
         syncDrawerObjectFromCurrentThread()
-
-        if let prefetchedReply, !prefetchedReply.isEmpty {
-            let greeting = ChatEntry(
-                role: "assistant",
-                content: prefetchedReply,
-                thread: welcomeThread
-            )
-            modelContext.insert(greeting)
-            welcomeThread.updatedAt = Date()
-            try? modelContext.save()
-            Haptics.success()
-            return
-        }
 
         let prompt = await FirstWowContextBuilder.buildPrompt(
             agentName: appState.agentDisplayName
@@ -1320,33 +1303,14 @@ extension ChatView {
         return postID
     }
 
-    /// FA-1：发一记 discuss 信号——先销账（只报一
-    /// 次，防第二句重复触发），再尽力上报；失败静
-    /// 默（弱回执，不在聊天里摆错误面）。note 经
-    /// Core FeedDiscussSignal 只取首句中的自述偏好
-    /// 句，无自述则不带、桥按弱信号记账
-    /// §208：firstText 入参恒为用户亲笔正文（send
-    /// 的 text 快照）——引用块只活在 outgoingContent
-    /// 拼装里、永不回流本入参。§208 前预填整段进
-    /// input 时，原帖正文随首句被标记词扫描误提偏
-    /// 好（诊断 §1.4）；注入通道退役后此面自动收
-    /// 净，本注钉死：不许改传组装后文本
+    /// 讨论信号销账（只报一次，防第二句重复触发）
     func fireFeedDiscussSignal(
         postID: String, threadID: UUID, firstText: String
     ) {
+        // 讨论信号旧文件账已退役：原生 discuss/love
+        // 端点记账，本口只销账防重复触发。
+        _ = (postID, firstText)
         appState.sessionLedger.clearFeedDiscuss(forThreadID: threadID)
-        // FA-2：种子帖不在工作区里，讨论信号短路（不拿本地
-        // id 去落口味账）
-        guard !FeedSeedPosts.isSeed(postID),
-              let config = appState.config else { return }
-        let note = FeedDiscussSignal.preferenceNote(in: firstText)
-        Task {
-            // C4：与各 Store 默认客户端同源——纯原生下信号落
-            // 工作区口味账 taste/signals.md，不再打已退役的老桥端点
-            _ = try? await NativeWorkspaceBridgeClient().sendFeedDiscussSignal(
-                config: config, id: postID, note: note
-            )
-        }
     }
 
     func withChatBudget(_ action: @escaping @MainActor () -> Void) {

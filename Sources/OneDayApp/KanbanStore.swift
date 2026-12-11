@@ -44,6 +44,9 @@ final class KanbanStore {
     private var freshness = FreshnessGate(
         ttl: FreshnessGate.standardListTTL
     )
+    /// kanban /events 实时订阅（替代 15 秒轮询）
+    private let liveSubscription = LiveChangeSubscription()
+    private var liveCursor: Int?
 
     var groups: [KanbanTaskGroup] {
         KanbanBoardGrouping.group(snapshot?.tasks ?? [])
@@ -132,9 +135,12 @@ final class KanbanStore {
             missingMeansUnprovisioned: provisioned == nil,
             now: now
         )
+        if loadState == .ready {
+            startLiveUpdates(appState: appState)
+        }
     }
 
-    /// 回板：已就绪时拉失败保持旧快照不翻态（轮询/
+    /// 回板：已就绪时拉失败保持旧快照不翻态（事件/
     /// 动作回读不许把整段打成失败页）；未就绪时才按
     /// 错误落态（404＋清单不可用→未开通，其余人话失败）
     private func fetchBoard(
@@ -174,18 +180,56 @@ final class KanbanStore {
         }
     }
 
-    /// 可见轮询（面 .task 驱动、消失即取消）：15 秒
-    /// 一轮静默回板；动作/创建进行中不抢
-    func runVisibleLoop(appState: AppState) async {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(15))
-            if Task.isCancelled { break }
-            guard loadState == .ready,
-                  actingIDs.isEmpty, !creating else { continue }
-            await fetchBoard(
-                appState: appState, missingMeansUnprovisioned: false
-            )
+    /// 实时更新：接上游 kanban WS /events（board
+    /// 钉在握手、since 游标续传），事件到达静默回
+    /// 板；断线重连回读一次对账。不轮询。
+    func startLiveUpdates(appState: AppState) {
+        guard let config = appState.config else { return }
+        let board = KanbanContract.boardSlug
+        var query = [URLQueryItem(name: "board", value: board)]
+        if let liveCursor {
+            query.append(URLQueryItem(
+                name: "since", value: String(liveCursor)
+            ))
         }
+        liveSubscription.start(
+            appState: appState,
+            key: "kanban:\(config.baseString):\(board)",
+            path: "/api/plugins/kanban/events",
+            query: query,
+            onFrame: { [weak self] text in
+                guard let self,
+                      let frame = LiveChangeSubscription
+                          .kanbanEventFrame(text)
+                else { return }
+                if let cursor = frame.cursor {
+                    self.liveCursor = cursor
+                }
+                guard frame.count > 0,
+                      self.loadState == .ready,
+                      self.actingIDs.isEmpty, !self.creating
+                else { return }
+                Task {
+                    await self.fetchBoard(
+                        appState: appState,
+                        missingMeansUnprovisioned: false
+                    )
+                }
+            },
+            onReconnect: { [weak self] in
+                guard let self, self.loadState == .ready else { return }
+                Task {
+                    await self.fetchBoard(
+                        appState: appState,
+                        missingMeansUnprovisioned: false
+                    )
+                }
+            }
+        )
+    }
+
+    func stopLiveUpdates() {
+        liveSubscription.stop()
     }
 
     // MARK: - 详情
