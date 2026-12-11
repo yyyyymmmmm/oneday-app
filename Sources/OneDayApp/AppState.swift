@@ -652,8 +652,13 @@ final class AppState {
         backgroundRunWatchers[id] = nil
     }
 
-    /// 后台 canonical 事件哨兵：只记进度并在终态回铃
-    /// App 级 receipt/transcript 对账；不轮询、不落成品。
+    /// 后台 canonical 事件哨兵：记进度并在终态回铃
+    /// App 级 receipt/transcript 对账；不落成品。
+    /// 事件窗 30 秒一轮、每轮先 receipt 对账兜底：
+    /// 旧口径只等终态帧，事件流断线不 finish/终态帧
+    /// 丢失/socket 半开/attach 失败时永久等、抽屉生
+    /// 成中转圈残留——现在断线 finish 即醒、receipt
+    /// 判终态即收口，不直接判死（receipt 非终态继续等）
     func watchBackgroundThreadRun(
         threadID: UUID,
         runID: String?,
@@ -679,16 +684,86 @@ final class AppState {
             }
             guard let entry = self.runLedger.entries(
                 forThreadID: threadID
-            ).first(where: { $0.runID == admissionID }) else { return }
+            ).first(where: { $0.runID == admissionID }) else {
+                self.runningThreadIDs.remove(threadID)
+                return
+            }
             let ledger = self.sharedLedgerStore()
             ledger.openArchive(config)
             var cursor = ledger.receipts.values.first {
                 $0.run == admissionID && $0.session == entry.sessionID
             }?.lastProgressSequence ?? -1
-            self.startGatewaySyncIfNeeded()
-            _ = await self.gatewaySync.waitReady(seconds: 8)
-            _ = await self.gatewaySync.attach(
-                storedSessionID: storedSessionID)
+            while !Task.isCancelled,
+                  self.accountGeneration == generation {
+                guard self.runLedger.entries(forThreadID: threadID)
+                    .contains(where: { $0.runID == admissionID })
+                else {
+                    // 账已被别处落定摘除：转圈随之收口
+                    self.runningThreadIDs.remove(threadID)
+                    return
+                }
+                self.startGatewaySyncIfNeeded()
+                _ = await self.gatewaySync.waitReady(seconds: 8)
+                _ = await self.gatewaySync.attach(
+                    storedSessionID: storedSessionID)
+                // receipt 兜底：终态帧丢了也以服务端
+                // 账本命运收口（只判终态、不判死未知态）
+                if let receipt = await self.gatewaySync.receipt(
+                    storedSessionID: storedSessionID,
+                    admissionID: admissionID
+                ), receipt.status.isTerminal {
+                    let kind = receipt.terminalKind(
+                        stopRequested: entry.stopRequested
+                    )
+                    self.finishBackgroundRun(
+                        threadID: threadID,
+                        failed: kind == .failed || kind == .cancelled
+                    )
+                    return
+                }
+                let outcome = await self.followBackgroundRunEvents(
+                    threadID: threadID,
+                    admissionID: admissionID,
+                    storedSessionID: storedSessionID,
+                    entry: entry, ledger: ledger,
+                    config: config, generation: generation,
+                    cursor: cursor
+                )
+                cursor = outcome.cursor
+                if outcome.terminal { return }
+                // 事件窗到期/流被断线 finish：短歇后回
+                // 环首 receipt 对账，不空转打服务端
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func finishBackgroundRun(threadID: UUID, failed: Bool) {
+        finishThreadRun(
+            threadID, currentVisibleThreadID: nil, failed: failed
+        )
+        if !failed, threadID != sessionLedger.mainThreadID {
+            noteLinkedSideChatTurnFinished()
+        }
+        noteBackgroundRunTerminal()
+    }
+
+    /// 哨兵事件窗：最多等 30 秒（watchdog 取消消费
+    /// 任务），终态帧到即收口；窗到期回环首走
+    /// receipt 兜底。返回是否已终态收口与新游标
+    private func followBackgroundRunEvents(
+        threadID: UUID,
+        admissionID: String,
+        storedSessionID: String,
+        entry: RunLedgerEntry,
+        ledger: LedgerStore,
+        config: ServerConfig,
+        generation: UUID,
+        cursor: Int
+    ) async -> (terminal: Bool, cursor: Int) {
+        let worker = Task { @MainActor [weak self] in
+            var cursor = cursor
+            guard let self else { return (false, cursor) }
             for await event in self.gatewaySync.canonicalEvents(
                 storedSessionID: storedSessionID,
                 admissionID: admissionID) {
@@ -696,7 +771,7 @@ final class AppState {
                       self.accountGeneration == generation,
                       self.runLedger.entries(forThreadID: threadID)
                           .contains(where: { $0.runID == admissionID })
-                else { return }
+                else { return (false, cursor) }
                 guard CanonicalEventGuard.admits(
                     event, admissionID: admissionID,
                     cursor: cursor) else { continue }
@@ -707,32 +782,33 @@ final class AppState {
                     ledger.recordProgress(
                         envelope, entry: entry, config: config)
                     if case .terminal(let kind, _) = envelope.event {
-                        let failed = kind == .failed || kind == .cancelled
-                        self.finishThreadRun(
-                            threadID,
-                            currentVisibleThreadID: nil,
-                            failed: failed)
-                        if !failed,
-                           threadID != self.sessionLedger.mainThreadID {
-                            self.noteLinkedSideChatTurnFinished()
-                        }
-                        self.noteBackgroundRunTerminal()
-                        return
+                        self.finishBackgroundRun(
+                            threadID: threadID,
+                            failed: kind == .failed
+                                || kind == .cancelled
+                        )
+                        return (true, cursor)
                     }
                 } else if event.type == "session.info",
                           event.running == false,
                           event.admissionID == admissionID {
-                    self.finishThreadRun(
-                        threadID, currentVisibleThreadID: nil,
-                        failed: false)
-                    if threadID != self.sessionLedger.mainThreadID {
-                        self.noteLinkedSideChatTurnFinished()
-                    }
-                    self.noteBackgroundRunTerminal()
-                    return
+                    self.finishBackgroundRun(
+                        threadID: threadID, failed: false
+                    )
+                    return (true, cursor)
                 }
             }
+            return (false, cursor)
         }
+        let watchdog = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(30))
+            worker.cancel()
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: { worker.cancel() }
+        watchdog.cancel()
+        return (terminal: result.0, cursor: result.1)
     }
 
     enum TabRetapTarget: String, Sendable {

@@ -162,6 +162,9 @@ struct ChatView: View {
     @State var submitPumpThreads: Set<UUID> = []
     @State var submitPumpTasks:
         [UUID: Task<Void, Never>] = [:]
+    /// 提交泵代次（停止后旧泵收尾不许清掉新泵的
+    /// 线程位/任务句柄）
+    @State var submitPumpGenerations: [UUID: UUID] = [:]
     /// §451 消费环任务（单例防重入）：按提交序逐轮
     /// 驱动当前线程已受理未落定轮次
     @State var consumeTask: Task<Void, Never>?
@@ -232,6 +235,10 @@ struct ChatView: View {
     }
     /// 驱动在途标记（防 resume 与 send 双驱同一轮）
     @State var isDrivingRun = false
+    /// 驱动代次令牌：driveAcceptedTurn 的 defer 只
+    /// 复位自己这一代的 isDrivingRun，旧驱动迟到收
+    /// 尾不许清掉新驱动的在途标记
+    @State var drivingRunToken: UUID?
     /// 已落盘的半截条目 id（落定时整段替换的名单）
     @State var livePartialEntryIDs: [UUID] = []
     /// 终态事件携带的 output（transcript 滞后时的合
@@ -508,10 +515,12 @@ struct ChatView: View {
     var stagedSendStore: StagedSendAttachmentStore { Self.sharedStagedSendStore }
     /// 发送失败机制包：退避/等待门唤醒钟——退避只
     /// 有闸没有钟是弱环 B3（到点靠偶然触发），本钟
-    /// 由提交泵在判退避/停泊时排下、到期踢泵续发；
-    /// 只留最早一记（更早的到期点后排者不覆盖）
-    @State var outboxWakeTask: Task<Void, Never>?
-    @State var outboxWakeAt: Date?
+    /// 由提交泵在判退避/停泊时排下、到期踢泵续发。
+    /// 按线程分槽（同线程只留最早一记）：旧单槽全
+    /// 局只记一记，多会话同时停泊时其余线程的钟被
+    /// 丢弃、无限「等待发送」
+    @State var outboxWakeTasks: [UUID: Task<Void, Never>] = [:]
+    @State var outboxWakeAts: [UUID: Date] = [:]
     /// 发送失败机制包：App 启动排空发件箱的一次性
     /// 标记——触发源正确集合（语义 4）里「进/切线
     /// 程」只许对账、不许触发提交轴重投，drain 只

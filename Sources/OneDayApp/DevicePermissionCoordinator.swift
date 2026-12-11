@@ -44,10 +44,15 @@ final class DevicePermissionCoordinator {
     private(set) var cards: [PermissionCard] = []
 
     /// ask 的答复等待者：card id → 续体。桥在等答，
-    /// 用户的点按经这里回桥；超时桥自会作罢（park 已
-    /// 在桥侧），卡留本地走通道二续办
+    /// 用户的点按经这里回桥；本地超时（askWaitSeconds）
+    /// 到点以 parked 收束、卡翻 parked＋未答标记，
+    /// 不许同步堵住设备轮询环等用户无限期点卡
     @ObservationIgnored
     private var waiters: [String: CheckedContinuation<String, Never>] = [:]
+
+    /// ask 本地等答上限：够读卡点按，又不长期堵住
+    /// 设备轮询环（后续设备调用不再被 poll 的病根）
+    static let askWaitSeconds: Double = 90
 
     /// 续办在途集合（防重入：回前台扫描与手动点按并发）
     @ObservationIgnored
@@ -91,6 +96,28 @@ final class DevicePermissionCoordinator {
         ))
         let decision = await withCheckedContinuation { continuation in
             waiters[ask.resumeToken] = continuation
+            // 本地超时兜底：用户长期不点卡时以 parked
+            // 收束放行轮询环，卡翻 parked＋未答标记留
+            // 待续办（与桥侧 unanswered 同口径呈现）。
+            // 已点「允许」进 asking 的卡不翻相位——系统
+            // 窗还在途，allow 收尾走本地 resume 路
+            let token = ask.resumeToken
+            Task { [weak self] in
+                try? await Task.sleep(
+                    for: .seconds(Self.askWaitSeconds)
+                )
+                guard let self,
+                      let waiter = self.waiters.removeValue(
+                          forKey: token
+                      )
+                else { return }
+                if self.card(token)?.phase == .primer {
+                    self.setPhase(token, .parked) {
+                        $0.askUnanswered = true
+                    }
+                }
+                waiter.resume(returning: "parked")
+            }
         }
         // 点按方已经把相位推到位（parked/declined 在点
         // 按时即定）；这里只补 granted/denied 的收尾，
@@ -394,6 +421,10 @@ final class DevicePermissionCoordinator {
         for index in cards.indices where cards[index].isExpired(at: now) {
             cards[index].phase = .expired
             changed = true
+            // 同步唤醒等答者：旧口径只翻卡相位不 resume
+            // waiter，handleAsk 永久挂起堵轮询环
+            waiters.removeValue(forKey: cards[index].id)?
+                .resume(returning: "parked")
         }
         if changed { persist() }
     }

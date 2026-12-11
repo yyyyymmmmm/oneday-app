@@ -94,6 +94,9 @@ final class GoalsStore: TenantResettable {
     )
     /// kanban /events 实时订阅（替代 30 秒指纹轮询）
     private let liveSubscription = LiveChangeSubscription()
+    /// 实时订阅断线原因（人话，界面呈现用；nil＝
+    /// 实时更新正常，不许断线静默停旧数据）
+    var liveUpdateError: String? { liveSubscription.lastError }
     private var liveCursor: Int?
 
     // MARK: - 落盘快照（缓存优先，2026-12-02）

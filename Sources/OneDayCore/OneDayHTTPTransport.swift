@@ -8,8 +8,15 @@ import os
 public final class OneDayHTTPTransport: Sendable {
     public static let shared = OneDayHTTPTransport()
 
-    /// 统一短请求会话（标准 API 与桥请求共用同一连接池与共享 Cookie）
+    /// 统一短请求会话（标准 API 共用同一连接池与共享
+    /// Cookie；等连通性但有 resource 总时限封顶，离线
+    /// 不许无限拖住各 Store 的加载态）
     public let standardSession: URLSession
+    /// 统一不等待会话（调用方明确要求不等待连通性时
+    /// 用；与 standardSession 同超时档、只差
+    /// waitsForConnectivity=false，桥基座不得拿等待型
+    /// 会话冒充不等待）
+    public let immediateSession: URLSession
     /// 统一长连接/流式会话（SSE 与流式生成专用，600s 空闲超时，不等待连通）
     public let streamSession: URLSession
     /// 统一静态资源会话（品牌图标、远端头像等外链资源，带系统缓存与短超时）
@@ -48,7 +55,14 @@ public final class OneDayHTTPTransport: Sendable {
     }
 
     private init() {
-        standardSession = Self.makeSession(timeout: 30, waitsForConnectivity: true)
+        standardSession = Self.makeSession(
+            timeout: 30, waitsForConnectivity: true,
+            resourceTimeout: 45
+        )
+        immediateSession = Self.makeSession(
+            timeout: 30, waitsForConnectivity: false,
+            resourceTimeout: 45
+        )
         streamSession = Self.makeSession(timeout: 600, waitsForConnectivity: false)
         let assetConfig = URLSessionConfiguration.default
         assetConfig.timeoutIntervalForRequest = 12
@@ -58,9 +72,17 @@ public final class OneDayHTTPTransport: Sendable {
         assetSession = URLSession(configuration: assetConfig)
     }
 
+    /// 会话工厂：request 超时是空闲计时、resource 超时
+    /// 才是总时限——只设前者时 waitsForConnectivity
+    /// 等待期与慢滴响应都不封顶，加载态可无限转圈。
+    /// resourceTimeout 缺省按 2×timeout 派生（上传/
+    /// 下载这类长任务有进度推进、总时限给足两倍）；
+    /// 流式长连接（timeout≥600）不封总时限，只靠空闲
+    /// 超时与上层活性检测收口。
     public static func makeSession(
         timeout: TimeInterval,
         waitsForConnectivity: Bool = false,
+        resourceTimeout: TimeInterval? = nil,
         delegate: URLSessionDelegate? = nil
     ) -> URLSession {
         let configuration = URLSessionConfiguration.default
@@ -71,6 +93,11 @@ public final class OneDayHTTPTransport: Sendable {
         configuration.httpShouldSetCookies = true
         configuration.httpCookieAcceptPolicy = .always
         configuration.timeoutIntervalForRequest = timeout
+        if let resourceTimeout {
+            configuration.timeoutIntervalForResource = resourceTimeout
+        } else if timeout < 600 {
+            configuration.timeoutIntervalForResource = timeout * 2
+        }
         configuration.waitsForConnectivity = waitsForConnectivity
         if let delegate {
             return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)

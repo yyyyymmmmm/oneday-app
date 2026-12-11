@@ -44,6 +44,9 @@ final class CronStore {
     /// gateway cron.changed 实时订阅（替代轮询；
     /// 本店原本无轮询环，事件到达即 refresh 对账）
     private let liveSubscription = LiveChangeSubscription()
+    /// 实时订阅断线原因（人话，界面呈现用；nil＝
+    /// 实时更新正常，不许断线静默停旧数据）
+    var liveUpdateError: String? { liveSubscription.lastError }
 
     init(appState: AppState) {
         self.appState = appState

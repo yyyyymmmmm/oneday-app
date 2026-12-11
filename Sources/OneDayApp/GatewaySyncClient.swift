@@ -65,6 +65,10 @@ final class GatewaySyncClient {
     private var eventBuffer: [CanonicalLiveEvent] = []
     private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
     private var requestSubscribers: [UUID: (String, String, [String: Any]) -> Void] = [:]
+    /// 事件流收口口：socket 断开/stop 时 finish 全部
+    /// 订阅流，消费者（前台 follow/后台哨兵）随即醒来
+    /// 走 receipt 对账，不许在死流上无限等帧
+    private var streamFinishers: [UUID: () -> Void] = [:]
 
     private var loopTask: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -118,6 +122,7 @@ final class GatewaySyncClient {
         sessionAuthority = false
         attached = [:]
         failAllPending()
+        finishAllStreams()
     }
 
     /// 发送前等 WS 就绪（有界）：未就绪＝还没发出去，
@@ -167,6 +172,17 @@ final class GatewaySyncClient {
             let savedTicket = ticket
             stop()
             start(config: savedConfig, ticket: savedTicket)
+        } else if let socket {
+            // 旗说连着可能是后台期间半开：回前台先
+            // ping 探活，不回即 cancel 走 pump 收口重连，
+            // 不等心跳环下一拍
+            Task { [weak self] in
+                let alive = await Self.ping(socket, timeout: 5)
+                guard let self, !alive, self.socket === socket
+                else { return }
+                self.lastError = "与服务器的连接已断开，正在重连"
+                socket.cancel(with: .goingAway, reason: nil)
+            }
         }
     }
 
@@ -230,8 +246,21 @@ final class GatewaySyncClient {
         defer { task.cancel(with: .goingAway, reason: nil) }
 
         // 首帧 gateway.ready：判 authority 只认它，
-        // /api/status 的 gateway stopped 是误导信号（零期结论）
-        let readyData = try await receiveData(task)
+        // /api/status 的 gateway stopped 是误导信号（零期结论）。
+        // 首帧等待有界（10 秒）：服务端接受连接却永不发
+        // ready 时旧口径 connectOnce 永久挂起、pump 未起、
+        // 双旗不置位、runLoop 不进重连梯——超时 cancel
+        // socket、写人话原因后抛错进重连梯
+        let readyData: Data
+        do {
+            readyData = try await receiveData(task, timeout: 10)
+        } catch {
+            if socket === task {
+                lastError = "与服务器的连接建立超时，正在重连"
+            }
+            task.cancel(with: .goingAway, reason: nil)
+            throw URLError(.networkConnectionLost)
+        }
         guard let ready = GatewayReadyFrame.parse(readyData) else {
             throw URLError(.cannotParseResponse)
         }
@@ -270,6 +299,14 @@ final class GatewaySyncClient {
             await self?.receivePump(task)
         }
         defer { pump.cancel() }
+        // 半开自愈：周期 ping＋pong 时限。NAT/代理/
+        // 服务端假死时收帧永不报错也不来帧，isReady
+        // 假活、RPC 逐个超时变 unknown——ping 不回即
+        // cancel socket，走既有 pump 退出收口进重连梯
+        let heartbeat = Task { [weak self] in
+            await self?.heartbeatLoop(task)
+        }
+        defer { heartbeat.cancel() }
         isConnected = true
         if let helloFrame {
             try await task.send(.string(helloFrame))
@@ -322,6 +359,51 @@ final class GatewaySyncClient {
             lastError = "与服务器的连接已断开，正在重连"
         }
         failAllPending()
+        finishAllStreams()
+    }
+
+    /// 心跳环：20 秒一 ping、10 秒无 pong 判半开，
+    /// cancel socket 触发 pump 退出收口（关发送门、
+    /// 写断线原因、finish 事件流、runLoop 进重连梯）
+    private func heartbeatLoop(
+        _ task: URLSessionWebSocketTask
+    ) async {
+        while !Task.isCancelled, socket === task {
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, socket === task else { return }
+            let alive = await Self.ping(task, timeout: 10)
+            guard !Task.isCancelled, socket === task else { return }
+            if !alive {
+                lastError = "与服务器的连接已断开，正在重连"
+                task.cancel(with: .goingAway, reason: nil)
+                return
+            }
+        }
+    }
+
+    /// 单次 ping（有界）：pong 回调与超时竞速，
+    /// once 盒保证续体只 resume 一次
+    nonisolated static func ping(
+        _ task: URLSessionWebSocketTask, timeout: Double
+    ) async -> Bool {
+        (try? await withCheckedThrowingContinuation { continuation in
+            let once = GatewayResumeOnceBox(continuation)
+            task.sendPing { error in
+                once.resume(returning: error == nil)
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(timeout))
+                once.resume(returning: false)
+            }
+        }) ?? false
+    }
+
+    private func finishAllStreams() {
+        let finishers = streamFinishers
+        streamFinishers = [:]
+        eventSubscribers = [:]
+        requestSubscribers = [:]
+        for finish in finishers.values { finish() }
     }
 
     private func handleFrame(_ data: Data) {
@@ -393,9 +475,11 @@ final class GatewaySyncClient {
                     continuation.yield(CanonicalServerRequest(method: method, params: params))
                 }
             }
+            streamFinishers[key] = { continuation.finish() }
             continuation.onTermination = { [weak self] _ in
                 Task { @MainActor in
                     self?.requestSubscribers[key] = nil
+                    self?.streamFinishers[key] = nil
                 }
             }
         }
@@ -428,9 +512,11 @@ final class GatewaySyncClient {
                 }
                 continuation.yield(event)
             }
+            streamFinishers[key] = { continuation.finish() }
             continuation.onTermination = { [weak self] _ in
                 Task { @MainActor in
                     self?.eventSubscribers[key] = nil
+                    self?.streamFinishers[key] = nil
                 }
             }
         }
@@ -917,6 +1003,39 @@ final class GatewaySyncClient {
         }
     }
 
+    /// 有界收一帧（首帧 ready 用）：超时先判失败再
+    /// cancel socket 解开底层 receive，once 盒保证
+    /// 续体只 resume 一次（不用任务组竞速——组作用
+    /// 域等全部子任务是旧死锁形态）
+    private func receiveData(
+        _ task: URLSessionWebSocketTask, timeout: Double
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            let once = GatewayResumeOnceBox(continuation)
+            Task { [weak self] in
+                guard let self else {
+                    once.resume(throwing: URLError(.cancelled))
+                    return
+                }
+                do {
+                    once.resume(
+                        returning: try await self.receiveData(task)
+                    )
+                } catch {
+                    once.resume(throwing: error)
+                }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(timeout))
+                // 只在超时赢下竞速时 cancel：帧已先到
+                // 时误 cancel 会杀掉健康连接
+                if once.resume(throwing: URLError(.timedOut)) {
+                    task.cancel(with: .goingAway, reason: nil)
+                }
+            }
+        }
+    }
+
     private func loadBook() {
         guard let bookKey,
               let data = UserDefaults.standard.data(forKey: bookKey),
@@ -948,5 +1067,38 @@ extension GatewaySyncClient.RPCOutcome {
     var isResult: Bool {
         if case .result = self { return true }
         return false
+    }
+}
+
+/// continuation 一次性 resume 盒：回调/超时两路竞速
+/// 先到者赢、后到者丢弃（重复 resume 是致命错误）
+private final class GatewayResumeOnceBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+
+    init(_ continuation: CheckedContinuation<Value, Error>) {
+        self.continuation = continuation
+    }
+
+    @discardableResult
+    func resume(returning value: Value) -> Bool {
+        guard let continuation = take() else { return false }
+        continuation.resume(returning: value)
+        return true
+    }
+
+    @discardableResult
+    func resume(throwing error: Error) -> Bool {
+        guard let continuation = take() else { return false }
+        continuation.resume(throwing: error)
+        return true
+    }
+
+    private func take() -> CheckedContinuation<Value, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = continuation
+        continuation = nil
+        return taken
     }
 }

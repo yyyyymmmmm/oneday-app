@@ -338,10 +338,18 @@ extension ChatView {
         guard !submitPumpThreads.contains(threadID)
         else { return }
         submitPumpThreads.insert(threadID)
+        let generation = UUID()
+        submitPumpGenerations[threadID] = generation
         submitPumpTasks[threadID] = Task {
             await runSubmitPump(thread: thread)
-            submitPumpThreads.remove(threadID)
-            submitPumpTasks[threadID] = nil
+            // 只清自己这一代：停止后新泵已起时，旧泵
+            // 迟到收尾不许摘新泵的线程位（摘了会双泵
+            // 并行提交同线程）
+            if submitPumpGenerations[threadID] == generation {
+                submitPumpThreads.remove(threadID)
+                submitPumpTasks[threadID] = nil
+                submitPumpGenerations[threadID] = nil
+            }
         }
     }
 
@@ -351,13 +359,26 @@ extension ChatView {
     /// 进服务端 FIFO；未受理失败严格堵泵，离线折回
     /// 待发巷同停泵（网络恢复等触发再跑）
     func runSubmitPump(thread: ChatThread) async {
-        guard appState.config != nil else { return }
+        // 前置未就绪（无配置/无钥）不许裸退出无钟：
+        // 排 60 秒唤醒钟重试，凭据/配置恢复后自愈，
+        // 不靠回前台/发新消息偶然触发
+        guard appState.config != nil else {
+            armOutboxWake(
+                Date().addingTimeInterval(60), threadID: thread.id
+            )
+            return
+        }
         // WS 发送认 Dashboard 鉴权；无会话无钥才退出——
         // 禁止「本地时钟永久卡住、服务器零发送」
         if (appState.apiKey ?? "").isEmpty && !appState.hasDashboardAuth {
             _ = await appState.refreshGatewayAPIKeySilentlyIfPossible()
         }
-        guard !(appState.apiKey ?? "").isEmpty || appState.hasDashboardAuth else { return }
+        guard !(appState.apiKey ?? "").isEmpty || appState.hasDashboardAuth else {
+            armOutboxWake(
+                Date().addingTimeInterval(60), threadID: thread.id
+            )
+            return
+        }
         while !Task.isCancelled {
             surfaceSendingOrphans(in: thread)
             let ledgerIDs = Set(
@@ -520,15 +541,44 @@ extension ChatView {
                     if policy == .manualOnly {
                         continue
                     }
+                    // 失败出口按失败后最新状态排钟：旧
+                    // 口径用提交前快照 earliestBackoff，
+                    // 首投失败前无退避账时为 nil、arm
+                    // 直接 no-op，非终态停泊无钟
                     armOutboxWake(
-                        earliestBackoff, threadID: thread.id
+                        failureWakeDate(
+                            entry: entry,
+                            earliestBackoff: earliestBackoff
+                        ),
+                        threadID: thread.id
                     )
                     return
-                case .rateLimitedParked,
-                     .stopped:
+                case .rateLimitedParked:
                     armOutboxWake(
-                        earliestBackoff, threadID: thread.id
+                        failureWakeDate(
+                            entry: entry,
+                            earliestBackoff: earliestBackoff
+                        ),
+                        threadID: thread.id
                     )
+                    return
+                case .stopped:
+                    // 用户停止/切账号取消泵时不排兜底钟
+                    // （不许停了又被钟踢起来重投）；只有
+                    // 既有退避账的钟照排
+                    if !Task.isCancelled {
+                        armOutboxWake(
+                            failureWakeDate(
+                                entry: entry,
+                                earliestBackoff: earliestBackoff
+                            ),
+                            threadID: thread.id
+                        )
+                    } else {
+                        armOutboxWake(
+                            earliestBackoff, threadID: thread.id
+                        )
+                    }
                     return
                 }
             case .blocked, .idle:
@@ -543,7 +593,9 @@ extension ChatView {
     /// 退避唤醒钟排布（语义 4）：泵退出时若本线程有
     /// 条目在退避中，把最早到期点排给调度器——到期
     /// 由 scheduleOutboxWake 踢泵续发，不许有闸无钟
-    /// 靠下一次偶然触发（B3）
+    /// 靠下一次偶然触发（B3）。nil 只在 blocked/idle
+    /// （无退避账、等用户动作）时合法；失败出口一律
+    /// 经 failureWakeDate 保证非 nil
     func armOutboxWake(
         _ earliestBackoff: Date?, threadID: UUID
     ) {
@@ -551,32 +603,58 @@ extension ChatView {
         scheduleOutboxWake(at: earliestBackoff, threadID: threadID)
     }
 
-    /// 唤醒调度器：只留最早一记（已有更早的到期点
-    /// 在排时不覆盖）；到期先踢本线程提交泵、在看
-    /// 线程同走 drain 记账卫生。回前台/网络恢复仍
-    /// 是触发源（drain），本钟只补退避/等待门到期
-    /// 这一类「时间到了」的事件
+    /// 失败出口的唤醒时刻：按失败后最新 record 重算
+    /// policy，退避中取到期点；无退避账（首投失败）
+    /// 排 15 秒固定短钟——非终态停泊必有钟，不许用
+    /// 提交前快照的 nil 把钟丢掉
+    func failureWakeDate(
+        entry: ChatEntry, earliestBackoff: Date?
+    ) -> Date {
+        let policy = OutboxAutoRetryPolicy.decision(
+            state: entry.sendState,
+            record: appState.outboxRetry.record(for: entry.id),
+            now: Date()
+        )
+        if case .backoff(let until) = policy {
+            return min(earliestBackoff ?? until, until)
+        }
+        return earliestBackoff
+            ?? Date().addingTimeInterval(15)
+    }
+
+    /// 唤醒调度器：按线程分槽、同线程只留最早一记
+    /// （已有更早的到期点在排时不覆盖）；到期踢本线
+    /// 程提交泵，在看线程同走 drain 记账卫生＋消费环
+    /// 续驱（对账预算耗尽停环也靠这记钟回来）。回前
+    /// 台/网络恢复仍是触发源（drain），本钟只补退避/
+    /// 等待门到期这一类「时间到了」的事件。旧单槽全
+    /// 局只记一记，多会话停泊时其余线程丢钟无限等
     func scheduleOutboxWake(
         at date: Date, threadID: UUID
     ) {
-        if let scheduled = outboxWakeAt, scheduled <= date {
+        if let scheduled = outboxWakeAts[threadID],
+           scheduled <= date {
             return
         }
-        outboxWakeTask?.cancel()
-        outboxWakeAt = date
-        outboxWakeTask = Task { @MainActor in
+        outboxWakeTasks[threadID]?.cancel()
+        outboxWakeAts[threadID] = date
+        outboxWakeTasks[threadID] = Task { @MainActor in
             let delay = date.timeIntervalSinceNow
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
             }
             guard !Task.isCancelled else { return }
-            outboxWakeAt = nil
+            if outboxWakeAts[threadID] == date {
+                outboxWakeAts[threadID] = nil
+                outboxWakeTasks[threadID] = nil
+            }
             guard let thread = threads.first(
                 where: { $0.id == threadID }
             ) else { return }
             kickSubmitPump(thread: thread)
             if thread.id == currentThreadID {
                 drainOutboxIfNeeded()
+                kickConsumer()
             }
         }
     }
@@ -1132,6 +1210,7 @@ extension ChatView {
                 consumeTask?.cancel()
                 consumeTask = nil
                 isDrivingRun = false
+                drivingRunToken = nil
                 activeRunUserEntryID = nil
                 activeRunThreadID = nil
                 streamingText = nil
@@ -1152,9 +1231,11 @@ extension ChatView {
     /// §451 消费环（App-3）：当前线程已受理未落定
     /// 轮次按提交序逐轮驱动——一轮落定才接下一轮
     /// （有序部件/轮次状态机单轮假设不动）。
-    /// 驱动后本条仍在账（对账预算耗尽未落定）即停
-    /// 环：留待回前台/进线程的 resumeRunIfNeeded
-    /// 续，不许空转重试
+    /// 驱动后本条仍在账（对账预算耗尽未落定/App 级
+    /// 对账认领中）即停环并排 30 秒唤醒钟续驱：旧
+    /// 口径留待回前台/进线程偶然触发，用户停在同一
+    /// 线程看长任务时 10 分钟后前台驱动永久停止；
+    /// 排钟不空转（30 秒一拍、落定摘账即不再排）
     func runConsumerLoop() async {
         while !Task.isCancelled {
             guard scenePhase == .active,
@@ -1170,6 +1251,12 @@ extension ChatView {
                appState.runLedger.entry(
                    forUserEntryID: uid
                ) != nil {
+                if !Task.isCancelled {
+                    armOutboxWake(
+                        Date().addingTimeInterval(30),
+                        threadID: thread.id
+                    )
+                }
                 return
             }
         }
@@ -1279,8 +1366,28 @@ extension ChatView {
             streamingText = ""
         }
         // §385（总表 163）：续接在跑的一轮同起实时
-        // 活动，落定即收
+        // 活动，落定即收。置位即挂 defer 统一复位：
+        // 旧口径两条 early return（取消/线程不符、
+        // 对账后已取消）裸 return 不复位，isDrivingRun
+        // 占死、kickConsumer/resumeRunIfNeeded 永久被
+        // 挡。代次令牌防旧驱动迟到收尾清新驱动的位
+        let driveToken = UUID()
+        drivingRunToken = driveToken
         isDrivingRun = true
+        var driveSettledCleanly = false
+        defer {
+            if drivingRunToken == driveToken {
+                drivingRunToken = nil
+                isDrivingRun = false
+                appState.liveActivityPhrase = nil
+                // 正常收尾已 await end 过；只有 early
+                // return 才在这里补收（避免补收任务迟到
+                // 误杀下一轮刚 begin 的活动）
+                if !driveSettledCleanly {
+                    Task { await RunLiveActivityCenter.shared.end() }
+                }
+            }
+        }
         await RunLiveActivityCenter.shared.begin(
             taskName: thread.title,
             sessionID: thread.serverSessionID
@@ -1301,6 +1408,7 @@ extension ChatView {
         isDrivingRun = false
         appState.liveActivityPhrase = nil
         await RunLiveActivityCenter.shared.end()
+        driveSettledCleanly = true
         // 发送失败机制包（语义 4）：对账收尾的全
         // 量 drain 删除（触发源收敛），只留定向踢
         // 泵一脚——泵已退出时排进来的条目要等本轮
@@ -1740,6 +1848,7 @@ extension ChatView {
         liveTurnStore = ChatLiveTurnStore()
         streamingText = ""
         isDrivingRun = true
+        defer { isDrivingRun = false }
         let ticker = startPublishTicker()
         defer { ticker.cancel() }
         for character in DemoHermesClient.demoReply {
@@ -3208,9 +3317,15 @@ extension ChatView {
         consumeTask?.cancel()
         consumeTask = nil
         isDrivingRun = false
+        drivingRunToken = nil
         if let threadID = targetThreadID {
             submitPumpTasks[threadID]?.cancel()
             submitPumpTasks[threadID] = nil
+            // 同步清线程位：旧口径只 cancel 任务不清位，
+            // 不可取消等待中线程位仍被占、后续 kick 全
+            // 被挡；代次一并作废防旧泵收尾清新泵的位
+            submitPumpThreads.remove(threadID)
+            submitPumpGenerations[threadID] = nil
         }
         if !partialContent.isEmpty,
            let thread = currentThread, thread.id == targetThreadID {
@@ -3369,6 +3484,7 @@ extension ChatView {
             sendTask?.cancel()
             sendTask = nil
             isDrivingRun = false
+            drivingRunToken = nil
             activeRunUserEntryID = nil
             activeRunThreadID = nil
             streamingText = nil

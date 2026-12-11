@@ -64,6 +64,12 @@ struct CronJobsView: View {
                 }
                 .listRowBackground(Color.clear)
             } else {
+                if let liveUpdateError = store.liveUpdateError {
+                    Section {
+                        InlineError(liveUpdateError)
+                    }
+                    .listRowBackground(DesignTokens.rowBackground)
+                }
                 searchAndTabsSection
 
                 if jobs.isEmpty {

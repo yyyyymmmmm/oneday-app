@@ -34,7 +34,8 @@ typealias OneDayNetworkTransport = OneDayHTTPTransport
 final class BridgeClientBase<Failure: Error>: @unchecked Sendable {
     /// 桥路径前缀（如 "/api/oneday-bridge"）
     let pathPrefix: String
-    /// 主会话（默认复用统一传输基座 standardSession；特殊超时/长轮询按需指定）
+    /// 主会话（按 waitsForConnectivity 分桶复用统一
+    /// 传输基座会话；特殊超时/长轮询按需指定）
     let session: URLSession
     let decoder = JSONDecoder()
     let encoder = JSONEncoder()
@@ -49,7 +50,13 @@ final class BridgeClientBase<Failure: Error>: @unchecked Sendable {
     ) {
         self.pathPrefix = pathPrefix
         self.defaultTimeout = timeout
+        // 调用方要求不等待连通性时绝不复用等待型
+        // standardSession（旧口径恰好反了：传 false
+        // 反而等连通性且无总时限）；同档走
+        // immediateSession，超档自建带 resource 上限
         if !waitsForConnectivity && timeout <= 30 {
+            self.session = OneDayNetworkTransport.shared.immediateSession
+        } else if waitsForConnectivity && timeout == 30 {
             self.session = OneDayNetworkTransport.shared.standardSession
         } else {
             self.session = OneDayNetworkTransport.makeSession(

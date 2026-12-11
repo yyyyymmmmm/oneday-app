@@ -339,6 +339,11 @@ struct GoalsView: View {
                         || store.ungroupedNote != nil {
                         ungroupedEntryRow
                     }
+                    if let liveUpdateError = store.liveUpdateError {
+                        Text(liveUpdateError)
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
                     if let notice = store.staleNoticeText {
                         Text(notice)
                             .font(.footnote)
