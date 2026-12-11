@@ -264,7 +264,7 @@ final class SettingsCatalogTests: XCTestCase {
 // §493：status 整条退役（不在隐藏集、是无条目）；envVars/healthCheck 改仅搜索可达（入口收进当前服务器页「服务器管理」组）
 ["identity", "privacy", "terms", "disconnect", "gateway", "chatDiagnostics", "pairing", "logs", "connectionSelfCheck", "usage", "mainSession", "envVars", "healthCheck", "messagingChannels", "securityGuardrails", "aiSettingsAudit", "acpEditorBridge", "hostPTY", "botRoster", "quickDeploy", "devicePermissions", "providerOAuthPortal", "messagingOnboardingRelay",
  "workspaceFiles", "nativeDisplayEvents", "localModels", "gitWorkbench", "customEndpoints", "plugins",
- "cloudComputers", "proactiveAutomation", "developerSettings"]
+ "cloudComputers", "developerSettings"]
         )
     }
 
@@ -447,7 +447,7 @@ final class SettingsCatalogTests: XCTestCase {
         // 2026-12-05 清理线再增：条目 48→49（全部对
         // 话 serverSessions 条目复活）、服务与工作区
         // 浏览行 2→3、浏览行合计随之 +1
-        XCTAssertEqual(SettingsCatalog.entries.count, 50)
+        XCTAssertEqual(SettingsCatalog.entries.count, 48) // 2026-12-12 横扫整删：proactiveAutomation 等旧入口整删，条目 50→48
         XCTAssertEqual(
             SettingsCatalog.browseEntries(in: .top).count, 0
         )
