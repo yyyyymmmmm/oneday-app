@@ -1797,6 +1797,32 @@ extension ChatView {
             }
         )
         appState.outboxRetry.prune(validEntryIDs: validIDs)
+        // 旧工单/旧泵标记清理（发送中残留治本）：
+        // 条目已送达/已失败/已不存在的工单与泵标记
+        // 当场摘除，头部发送中只认真在飞
+        let liveEntryIDs = Set(thread.entries.compactMap {
+            entry -> UUID? in
+            guard !entry.sendFailed,
+                  entry.sendState != .delivered,
+                  entry.sendState != .accepted,
+                  entry.sendState != .failed
+            else { return nil }
+            return entry.id
+        })
+        submitJobs = submitJobs.filter {
+            liveEntryIDs.contains($0.key)
+        }
+        // 泵标记只摘已终局/已消失条目（accepted 在飞
+        // 收尾不摘，防提交段守卫误判停止）
+        let pumpLiveIDs = Set(thread.entries.compactMap {
+            entry -> UUID? in
+            guard !entry.sendFailed,
+                  entry.sendState != .delivered,
+                  entry.sendState != .failed
+            else { return nil }
+            return entry.id
+        })
+        pumpInFlightEntryIDs.formIntersection(pumpLiveIDs)
         // 存量双份清理（2026-12-12）：失败份与已送
         // 达同文份并排＝双投残留，删失败份留送达
         // 份；判定单源 DuplicateSendCleanup

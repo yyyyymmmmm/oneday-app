@@ -296,9 +296,18 @@ extension ChatView {
             || isStreaming
             || activeRunThreadID != nil
         let ownsActivity = activeRunThreadID == nil || activeRunThreadID == currentThread?.id
-        let submitting = currentThreadID.map { id in
-            submitJobs.values.contains { $0.thread.id == id } ||
-                (!pumpInFlightEntryIDs.isEmpty && currentThread?.entries.contains { pumpInFlightEntryIDs.contains($0.id) } == true)
+        // 发送中只认真在飞条目（2026-12-12 双份治本
+        // 同批）：旧工单/旧泵标记挂在已送达/已失败
+        // 条目上不许冒充发送中——受理后即清、无残留
+        let submitting = currentThread.map { thread in
+            thread.entries.contains { entry in
+                (submitJobs[entry.id] != nil
+                    || pumpInFlightEntryIDs.contains(entry.id))
+                    && !entry.sendFailed
+                    && entry.sendState != .delivered
+                    && entry.sendState != .accepted
+                    && entry.sendState != .failed
+            }
         } ?? false
         let activity = inFlight && ownsActivity
             ? (appState.capsuleActivityPhrase ?? assistantActivityStatus)
