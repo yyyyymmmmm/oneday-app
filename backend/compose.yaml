@@ -4,7 +4,7 @@
 # run the parity audit, recreate. Rollback = previous tag + data backup.
 #
 # Per instance: pick a unique Compose project name and host ports, set
-# INSTANCE_LOGIN / INSTANCE_PASSWORD_HASH / INSTANCE_SESSION_SECRET /
+# INSTANCE_LOGIN / INSTANCE_PASSWORD / INSTANCE_SESSION_SECRET /
 # INSTANCE_DASHBOARD_PORT / INSTANCE_GATEWAY_PORT, then:
 #   docker compose -p <instance> -f backend/compose.yaml up -d
 # First boot: the plugin-init service enables the OneDay plugin
@@ -24,7 +24,7 @@ x-hermes: &hermes
 
 x-auth-env: &auth-env
   HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${INSTANCE_LOGIN:?set the instance login}
-  HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH: ${INSTANCE_PASSWORD_HASH:?set the instance password hash}
+  HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${INSTANCE_PASSWORD:?set the instance password}
   HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${INSTANCE_SESSION_SECRET:?set a persistent per-instance signing secret}
 
 services:

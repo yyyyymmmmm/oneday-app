@@ -20,12 +20,12 @@
 首启由 Hermes 写入数据卷、技能由 `skills_sync` 管指纹更新。
 宿主端口只绑回环，公网入口由部署方反代已认证用户到所属实例。
 每实例单独生成并持久保存 32 字节随机签名密钥，Dashboard 与
-Gateway 共用；密码哈希按上游 basic_auth 格式生成。
+Gateway 共用；登录密码经 INSTANCE_PASSWORD 注入上游 basic_auth。
 备份与恢复的单位是实例数据卷（升级前必备，DB schema 升上去
 回不去，备份是唯一回滚）。
 
-首启后启用插件一次（dashboard 插件页或容器内
-`hermes plugins enable oneday`）并重启；App 以
+首启 plugin-init 服务自动启用插件（每次 up 幂等），
+零手动步；App 以
 `GET /api/plugins/oneday/context` 能力串预检，
 插件缺席时给安装引导不崩。已有原装 Hermes（非 compose
 整包）则一条命令装插件：
