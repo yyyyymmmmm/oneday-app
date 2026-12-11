@@ -57,6 +57,10 @@ struct SettingsView: View {
     @AppStorage(LanguageStorageKeys.appLanguage) private var appLanguageRaw = AppLanguagePreference.system.rawValue
     @State private var searchText = ""
     @State private var showAllConversations = false
+    /// OneDay 插件代装（落点②④）：store 归共享 session，
+    /// 关 sheet 不中断；本页只持呈现旗与观察
+    @StateObject private var pluginSetup = OneDayPluginSetupSession.shared
+    @State private var showPluginSetup = false
     /// 服务器状态：消费者——连接状态卡、网关状态副
     /// 行、身份详情与关于页的注入值（0.22.0 值位撤除
     /// 后，各行摘要状态与其加载一并退役，见 loadSummaries）
@@ -85,6 +89,17 @@ struct SettingsView: View {
                 if isSearching {
                     searchSection
                 } else {
+                    // 插件未装/待更新/未启用时顶部安静一行
+                    // （首连提示即此行，不强弹）；就绪即消失
+                    if appState.config != nil, pluginSetup.needsAttention {
+                        Section {
+                            OneDayPluginSetupEntryRow {
+                                showPluginSetup = true
+                            }
+                        }
+                        .listRowBackground(DesignTokens.rowBackground)
+                        .listRowInsets(OneDayMetrics.settingsRowInsets)
+                    }
                     overviewSection
                     connectionsSection
                     agentCapabilitiesSection
@@ -141,6 +156,13 @@ struct SettingsView: View {
                 async let summaries: Void = loadSummaries()
                 async let registry: Void = loadSettingsRegistry()
                 _ = await (summaries, registry)
+            }
+            .task {
+                // 进设置页触发插件探测（落点②首连提示）
+                await pluginSetup.probeIfNeeded(config: appState.config)
+            }
+            .sheet(isPresented: $showPluginSetup) {
+                OneDayPluginSetupView(config: appState.config)
             }
             .onAppear {
                 consumePendingRoutes()

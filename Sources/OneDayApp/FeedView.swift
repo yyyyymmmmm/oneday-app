@@ -90,6 +90,10 @@ struct FeedView: View {
     }
     /// 简报编辑器（0.38.0 两层制）呈现
     @State private var briefEditorShown = false
+    /// OneDay 插件代装（落点②）：store 归共享 session，
+    /// 关 sheet 不中断；本页只持呈现旗与观察
+    @StateObject private var pluginSetup = OneDayPluginSetupSession.shared
+    @State private var showPluginSetup = false
     /// 页头身份簇开中枢（§486：簇自聊天页同件接入
     /// 本页，落点与聊天页同为本栈推 AgentHubView）
     @State private var showHub = false
@@ -307,6 +311,13 @@ struct FeedView: View {
             }
         }
         .task { await loadIfNeeded() }
+        .task {
+            // 进动态页触发插件探测（落点②首连提示）
+            await pluginSetup.probeIfNeeded(config: appState.config)
+        }
+        .sheet(isPresented: $showPluginSetup) {
+            OneDayPluginSetupView(config: appState.config)
+        }
         .onChange(of: appState.accountGeneration) { _, _ in
             swipeRemoval.undo(animated: false)
         }
@@ -496,15 +507,32 @@ struct FeedView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, OneDayMetrics.pageGutter)
         case .notConnected(let message):
-            ContentUnavailableView {
-                Label("还没连上你的服务", systemImage: "link.badge.plus")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("重新检查") {
-                    Task { await reload() }
+            // 插件缺席时明说插件未装并给一键装入口，
+            // 不再只写「服务未开通」（落点②）
+            if appState.config != nil, pluginSetup.needsAttention {
+                OneDayPluginSetupEmptyState(
+                    featureName: "动态",
+                    onOpenSetup: { showPluginSetup = true },
+                    onRetry: {
+                        Task {
+                            await pluginSetup.probeIfNeeded(
+                                config: appState.config, force: true
+                            )
+                            await reload()
+                        }
+                    }
+                )
+            } else {
+                ContentUnavailableView {
+                    Label("还没连上你的服务", systemImage: "link.badge.plus")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("重新检查") {
+                        Task { await reload() }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
             }
         case .failed(let message):
             ContentUnavailableView {
