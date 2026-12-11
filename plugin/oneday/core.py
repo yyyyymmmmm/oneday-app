@@ -287,6 +287,15 @@ def _avatar_state_from_intent(prev, body):
                 "source": "app-user"}
     else:
         raise ValueError("avatar intent needs kind preset/image")
+    # Reuse identity when re-selecting the same avatar (also
+    # keeps repaired intent rows stable across GET/PUT).
+    for old in (prev or {}).get("items", []):
+        if (isinstance(old, dict) and old.get("kind") == item["kind"]
+                and old.get("presetId") == item["presetId"]
+                and old.get("sha256") == item["sha256"]):
+            item["id"] = old.get("id") or item["id"]
+            item["createdAt"] = old.get("createdAt") or item["createdAt"]
+            break
     history = []
     seen = {item["id"]}
     for old in (prev or {}).get("items", []):
