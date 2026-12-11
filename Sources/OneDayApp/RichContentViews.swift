@@ -36,6 +36,9 @@ import UIKit
 struct ToolCardView: View {
     let card: ToolCard
     var plain: Bool = false
+    /// 所属轮次已终局（呈现面按在飞账判定）：终局后
+    /// result=nil 标已结束无结果、不再转圈冒充进行中
+    var turnFinal: Bool = false
     /// §329 行状态账本（聊天列表面传入）：展开态改
     /// 存账本——行高合成器须看得见（.absolute 回
     /// 喂）；无账本环境回落本地 @State、行为不变
@@ -65,7 +68,7 @@ struct ToolCardView: View {
     }
 
     private var state: ToolCardPresentation.State {
-        ToolCardPresentation.state(of: card)
+        ToolCardPresentation.state(of: card, turnFinal: turnFinal)
     }
 
     /// 活动线形态判据（与行高合成器同口径单点）：
@@ -100,7 +103,7 @@ struct ToolCardView: View {
             }
             .buttonStyle(.odPressable)
             .accessibilityLabel(
-                "\(card.title)，\(ToolCardPresentation.statusLine(of: card))"
+                "\(card.title)，\(ToolCardPresentation.statusLine(of: card, turnFinal: turnFinal))"
             )
             .accessibilityHint(expanded ? "收起详情" : "展开详情")
             if expanded {
@@ -156,6 +159,16 @@ struct ToolCardView: View {
                     DesignTokens.dangerSurface,
                     in: Capsule()
                 )
+        case .endedNoResult:
+            Text("无结果")
+                .font(.badgeOnly.weight(.medium))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, OneDayMetrics.stackGap)
+                .background(
+                    DesignTokens.cardSurface,
+                    in: Capsule()
+                )
         case .succeeded, .running:
             Image(
                 systemName: expanded ? "chevron.up" : "chevron.down"
@@ -181,7 +194,7 @@ struct ToolCardView: View {
             }
             .buttonStyle(.odPressable)
             .accessibilityLabel(
-                "\(card.title)，\(ToolCardPresentation.statusLine(of: card))"
+                "\(card.title)，\(ToolCardPresentation.statusLine(of: card, turnFinal: turnFinal))"
             )
             if expanded {
                 Rectangle()
@@ -257,6 +270,8 @@ struct ToolCardView: View {
             ) ?? ""
         case .running:
             return ""
+        case .endedNoResult:
+            return "已结束，无结果"
         }
     }
 
@@ -284,6 +299,10 @@ struct ToolCardView: View {
                     DesignTokens.dangerSurface,
                     in: Capsule()
                 )
+        case .endedNoResult:
+            Text("已结束，无结果")
+                .font(.badgeOnly)
+                .foregroundStyle(DesignTokens.secondaryText)
         case .succeeded:
             Image(
                 systemName: expanded ? "chevron.up" : "chevron.down"
@@ -346,7 +365,12 @@ struct ToolCardView: View {
                     monospaced: card.category == .terminal
                 )
             } else {
-                detailField("结果", text: "进行中", monospaced: false)
+                detailField(
+                    "结果",
+                    text: state == .endedNoResult
+                        ? "已结束，无结果" : "进行中",
+                    monospaced: false
+                )
             }
             HStack(spacing: OneDayMetrics.iconTextGap) {
                 Text("工具名")
@@ -421,6 +445,8 @@ struct ToolCardView: View {
 /// 情。单卡轮次不走本组件、保持单行卡
 struct ToolCardGroupView: View {
     let cards: [ToolCard]
+    /// 所属轮次已终局（同 ToolCardView.turnFinal）
+    var turnFinal: Bool = false
     /// §329 行状态账本（同 ToolCardView）：组展开
     /// 存账本、组内逐卡键＝组键/卡 id（ChatRow-
     /// StateKeys.toolGroupCard 单点派生）
@@ -470,12 +496,18 @@ struct ToolCardGroupView: View {
                             )
                             .foregroundStyle(DesignTokens.primaryText)
                         }
-                    Text(ToolCardPresentation.groupHeader(cards: cards))
+                    Text(ToolCardPresentation.groupHeader(
+                            cards: cards, turnFinal: turnFinal
+                        ))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
                     Spacer(minLength: OneDayMetrics.spacingS)
-                    if cards.contains(where: { $0.result == nil }) {
+                    if cards.contains(where: {
+                        ToolCardPresentation.state(
+                            of: $0, turnFinal: turnFinal
+                        ) == .running
+                    }) {
                         ProgressView()
                             .controlSize(.mini)
                     }
@@ -504,6 +536,7 @@ struct ToolCardGroupView: View {
                         }
                         ToolCardView(
                             card: card, plain: true,
+                            turnFinal: turnFinal,
                             expansionKey: expansionKey.map {
                                 ChatRowStateKeys.toolGroupCard(
                                     groupKey: $0,

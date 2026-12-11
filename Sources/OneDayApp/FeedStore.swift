@@ -454,7 +454,12 @@ final class FeedStore {
         refreshFeedback.update(.reading, token: token)
         let readAt = Date()
         await load(appState: appState, now: readAt)
-        guard appState.accountGeneration == owner, appState.config == config else { return }
+        guard appState.accountGeneration == owner, appState.config == config else {
+            // 切账号/换配置早退：复位本轮相位，不许把
+            // reading 残留成永久卡死（begin 恒 nil）
+            refreshFeedback.abandon(token: token)
+            return
+        }
         if contentUpdatedAt == readAt {
             refreshFeedback.update(.finished(Set(posts.map(\.id)).subtracting(initialIDs).count), token: token)
         } else {

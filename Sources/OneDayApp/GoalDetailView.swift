@@ -556,7 +556,7 @@ struct GoalDetailView: View {
                 ForEach(ideas) { idea in
                     NavigationLink {
                         IdeaDetailView(
-                            store: ideasStore, kanban: kanban,
+                            store: ideasStore,
                             ideaID: idea.id
                         )
                     } label: {

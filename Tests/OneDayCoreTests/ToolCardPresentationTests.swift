@@ -43,6 +43,66 @@ final class ToolCardPresentationTests: XCTestCase {
         )
     }
 
+    // MARK: - 终局无结果（状态残留实锤二）
+
+    func testEndedNoResultAfterTurnFinal() {
+        let noResult = card(result: nil)
+        // 未终局：结果未回＝进行中（直播口径不变）
+        XCTAssertEqual(
+            ToolCardPresentation.state(of: noResult), .running
+        )
+        XCTAssertEqual(
+            ToolCardPresentation.state(
+                of: noResult, turnFinal: false
+            ),
+            .running
+        )
+        // 终局后：已结束无结果，不冒充进行中/成功
+        XCTAssertEqual(
+            ToolCardPresentation.state(
+                of: noResult, turnFinal: true
+            ),
+            .endedNoResult
+        )
+        XCTAssertEqual(
+            ToolCardPresentation.statusLine(
+                of: noResult, turnFinal: true,
+                locale: Locale(identifier: "zh-Hans")
+            ),
+            "已结束，无结果"
+        )
+        // 终局不拖已回结果的卡：成功/失败原样
+        XCTAssertEqual(
+            ToolCardPresentation.state(
+                of: card(result: "done"), turnFinal: true
+            ),
+            .succeeded
+        )
+        XCTAssertEqual(
+            ToolCardPresentation.state(
+                of: card(result: "boom", failed: true),
+                turnFinal: true
+            ),
+            .failed
+        )
+        // 组头：终局无结果单计，不进进行中/全部完成
+        XCTAssertEqual(
+            ToolCardPresentation.groupHeader(
+                cards: [noResult, card(result: "ok")],
+                turnFinal: true,
+                locale: Locale(identifier: "zh-Hans")
+            ),
+            "调用了 2 个工具 · 1 个无结果"
+        )
+        XCTAssertEqual(
+            ToolCardPresentation.groupHeader(
+                cards: [noResult, card(result: "ok")],
+                locale: Locale(identifier: "zh-Hans")
+            ),
+            "调用了 2 个工具 · 1 个进行中"
+        )
+    }
+
     // MARK: - 无意义输出（D3-7）
 
     func testMeaninglessOutputDetection() {

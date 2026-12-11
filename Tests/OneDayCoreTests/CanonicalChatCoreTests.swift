@@ -343,3 +343,83 @@ final class CanonicalChatCoreTests: XCTestCase {
     }
 
 }
+
+/// steer 未知停泊对账钉测（派活双跑批）：回执丢失后
+/// 续投前 transcript 对账三分——已吸收认账、证明未
+/// 吸收放行、判不清停泊；旧口径未知落排队 submit
+/// 是同一句跑两遍的双跑口
+final class SteerUnknownReconcileTests: XCTestCase {
+    private let created = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func steerRow(
+        _ content: String, at offset: Double
+    ) -> SessionMessage {
+        SessionMessage(
+            id: 1, role: "user", content: content,
+            timestamp: created.timeIntervalSince1970 + offset,
+            displayKind: "steer"
+        )
+    }
+
+    func testAbsorbedSteerRowSettlesWithoutResend() {
+        // 服务端标记包装正文：contains 认账，不求全等
+        let decision = SteerUnknownReconcile.decision(
+            messages: [steerRow("[steer] 先看日志再改", at: 5)],
+            text: "先看日志再改",
+            entryCreatedAt: created, targetBusy: true
+        )
+        XCTAssertEqual(decision, .absorbed)
+    }
+
+    func testOldIdenticalSteerRowDoesNotClaim() {
+        // 同文旧插话（本条创建前 10 分钟）不许误认
+        let decision = SteerUnknownReconcile.decision(
+            messages: [steerRow("[steer] 继续", at: -600)],
+            text: "继续",
+            entryCreatedAt: created, targetBusy: false
+        )
+        XCTAssertEqual(decision, .notAbsorbed)
+    }
+
+    func testNoRowAndTargetIdleProvesNotAbsorbed() {
+        let decision = SteerUnknownReconcile.decision(
+            messages: [],
+            text: "先看日志再改",
+            entryCreatedAt: created, targetBusy: false
+        )
+        XCTAssertEqual(decision, .notAbsorbed)
+    }
+
+    func testNoRowWhileBusyParks() {
+        // 目标轮仍忙、行未现：可能已吸收未 flush，
+        // 停泊等下一轮对账，不许换路 submit
+        let decision = SteerUnknownReconcile.decision(
+            messages: [],
+            text: "先看日志再改",
+            entryCreatedAt: created, targetBusy: true
+        )
+        XCTAssertEqual(decision, .park)
+    }
+
+    func testFetchFailureParks() {
+        let decision = SteerUnknownReconcile.decision(
+            messages: nil,
+            text: "先看日志再改",
+            entryCreatedAt: created, targetBusy: false
+        )
+        XCTAssertEqual(decision, .park)
+    }
+
+    func testPlainUserRowIsNotSteerEvidence() {
+        let plain = SessionMessage(
+            id: 2, role: "user", content: "先看日志再改",
+            timestamp: created.timeIntervalSince1970 + 5
+        )
+        let decision = SteerUnknownReconcile.decision(
+            messages: [plain],
+            text: "先看日志再改",
+            entryCreatedAt: created, targetBusy: false
+        )
+        XCTAssertEqual(decision, .notAbsorbed)
+    }
+}

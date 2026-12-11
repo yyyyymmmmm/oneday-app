@@ -618,6 +618,7 @@ public enum ActivityStepFactory {
         case .running: status = .running
         case .succeeded: status = .succeeded
         case .failed: status = .failed
+        case .endedNoResult: status = .unconfirmed
         }
         let capped = card.result.map {
             ActivityOutputCap.cap($0)

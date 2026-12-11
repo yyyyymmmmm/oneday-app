@@ -1950,6 +1950,8 @@ struct ChatNativeRowHeightComposer {
                 ?? ""
         case .running:
             return ""
+        case .endedNoResult:
+            return "已结束，无结果"
         }
     }
 
@@ -2169,6 +2171,7 @@ struct ChatNativeRowHeightComposer {
     ) -> String {
         switch state {
         case .running: return "执行中"
+        case .endedNoResult: return "已结束，无结果"
         case .succeeded: return "已完成"
         case .failed: return "未完成"
         }

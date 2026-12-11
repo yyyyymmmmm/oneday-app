@@ -23,7 +23,8 @@ final class SessionSeedSyncer {
     }
 
     /// 同步一轮。仅 needsSyncAttempt（待导入/失败待
-    /// 重试）态有动作，其余态原样返回现态；种子快
+    /// 重试/导入中断重跑）态有动作，其余态原样返
+    /// 回现态；种子快
     /// 照由调用方按 ChatView.seedEntries 口径备好
     /// （待发条目已剔除——种子只含服务端应有历史）
     @discardableResult

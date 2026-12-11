@@ -252,24 +252,6 @@ final class IdeasStore: TenantResettable {
         idea.isAdopted
     }
 
-    func goalTitle(for idea: BridgeIdea) -> String? {
-        guard let goalId = idea.goalId else { return nil }
-        return goals.first { $0.id == goalId }?.title
-    }
-
-    /// 已采纳行尾的任务状态文案：从任务板快照按
-    /// taskId 查列名派生；查不到回 nil（只显已转任务）
-    func taskStatusText(
-        for idea: BridgeIdea, kanban: KanbanStore
-    ) -> String? {
-        let raw = idea.taskId.flatMap { id in
-            kanban.snapshot?.tasks.first { $0.id == id }?.status
-        }
-        return IdeaBoard.taskStatusText(
-            idea: idea, taskStatusRaw: raw
-        )
-    }
-
     // MARK: - 加载
 
     /// 读触发入口（§367 新鲜度门）：TTL 内且配置没变
@@ -298,7 +280,11 @@ final class IdeasStore: TenantResettable {
             let readAt = Date()
             refreshFeedback.update(.reading, token: token)
             await load(appState: appState, now: readAt)
-            guard appState.accountGeneration == owner else { return }
+            guard appState.accountGeneration == owner else {
+                // 切账号早退：复位本轮相位（同 FeedStore）
+                refreshFeedback.abandon(token: token)
+                return
+            }
             if contentUpdatedAt == readAt {
                 refreshFeedback.update(.finished(Set(ideas.map(\.id)).subtracting(initialIDs).count), token: token)
             } else {
@@ -744,20 +730,29 @@ final class IdeasStore: TenantResettable {
         }
     }
 
-    // MARK: - 一键转任务（经 P3 kanban 适配层＋回写桥）
+    // MARK: - 原生派活（开始吧）
 
-    /// 流程：先让 KanbanStore 探板（未开通→如实提示、
-    /// 不往下走）→ 按 IdeaTaskPlan 组装标题/正文 →
-    /// createTaskReturningID（建卡→催派→回板确认并回
-    /// 任务 id）→ PATCH 回写桥 taskId（桥同步置
-    /// adopted）→ 结算段三分验核 taskId 落字才算完成。
-    /// 回写失败时任务已在板上、点子未标已转：标记未
-    /// 定走待核账／待同步提示，不假成功、也不回滚任务
+    /// 派活在飞守卫（派活双跑）：同点子连点只派一
+    /// 轮。复用 actingIDs——主钮 disabled(acting) 与
+    /// 本守卫同账，开始吧在飞期间钮面即处理中。确
+    /// 定性 submission_id（idea-{iid}）是服务端幂
+    /// 等第二道，本守卫挡客户端重复建会话
+    func beginDispatch(ideaID: String) -> Bool {
+        guard !actingIDs.contains(ideaID) else { return false }
+        actingIDs.insert(ideaID)
+        return true
+    }
+
+    func endDispatch(ideaID: String) {
+        actingIDs.remove(ideaID)
+    }
+
     /// 原生点子派活意图：插件只回 canonical 意图
     /// （不标 built、不建会话），真派活在视图经
     /// NativeDispatchService 受理后调 confirmBuilt
     /// 才标 built（假动作扫查 1.2）。非原生点子回
-    /// nil，视图回落 convertToTask 看板路。
+    /// nil，视图如实报错——转看板换路已删，不许拿
+    /// 建任务冒充派活已开。
     func runNative(
         appState: AppState, idea: BridgeIdea
     ) async throws -> NativeDispatchReceipt? {
@@ -797,84 +792,14 @@ final class IdeasStore: TenantResettable {
         notes[ideaID] = message
     }
 
-    func convertToTask(
-        appState: AppState, idea: BridgeIdea, kanban: KanbanStore
-    ) async {
-        guard !actingIDs.contains(idea.id) else { return }
-        guard !isConverted(idea) else {
-            notes[idea.id] = L10n.string("这个点子已经转成任务了。")
-            return
-        }
-        guard let config = appState.config else {
-            notes[idea.id] = L10n.string("尚未连接服务器。")
-            return
-        }
-        actingIDs.insert(idea.id)
-        notes.removeValue(forKey: idea.id)
-        defer { actingIDs.remove(idea.id) }
-
-        await kanban.load(appState: appState)
-        switch kanban.loadState {
-        case .unavailable:
-            notes[idea.id] = L10n.string("任务板未开通，暂时不能把点子转成任务。")
-            return
-        case .failed(let message):
-            notes[idea.id] = message
-            return
-        case .loading:
-            notes[idea.id] = L10n.string("任务板状态还没确认好，请稍后再试。")
-            return
-        case .ready:
-            break
-        }
-        let plan = IdeaTaskPlan.make(
-            idea: idea, goalTitle: goalTitle(for: idea)
-        )
-        let taskID = await kanban.createTaskReturningID(
-            appState: appState, title: plan.title, body: plan.body
-        )
-        guard let taskID else {
-            notes[idea.id] = kanban.createError
-                ?? L10n.string("任务没有确认建成，请到枢纽任务段核对（聊天页点顶部胶囊打开）。")
-            return
-        }
-        do {
-            let request = BridgeIdeaPatchRequest(taskId: taskID)
-            _ = try await client.patchIdea(
-                config: config, id: idea.id,
-                request: request
-            )
-            let settled = await settleMarker(
-                appState: appState, ideaID: idea.id,
-                expectation: .task(taskID), request: request,
-                unconfirmedNote: L10n.string(
-                    "任务已建在任务板上，点子的「已转」标记待同步，稍后刷新会自动对齐。"
-                )
-            )
-            if settled {
-                // 触感矩阵（0.36.2，规格 §2.3）：点子
-                // 采纳＝任务成功——只在结算确认 taskId
-                // 落字（＝采纳真落定）时响，未确认不响
-                // （提示／挂账由结算段自理）
-                Haptics.success()
-            }
-        } catch let error as OneDayBridgeError {
-            notes[idea.id] = L10n.string("任务已建在任务板上，但回写点子状态失败：")
-                + GoalsStore.message(for: error)
-        } catch {
-            notes[idea.id] = L10n.string("任务已建在任务板上，但回写点子状态失败，请刷新核对。")
-        }
-    }
-
     // MARK: - kind 落地（§459）：立为目标／建为例行
 
     /// 立为目标：POST /goals 建目标（标题＝点子标题、
     /// 备注＝点子正文、分类＝旧 category 折算的目
     /// 标分类）→ 回读目标列表确认新目标在列 → PATCH
     /// 点子 adopted 回写 → 回读确认点子状态落字才算
-    /// 完成（回读判据，与转任务同档）。回写失败时目
-    /// 标已建成、点子未标：如实留 notes、不假成功、
-    /// 不回滚目标
+    /// 完成（回读判据）。回写失败时目标已建成、点子
+    /// 未标：如实留 notes、不假成功、不回滚目标
     func convertToGoal(appState: AppState, idea: BridgeIdea) async {
         guard !actingIDs.contains(idea.id) else { return }
         guard !isConverted(idea) else {

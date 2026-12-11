@@ -162,28 +162,6 @@ final class OneDayBridgeModelsTests: XCTestCase {
         XCTAssertEqual(linkedObject["goalId"] as? String, "g_735c0a39eb9e")
     }
 
-    // MARK: - 转任务计划
-
-    func testIdeaTaskPlanComposesBody() throws {
-        let idea = try decoder.decode(
-            BridgeIdea.self, from: Data(ideaJSON.utf8)
-        )
-        let plan = IdeaTaskPlan.make(idea: idea, goalTitle: "验收目标")
-        XCTAssertEqual(plan.title, "验收点子")
-        XCTAssertEqual(plan.body, "细节\n关联目标：验收目标\n来源：点子")
-
-        // 目标名解析不到（已被删/未拉到）：不编名，只留来源行
-        let unresolved = IdeaTaskPlan.make(idea: idea, goalTitle: nil)
-        XCTAssertEqual(unresolved.body, "细节\n来源：点子")
-
-        let bare = BridgeIdea(
-            id: "i_2", title: "裸点子", detail: "", goalId: nil,
-            createdAt: 0
-        )
-        let barePlan = IdeaTaskPlan.make(idea: bare, goalTitle: nil)
-        XCTAssertEqual(barePlan.body, "来源：点子")
-    }
-
     // MARK: - 已转标记本地编解码
 
     func testConversionMarksRoundTrip() {
@@ -457,14 +435,5 @@ final class OneDayBridgeModelsTests: XCTestCase {
         XCTAssertNil(
             IdeaBoard.taskStatusText(idea: pending, taskStatusRaw: "done")
         )
-    }
-
-    func testTaskPlanCarriesEvidence() throws {
-        let idea = try decoder.decode(
-            BridgeIdea.self, from: Data(generatedIdeaJSON.utf8)
-        )
-        let plan = IdeaTaskPlan.make(idea: idea, goalTitle: nil)
-        XCTAssertTrue(plan.body.contains("依据：S5 会话有 150 条消息"))
-        XCTAssertTrue(plan.body.hasSuffix("来源：点子"))
     }
 }

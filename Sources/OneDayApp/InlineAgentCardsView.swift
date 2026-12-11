@@ -181,6 +181,8 @@ struct SubagentDelegationCardView: View {
         switch card.state {
         case .running:
             return ("执行中", DesignTokens.accent, DesignTokens.cardSurface)
+        case .endedNoResult:
+            return ("已结束，无结果", DesignTokens.secondaryText, DesignTokens.cardSurface)
         case .succeeded:
             return ("已完成", DesignTokens.successText, DesignTokens.cardSurface)
         case .failed:
@@ -306,6 +308,8 @@ struct TerminalExecutionCardView: View {
         switch card.state {
         case .running:
             return ("运行中", DesignTokens.accent, DesignTokens.cardSurface)
+        case .endedNoResult:
+            return ("已结束，无结果", DesignTokens.secondaryText, DesignTokens.cardSurface)
         case .succeeded:
             return ("完成", DesignTokens.successText, DesignTokens.cardSurface)
         case .failed:
@@ -544,6 +548,9 @@ struct CloudComputerActionCardView: View {
         }
         if card.state == .running {
             return card.detail.isEmpty ? "浏览中" : card.detail
+        }
+        if card.state == .endedNoResult {
+            return "已结束，无结果"
         }
         return card.detail
     }

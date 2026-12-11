@@ -263,18 +263,6 @@ final class KanbanStore {
         ).success
     }
 
-    /// 同 createTask 的全流程，确认落板时回任务 id
-    /// （0.32.0 点子采纳回写桥 taskId 的数据源）；失败
-    /// 回 nil、原因同样留在 createError
-    func createTaskReturningID(
-        appState: AppState, title: String, body: String
-    ) async -> String? {
-        let result = await createTaskImpl(
-            appState: appState, title: title, body: body
-        )
-        return result.success ? result.taskID : nil
-    }
-
     private func createTaskImpl(
         appState: AppState, title: String, body: String
     ) async -> (success: Bool, taskID: String?) {

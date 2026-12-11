@@ -1013,6 +1013,7 @@ struct LedgerDetailView: View {
         case .running: return .current
         case .failed: return .failed
         case .succeeded: return .done
+        case .endedNoResult: return .stale
         }
     }
 
