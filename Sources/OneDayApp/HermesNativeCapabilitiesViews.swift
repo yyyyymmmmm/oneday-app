@@ -902,12 +902,11 @@ struct WorkspaceFilesBrowserView: View {
     }
 }
 
-// MARK: - 4. 原生屏幕流 (/api/display/ws) 与实时事件总线 (/api/events)
+// MARK: - 4. 原生屏幕流 (/api/display/ws)（事件总线演示面已删，真同步走 GatewaySyncClient）
 
 struct NativeDisplayAndEventsView: View {
     @Environment(AppState.self) private var appState
 
-    @State private var eventBus = HermesRealtimeEventBus.shared
     @State private var displayTicket: HermesNativeDisplayBridge.TicketResult?
     @State private var requestingDisplay = false
     @State private var displayError: String?
@@ -970,62 +969,9 @@ struct NativeDisplayAndEventsView: View {
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
 
-            Section {
-                HStack {
-                    SettingsRowIcon(symbol: "bolt.horizontal")
-                    Text("实时事件")
-                        .font(.rowTitleL)
-                    Spacer()
-                    Button(eventBus.isConnected ? "断开" : "连接") {
-                        if eventBus.isConnected {
-                            eventBus.disconnect()
-                        } else {
-                            eventBus.connect(appState: appState)
-                        }
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                }
-                .frame(minHeight: OneDayMetrics.settingsRowHeight)
-
-                if let err = eventBus.lastError, !eventBus.isConnected {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.danger)
-                }
-
-                if eventBus.recentEvents.isEmpty {
-                    Text("连接后将实时推送服务端任务、工具与状态事件。")
-                        .font(.rowSubtitle)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                } else {
-                    ForEach(eventBus.recentEvents.prefix(30)) { event in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(event.topic)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DesignTokens.accent)
-                                Spacer()
-                                Text(event.timestamp, format: .dateTime.hour().minute().second())
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(DesignTokens.secondaryText)
-                            }
-                            Text(event.summary)
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                                .lineLimit(2)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            } header: {
-                SettingsSectionHeader("事件记录")
-            }
-            .listRowBackground(DesignTokens.rowBackground)
-            .listRowInsets(OneDayMetrics.settingsRowInsets)
         }
         .settingsListLayout()
-        .navigationTitle("桌面与事件")
+        .navigationTitle("实时桌面")
         .modifier(SettingsDetailTitle())
         .fullScreenCover(isPresented: $showFullScreenRFB) {
             NavigationStack {

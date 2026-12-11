@@ -44,7 +44,7 @@ enum AgentRoute: Hashable {
     case messagingOnboardingRelay
     /// 服务器工作区与文本文件在线直读写
     case workspaceFiles
-    /// 原生屏幕流 (/api/display/ws) 与实时事件总线 (/api/events)
+    /// 原生屏幕流 (/api/display/ws)
     case nativeDisplayEvents
     // 审批规则路由已退役（§493，D3 改判 §244）：规
     // 则页迁中枢审核段、由中枢内层栈直推，不再经设

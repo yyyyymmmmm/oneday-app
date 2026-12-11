@@ -1,0 +1,310 @@
+import XCTest
+@testable import OneDayCore
+
+/// 一期第 3/4/6 条纯逻辑钉测：握手帧、水位账、
+/// 补帧/gap repair/truncated 三场景、sessions.changed
+/// 去重、恢复三段夹逼、staged 宽限、重连梯。
+/// 帧形对零期真实例实抓（phase0-ready.md）与
+/// 2026-12-11 NAS 直连复验一致。
+final class GatewaySyncCoreTests: XCTestCase {
+
+    private func event(
+        _ seq: Int, session: String = "s1", epoch: String = "e1"
+    ) -> GatewaySessionEvent {
+        GatewaySessionEvent(
+            type: "message.delta", sessionID: session,
+            seq: seq, epoch: epoch
+        )
+    }
+
+    // MARK: - 重连梯
+
+    func testReconnectLadderCeilings() {
+        XCTAssertEqual(GatewayReconnectLadder.ceiling(attempt: 0), 0.3, accuracy: 0.001)
+        XCTAssertEqual(GatewayReconnectLadder.ceiling(attempt: 1), 0.6, accuracy: 0.001)
+        XCTAssertEqual(GatewayReconnectLadder.ceiling(attempt: 5), 9.6, accuracy: 0.001)
+        XCTAssertEqual(GatewayReconnectLadder.ceiling(attempt: 6), 15, accuracy: 0.001)
+        XCTAssertEqual(GatewayReconnectLadder.ceiling(attempt: 99), 15, accuracy: 0.001)
+    }
+
+    func testReconnectLadderFullJitter() {
+        XCTAssertEqual(
+            GatewayReconnectLadder.delay(attempt: 0, random01: 0), 0)
+        XCTAssertEqual(
+            GatewayReconnectLadder.delay(attempt: 0, random01: 1), 0.3,
+            accuracy: 0.001)
+        XCTAssertEqual(
+            GatewayReconnectLadder.delay(attempt: 3, random01: 0.5), 1.2,
+            accuracy: 0.001)
+        // 越界随机数钳制
+        XCTAssertEqual(
+            GatewayReconnectLadder.delay(attempt: 0, random01: 2), 0.3,
+            accuracy: 0.001)
+    }
+
+    // MARK: - 水位账
+
+    func testWatermarkBookMonotonicAndEviction() {
+        var book = GatewayWatermarkBook()
+        book.record(sessionID: "s1", seq: 5, epoch: "e1")
+        book.record(sessionID: "s1", seq: 3, epoch: "e1")
+        XCTAssertEqual(book.marks["s1"]?.seq, 5, "同纪元只进不退")
+        book.record(sessionID: "s1", seq: 1, epoch: "e2")
+        XCTAssertEqual(book.marks["s1"]?.seq, 1, "新纪元重置")
+        XCTAssertEqual(book.helloWatermarks["s1"], 1)
+        XCTAssertEqual(book.helloEpochs["s1"], "e2")
+        for i in 0..<300 {
+            book.record(sessionID: "x\(i)", seq: i, epoch: "e")
+        }
+        XCTAssertEqual(book.marks.count, GatewayWatermarkBook.maxSessions)
+        XCTAssertNil(book.marks["x0"], "最久未更新先淘汰")
+    }
+
+    // MARK: - 帧解析
+
+    func testReadyFrameParse() throws {
+        let json = """
+        {"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready",
+        "payload":{"session_authority":true,"resumed_handshake":true,
+        "change_events":true,"heartbeat":true,"replay_epoch":"abc",
+        "skin":{},"skin_etag":"x"}}}
+        """
+        let ready = try XCTUnwrap(
+            GatewayReadyFrame.parse(Data(json.utf8)))
+        XCTAssertTrue(ready.sessionAuthority)
+        XCTAssertTrue(ready.resumedHandshake)
+        XCTAssertEqual(ready.replayEpoch, "abc")
+        XCTAssertNil(GatewayReadyFrame.parse(Data("{}".utf8)))
+    }
+
+    func testHelloResultParse() throws {
+        let result: [String: Any] = [
+            "capabilities_result": [
+                "server_requests": ["approval", "clarify"],
+                "canonical_clarify_batch": true,
+                "device_bridge": true,
+                "client_activity": true,
+            ],
+            "per_session_replay": [[
+                "session_id": "s1",
+                "events": [[
+                    "type": "message.delta", "session_id": "s1",
+                    "seq": 7, "replay_epoch": "e1", "payload": [:],
+                ]],
+                "latest_seq": 7, "replay_epoch": "e1",
+                "truncated": false, "snapshot_required": false,
+                "error": NSNull(),
+            ]],
+            "open_requests": [["id": "r1", "method": "clarify",
+                               "params": [:]]],
+        ]
+        let hello = try XCTUnwrap(GatewayHelloResult.parse(result: result))
+        XCTAssertEqual(hello.serverRequests.count, 2)
+        XCTAssertTrue(hello.canonicalClarifyBatch)
+        XCTAssertEqual(hello.windows.first?.events.first?.seq, 7)
+        XCTAssertEqual(hello.openRequestIDs, ["r1"])
+    }
+
+    func testHandshakeFrames() throws {
+        var book = GatewayWatermarkBook()
+        book.record(sessionID: "s1", seq: 5, epoch: "e1")
+        let caps = GatewayHandshake.capabilitiesParams(appVersion: "1.0.8")
+        XCTAssertEqual(caps["server_requests"] as? Bool, true)
+        let hello = GatewayHandshake.helloParams(
+            appVersion: "1.0.8", book: book, replayEpoch: "r1")
+        XCTAssertEqual(
+            (hello["watermarks"] as? [String: Int])?["s1"], 5)
+        XCTAssertEqual(
+            (hello["session_epochs"] as? [String: String])?["s1"], "e1")
+        XCTAssertNotNil(hello["capabilities"])
+        let frame = try XCTUnwrap(GatewayHandshake.requestFrame(
+            id: 2, method: "client.hello", params: hello))
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        XCTAssertEqual(obj["method"] as? String, "client.hello")
+        XCTAssertEqual(obj["jsonrpc"] as? String, "2.0")
+    }
+
+    // MARK: - 补帧三场景
+
+    func testReplayApplied() {
+        let window = GatewayReplayWindow(
+            sessionID: "s1",
+            events: [event(7), event(6), event(6), event(5)],
+            latestSeq: 7, epoch: "e1")
+        let decision = GatewayReplayEvaluator.evaluate(
+            window: window,
+            watermark: GatewayWatermark(seq: 5, epoch: "e1"))
+        XCTAssertEqual(
+            decision,
+            .applied(events: [event(6), event(7)], newWatermark: 7))
+    }
+
+    func testReplayGapRepair() {
+        // 首帧跳号
+        let window = GatewayReplayWindow(
+            sessionID: "s1", events: [event(9), event(10)],
+            latestSeq: 10, epoch: "e1")
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(
+                window: window,
+                watermark: GatewayWatermark(seq: 5, epoch: "e1")),
+            .gapRepair(fromSeq: 5, firstSeenSeq: 9))
+        // 窗内跳号
+        let inner = GatewayReplayWindow(
+            sessionID: "s1", events: [event(6), event(8)],
+            latestSeq: 8, epoch: "e1")
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(
+                window: inner,
+                watermark: GatewayWatermark(seq: 5, epoch: "e1")),
+            .gapRepair(fromSeq: 5, firstSeenSeq: 8))
+    }
+
+    func testReplayTruncatedSnapshot() {
+        let window = GatewayReplayWindow(
+            sessionID: "s1", events: [], latestSeq: 42,
+            epoch: "e1", truncated: true, snapshotRequired: true)
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(
+                window: window,
+                watermark: GatewayWatermark(seq: 5, epoch: "e1")),
+            .snapshotRequired(resetWatermark: 42, epoch: "e1"))
+        // epoch 变更同转快照
+        let epochWindow = GatewayReplayWindow(
+            sessionID: "s1", events: [event(6, epoch: "e2")],
+            latestSeq: 6, epoch: "e2")
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(
+                window: epochWindow,
+                watermark: GatewayWatermark(seq: 5, epoch: "e1")),
+            .snapshotRequired(resetWatermark: 6, epoch: "e2"))
+    }
+
+    func testReplayErrors() {
+        let gone = GatewayReplayWindow(
+            sessionID: "s1", error: "not_found")
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(window: gone, watermark: nil),
+            .dropCursor)
+        let denied = GatewayReplayWindow(
+            sessionID: "s1", error: "permission_denied")
+        XCTAssertEqual(
+            GatewayReplayEvaluator.evaluate(window: denied, watermark: nil),
+            .keepCursor(reason: "permission_denied"))
+    }
+
+    // MARK: - sessions.changed
+
+    func testSessionsChangedGateDedup() throws {
+        let json = """
+        {"jsonrpc":"2.0","method":"event","params":
+        {"type":"sessions.changed","payload":{"broadcast_id":"b1",
+        "changes":[{"profile":"default","seq":24,
+        "session_ids":["s1"],"deleted_ids":[],"full_refresh":false}]}}}
+        """
+        let frame = try XCTUnwrap(
+            GatewaySessionsChanged.parse(Data(json.utf8)))
+        var gate = GatewaySessionsChangedGate()
+        XCTAssertEqual(
+            gate.admit(frame),
+            .sync(sessionIDs: ["s1"], deletedIDs: [], fullRefresh: false))
+        XCTAssertEqual(gate.admit(frame), .duplicate, "同 broadcast 去重")
+        // seq 不前进的旧帧也去重
+        var stale = frame
+        stale.broadcastID = "b2"
+        XCTAssertEqual(gate.admit(stale), .duplicate)
+    }
+
+    func testSessionsChangedLegacyEmptyIsFullRefresh() throws {
+        let json = """
+        {"jsonrpc":"2.0","method":"event","params":
+        {"type":"sessions.changed","payload":{}}}
+        """
+        let frame = try XCTUnwrap(
+            GatewaySessionsChanged.parse(Data(json.utf8)))
+        XCTAssertTrue(frame.fullRefresh)
+        var gate = GatewaySessionsChangedGate()
+        XCTAssertEqual(
+            gate.admit(frame),
+            .sync(sessionIDs: [], deletedIDs: [], fullRefresh: true))
+    }
+
+    func testLiveFrameParse() throws {
+        let json = """
+        {"jsonrpc":"2.0","method":"event","params":
+        {"type":"message.delta","session_id":"s1","seq":9,
+        "replay_epoch":"e1","payload":{}}}
+        """
+        let event = try XCTUnwrap(
+            GatewaySessionEvent.parseLiveFrame(Data(json.utf8)))
+        XCTAssertEqual(event.seq, 9)
+        XCTAssertEqual(event.sessionID, "s1")
+    }
+
+    // MARK: - 恢复三段夹逼
+
+    func testRecoveryPlanClamp() {
+        var plan = GatewayRecoveryPlan()
+        XCTAssertEqual(plan.stage, .replaySince)
+        plan.replayFinished(.gapRepair(fromSeq: 5, firstSeenSeq: 9))
+        XCTAssertEqual(plan.stage, .activateSnapshot)
+        plan.snapshotFinished(ok: true)
+        XCTAssertEqual(plan.stage, .tailSince)
+        plan.tailFinished(.applied(events: [], newWatermark: 10))
+        XCTAssertEqual(plan.stage, .done)
+    }
+
+    func testRecoveryPlanBoundedRetry() {
+        var plan = GatewayRecoveryPlan()
+        for _ in 0..<GatewayRecoveryPlan.maxAttempts {
+            plan.replayFinished(.applied(events: [], newWatermark: 1))
+            plan.tailFinished(.gapRepair(fromSeq: 1, firstSeenSeq: 3))
+        }
+        XCTAssertEqual(plan.stage, .failed(reason: "gap-unclosed"))
+    }
+
+    // MARK: - staged / 后台
+
+    func testStagedPolicy() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let entries = [
+            GatewayStagedPolicy.Entry(
+                id: "a", text: "第一条",
+                stagedAt: now.addingTimeInterval(-30)),
+            GatewayStagedPolicy.Entry(
+                id: "b", text: "第二条",
+                stagedAt: now.addingTimeInterval(-10)),
+        ]
+        XCTAssertEqual(
+            GatewayStagedPolicy.evaluate(
+                entries: entries, ready: true, now: now),
+            .drain(ids: ["a", "b"]))
+        XCTAssertEqual(
+            GatewayStagedPolicy.evaluate(
+                entries: entries, ready: false, now: now),
+            .returnToComposer(ids: ["a", "b"], text: "第一条\n\n第二条"))
+        let fresh = [GatewayStagedPolicy.Entry(
+            id: "c", text: "新", stagedAt: now)]
+        XCTAssertEqual(
+            GatewayStagedPolicy.evaluate(
+                entries: fresh, ready: false, now: now),
+            .keepWaiting)
+    }
+
+    func testBackgroundPolicy() {
+        XCTAssertEqual(
+            GatewayBackgroundPolicy.onEnterBackground(),
+            .flushAndHoldConnection)
+        XCTAssertEqual(
+            GatewayBackgroundPolicy.onGraceExpired(stillBackground: true),
+            .disconnect)
+        XCTAssertNil(
+            GatewayBackgroundPolicy.onGraceExpired(stillBackground: false))
+        XCTAssertEqual(
+            GatewayBackgroundPolicy.onEnterForeground(),
+            .reconnectAndReread)
+        XCTAssertEqual(GatewayBackgroundPolicy.graceSeconds, 25)
+        XCTAssertEqual(GatewayStagedPolicy.graceSeconds, 25)
+    }
+}

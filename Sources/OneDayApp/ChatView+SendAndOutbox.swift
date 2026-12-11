@@ -132,8 +132,8 @@ extension ChatView {
     }
 
     /// 用户点「取消」：强制清账本/泵态并删除本地条目，禁止静默失败。
-    func forceCancelOutboxEntry(_ entry: ChatEntry) {
-        Haptics.selection()
+    func forceCancelOutboxEntry(_ entry: ChatEntry, announce: Bool = true) {
+        if announce { Haptics.selection() }
         ensureChatUndoManager()
         let entryID = entry.id
         appState.runLedger.remove(userEntryID: entryID)
@@ -161,7 +161,7 @@ extension ChatView {
         if let thread {
             kickSubmitPump(thread: thread)
         }
-        showNotice("已取消发送", action: .undo)
+        if announce { showNotice("已取消发送", action: .undo) }
     }
 
     /// 编辑未发送条目（台账 154；§414 改判原位）：

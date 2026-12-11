@@ -454,6 +454,40 @@ final class AppState {
     /// 记账不持有抽屉状态
     private(set) var drawerRefreshTick = 0
 
+    /// WS 只读同步连接层（一期第 3/4 条）：sessions.changed
+    /// 驱动名单同步替代轮询；发送仍走 runs。
+    let gatewaySync = GatewaySyncClient()
+
+    /// WS 同步信号：名单新鲜度作废 + 抽屉重拉令牌。
+    func noteGatewaySyncChanged() {
+        sessionLedger.invalidateListFreshness()
+        drawerRefreshTick += 1
+        // 有后台轮次在跑时，变化信号同时回铃 App 级
+        // 对账收口（替代轮询哨兵的终态发现）
+        if !runningThreadIDs.isEmpty {
+            noteBackgroundRunTerminal()
+        }
+    }
+
+    /// 启动 WS 同步（连上/回前台调用，幂等）。
+    func startGatewaySyncIfNeeded() {
+        guard phase == .connected, !isDemo, let config else { return }
+        gatewaySync.onSessionsChanged = { [weak self] _ in
+            self?.noteGatewaySyncChanged()
+        }
+        gatewaySync.onSnapshotNeeded = { [weak self] _ in
+            // 快照段：历史为准，既有对账/尾同步收口；
+            // 本层只作废名单新鲜度并触发抽屉重拉
+            self?.noteGatewaySyncChanged()
+        }
+        gatewaySync.start(config: config) { [weak self] in
+            guard let self else { throw HermesError.sessionExpired }
+            return try await self.performAdmin { client, cfg in
+                try await client.issueWebSocketTicket(config: cfg)
+            }
+        }
+    }
+
     func noteLinkedSideChatTurnFinished() {
         // §370：新会话/服务端新标题的事实在本拍成立
         // ——名单新鲜度同步作废（抽屉未挂载时令牌无
@@ -573,9 +607,10 @@ final class AppState {
         backgroundRunWatchers[id] = nil
     }
 
-    /// 大厂后台流式哨兵：用户从正在生成的旁聊切走后，后台轻量轮询服务端 runStatus；
-    /// 一旦服务端完成即摘掉转圈并点亮侧边栏行尾 + 顶栏抽屉按钮的蓝色未读点，
-    /// 彻底根治「切走后旁聊永远转圈、点进去早就回完了、未读点不亮」的缺陷。
+    /// 后台进度流（轮询哨兵已删，一期第 4 条）：用户从
+    /// 正在生成的旁聊切走后，只挂 run 事件流记进度；
+    /// 终态由流内 terminal 帧或 WS sessions.changed
+    /// 触发的 App 级对账收口，不再 2.5 秒轮询 runStatus。
     func watchBackgroundThreadRun(
         threadID: UUID,
         runID: String?,
@@ -595,79 +630,56 @@ final class AppState {
         runningThreadIDs.insert(threadID)
         backgroundRunWatchers[threadID] = Task { @MainActor [weak self] in
             guard let self else { return }
-            let progress = Task { @MainActor in
-                guard let entry = self.runLedger.entries(forThreadID: threadID).first(where: { $0.runID == runID }) else { return }
-                let ledger = self.sharedLedgerStore()
-                ledger.openArchive(config)
-                var cursor = ledger.receipts.values.first { $0.run == runID && $0.session == entry.sessionID }?.lastProgressSequence ?? -1
-                while !Task.isCancelled && self.accountGeneration == generation {
-                    let stream = self.client.runEvents(config: config, apiKey: apiKey, runID: runID, lastSeq: cursor, onEnd: nil)
-                    for await envelope in stream {
-                        guard !Task.isCancelled, self.accountGeneration == generation,
-                              self.runLedger.entries(forThreadID: threadID).contains(where: { $0.runID == runID }) else { return }
-                        if let seq = envelope.seq {
-                            if seq <= cursor { continue }
-                            cursor = seq
-                        }
-                        ledger.recordProgress(envelope, entry: entry, config: config)
-                        if case .terminal = envelope.event { return }
-                    }
-                    try? await Task.sleep(for: .seconds(4))
-                }
-            }
-            defer { progress.cancel() }
             defer {
-                if !Task.isCancelled && self.accountGeneration == generation { self.backgroundRunWatchers[threadID] = nil }
-            }
-            while !Task.isCancelled && self.accountGeneration == generation {
-                try? await Task.sleep(for: .seconds(2.5))
-                if Task.isCancelled { return }
-                // 若该线程已从 runLedger 摘除（例如被前台接管完成），直接收口
-                guard let entry = self.runLedger.entries(forThreadID: threadID).first(where: { $0.runID == runID }) else {
-                    self.runningThreadIDs.remove(threadID)
-                    return
+                if !Task.isCancelled && self.accountGeneration == generation {
+                    self.backgroundRunWatchers[threadID] = nil
                 }
-                do {
-                    let status = try await self.client.runStatus(
-                        config: config, apiKey: apiKey, runID: runID
+            }
+            guard let entry = self.runLedger.entries(
+                forThreadID: threadID
+            ).first(where: { $0.runID == runID }) else { return }
+            let ledger = self.sharedLedgerStore()
+            ledger.openArchive(config)
+            var cursor = ledger.receipts.values.first {
+                $0.run == runID && $0.session == entry.sessionID
+            }?.lastProgressSequence ?? -1
+            while !Task.isCancelled && self.accountGeneration == generation {
+                let stream = self.client.runEvents(
+                    config: config, apiKey: apiKey,
+                    runID: runID, lastSeq: cursor, onEnd: nil
+                )
+                for await envelope in stream {
+                    guard !Task.isCancelled,
+                          self.accountGeneration == generation,
+                          self.runLedger.entries(forThreadID: threadID)
+                              .contains(where: { $0.runID == runID })
+                    else { return }
+                    if let seq = envelope.seq {
+                        if seq <= cursor { continue }
+                        cursor = seq
+                    }
+                    ledger.recordProgress(
+                        envelope, entry: entry, config: config
                     )
-                    guard !Task.isCancelled, self.accountGeneration == generation else { return }
-                    if let status { self.reconcileRunApprovals(status, entry: entry) }
-                    switch status {
-                    case .some(let value) where value.status.isTerminal:
-                        let failed = value.status == .failed || value.status == .cancelled
+                    if case .terminal(let kind, _) = envelope.event {
+                        let failed = kind == .failed || kind == .cancelled
                         self.finishThreadRun(
                             threadID,
                             currentVisibleThreadID: nil,
                             failed: failed
                         )
-                        if !failed, sessionID != nil, threadID != self.sessionLedger.mainThreadID {
+                        if !failed, sessionID != nil,
+                           threadID != self.sessionLedger.mainThreadID {
                             self.noteLinkedSideChatTurnFinished()
                         }
-                        // 回铃：终态已到，RootView 触发
-                        // App 级对账把成品落回本地（不
-                        // 等用户点进聊天页）
                         self.noteBackgroundRunTerminal()
                         return
-                    case .none:
-                        // 服务端 404 说明 run 缓冲已清理落库，转入已回未读态
-                        self.finishThreadRun(
-                            threadID,
-                            currentVisibleThreadID: nil,
-                            failed: false
-                        )
-                        // 同上回铃：transcript 里应已有
-                        // 落定段，App 级对账据此落盘
-                        self.noteBackgroundRunTerminal()
-                        return
-                    default:
-                        continue
                     }
-                } catch {
-                    continue
                 }
+                // 流断开：等 WS sessions.changed / 回前台
+                // 对账收口；此处只做有界重挂防终态帧丢失
+                try? await Task.sleep(for: .seconds(4))
             }
-            if !Task.isCancelled && self.accountGeneration == generation { self.runningThreadIDs.remove(threadID) }
         }
     }
 
@@ -2342,6 +2354,7 @@ final class AppState {
     }
 
     func disconnect() {
+        gatewaySync.stop()
         if isInteractiveDemo {
             exitInteractiveDemo()
             return

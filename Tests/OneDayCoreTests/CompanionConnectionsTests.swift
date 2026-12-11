@@ -242,55 +242,6 @@ final class CompanionConnectionsTests: XCTestCase {
         )
     }
 
-    // MARK: - 网关渠道
-
-    func testGatewayChannelWording() {
-        func channel(status: String) -> GatewayChannel {
-            GatewayChannel(
-                id: "14", name: "DeepSeek 官方", status: status,
-                models: ["deepseek-flash", "deepseek-v4-pro"],
-                priority: 10, weight: nil, group: "default"
-            )
-        }
-        XCTAssertEqual(channel(status: "enabled").statusWording, "使用中")
-        XCTAssertEqual(channel(status: "disabled").statusWording, "已停用")
-        XCTAssertEqual(
-            channel(status: "auto_disabled").statusWording, "出错后自动停用"
-        )
-        XCTAssertEqual(channel(status: "???").statusWording, "状态未知")
-        XCTAssertEqual(
-            channel(status: "enabled").detailLine,
-            "可用模型 2 个 · 优先级 10 · 分组 default"
-        )
-    }
-
-    func testGatewayChannelsResponseDecodes() throws {
-        let resp = try decode(GatewayChannelsResponse.self, """
-        {"channels": [
-          {"id": "14", "name": "DeepSeek 官方", "status": "enabled",
-           "models": ["deepseek-flash"], "priority": 10,
-           "weight": null, "group": "default"}
-        ]}
-        """)
-        XCTAssertEqual(resp.channels.count, 1)
-        XCTAssertEqual(resp.channels[0].name, "DeepSeek 官方")
-    }
-
-    func testGatewayFacePlaceholderTexts() {
-        XCTAssertNotNil(GatewayChannelsFace.faceMissing.placeholderText)
-        XCTAssertTrue(
-            GatewayChannelsFace.faceMissing.placeholderText?
-                .contains("还没开通") ?? false
-        )
-        XCTAssertNil(GatewayChannelsFace.ready([
-            GatewayChannel(
-                id: "1", name: "x", status: "enabled", models: [],
-                priority: nil, weight: nil, group: nil
-            ),
-        ]).placeholderText)
-        XCTAssertNotNil(GatewayChannelsFace.ready([]).placeholderText)
-    }
-
     // MARK: - 内网穿透配对命令占位符改写
 
     func testReverseNodePairingResolvesServerPlaceholder() {

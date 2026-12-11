@@ -256,26 +256,6 @@ final class LedgerModelsTests: XCTestCase {
         XCTAssertEqual(item.history[1].note, "对账落定")
     }
 
-    func testCompanionInfoDecodes() throws {
-        let json = """
-        {
-          "companionVersion": "1.0.3", "apiLevel": 1,
-          "minAppVersion": "0.36.0", "hermesUp": true,
-          "modules": {
-            "oneday": {"state": "up", "degraded": false},
-            "write-gate": {"state": "up", "detail": "ok"}
-          },
-          "generatedAt": "2026-11-10T19:00:00Z"
-        }
-        """
-        let info = try decode(CompanionInfo.self, json)
-        XCTAssertEqual(info.companionVersion, "1.0.3")
-        XCTAssertEqual(info.apiLevel, 1)
-        XCTAssertEqual(info.hermesUp, true)
-        XCTAssertEqual(info.onedayModuleState, "up")
-        XCTAssertEqual(info.modules["write-gate"]?.detail, "ok")
-    }
-
     // MARK: - 上报体编码
 
     func testReportRequestEncoding() throws {

@@ -8299,8 +8299,72 @@ struct ChatView: View {
     /// 一律静默——用户无事可做就不占发送区上方。
     /// 状态机与后台重试逻辑不动；设置页「主线会话」
     /// 仍可查详细同步事实。
+    /// stagedSends 排队呈现（一期第 6 条，学 bighelp）：
+    /// WS 同步未就绪时发件箱排队条目在底部显示
+    /// Sending…；25 秒宽限内就绪由提交泵按序 drain，
+    /// 超时整批退回输入框（持久化用现发件箱，退回走
+    /// 既有撤回删条口，不丢字）。
+    @ViewBuilder
+    var stagedSendsBar: some View {
+        if let thread = currentThread,
+           !appState.gatewaySync.isReady {
+            let queued = thread.sortedEntries.filter {
+                $0.sendState == .queued
+            }
+            if !queued.isEmpty {
+                HStack(spacing: OneDayMetrics.spacingS) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("排队发送中… \(queued.count) 条")
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Spacer()
+                }
+                .padding(.horizontal, OneDayMetrics.pageGutter)
+                .transition(.opacity)
+                .task(id: queued.map(\.id)) {
+                    let entries = queued.map {
+                        GatewayStagedPolicy.Entry(
+                            id: $0.id.uuidString,
+                            text: $0.content,
+                            stagedAt: $0.createdAt
+                        )
+                    }
+                    // 等到宽限到期再判定（就绪则条目先被
+                    // drain 摘走，本 task 随 id 集变化重跑）
+                    if let oldest = entries.map(\.stagedAt).min() {
+                        let wait = GatewayStagedPolicy.graceSeconds
+                            - Date().timeIntervalSince(oldest)
+                        if wait > 0 {
+                            try? await Task.sleep(for: .seconds(wait))
+                        }
+                    }
+                    guard !Task.isCancelled,
+                          !appState.gatewaySync.isReady,
+                          case .returnToComposer(let ids, let text) =
+                              GatewayStagedPolicy.evaluate(
+                                  entries: entries,
+                                  ready: false,
+                                  now: Date()
+                              )
+                    else { return }
+                    let idSet = Set(ids)
+                    for entry in thread.sortedEntries
+                    where idSet.contains(entry.id.uuidString)
+                        && entry.sendState == .queued {
+                        forceCancelOutboxEntry(entry, announce: false)
+                    }
+                    composerStore.text = composerStore.text.isEmpty
+                        ? text
+                        : text + "\n\n" + composerStore.text
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     var historySyncBar: some View {
+        stagedSendsBar
         if let thread = currentThread,
            let text = historySyncText(for: thread) {
             HStack(spacing: OneDayMetrics.spacingS) {

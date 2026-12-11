@@ -9,25 +9,6 @@ final class ServiceHealthTests: XCTestCase {
 
     private let zhHans = Locale(identifier: "zh-Hans")
 
-    private func info(
-        hermesUp: Bool? = true,
-        modules: [String: CompanionModuleInfo] = [:]
-    ) -> CompanionInfo {
-        CompanionInfo(
-            companionVersion: "1.0.7", apiLevel: 1,
-            minAppVersion: nil, hermesUp: hermesUp,
-            modules: modules, generatedAt: nil
-        )
-    }
-
-    private func module(
-        _ state: String, degraded: Bool? = nil
-    ) -> CompanionModuleInfo {
-        CompanionModuleInfo(
-            state: state, detail: nil, degraded: degraded
-        )
-    }
-
     // MARK: - 词表
 
     func testLabelsCoverAllCases() {
@@ -73,70 +54,6 @@ final class ServiceHealthTests: XCTestCase {
                 "\(state)"
             )
         }
-    }
-
-    // MARK: - 伴生入表
-
-    func testCompanionPresentHealthyIsUp() {
-        let status = CompanionStatus.derive(
-            info: info(modules: ["box": module("up")]),
-            appVersion: "0.50.3", probedAt: Date()
-        )
-        XCTAssertEqual(status.serviceHealth, .up)
-        XCTAssertEqual(ServiceHealth.from(companion: status), .up)
-    }
-
-    func testCompanionDegradedOnlyIsDegraded() {
-        let status = CompanionStatus.derive(
-            info: info(modules: [
-                "box": module("up"),
-                "oneday": module("degraded"),
-            ]),
-            appVersion: "0.50.3", probedAt: Date()
-        )
-        XCTAssertEqual(status.serviceHealth, .degraded)
-    }
-
-    func testCompanionImpairedIsDown() {
-        let status = CompanionStatus.derive(
-            info: info(modules: [
-                "box": module("up"),
-                "oneday": module("down"),
-            ]),
-            appVersion: "0.50.3", probedAt: Date()
-        )
-        XCTAssertEqual(status.serviceHealth, .down)
-    }
-
-    func testCompanionHermesDownIsDown() {
-        let status = CompanionStatus.derive(
-            info: info(hermesUp: false, modules: ["box": module("up")]),
-            appVersion: "0.50.3", probedAt: Date()
-        )
-        XCTAssertEqual(status.serviceHealth, .down)
-    }
-
-    func testCompanionStaleCacheIsStale() {
-        let record = CompanionProbeRecord(
-            info: info(modules: ["box": module("up")]),
-            probedAt: Date()
-        )
-        let status = CompanionStatus.derive(
-            cached: record, appVersion: "0.50.3"
-        )
-        XCTAssertTrue(status.isStale)
-        XCTAssertEqual(status.serviceHealth, .stale)
-    }
-
-    func testCompanionAbsentAndUnknown() {
-        XCTAssertEqual(
-            CompanionStatus.absent(probedAt: Date()).serviceHealth,
-            .absent
-        )
-        XCTAssertEqual(
-            CompanionStatus.unknown(probedAt: nil).serviceHealth,
-            .unknown
-        )
     }
 
     // MARK: - /health 入表

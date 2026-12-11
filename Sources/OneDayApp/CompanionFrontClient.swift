@@ -2,14 +2,6 @@ import CryptoKit
 import Foundation
 import OneDayCore
 
-/// 伴生探测结果（纯原生 Hermes 模式下恒定返回 .missing，保留类型以兼容调用方）
-enum CompanionProbe: Sendable {
-    case detected(CompanionInfo)
-    case missing
-    case unreadable(Int)
-    case unreachable
-}
-
 /// 云电脑绑定由 Hermes 的 MCP 注册表与实例凭据决定。工作区保存显示名称和 SSH 主机资料。
 final class CompanionFrontClient: @unchecked Sendable {
     private let hermes: HermesClient
@@ -21,16 +13,6 @@ final class CompanionFrontClient: @unchecked Sendable {
 
     init(hermes: HermesClient = HermesClient()) {
         self.hermes = hermes
-    }
-
-    // MARK: - 伴生探测（纯原生模式恒为 missing）
-
-    func probeCompanion(config: ServerConfig) async -> CompanionProbe {
-        .missing
-    }
-
-    func gatewayChannels(config: ServerConfig) async -> GatewayChannelsFace {
-        .faceMissing
     }
 
     // MARK: - 工作区 JSON 读写（oneday/computers.json）
