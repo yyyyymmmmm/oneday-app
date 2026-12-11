@@ -383,17 +383,6 @@ public struct ChatStreamChunk: Decodable, Sendable {
     }
 }
 
-/// 流式通道事件（0.5.1，§32）：正文与思考分开走——
-/// 客户端 chatStream 的元素类型，视图层按通道分别过
-/// 发布闸与呈现（正文进气泡、思考进折叠单元）。
-/// 0.8.0 加工具通道：累积拼装完成的一次工具调用以
-/// ToolCard 整体下发（结果不在流内，恒为 nil）。
-public enum ChatStreamEvent: Equatable, Sendable {
-    case content(String)
-    case reasoning(String)
-    case toolCall(ToolCard)
-}
-
 // MARK: - 设备认领（配对一期，台账 153/160；网关面 /v1/enrollment/*）
 
 /// POST /v1/enrollment/codes 回执（Bearer 鉴权，已登录

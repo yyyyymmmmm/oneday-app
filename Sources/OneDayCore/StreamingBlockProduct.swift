@@ -19,11 +19,9 @@ import Foundation
 ///   StreamingSettleMap）：流式行以本轮用户条目 id
 ///   为键，落定新建的助手条目沿用同一键在承载侧
 ///   原位 reconfigure，即「落定不换装」的身份基础。
-/// - 流式呈现开关（ChatStreamingFeature）：§503
-///   退役——流式呈现定死常开（用户终裁：呈现类开
-///   关收敛），枚举与死读口 isIncrementalEnabled
-///   一并删除；键 chat.streaming.gen4 本体保留不
-///   读（存量值惰性，同退役键先例）。
+/// - 流式呈现开关：§503 退役，定死常开；打字动画
+///   开关枚举治本一期
+///   整删，存量键值惰性不读。
 ///
 /// 行高口径与主线裁定一致（包 3 登记待裁已裁）：
 /// 产物估算起步＋托管量实回填覆盖同 key 估算、量
@@ -39,26 +37,7 @@ import Foundation
 // streaming.gen4 在设备上可能残留存量值——无任何消
 // 费方（惰性残留，不读不写不清，同 188 退役键先例）。
 
-// MARK: - 打字动画开关与入场计划（第 104 条）
-
-/// 打字动画开关（2026-11-15 流式块级口径拍板时备好
-/// 的规格、2026-11-16 第 104 条落地）：原设置→外观
-/// 「回复呈现」节的「打字动画」开关已于 §503 退役
-/// ——打字渐显定死常开（ChatView 入场计划恒传 true，
-/// 仍服从 Reduce Motion 的恒压过）。本枚举保留为键
-/// 名档案（键名字面量单源纪律不破）；isEnabled
-/// 自 §503 起无生产消费方
-public enum StreamingTypewriterFeature {
-    public static let defaultsKey = "chat.streaming.typewriter"
-
-    public static func isEnabled(
-        defaults: UserDefaults = .standard
-    ) -> Bool {
-        guard defaults.object(forKey: defaultsKey) != nil
-        else { return true }
-        return defaults.bool(forKey: defaultsKey)
-    }
-}
+// MARK: - 流式入场计划（第 104 条）
 
 /// 流式词元入场计划（第 104 条到达减法，纯函数单点
 /// 裁定）：到达瞬间只许一个主动画——

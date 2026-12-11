@@ -89,7 +89,7 @@ final class SessionScope {
 
     func goalsStore() -> GoalsStore {
         if let existing = _goalsStore { return existing }
-        let store = GoalsStore(client: NativeWorkspaceBridgeClient())
+        let store = GoalsStore()
         _goalsStore = store
         return store
     }

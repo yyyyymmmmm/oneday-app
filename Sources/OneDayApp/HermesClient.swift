@@ -70,18 +70,6 @@ protocol HermesClientProtocol: Sendable {
     func healthDetailed(
         config: ServerConfig, apiKey: String
     ) async throws -> HealthDetailedResponse
-    /// POST /v1/chat/completions 流式：逐段产出通道事件
-    /// （正文增量／思考增量分开，0.5.1 §32）
-    /// sessionID（0.21.0）：非 nil 时带 X-Hermes-Session-Id
-    /// 头走会话模式（服务端持上下文、只发本轮新消息）。
-    /// 0.27.0：ChatView 发送恒带会话头（未链接先链接、
-    /// 失败整轮不发）；nil 只剩升级前旧待恢复账的兜底
-    /// 路径，且恢复链已改判为带头重发或不发，不再产生
-    /// 新的无头发送
-    func chatStream(
-        config: ServerConfig, apiKey: String, model: String, messages: [ChatMessage],
-        sessionID: String?
-    ) -> AsyncThrowingStream<ChatStreamEvent, Error>
 
     // MARK: 任务制生成（/v1/runs，0.31.0）
 
@@ -1613,8 +1601,8 @@ enum UploadBodyFile {
 final class HermesClient: HermesClientProtocol, @unchecked Sendable {
     /// 短请求会话（探活/提交/状态/会话面等普通请求）
     let session: URLSession
-    /// 流式会话（0.36.20，§86.5）：只供 events 订阅与
-    /// 遗留 chatStream——会话级空闲超时与请求级同为
+    /// 流式会话（0.36.20，§86.5）：只供 events 订阅——
+    /// 会话级空闲超时与请求级同为
     /// 600，把「会话级 30 与请求级 600 谁支配流空闲判
     /// 死」的口径之争从构造上掐死（见 §86.5 定谳）
     let streamSession: URLSession
@@ -2011,157 +1999,6 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
             config: config, apiKey: apiKey, path: "/health/detailed",
             endpoint: L10n.string("深度健康接口")
         )
-    }
-
-    // MARK: - 流式聊天
-
-    func chatStream(
-        config: ServerConfig, apiKey: String, model: String, messages: [ChatMessage],
-        sessionID: String?
-    ) -> AsyncThrowingStream<ChatStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var request = URLRequest(url: config.endpoint("/v1/chat/completions"))
-                    request.httpMethod = "POST"
-                    // 0.21.0 会话模式：带上会话头，服务端
-                    // 从 state.db 续该会话历史并把本轮交
-                    // 换落进同一会话（研究档两轮记忆探针
-                    // 实测背书）；nil 时请求与旧链逐字同
-                    if let sessionID {
-                        request.setValue(
-                            sessionID, forHTTPHeaderField: "X-Hermes-Session-Id"
-                        )
-                    }
-                    // 长回复逐字到达：单请求超时放宽到 10 分钟，
-                    // 停止生成走 task.cancel()（onTermination 承接）
-                    request.timeoutInterval = 600
-                    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    // 0.8.0 修复（P1 实查）：消息按 ChatMessage
-                    // 的 Codable 形态序列化——此前手工拼
-                    // role/content 两字段，多模态消息的
-                    // image_url parts 在出门前被丢弃、图片
-                    // 从未真正发出去（模型层 parts 已落地、
-                    // 客户端接线漏了这一环）
-                    let messageObjects: [[String: Any]] = try messages.map { message in
-                        let data = try JSONEncoder().encode(message)
-                        let object = try JSONSerialization
-                            .jsonObject(with: data)
-                        return object as? [String: Any]
-                            ?? ["role": message.role,
-                                "content": message.content]
-                    }
-                    var payload: [String: Any] = [
-                        "model": model,
-                        "stream": true,
-                        "messages": messageObjects,
-                    ]
-                    // 逐请求切上游（0.3.0 接线，DESIGN-V4 §15）：
-                    // 清单内模型带 provider=custom——网关裸
-                    // model 不认、带此字段才按名落上游渠道
-                    // （服务器实测口径，见 ChatModels 文件头）
-                    if let provider = ChatModels.providerField(for: model) {
-                        payload["provider"] = provider
-                    }
-                    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-
-                    // 流式走流式会话（§86.5：会话级空闲
-                    // 超时同为 600，不与短请求共用 30 的会话）
-                    let (bytes, response) = try await streamSession.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw HermesError.unreachable(L10n.string("无响应"))
-                    }
-                    guard http.statusCode == 200 else {
-                        var errorBytes = Data()
-                        errorBytes.reserveCapacity(4096)
-                        for try await byte in bytes {
-                            errorBytes.append(byte)
-                            if errorBytes.count >= 16_384 { break }
-                        }
-                        let mapped = HermesError.fromChatHTTPResponse(
-                            endpoint: L10n.string("聊天接口"),
-                            status: http.statusCode,
-                            data: errorBytes,
-                            retryAfterSeconds: Self.retryAfterSeconds(from: http)
-                        )
-                        if case .apiKeyRejected = mapped {
-                            OneDayNetworkTransport.shared.notifyGatewayAuthRejected(endpoint: "/v1/chat/completions")
-                        }
-                        throw mapped
-                    }
-                    let parser = SSEParser()
-                    // 0.8.0：工具调用分片累积——拼装完成即
-                    // 以整卡事件下发，流收尾 flush 余量
-                    var toolAccumulator = ToolCallStreamAccumulator()
-                    #if canImport(EventSource)
-                    // #22 真切流：使用 RFC 8895 标准 mattt/EventSource 逐事件解析字节流
-                    for try await sse in bytes.events {
-                        if Task.isCancelled {
-                            throw HermesError.cancelled
-                        }
-                        switch parser.consume(dataPayload: sse.data) {
-                        case .delta(let text):
-                            continuation.yield(.content(text))
-                        case .reasoning(let text):
-                            continuation.yield(.reasoning(text))
-                        case .toolCalls(let fragments):
-                            for card in toolAccumulator.ingest(fragments) {
-                                continuation.yield(.toolCall(card))
-                            }
-                        case .done:
-                            for card in toolAccumulator.flush() {
-                                continuation.yield(.toolCall(card))
-                            }
-                            continuation.finish()
-                            return
-                        case nil:
-                            continue
-                        }
-                    }
-                    #else
-                    for try await line in bytes.lines {
-                        if Task.isCancelled {
-                            throw HermesError.cancelled
-                        }
-                        switch parser.consume(line: line) {
-                        case .delta(let text):
-                            continuation.yield(.content(text))
-                        case .reasoning(let text):
-                            continuation.yield(.reasoning(text))
-                        case .toolCalls(let fragments):
-                            for card in toolAccumulator.ingest(fragments) {
-                                continuation.yield(.toolCall(card))
-                            }
-                        case .done:
-                            for card in toolAccumulator.flush() {
-                                continuation.yield(.toolCall(card))
-                            }
-                            continuation.finish()
-                            return
-                        case nil:
-                            continue
-                        }
-                    }
-                    #endif
-                    // 服务端未发 [DONE] 就收尾：已产出内容照常成篇
-                    for card in toolAccumulator.flush() {
-                        continuation.yield(.toolCall(card))
-                    }
-                    continuation.finish()
-                } catch let error as HermesError {
-                    continuation.finish(throwing: error)
-                } catch is CancellationError {
-                    continuation.finish(throwing: HermesError.cancelled)
-                } catch {
-                    continuation.finish(throwing: mapNetworkError(error))
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
-        }
     }
 
     // MARK: - 任务制生成（/v1/runs，0.31.0）

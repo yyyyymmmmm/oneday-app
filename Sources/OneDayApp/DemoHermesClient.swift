@@ -183,35 +183,6 @@ struct DemoHermesClient: HermesClientProtocol {
         MainModelAssignment(owner: .gateway, model: "deepseek-flash")
     }
 
-    /// 演示流式：把定稿回复逐字慢速产出，演示态能看到
-    /// 「已出半截字＋流式光标」的流式效果；总时长约 14 秒。
-    func chatStream(
-        config: ServerConfig, apiKey: String, model: String, messages: [ChatMessage],
-        sessionID: String?
-    ) -> AsyncThrowingStream<ChatStreamEvent, Error> {
-        let reply = """
-        好。那我先从定时任务模块动手：列表、新建、暂停、立即触发、运行记录，五条接口都是现成的，第一版只做查看和启停，编辑放第二轮。做完先出包给你验，通过了我再碰技能和会话。
-        """
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                let characters = Array(reply)
-                var index = 0
-                while index < characters.count {
-                    if Task.isCancelled {
-                        continuation.finish(throwing: HermesError.cancelled)
-                        return
-                    }
-                    let next = min(index + 1, characters.count)
-                    continuation.yield(.content(String(characters[index..<next])))
-                    index = next
-                    try? await Task.sleep(for: .milliseconds(130))
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     // MARK: 任务制生成（0.31.0 演示等价）：提交即回
     // 假 run_id，事件流逐字产出定稿回复＋终态事件，
     // 状态查询恒 completed 带全文——演示态同样走
@@ -293,7 +264,7 @@ struct DemoHermesClient: HermesClientProtocol {
     func searchLayeredMemory(config: ServerConfig, apiKey: String, query: String, limit: Int, mode: String) async throws -> [MemorySearchHit] { throw HermesError.demoLimitReached }
     func memoryInsights(config: ServerConfig, apiKey: String) async throws -> [MemoryInsightItem] { throw HermesError.demoLimitReached }
 
-    /// 演示定稿回复（与 chatStream 旧演示同文）
+    /// 演示定稿回复
     static let demoReply = """
         好。那我先从定时任务模块动手：列表、新建、暂停、立即触发、运行记录，五条接口都是现成的，第一版只做查看和启停，编辑放第二轮。做完先出包给你验，通过了我再碰技能和会话。
         """

@@ -1,11 +1,13 @@
 import Foundation
 import OneDayCore
 
-/// 目标数据中枢（P4，0.11.0）：oneday-bridge 目标仓的
-/// 唯一状态面。口径（与 KanbanStore 同纪律）：
-/// ①桥未连接/未开通如实露（noKey/401＝钥匙问题、
-/// 集合 404 表示功能未开通）。②创建、表单与完成状态以服务端回读为准。
+/// 目标数据中枢：只认 Hermes 官方 kanban 板
+/// （/api/plugins/kanban/*），工作区文件回落路已于
+/// 治本一期整删。口径（与 KanbanStore 同纪律）：
+/// ①看板未开通/未连接如实露，不拿旧文件冒充。
+/// ②创建、表单与完成状态以服务端回读为准。
 /// ③已就绪时刷新失败保持旧数据不翻态。
+/// ④实时更新接 kanban WS /events，不轮询。
 @MainActor
 @Observable
 final class GoalsStore: TenantResettable {
@@ -17,12 +19,10 @@ final class GoalsStore: TenantResettable {
         case ready
     }
 
-    /// 数据源双模协商态：优先直连 Hermes 官方看板（`/api/plugins/kanban/*`），
-    /// 服务端未开启看板插件时自动无感回落工作区 `goals/INDEX.md`。
+    /// 数据源态：只认 kanban 板；unknown＝尚未拉到。
     enum DataSourceMode: Equatable {
         case unknown
         case kanban(board: String)
-        case markdown
     }
 
     private(set) var loadState: LoadState = .loading
@@ -87,12 +87,14 @@ final class GoalsStore: TenantResettable {
     /// 「拉过、确实为空」——空态不许靠猜）
     private(set) var detailLoadedIDs: Set<String> = []
 
-    private let client: OneDayBridgeClientProtocol
     private var activeLoad: UUID?
     /// 新鲜度门（§367）：读触发先过门，TTL 内零请求
     private var freshness = FreshnessGate(
         ttl: FreshnessGate.standardListTTL
     )
+    /// kanban /events 实时订阅（替代 30 秒指纹轮询）
+    private let liveSubscription = LiveChangeSubscription()
+    private var liveCursor: Int?
 
     // MARK: - 落盘快照（缓存优先，2026-12-02）
 
@@ -136,7 +138,6 @@ final class GoalsStore: TenantResettable {
     private var dataSourceModeTag: String {
         switch dataSourceMode {
         case .kanban(let board): return "kanban:\(board)"
-        case .markdown: return "markdown"
         case .unknown: return "unknown"
         }
     }
@@ -173,9 +174,8 @@ final class GoalsStore: TenantResettable {
             )
             dataSourceMode = .kanban(board: board)
             activeBoardSlug = payload.activeBoardSlug
-        } else if payload.dataSourceMode == "markdown" {
-            dataSourceMode = .markdown
         } else {
+            // 旧工作区模式快照不再播种（回落路已删）。
             return
         }
         availableBoards = payload.availableBoards
@@ -205,10 +205,8 @@ final class GoalsStore: TenantResettable {
     }
 
     init(
-        client: OneDayBridgeClientProtocol = NativeWorkspaceBridgeClient(),
         snapshotFileURL: URL = GoalsStore.defaultSnapshotFileURL
     ) {
-        self.client = client
         self.snapshotFileURL = snapshotFileURL
     }
 
@@ -217,13 +215,13 @@ final class GoalsStore: TenantResettable {
     }
 
     let organizer = GoalOrganizer()
-    var organizationBoard: String { isKanbanBacked ? "board-" + activeBoardSlug : "workspace" }
+    var organizationBoard: String { "board-" + activeBoardSlug }
     var organizationRows: [GoalPlacement] {
         var rows = organizer.records.values.filter { $0.folderName != nil }
         for (index, goal) in goals.enumerated() {
             var row = organizer.records[goal.id] ?? GoalPlacement(id: goal.id, parent: goal.parentId,
                 position: Double(index) * 1024, folderName: nil, category: goal.category,
-                isTask: isKanbanBacked)
+                isTask: true)
             if !row.categoryIsExplicit && row.category == nil {
                 row.category = goal.category ?? GoalCategorySuggestion.infer(from: goal.title + " " + goal.note)
             }
@@ -245,11 +243,59 @@ final class GoalsStore: TenantResettable {
         return organizationRows.filter { $0.parent == goalID }.compactMap { byID[$0.id] }
     }
 
-    // MARK: - 加载（Hermes 官方看板优先 ＋ Markdown 自动兜底）
+    // MARK: - 加载（只认 Hermes 官方看板）
+
+    /// 实时更新：接上游 kanban WS /events，事件
+    /// 到达走指纹重验；断线重连回读一次。不轮询。
+    func startLiveUpdates(appState: AppState) {
+        guard let config = appState.config,
+              case .kanban(let board) = dataSourceMode else { return }
+        var query = [URLQueryItem(name: "board", value: board)]
+        if let liveCursor {
+            query.append(URLQueryItem(
+                name: "since", value: String(liveCursor)
+            ))
+        }
+        liveSubscription.start(
+            appState: appState,
+            key: "goals-kanban:\(config.baseString):\(board)",
+            path: "/api/plugins/kanban/events",
+            query: query,
+            onFrame: { [weak self] text in
+                guard let self,
+                      let frame = LiveChangeSubscription
+                          .kanbanEventFrame(text)
+                else { return }
+                if let cursor = frame.cursor {
+                    self.liveCursor = cursor
+                }
+                guard frame.count > 0 else { return }
+                Task {
+                    await self.revalidateFingerprints(
+                        appState: appState
+                    )
+                }
+            },
+            onReconnect: { [weak self] in
+                guard let self else { return }
+                Task {
+                    await self.revalidateFingerprints(
+                        appState: appState
+                    )
+                }
+            }
+        )
+    }
+
+    func stopLiveUpdates() {
+        liveSubscription.stop()
+    }
 
     /// 切换多看板（服务端存在多个看板时由目标页头极简胶囊触发）
     func selectBoard(_ slug: String, appState: AppState) async {
         guard slug != activeBoardSlug else { return }
+        stopLiveUpdates()
+        liveCursor = nil
         activeLoad = nil
         organizer.reset()
         activeBoardSlug = slug
@@ -295,51 +341,20 @@ final class GoalsStore: TenantResettable {
         activeLoad = request
         defer { if activeLoad == request { activeLoad = nil } }
 
-        if (!appState.isDemo || appState.client is DemoHermesClient), await tryLoadFromKanban(appState: appState, now: now, request: request) {
+        if await tryLoadFromKanban(appState: appState, now: now, request: request) {
+            startLiveUpdates(appState: appState)
             return
         }
-
-        do {
-            let loaded = try await client.goals(config: config)
-            guard activeLoad == request, appState.config == config else { return }
-            if loaded.isEmpty, !goals.isEmpty {
-                // 路径甲兜底：已持有内容时空结果不整
-                // 表覆写、模式也不翻（撕裂读／假空防
-                // 线，与动态／点子同式）；保旧内容＋
-                // 标新鲜度，未归类附带面照常刷新
-                lastRefreshFailed = true
-                loadState = .ready
-                await refreshUngrouped(appState: appState)
-                return
-            }
-            dataSourceMode = .markdown
-            kanbanTasksByID = [:]
-            installLoadedGoals(loaded)
-            loadState = .ready
-            contentConfigKey = config.baseString
-            contentUpdatedAt = now
-            lastRefreshFailed = false
-            freshness.stamp(configKey: config.baseString, now: now)
-            persistSnapshot()
-            await refreshUngrouped(appState: appState)
-        } catch let error as OneDayBridgeError {
-            guard activeLoad == request, appState.config == config else { return }
-            if loadState == .ready {
-                lastRefreshFailed = true
-                return
-            }
-            loadState = Self.state(for: error)
-        } catch {
-            guard activeLoad == request, appState.config == config else { return }
-            if loadState == .ready {
-                lastRefreshFailed = true
-                return
-            }
-            loadState = .failed(L10n.string("目标没读出来，可能是网络或服务暂时没响应"))
+        // 看板插件未开通：如实露，不回落旧文件路。
+        if loadState != .ready {
+            loadState = .notConnected(
+                L10n.string("任务板还没有开通，目标暂时读不出来。")
+            )
         }
+        lastRefreshFailed = true
     }
 
-    /// 尝试从 Hermes 官方看板插件拉取任务并投影为目标列表；未开启看板插件时返回 false 触发无感回落
+    /// 从 Hermes 官方看板插件拉取任务并投影为目标列表；插件未开通返回 false
     private func tryLoadFromKanban(appState: AppState, now: Date, request: UUID) async -> Bool {
         guard let config = appState.config else { return false }
         var boardDirectoryAvailable = false
@@ -501,18 +516,6 @@ final class GoalsStore: TenantResettable {
             }
             return false
         }
-        if let fetched = try? await client.goals(config: config) {
-            guard appState.config == config, dataSourceMode == .markdown else { return false }
-            installLoadedGoals(fetched)
-            contentConfigKey = config.baseString
-            contentUpdatedAt = Date()
-            lastRefreshFailed = false
-            freshness.stamp(
-                configKey: config.baseString, now: Date()
-            )
-            persistSnapshot()
-            return true
-        }
         return false
     }
 
@@ -530,7 +533,8 @@ final class GoalsStore: TenantResettable {
     /// 上次装载名单的条目指纹集（G-3a 在面重验的比对底）
     private(set) var goalFingerprints: [String: String] = [:]
 
-    /// G-3a（2026-11-24）在面指纹重验：目标面可见期间定期轻拉对账
+    /// kanban 事件到达后的指纹重验：只在 /events
+    /// 推来变化时轻拉对账，不轮询
     func revalidateFingerprints(appState: AppState) async {
         guard loadState == .ready,
               let config = appState.config else { return }
@@ -548,20 +552,6 @@ final class GoalsStore: TenantResettable {
                 await loadDetail(appState: appState, goalID: gid)
             }
             return
-        }
-        guard let fetched = try? await client.goals(
-            config: config
-        ) else { return }
-        guard appState.config == config, dataSourceMode == .markdown, activeLoad == nil else { return }
-        var seen = Set<String>()
-        let unique = fetched.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
-        guard unique != goals else { return }
-        let changedIDs = unique.filter { goalFingerprints[$0.id] != ($0.entriesFingerprint ?? "") }.map(\.id)
-        installLoadedGoals(unique)
-        contentUpdatedAt = Date()
-        persistSnapshot()
-        for gid in changedIDs where detailLoadedIDs.contains(gid) {
-            await refetchEntries(appState: appState, goalID: gid)
         }
     }
 
@@ -704,28 +694,8 @@ final class GoalsStore: TenantResettable {
                 return nil
             }
         }
-        let suggestedCategory = category ?? GoalCategorySuggestion.infer(from: title + " " + note)
-        let request = BridgeGoalCreateRequest.make(
-            title: title, note: note,
-            parentId: parentId, category: suggestedCategory, idempotencyKey: personalTaskKey
-        )
-        do {
-            let created = try await client.createGoal(
-                config: config, request: request
-            )
-            await refetch(appState: appState)
-            if goals.contains(where: { $0.id == created.id }) {
-                return created.id
-            }
-            createError = L10n.string("目标已提交，但还没有在列表里确认出现，请关闭后刷新核对。")
-            return nil
-        } catch let error as OneDayBridgeError {
-            createError = Self.message(for: error)
-            return nil
-        } catch {
-            createError = L10n.string("目标创建失败，请稍后再试。")
-            return nil
-        }
+        createError = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return nil
     }
 
     // MARK: - 编辑保存（PATCH 全量→回读确认字段一致）
@@ -769,32 +739,8 @@ final class GoalsStore: TenantResettable {
                 return false
             }
         }
-        let request = BridgeGoalPatchRequest.edited(
-            title: title, note: note
-        )
-        do {
-            _ = try await client.patchGoal(
-                config: config, id: goalID, request: request
-            )
-            await refetch(appState: appState)
-            guard let current = goal(id: goalID) else {
-                notes[goalID] = L10n.string("保存已发出，但再确认时目标不见了，请刷新核对。")
-                return false
-            }
-            let confirmed = current.title == request.title
-                && current.note == request.note
-            if confirmed {
-                return true
-            }
-            notes[goalID] = L10n.string("保存已发出，但再确认时内容对不上，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("保存失败，请稍后再试。")
-            return false
-        }
+        notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return false
     }
 
     // MARK: - 删除（DELETE→回读确认消失才算完成）
@@ -825,26 +771,8 @@ final class GoalsStore: TenantResettable {
                 return false
             }
         }
-        do {
-            try await client.deleteGoal(config: config, id: goalID)
-            await refetch(appState: appState)
-            if goal(id: goalID) == nil {
-                return true
-            }
-            notes[goalID] = L10n.string("删除已发出，但列表里还在，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            // 记录本就已不在＝删除目的已达（回读同口径）
-            if case .recordGone = error {
-                await refetch(appState: appState)
-                return goal(id: goalID) == nil
-            }
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("删除失败，请稍后再试。")
-            return false
-        }
+        notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return false
     }
 
     // MARK: - 状态流转
@@ -887,76 +815,22 @@ final class GoalsStore: TenantResettable {
                 return false
             }
         }
-        do {
-            _ = try await client.patchGoalStatus(
-                config: config, id: goalID, status: status
-            )
-            let loaded = await refetch(appState: appState)
-            guard loaded, let current = goal(id: goalID) else {
-                notes[goalID] = L10n.string("状态已提交，但再确认时目标不见了，请刷新核对。")
-                return false
-            }
-            let confirmed = current.status == status
-                && (status == .completed
-                    ? current.completedAt != nil
-                    : current.completedAt == nil)
-            if confirmed {
-                return true
-            }
-            notes[goalID] = L10n.string("状态已提交，但再确认时对不上，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("状态更新失败，请稍后再试。")
-            return false
-        }
+        notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return false
     }
 
     // MARK: - 分类变更（0.40.0：PATCH {category}→回读确认）
 
-    /// 改/清分类：分类是独立动作（编辑 sheet 里改），走
-    /// 专用小体 PATCH、不混全量编辑；回读后分类与请求
-    /// 一致才算数。存量目标补分类也走这里（用户自选，
-    /// 系统不推断）
+    /// 改/清分类：分类归 organizer 布局账，看板
+    /// 本体无分类列（编辑面写布局账，不经此口）
     func setCategory(
         appState: AppState, goalID: String,
         category: GoalCategory?
     ) async -> Bool {
-        guard !actingIDs.contains(goalID) else { return false }
-        if case .kanban = dataSourceMode {
-            // 看板任务无独立分类列，避免误写 goals/INDEX.md 触发 recordGone 假报错
-            return true
-        }
-        guard let config = appState.config else {
-            notes[goalID] = L10n.string("尚未连接服务器。")
-            return false
-        }
-        actingIDs.insert(goalID)
-        notes.removeValue(forKey: goalID)
-        defer { actingIDs.remove(goalID) }
-        do {
-            _ = try await client.patchGoalCategory(
-                config: config, id: goalID, category: category
-            )
-            await refetch(appState: appState)
-            guard let current = goal(id: goalID) else {
-                notes[goalID] = L10n.string("分类已提交，但再确认时目标不见了，请刷新核对。")
-                return false
-            }
-            if current.category == category {
-                return true
-            }
-            notes[goalID] = L10n.string("分类已提交，但再确认时对不上，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("分类更新失败，请稍后再试。")
-            return false
-        }
+        // 看板任务无独立分类列，分类由 organizer
+        // 布局账承载；此处不写服务端，恒成功。
+        _ = (appState, goalID, category)
+        return true
     }
 
     // MARK: - 详情面（P2：条目流＋简报）
@@ -992,88 +866,28 @@ final class GoalsStore: TenantResettable {
             }
             return
         }
-        async let entriesFetch = client.goalEntries(
-            config: config, goalID: goalID
-        )
-        async let briefingsFetch = client.goalBriefings(
-            config: config, goalID: goalID
-        )
-        async let tasksFetch = client.goalTasks(
-            config: config, goalID: goalID
-        )
-        let entries = try? await entriesFetch
-        let briefings = try? await briefingsFetch
-        let tasks = try? await tasksFetch
-        guard appState.config == config, dataSourceMode == .markdown else { return }
-        if let entries {
-            entriesByGoal[goalID] = entries
-        }
-        if let briefings {
-            briefingsByGoal[goalID] = briefings
-        }
-        if let tasks {
-            goalTasksByGoal[goalID] = tasks
-        }
-        if entries != nil || briefings != nil {
-            detailLoadedIDs.insert(goalID)
-        }
-    }
-
-    private func refetchGoalTasks(
-        appState: AppState, goalID: String
-    ) async {
-        guard let config = appState.config else { return }
-        if let fetched = try? await client.goalTasks(
-            config: config, goalID: goalID
-        ) {
-            guard appState.config == config, dataSourceMode == .markdown else { return }
-            goalTasksByGoal[goalID] = fetched
-        }
-    }
-
-    private func refetchEntries(
-        appState: AppState, goalID: String
-    ) async {
-        guard let config = appState.config else { return }
-        if let fetched = try? await client.goalEntries(
-            config: config, goalID: goalID
-        ) {
-            guard appState.config == config, dataSourceMode == .markdown else { return }
-            entriesByGoal[goalID] = fetched
-            detailLoadedIDs.insert(goalID)
-        }
     }
 
     // MARK: - GD-3 打开记录 / GD-2 归组
 
-    /// 打开一封简报时记下打开时刻（GD-3）：只供台账
-    /// 看「写了没看」，不是用户写动作——失败静默、
-    /// 不打扰；成功后以桥的回执整行替换本地这封信
-    /// （lastOpenedAt 就此在本地可见）
+    /// 打开简报记录（简报面已退役，保留签名供
+    /// 呈现面调用，恒无操作）
     func markBriefingOpened(
         appState: AppState, goalID: String, briefingID: String
     ) async {
-        guard let config = appState.config else { return }
-        guard let updated = try? await client.markBriefingOpened(
-            config: config, goalID: goalID, briefingID: briefingID
-        ) else { return }
-        if var list = briefingsByGoal[goalID],
-           let idx = list.firstIndex(where: { $0.id == briefingID }) {
-            list[idx] = updated
-            briefingsByGoal[goalID] = list
-        }
+        // 简报面随工作区回落路退役（恒空），打开
+        // 记录无服务端落点，静默无操作。
+        _ = (appState, goalID, briefingID)
     }
 
     /// 未归类面静默刷新：失败保持旧值（与 load 同纪律，
     /// 附属读面不翻主状态）
     private func refreshUngrouped(appState: AppState) async {
-        guard let config = appState.config else { return }
-        if let response = try? await client.ungroupedTasks(
-            config: config
-        ) {
-            guard appState.config == config else { return }
-            installUngroupedTasks(response.items)
-        }
+        // 未归类面原为空桩（恒 []），随回落路删除
+        // 后保持空面；归组关系只看 organizer 布局账。
+        _ = appState
+        ungroupedTasks = []
+        ungroupedNote = nil
     }
 
     /// 未归类面装载收口（刷新/测试共用一个落点）
@@ -1111,26 +925,30 @@ final class GoalsStore: TenantResettable {
         guard ungroupedTasks.contains(where: {
             $0.taskId == taskID
         }) else { return }
-        guard let config = appState.config else {
+        guard appState.config != nil else {
             ungroupedNote = L10n.string("尚未连接服务器。")
             return
         }
         ungroupedNote = nil
         guard let row = applyOptimisticUngroup(taskID: taskID)
         else { return }
-        do {
-            _ = try await client.setTaskGoal(
-                config: config, taskID: taskID,
-                request: BridgeTaskGoalWrite(goalId: goalID)
-            )
-            await refreshUngrouped(appState: appState)
-            await refetchGoalTasks(appState: appState, goalID: goalID)
-        } catch let error as OneDayBridgeError {
+        await organizer.load(app: appState, board: organizationBoard)
+        let position = (organizationRows.last {
+            $0.parent == goalID
+        }?.position ?? 0) + 1024
+        var placement = organizer.records[taskID] ?? GoalPlacement(
+            id: taskID, position: position, isTask: true
+        )
+        placement.parent = goalID
+        placement.position = position
+        if await organizer.save(
+            placement, app: appState, board: organizationBoard
+        ) {
+            await loadDetail(appState: appState, goalID: goalID)
+        } else {
             restoreUngrouped(row)
-            ungroupedNote = Self.message(for: error)
-        } catch {
-            restoreUngrouped(row)
-            ungroupedNote = L10n.string("没归上组，任务还在未归类里，请稍后再试。")
+            ungroupedNote = organizer.error
+                ?? L10n.string("没归上组，任务还在未归类里，请稍后再试。")
         }
     }
 
@@ -1165,39 +983,15 @@ final class GoalsStore: TenantResettable {
                 return false
             }
         }
-        do {
-            let created = try await client.createGoalEntry(
-                config: config, goalID: goalID,
-                request: .userNote(body)
-            )
-            await refetchEntries(appState: appState, goalID: goalID)
-            // 条目流与目标视图的 latestEntry 是同一份事实
-            // 的两面：列表摘要靠 goals 回读，一并刷新
-            await refetch(appState: appState)
-            if entriesByGoal[goalID]?.contains(
-                where: { $0.id == created.id }
-            ) == true {
-                return true
-            }
-            notes[goalID] = L10n.string("进展已提交，但还没有在记录里确认出现，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("记录进展失败，请稍后再试。")
-            return false
-        }
+        notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return false
     }
 
     // MARK: - 委派「安排一件事」（0.40.0，§308 单轨改形）
 
-    /// §308 前是两步两账：App 直连任务板建卡、再回桥补
-    /// 关联，中途失败就留「卡在、关联不在」的半成品。
-    /// 现在一次调用走完：桥的 delegate 在同一操作里建卡
-    /// ＋写任务的 goalId 字段（桥是目标域属主、补 API
-    /// 不加桥），App 回读目标任务面确认新行出现才算
-    /// 完成；失败桥侧不落归属，如实留 notes，不假成功
+    /// 委派子任务：看板建卡＋organizer 布局账写
+    /// parent 归属，回读确认新行出现才算完成；
+    /// 失败如实留 notes，不假成功
     func delegateTask(
         appState: AppState, goalID: String, title: String
     ) async -> Bool {
@@ -1228,70 +1022,19 @@ final class GoalsStore: TenantResettable {
             notes[goalID] = createError ?? "待办没有确认创建，请刷新核对。"
             return false
         }
-        do {
-            let created = try await client.delegateGoalTask(
-                config: config, goalID: goalID,
-                request: BridgeGoalDelegateRequest(
-                    title: trimmedTitle,
-                    idempotencyKey: UUID().uuidString
-                )
-            )
-            await refetchEntries(appState: appState, goalID: goalID)
-            await refetchGoalTasks(appState: appState, goalID: goalID)
-            if created.taskId.hasPrefix("native-") || goalTasksByGoal[goalID]?.contains(
-                where: { $0.taskId == created.taskId }
-            ) == true {
-                return true
-            }
-            notes[goalID] = L10n.string("任务没有确认建成，请到中枢工作段核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("安排失败，请稍后再试。")
-            return false
-        }
+        notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
+        return false
     }
 
-    /// 删一条进展纠错（DELETE→回读确认消失才算完成）
+    /// 删一条进展（看板评论无删除口，如实拒绝）
     func deleteEntry(
         appState: AppState, goalID: String, entryID: String
     ) async -> Bool {
-        guard !actingIDs.contains(goalID) else { return false }
-        guard let config = appState.config else {
-            notes[goalID] = L10n.string("尚未连接服务器。")
-            return false
-        }
-        actingIDs.insert(goalID)
-        notes.removeValue(forKey: goalID)
-        defer { actingIDs.remove(goalID) }
-        do {
-            try await client.deleteGoalEntry(
-                config: config, goalID: goalID, entryID: entryID
-            )
-            await refetchEntries(appState: appState, goalID: goalID)
-            await refetch(appState: appState)
-            if entriesByGoal[goalID]?.contains(
-                where: { $0.id == entryID }
-            ) != true {
-                return true
-            }
-            notes[goalID] = L10n.string("删除已发出，但记录里还在，请刷新核对。")
-            return false
-        } catch let error as OneDayBridgeError {
-            if case .recordGone = error {
-                await refetchEntries(appState: appState, goalID: goalID)
-                return entriesByGoal[goalID]?.contains(
-                    where: { $0.id == entryID }
-                ) != true
-            }
-            notes[goalID] = Self.message(for: error)
-            return false
-        } catch {
-            notes[goalID] = L10n.string("删除进展失败，请稍后再试。")
-            return false
-        }
+        // 进展条目即看板评论，上游无删评论口；
+        // 如实说明，不假成功。
+        _ = (appState, entryID)
+        notes[goalID] = L10n.string("看板评论不支持删除。")
+        return false
     }
 
     // MARK: - Hermes 官方看板专属协同动作（催派执行 / AI 一键拆解 / 运行急停 / 释放认领）
@@ -1460,6 +1203,8 @@ final class GoalsStore: TenantResettable {
     }
 
     func resetForServerSwitch() {
+        stopLiveUpdates()
+        liveCursor = nil
         organizer.reset()
         activeLoad = nil
         loadState = .loading

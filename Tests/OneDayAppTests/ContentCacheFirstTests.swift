@@ -17,13 +17,8 @@ final class ContentCacheFirstTests: XCTestCase {
         AppState(client: DemoHermesClient(), demoMode: .connected)
     }
 
-    /// 目标簇专用夹具（2026-12-05 口径更新）：GoalsStore
-    /// 加载是「看板优先＋Markdown 兜底」——Demo 客户端
-    /// 能出演看板时看板路先赢、桥 Markdown 路永不被测。
-    /// 换全抛桩客户端：看板路要么被门跳过、要么抛错回
-    /// 落，兜底 Markdown 路（桥脚本计数）才真正被测——
-    /// 兜底路径钉测价值保住
-    private func makeMarkdownAppState() -> AppState {
+    /// 全抛桩夹具：看板路抛错，出演断网刷新失败
+    private func makeFailingAppState() -> AppState {
         AppState(client: FailingHermesClient(), demoMode: .connected)
     }
 
@@ -45,13 +40,6 @@ final class ContentCacheFirstTests: XCTestCase {
         BridgeIdea(
             id: id, title: "缓存点子 \(id)", detail: "细节",
             goalId: nil, createdAt: 1_700_000_000
-        )
-    }
-
-    private func sampleGoal(id: String) -> BridgeGoal {
-        BridgeGoal(
-            id: id, title: "缓存目标 \(id)", note: "",
-            createdAt: 1_700_000_000, updatedAt: 1_700_000_100
         )
     }
 
@@ -361,37 +349,28 @@ final class ContentCacheFirstTests: XCTestCase {
         XCTAssertTrue(store.lastRefreshFailed)
     }
 
-    // MARK: - 目标：失败保旧／无缓存诚实失败／空不覆写
+    // MARK: - 目标：失败保旧／无缓存诚实失败（只认 kanban）
 
     func testGoalsFailureKeepsCachedContent() async {
         let url = tempSnapshotURL("GoalListSnapshot-v1.json")
-        let appState = makeMarkdownAppState()
-        let goal = sampleGoal(id: "cachefix-goal-1")
-
-        let scriptA = BridgeScript()
-        scriptA.goalsList = [goal]
-        let storeA = GoalsStore(
-            client: ScriptedBridgeClient(script: scriptA),
-            snapshotFileURL: url
-        )
+        let appState = makeAppState()
+        let storeA = GoalsStore(snapshotFileURL: url)
         await storeA.load(appState: appState)
-        XCTAssertEqual(storeA.goals, [goal])
+        XCTAssertEqual(storeA.loadState, .ready)
+        XCTAssertFalse(storeA.goals.isEmpty)
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: url.path)
         )
+        let cached = storeA.goals
 
-        let scriptB = BridgeScript()
-        scriptB.goalsError = .failed("断网")
-        let storeB = GoalsStore(
-            client: ScriptedBridgeClient(script: scriptB),
-            snapshotFileURL: url
-        )
+        let storeB = GoalsStore(snapshotFileURL: url)
         let key = try! XCTUnwrap(appState.config?.baseString)
         storeB.seedFromCacheIfNeeded(configKey: key)
-        XCTAssertEqual(storeB.goals, [goal])
+        XCTAssertEqual(storeB.goals, cached)
         XCTAssertNil(storeB.staleNoticeText, "读取到缓存后，列表不应短暂多出时间提示行")
-        await storeB.load(appState: appState)
-        XCTAssertEqual(storeB.goals, [goal])
+        // 断网刷新失败：保旧内容＋新鲜度提示
+        await storeB.load(appState: makeFailingAppState())
+        XCTAssertEqual(storeB.goals, cached)
         XCTAssertEqual(storeB.loadState, .ready)
         XCTAssertTrue(storeB.lastRefreshFailed)
         XCTAssertNotNil(storeB.staleNoticeText)
@@ -399,33 +378,11 @@ final class ContentCacheFirstTests: XCTestCase {
 
     func testGoalsNoCacheFailureIsHonestFailure() async {
         let url = tempSnapshotURL("GoalListSnapshot-v1.json")
-        let script = BridgeScript()
-        script.goalsError = .failed("断网")
-        let store = GoalsStore(
-            client: ScriptedBridgeClient(script: script),
-            snapshotFileURL: url
-        )
-        await store.load(appState: makeMarkdownAppState())
+        let store = GoalsStore(snapshotFileURL: url)
+        await store.load(appState: makeFailingAppState())
         XCTAssertTrue(store.goals.isEmpty)
         XCTAssertNotEqual(store.loadState, .ready)
         XCTAssertNil(store.staleNoticeText)
-    }
-
-    func testGoalsEmptyRefreshDoesNotWipeContent() async {
-        let url = tempSnapshotURL("GoalListSnapshot-v1.json")
-        let appState = makeMarkdownAppState()
-        let goal = sampleGoal(id: "cachefix-goal-2")
-        let script = BridgeScript()
-        script.goalsList = [goal]
-        let store = GoalsStore(
-            client: ScriptedBridgeClient(script: script),
-            snapshotFileURL: url
-        )
-        await store.load(appState: appState)
-        script.goalsList = []
-        await store.load(appState: appState)
-        XCTAssertEqual(store.goals, [goal])
-        XCTAssertTrue(store.lastRefreshFailed)
     }
 
     // MARK: - 路径乙：开启态落盘不回落

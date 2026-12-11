@@ -41,6 +41,9 @@ final class CronStore {
     private var jobsRevision = 0
     private var loadedForConfig: ServerConfig?
     private var lastRunsLoadedForConfig: ServerConfig?
+    /// gateway cron.changed 实时订阅（替代轮询；
+    /// 本店原本无轮询环，事件到达即 refresh 对账）
+    private let liveSubscription = LiveChangeSubscription()
 
     init(appState: AppState) {
         self.appState = appState
@@ -82,14 +85,47 @@ final class CronStore {
 /// §416 新鲜度普查豁免：本店是范式源头——会话级单拉＋配置键失效＋写后 refresh 显式同步，严于 TTL 门，接门非等价（判定表见 DESIGN §416）
     /// 按需加载：已加载且服务器没变即跳过；在飞不重入
     func loadIfNeeded() async {
+        startLiveUpdates()
         if isLoading, loadingConfig == currentConfigKey { return }
         if hasLoaded, loadedForConfig == currentConfigKey { return }
         await refresh()
     }
 
+    /// 接 gateway WS cron.changed：jobs.json 一动
+    /// 服务端广播，本店 refresh 全面同步三面。
+    /// 每 socket 必发 client.capabilities 首帧
+    /// （server_requests=false：本订阅只听变更
+    /// 广播，不接审批/澄清请求）。
+    func startLiveUpdates() {
+        guard let config = currentConfigKey else { return }
+        liveSubscription.start(
+            appState: appState,
+            key: "cron:\(config.baseString)",
+            path: "/api/ws",
+            capabilitiesFrame: #"{"jsonrpc":"2.0","id":"cron-sub","method":"client.capabilities","params":{"server_requests":false,"client":{"name":"oneday","version":"1","kind":"mobile"}}}"#,
+            onFrame: { [weak self] text in
+                guard let self,
+                      LiveChangeSubscription.gatewayEventType(text)
+                          == "cron.changed",
+                      self.loadedForConfig == self.currentConfigKey
+                else { return }
+                Task { await self.refresh() }
+            },
+            onReconnect: { [weak self] in
+                guard let self, self.hasLoaded else { return }
+                Task { await self.refresh() }
+            }
+        )
+    }
+
+    func stopLiveUpdates() {
+        liveSubscription.stop()
+    }
+
     /// 强制重拉（下拉刷新/写动作后同步）：失败保留
     /// 上次名单、只立失败旗，不拿空数组冒充无任务
     func refresh() async {
+        startLiveUpdates()
         let config = currentConfigKey
         let request = UUID()
         refreshID = request

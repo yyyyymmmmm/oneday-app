@@ -82,16 +82,6 @@ struct CountingCatalogClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func chatStream(
-        config: ServerConfig, apiKey: String, model: String, messages: [ChatMessage],
-        sessionID: String?
-    ) -> AsyncThrowingStream<ChatStreamEvent, Error> {
-        return AsyncThrowingStream { continuation in
-            continuation.finish(
-                throwing: HermesError.unreachable("离线桩")
-            )
-        }
-    }
 
     func submitRun(
         config: ServerConfig, apiKey: String, sessionID: String,

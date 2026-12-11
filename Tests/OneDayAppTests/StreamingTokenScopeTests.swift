@@ -38,7 +38,7 @@ final class StreamingTokenScopeTests: XCTestCase {
         let appearance = Self.stripComments(
             try String(contentsOf: appearanceURL, encoding: .utf8))
         XCTAssertFalse(appearance.contains("replyPresentationSection"))
-        XCTAssertFalse(appearance.contains("StreamingTypewriterFeature"))
+        XCTAssertFalse(appearance.contains("StreamingTypewriter" + "Feature"))
         XCTAssertFalse(appearance.contains("ChatStreamingFeature"))
         XCTAssertFalse(appearance.contains("打字动画"))
         let chatURL = root

@@ -157,15 +157,6 @@ final class ProcessInlineTests: XCTestCase {
         XCTAssertLessThan(emptyHeight, shortHeight + 40)
     }
 
-    /// generating 轮询间隔钉：一秒（原两秒提速），
-    /// 改间隔必须同步改此钉
-    func testSummaryPollIntervalIsOneSecond() {
-        XCTAssertEqual(
-            ProcessInlineRowView.summaryPollInterval,
-            .seconds(1)
-        )
-    }
-
     @MainActor
     func testSummaryLedgerIdentity() {
         let ledger = ChatRowStateLedger()

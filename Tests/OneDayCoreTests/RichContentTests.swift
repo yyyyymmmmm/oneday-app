@@ -709,7 +709,7 @@ final class RichContentTests: XCTestCase {
         )
     }
 
-    // MARK: - 流式累积与 SSE
+    // MARK: - 流式工具分片累积
 
     func testStreamAccumulatorAssemblesFragments() {
         var accumulator = ToolCallStreamAccumulator()
@@ -742,20 +742,6 @@ final class RichContentTests: XCTestCase {
         XCTAssertEqual(tail.first?.title, "查找工具")
     }
 
-    func testSSEParserEmitsToolCallFragments() {
-        var parser = SSEParser()
-        let line = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"terminal","arguments":"{}"}}]},"finish_reason":null}]}"#
-        guard case .toolCalls(let fragments)? = parser.consume(line: line)
-        else {
-            XCTFail("应解析出工具分片事件")
-            return
-        }
-        XCTAssertEqual(fragments.count, 1)
-        XCTAssertEqual(fragments.first?.function?.name, "terminal")
-        // 正文分片优先级不变
-        let textLine = #"data: {"choices":[{"delta":{"content":"好"},"finish_reason":null}]}"#
-        XCTAssertEqual(parser.consume(line: textLine), .delta("好"))
-    }
 }
 
 extension RichContentTests {

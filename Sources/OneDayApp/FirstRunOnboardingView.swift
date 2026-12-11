@@ -2,12 +2,11 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 首次登录渐进式激活漏斗（大厂 Model-First + Permission Priming + Speculative Pre-warming）：
-/// 1. 第 1 步前置模型配置与连通实测：
-///    - 自动识别用户在网页端已配置好的服务商与默认模型，已通即可直接沿用；
-///    - 首次接入可同时设置默认模型；已有配置时沿用当前默认。
-/// 2. 第 2–6 步逐项权限预热（日历 → 待办提醒 → 位置 → 照片 → 通知），随时可跳过；
-/// 3. 收尾阶段在 1.5–5s 柔和过渡中后台预生成「初次见面」开场白，进聊天框 0ms 秒出（超时则无缝回落流式）。
+/// 首次登录渐进式激活漏斗（Model-First + Permission Priming）：
+/// 1. 第 1 步前置模型配置与连通实测；
+/// 2. 第 2–6 步逐项权限预热，随时可跳过；
+/// 3. 收尾直接进聊天，「初次见面」首轮走现行发送链生成
+///    （旧 chat completions 预热链已随死代码清仓删除）。
 struct FirstRunOnboardingView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,10 +35,6 @@ struct FirstRunOnboardingView: View {
     @State private var hasAutoProbedModel = false
     @State private var modelTestOutcome: ProviderConnectionOutcome?
     @State private var modelVerifiedOK = false
-
-    // 收尾后台预生成状态（Speculative Pre-warming）
-    @State private var isPreparingFirstWow = false
-    @State private var preparingHintText = "正在为你整理今天的安排…"
 
     /// 品牌强调色（Ivory Tide 2026-12-06 配色统一：强调蓝 #4176E6／暗 #7AAAFF）
     private static let brandAccent = DesignTokens.accent
@@ -84,10 +79,6 @@ struct FirstRunOnboardingView: View {
 
     var body: some View {
         Group {
-            if isPreparingFirstWow {
-                preparingFirstWowView
-                    .transition(.opacity)
-            } else {
                 VStack(spacing: 0) {
                     topProgressHeader
                         .padding(.top, OneDayMetrics.spacingXS)
@@ -113,11 +104,9 @@ struct FirstRunOnboardingView: View {
                         .padding(.top, OneDayMetrics.spacingS)
                         .padding(.bottom, OneDayMetrics.spacingL)
                 }
-            }
         }
         .background { IvoryMistCanvas() }
         .pageSelectionMotion(machine.currentIndex)
-        .pageSelectionMotion(isPreparingFirstWow)
         .onAppear {
             if !reduceMotion {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -147,36 +136,6 @@ struct FirstRunOnboardingView: View {
                 }
             }
         }
-    }
-
-    // MARK: - 收尾后台预热过渡页（吃掉大模型首字延迟，进聊天即刻秒出）
-
-    private var preparingFirstWowView: some View {
-        VStack(spacing: OneDayMetrics.spacingL) {
-            Spacer(minLength: 32)
-
-            DynamicPresenceOrbView(diameter: 108, motion: .creating)
-                .frame(height: 156)
-
-            VStack(spacing: 8) {
-                Text("正在初始化工作台")
-                    .font(.title2.weight(.bold))
-                    .tracking(-0.3)
-                    .foregroundStyle(DesignTokens.primaryText)
-                Text(preparingHintText)
-                    .font(.callout)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .contentTransition(.numericText())
-            }
-
-            ProgressView()
-                .tint(Self.brandAccent)
-                .padding(.top, 4)
-
-            Spacer(minLength: 32)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - 顶部：返回 + 步数 + 分段胶囊进度条
@@ -223,7 +182,7 @@ struct FirstRunOnboardingView: View {
                 if machine.currentStep.isPermissionStep {
                     Button {
                         Haptics.selection()
-                        Task { await finishWithPrewarm() }
+                        finishOnboarding()
                     } label: {
                         Text("跳过权限")
                             .font(.subheadline.weight(.medium))
@@ -764,83 +723,14 @@ struct FirstRunOnboardingView: View {
 
     private func advanceStep() {
         if !machine.advance() {
-            Task { await finishWithPrewarm() }
+            finishOnboarding()
         }
     }
 
-    /// 引导收尾：后台预生成「初次见面」开场白（吃掉模型首字延迟），
-    /// 最多等待 5.5 秒——拿到完整回复立即 0ms 呈现，超时则平滑进页走流式生成。
-    private func finishWithPrewarm() async {
-        guard !isPreparingFirstWow else { return }
-        guard hasConfiguredModels,
-              let config = appState.config,
-              let apiKey = appState.apiKey,
-              let model = activeModelDisplayName, !model.isEmpty
-        else {
-            Haptics.success()
-            onFinish(hasConfiguredModels)
-            return
-        }
-
-        isPreparingFirstWow = true
-        preparingHintText = "正在读取你刚授权的近期安排…"
-
-        let prompt = await FirstWowContextBuilder.buildPrompt(agentName: agentName)
-        preparingHintText = "\(agentName) 正在为你写第一句问候…"
-
-        let prefetched = await prefetchFirstWowGreeting(
-            config: config,
-            apiKey: apiKey,
-            model: model,
-            prompt: prompt,
-            timeoutSeconds: 5.5
-        )
-        if let prefetched, !prefetched.isEmpty {
-            appState.router.pendingFirstWowPrefetchedReply = prefetched
-        }
+    /// 引导收尾：直接进聊天，首轮问候走现行发送链。
+    private func finishOnboarding() {
         Haptics.success()
-        onFinish(true)
-    }
-
-    private func prefetchFirstWowGreeting(
-        config: ServerConfig,
-        apiKey: String,
-        model: String,
-        prompt: String,
-        timeoutSeconds: Double
-    ) async -> String? {
-        let client = appState.client
-        return await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                var buffer = ""
-                let stream = client.chatStream(
-                    config: config,
-                    apiKey: apiKey,
-                    model: model,
-                    messages: [ChatMessage(role: "user", content: prompt)],
-                    sessionID: nil
-                )
-                do {
-                    for try await event in stream {
-                        if Task.isCancelled { return nil }
-                        if case .content(let delta) = event {
-                            buffer.append(delta)
-                        }
-                    }
-                    let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return trimmed.isEmpty ? nil : trimmed
-                } catch {
-                    return nil
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        onFinish(hasConfiguredModels)
     }
 
     private func handleModelContinueTap() async {

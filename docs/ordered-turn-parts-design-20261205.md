@@ -1,5 +1,8 @@
 # 有序部件架构对位表（2026-12-05）
 
+> **2026-12-11 治本一期线 C 更新**：历史映射与渲染投影的未接线部（`init(history:)`/`renderItems`/`processFold`）已删除重写，分段真源改 `SegmentReducer`＋`SegmentProjection`，正本见 `docs/spec/segment-reducer.md`；本文其余内容为历史设计记录。
+
+
 ## 结论
 现聊天呈现不是单一模型：`LiveTurnTimeline` 管行序、`StreamSegmentAssembler` 管正文段、`ChatLiveTurnStore.publishedText` 管上屏快照、`liveToolCards` 管交互卡、落定后 `ChatEntry + traceGroup + settledProcessUnitRow` 再重排一次。活动行虽已派生文案，仍是 `nativeRows()` 尾部独立实体行；正文气泡与活动行分属两套行装配，故会出现终条气泡已出、尾部仍挂「正在回复」。
 

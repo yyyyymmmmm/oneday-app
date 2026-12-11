@@ -535,10 +535,8 @@ final class AppRouter {
     var drawerDeletedThreadID: UUID?
     /// 首次登录引导完成后的「初次见面」首聊惊艳请求：
     /// ConnectView 完成模型配置实测与权限预热后置位，
-    /// ChatView 消费后自动新建独立旁聊并直接呈现预热好的首轮问候（或无缝接管流式生成），随即清零。
+    /// ChatView 消费后自动新建独立旁聊并走现行发送链生成首轮问候，随即清零。
     var pendingFirstWowOnboarding = false
-    /// 首次引导收尾阶段后台预热生成的「初次见面」开场白（有值则进页 0ms 秒出，无值则回落实时流式生成）
-    var pendingFirstWowPrefetchedReply: String?
 
     /// 切换服务器或退出登录时清空全部跨服务器导航意图，防止旧服深链误触发在新服上
     func resetForServerSwitch() {

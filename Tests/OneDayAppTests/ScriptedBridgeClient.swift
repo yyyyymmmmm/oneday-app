@@ -24,32 +24,24 @@ final class BridgeScript: @unchecked Sendable {
     var patchIdeaCount = 0
     var generationInfoCount = 0
 
-    var goalsCount = 0
-    var createGoalCount = 0
-    var ungroupedCount = 0
-    var goalEntriesCount = 0
 
     var feedPostsResult: [BridgeFeedPost] = []
     /// 简报脚本值（§473 件一）：设了才出演 feedBrief，
     /// 未设维持旧桩（抛错、调用方 try? 降级）
     var feedBriefResult: BridgeBriefDoc?
     var ideasList: [BridgeIdea] = []
-    var goalsList: [BridgeGoal] = []
-    /// 三集合读抛错开关（缓存优先钉测，2026-12-02）：
+    /// 集合读抛错开关（缓存优先钉测，2026-12-02）：
     /// 设了则对应集合读先抛此错（出演弱网读失败），
     /// 供「失败保旧内容／诚实失败态」断言
     var feedPostsError: OneDayBridgeError?
     var ideasError: OneDayBridgeError?
-    var goalsError: OneDayBridgeError?
     /// 写后可见性延迟出演（2026-12-02）：>0 时
     /// ideas() 先回 ideasStaleList 并递减——出演刚
     /// 写完立刻读还读到旧文件的窗口，供回写三分验
     /// 核钉测把「读到旧值」与「读失败」分开出演
     var ideasStaleReads = 0
     var ideasStaleList: [BridgeIdea] = []
-    var entriesByGoal: [String: [BridgeGoalEntry]] = [:]
     private var createdIdeaSeq = 0
-    private var createdGoalSeq = 0
 
     func nextCreatedIdea() -> BridgeIdea {
         createdIdeaSeq += 1
@@ -62,16 +54,6 @@ final class BridgeScript: @unchecked Sendable {
         return idea
     }
 
-    func nextCreatedGoal() -> BridgeGoal {
-        createdGoalSeq += 1
-        let goal = BridgeGoal(
-            id: "goal-created-\(createdGoalSeq)",
-            title: "脚本新建目标", note: "",
-            createdAt: 1, updatedAt: 1
-        )
-        goalsList.append(goal)
-        return goal
-    }
 }
 
 /// 桥脚本客户端（§367）：供 CacheFreshnessGateC1Tests
@@ -194,106 +176,6 @@ struct ScriptedBridgeClient: OneDayBridgeClientProtocol {
         config: ServerConfig
     ) async throws -> BridgeGenerationInfo {
         script.generationInfoCount += 1
-        throw stub
-    }
-
-    // MARK: - 目标
-
-    func goals(config: ServerConfig) async throws -> [BridgeGoal] {
-        script.goalsCount += 1
-        if let error = script.goalsError { throw error }
-        return script.goalsList
-    }
-
-    func createGoal(
-        config: ServerConfig, request body: BridgeGoalCreateRequest
-    ) async throws -> BridgeGoal {
-        script.createGoalCount += 1
-        return script.nextCreatedGoal()
-    }
-
-    func patchGoal(
-        config: ServerConfig, id: String,
-        request body: BridgeGoalPatchRequest
-    ) async throws -> BridgeGoal {
-        throw stub
-    }
-
-    func deleteGoal(config: ServerConfig, id: String) async throws {
-        throw stub
-    }
-
-    func patchGoalStatus(
-        config: ServerConfig, id: String, status: GoalStatus
-    ) async throws -> BridgeGoal {
-        throw stub
-    }
-
-    func goalEntries(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeGoalEntry] {
-        script.goalEntriesCount += 1
-        if let entries = script.entriesByGoal[goalID] {
-            return entries
-        }
-        throw stub
-    }
-
-    func createGoalEntry(
-        config: ServerConfig, goalID: String,
-        request body: BridgeGoalEntryCreateRequest
-    ) async throws -> BridgeGoalEntry {
-        throw stub
-    }
-
-    func deleteGoalEntry(
-        config: ServerConfig, goalID: String, entryID: String
-    ) async throws {
-        throw stub
-    }
-
-    func goalBriefings(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeBriefing] {
-        throw stub
-    }
-
-    func markBriefingOpened(
-        config: ServerConfig, goalID: String, briefingID: String
-    ) async throws -> BridgeBriefing {
-        throw stub
-    }
-
-    func goalTasks(
-        config: ServerConfig, goalID: String
-    ) async throws -> [BridgeGoalTask] {
-        throw stub
-    }
-
-    func ungroupedTasks(
-        config: ServerConfig
-    ) async throws -> BridgeUngroupedTasksResponse {
-        script.ungroupedCount += 1
-        throw stub
-    }
-
-    func patchGoalCategory(
-        config: ServerConfig, id: String, category: GoalCategory?
-    ) async throws -> BridgeGoal {
-        throw stub
-    }
-
-    func delegateGoalTask(
-        config: ServerConfig, goalID: String,
-        request body: BridgeGoalDelegateRequest
-    ) async throws -> BridgeGoalDelegateResponse {
-        throw stub
-    }
-
-    func setTaskGoal(
-        config: ServerConfig, taskID: String,
-        request body: BridgeTaskGoalWrite
-    ) async throws -> BridgeTaskGoalAssignment {
         throw stub
     }
 

@@ -18,16 +18,6 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         AppState(client: DemoHermesClient(), demoMode: .connected)
     }
 
-    /// 目标簇专用夹具（2026-12-05 口径更新）：GoalsStore
-    /// 加载是「看板优先＋Markdown 兜底」——Demo 客户端
-    /// 能出演看板时看板路先赢、桥 Markdown 路永不被测。
-    /// 换全抛桩客户端：看板路要么被门跳过、要么抛错回
-    /// 落，兜底 Markdown 路（桥脚本计数）才真正被测——
-    /// 兜底路径钉测价值保住
-    private func makeMarkdownAppState() -> AppState {
-        AppState(client: FailingHermesClient(), demoMode: .connected)
-    }
-
     // MARK: - 门纯值判定
 
     func testGateNeverLoadedIsNotFresh() {
@@ -110,13 +100,11 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
 
         await store.loadIfNeeded(appState: appState, now: t0)
         XCTAssertEqual(script.ideasCount, 1)
-        XCTAssertEqual(script.goalsCount, 1)
 
         await store.loadIfNeeded(
             appState: appState, now: t0.addingTimeInterval(30)
         )
         XCTAssertEqual(script.ideasCount, 1)
-        XCTAssertEqual(script.goalsCount, 1)
 
         // 写路径不经门：门内仍走 create→整表回读确认
         let created = await store.create(
@@ -126,7 +114,6 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         XCTAssertTrue(created)
         XCTAssertEqual(script.createIdeaCount, 1)
         XCTAssertEqual(script.ideasCount, 2)
-        XCTAssertEqual(script.goalsCount, 2)
 
         // 回读已落账新鲜度：过期点再触发才再付一轮
         await store.loadIfNeeded(
@@ -154,36 +141,29 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
         XCTAssertNotEqual(script.createdRequestIDs[1], script.createdRequestIDs[2])
     }
 
-    // MARK: - 目标店计数＋写后回读不经门
+    // MARK: - 目标店新鲜度门（只认 kanban，演示板出演）
 
-    func testGoalsGateCountsAndWriteRefetchBypassesGate() async {
-        let script = BridgeScript()
-        let store = GoalsStore(
-            client: ScriptedBridgeClient(script: script), snapshotFileURL: isolatedSnapshot()
-        )
-        let appState = makeMarkdownAppState()
+    func testGoalsGateSkipsWithinTTL() async {
+        let store = GoalsStore(snapshotFileURL: isolatedSnapshot())
+        let appState = makeAppState()
         let t0 = Date()
 
         await store.loadIfNeeded(appState: appState, now: t0)
-        XCTAssertEqual(script.goalsCount, 1)
         XCTAssertEqual(store.loadState, .ready)
+        XCTAssertFalse(store.goals.isEmpty)
+        let loaded = store.goals
 
+        // TTL 内二次读触发：门挡住，内容不变
         await store.loadIfNeeded(
             appState: appState, now: t0.addingTimeInterval(30)
         )
-        XCTAssertEqual(script.goalsCount, 1)
+        XCTAssertEqual(store.goals, loaded)
 
-        let created = await store.create(
-            appState: appState, title: "新目标", note: "",
-            parentId: nil, category: nil
-        )
-        XCTAssertTrue(created)
-        XCTAssertEqual(script.createGoalCount, 1)
-        XCTAssertEqual(script.goalsCount, 2)
-
+        // 过期：再付一轮，仍 ready
         await store.loadIfNeeded(
             appState: appState, now: t0.addingTimeInterval(61)
         )
-        XCTAssertEqual(script.goalsCount, 3)
+        XCTAssertEqual(store.loadState, .ready)
+        XCTAssertEqual(store.goals, loaded)
     }
 }

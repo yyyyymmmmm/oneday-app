@@ -594,10 +594,9 @@ final class FeedStore {
     }
 
     func deletePost(appState: AppState, post: BridgeFeedPost) async {
-        // 简报文件帖（briefings/*.md 拆条，id 是文件
-        // 路径不是 native-feed: 数字）：桥上没有这条
-        // 的服务端删除——走种子帖同式本地标记删除，
-        // 删了不复活；不许调桥等一个必败的回执
+        // 非原生帖（存量缓存里的旧文件帖，id 不是
+        // native-feed: 数字）：服务端没有这条——走
+        // 种子帖同式本地标记删除，删了不复活
         if NativeFeedIdeasID.feedID(post.id) == nil {
             deleteBriefingPostLocally(post)
             return
@@ -624,7 +623,7 @@ final class FeedStore {
         }
     }
 
-    /// 简报文件帖本地删除（与 deleteSeed 同式）：只
+    /// 存量旧帖本地删除（与 deleteSeed 同式）：只
     /// 落本地墓碑标记＋快照，本机不再呈现；下轮拉
     /// 取经 installLoadedPosts 过滤，不复活
     private func deleteBriefingPostLocally(_ post: BridgeFeedPost) {
