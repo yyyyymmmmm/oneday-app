@@ -35,9 +35,12 @@ services:
   # Idempotent; safe on every `up`; upgrade keeps entries (data vol).
   plugin-init:
     <<: *hermes
-    command: ["sh", "-c", "hermes plugins enable oneday && hermes plugins enable basic"]
+    command: ["sh", "-c", "hermes plugins enable oneday && hermes plugins enable basic && printf %s \"$$INSTANCE_PASSWORD\" | hermes webapp password --username \"$$INSTANCE_LOGIN\" --password-stdin"]
     restart: "no"
-    environment: *auth-env
+    environment:
+      <<: *auth-env
+      INSTANCE_LOGIN: ${INSTANCE_LOGIN:?set the instance login}
+      INSTANCE_PASSWORD: ${INSTANCE_PASSWORD:?set the instance password}
 
   gateway:
     <<: *hermes
