@@ -2,9 +2,8 @@ import Foundation
 import OneDayCore
 import SwiftUI
 
-/// WS 只读同步连接层（一期第 3/4 条）：/api/ws canonical
-/// authority 长连接，替代轮询哨兵与事件总线演示面。
-/// 发送本期仍走 runs，本层只做：握手（每 socket 必发
+/// WS canonical 连接层（一期同步 + 二期发送动词）：
+/// /api/ws canonical authority 长连接。握手（每 socket 必发
 /// client.capabilities + client.hello 单往返拿水位回放）、
 /// sessions.changed 驱动名单同步、直播帧推进水位、
 /// 断线 full-jitter 重连梯（0.3s 基、15s 封顶）。
@@ -22,6 +21,8 @@ final class GatewaySyncClient {
     var onSnapshotNeeded: ((String) -> Void)?
     /// hello 完成（staged drain / 回前台重读的就绪信号）。
     var onReady: (() -> Void)?
+    /// canonical 直播事件（message/tool/session.info 等原始帧字典）。
+    var onCanonicalEvent: (([String: Any]) -> Void)?
 
     private var loopTask: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -236,6 +237,10 @@ final class GatewaySyncClient {
             }
             return
         }
+        if let root = try? JSONSerialization.jsonObject(with: data)
+            as? [String: Any], root["method"] != nil || root["type"] != nil {
+            onCanonicalEvent?(root)
+        }
         if let event = GatewaySessionEvent.parseLiveFrame(data) {
             book.record(
                 sessionID: event.sessionID,
@@ -371,6 +376,71 @@ final class GatewaySyncClient {
             window: window,
             watermark: mark
         )
+    }
+
+    // MARK: - canonical RPC（二期发送/忙时/未知态/停止/附件）
+
+    /// 通用 canonical RPC：回帧 result 字典，超时/断线返回 nil
+    /// （调用方按未知态处置：同 submission_id 重发或 receipt 查账，
+    /// 不做文本对账）。error 帧同样返回 nil 并记 lastError。
+    func rpc(_ verb: CanonicalVerb, params: [String: Any],
+             timeout: Double = 15) async -> [String: Any]? {
+        guard let socket, isReady else { return nil }
+        let id = claimID()
+        let resultTask = Task { await awaitResult(id: id) }
+        guard let frame = GatewayHandshake.requestFrame(
+            id: id, method: verb.rawValue, params: params) else { return nil }
+        do { try await socket.send(.data(frame)) } catch { return nil }
+        guard let box = await awaitWithTimeout(resultTask, seconds: timeout)
+        else { return nil }
+        return box.dict
+    }
+
+    func submit(sessionID: String, submissionID: String, text: String,
+                attachments: [CanonicalAttachment] = []) async -> CanonicalAdmission? {
+        guard let r = await rpc(.submit, params: CanonicalWire.params(
+            .submit, sessionID: sessionID, submissionID: submissionID,
+            text: text, attachments: attachments)) else { return nil }
+        return CanonicalAdmission.parse(r)
+    }
+    func receipt(sessionID: String, admissionID: String) async -> CanonicalAdmission? {
+        guard let r = await rpc(.receipt, params: CanonicalWire.params(
+            .receipt, sessionID: sessionID, admissionID: admissionID)) else { return nil }
+        return CanonicalAdmission.parse(r)
+    }
+    func resolveUnknown(sessionID: String, admissionID: String,
+                        generation: Int?) async -> CanonicalAdmission? {
+        guard let r = await rpc(.resolveUnknown, params: CanonicalWire.params(
+            .resolveUnknown, sessionID: sessionID, admissionID: admissionID,
+            generation: generation)) else { return nil }
+        return CanonicalAdmission.parse(r)
+    }
+    func steer(sessionID: String, text: String, generation: Int?) async -> Bool {
+        await rpc(.steer, params: CanonicalWire.params(
+            .steer, sessionID: sessionID, text: text, generation: generation)) != nil
+    }
+    func interrupt(sessionID: String, generation: Int?,
+                   holdQueue: Bool = true) async -> Bool {
+        await rpc(.interrupt, params: CanonicalWire.params(
+            .interrupt, sessionID: sessionID, generation: generation,
+            holdQueue: holdQueue)) != nil
+    }
+    func cancelQueued(sessionID: String, admissionID: String) async -> Bool {
+        await rpc(.cancel, params: CanonicalWire.params(
+            .cancel, sessionID: sessionID, admissionID: admissionID)) != nil
+    }
+    func resumeQueue(sessionID: String) async -> Bool {
+        await rpc(.resumeQueue, params: CanonicalWire.params(
+            .resumeQueue, sessionID: sessionID)) != nil
+    }
+    /// 结构化附件：图片字节经 image.attach_bytes 上传，文件经
+    /// file.attach，submit 只带 attachments[{path,mime}]。
+    func attachImageBytes(sessionID: String, base64: String) async -> CanonicalAttachment? {
+        var params = CanonicalWire.params(.imageAttachBytes, sessionID: sessionID)
+        params["content_base64"] = base64
+        guard let r = await rpc(.imageAttachBytes, params: params),
+              let path = r["path"] as? String else { return nil }
+        return CanonicalAttachment(path: path, mime: r["mime"] as? String)
     }
 
     // MARK: - 工具
