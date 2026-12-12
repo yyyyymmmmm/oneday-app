@@ -1467,12 +1467,13 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         attachments = (try? container.decodeIfPresent(
             [BridgeDelivery].self, forKey: .attachments
         )) ?? []
-        submissionID = (try? container.decodeIfPresent(
+        let sidPrimary: String? = (try? container.decodeIfPresent(
             String.self, forKey: .submissionID)) ?? nil
-            ?? ((try? container.decodeIfPresent(
-                String.self, forKey: .inputID)) ?? nil)
-            ?? ((try? container.decodeIfPresent(
-                String.self, forKey: .clientMessageID)) ?? nil)
+        let sidInput: String? = (try? container.decodeIfPresent(
+            String.self, forKey: .inputID)) ?? nil
+        let sidClient: String? = (try? container.decodeIfPresent(
+            String.self, forKey: .clientMessageID)) ?? nil
+        submissionID = sidPrimary ?? sidInput ?? sidClient
     }
 
     /// 测试与拼装用直构（解码路径外）
