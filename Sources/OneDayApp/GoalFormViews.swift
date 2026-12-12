@@ -26,7 +26,11 @@ struct GoalEditView: View {
         let goal = store.goal(id: goalID)
         _title = State(initialValue: goal?.title ?? "")
         _note = State(initialValue: goal?.note ?? "")
-        _category = State(initialValue: goal?.category)
+        // 分类读布局账呈现值（与列表同一份），看板
+        // 任务本体无分类列、恒为 nil，不许拿它当初值
+        _category = State(
+            initialValue: store.effectiveCategory(goalID: goalID)
+        )
     }
 
     private var acting: Bool {
@@ -100,7 +104,7 @@ struct GoalEditView: View {
             saveError = store.notes[goalID]
             return
         }
-        if store.goal(id: goalID)?.category != category {
+        if store.effectiveCategory(goalID: goalID) != category {
             let categoryOK = await store.setCategory(
                 appState: appState, goalID: goalID, category: category
             )

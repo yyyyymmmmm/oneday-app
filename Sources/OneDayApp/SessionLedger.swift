@@ -1179,11 +1179,15 @@ final class SessionLedger {
     /// 登录 / 冷启后对账入口（大厂：服务端是唯一真源）：
     /// 拉齐 `/api/sessions` → 清本机一切对不上的会话缓存，
     /// 并在确有幽灵时作废依赖服务端的内存店（目标/定时/中枢等）。
+    /// 返回本轮是否完整对账成功（名单完整且已落
+    /// 位）：调用方据此记账，失败/不完整不标记已
+    /// 处理，下一次触发照旧重试
+    @discardableResult
     func reconcileAfterConnect(
         appState: AppState,
         modelContext: ModelContext
-    ) async {
-        guard !appState.isDemo, appState.phase == .connected else { return }
+    ) async -> Bool {
+        guard !appState.isDemo, appState.phase == .connected else { return false }
         let generation = appState.accountGeneration
         let threadsBefore = (try? modelContext.fetch(
             FetchDescriptor<ChatThread>()
@@ -1194,23 +1198,29 @@ final class SessionLedger {
                 localThreads: threadsBefore,
                 modelContext: modelContext
             )
-            guard generation == appState.accountGeneration else { return }
+            guard generation == appState.accountGeneration else { return false }
             let threadsAfter = (try? modelContext.fetch(
                 FetchDescriptor<ChatThread>()
             )) ?? []
-            if case .complete = liveCompleteness {
-                appState.invalidateCachesAfterServerTruthReconcile(
-                    didPurgeLocalSessions: !purged.isEmpty,
-                    survivingThreadIDs: Set(threadsAfter.map(\.id))
+            guard case .complete = liveCompleteness else {
+                ChatDiagTrace.record(
+                    "登录后全量对账未完成：名单不完整，本轮不记账、下次触发重试"
                 )
+                return false
             }
+            appState.invalidateCachesAfterServerTruthReconcile(
+                didPurgeLocalSessions: !purged.isEmpty,
+                survivingThreadIDs: Set(threadsAfter.map(\.id))
+            )
             ChatDiagTrace.record(
                 "登录后全量对账完成 before=\(threadsBefore.count) after=\(threadsAfter.count) purged=\(purged.count) live=\(liveSessionIDs.count)"
             )
+            return true
         } catch {
             let detail = (error as? HermesError)?.diagnosticDetail
                 ?? error.localizedDescription
             ChatDiagTrace.record("登录后全量对账失败：\(detail)")
+            return false
         }
     }
 

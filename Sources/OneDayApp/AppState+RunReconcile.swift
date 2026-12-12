@@ -47,10 +47,33 @@ extension AppState {
     ) async {
         guard !isDemo, config != nil,
               let apiKey, !apiKey.isEmpty else { return }
-        guard !appRunReconcilePassInFlight else { return }
         let generation = accountGeneration
-        appRunReconcilePassInFlight = true
-        defer { if accountGeneration == generation { appRunReconcilePassInFlight = false } }
+        // 运行期新触发（哨兵回铃/网络恢复）合并成
+        // 一次补跑：本轮快照之后落定的 run 不再等
+        // 下一次外部触发才被看见
+        guard appRunReconcileGate.request() else { return }
+        while true {
+            await performAppRunReconcilePass(
+                context: context, generation: generation
+            )
+            // 换账号时闸已重置，旧轮次不碰新账号的闸
+            guard accountGeneration == generation else { return }
+            switch appRunReconcileGate.finishPass(
+                success: true
+            ) {
+            case .done:
+                return
+            case .rerun:
+                continue
+            }
+        }
+    }
+
+    private func performAppRunReconcilePass(
+        context: ModelContext, generation: UUID
+    ) async {
+        guard !isDemo, config != nil,
+              let apiKey, !apiKey.isEmpty else { return }
         // 与回前台同口径：先轻验对话网关（401 自
         // 动用密码静默换票），免得整轮撞失效钥白跑
         await verifyGatewayReadinessIfNeeded()

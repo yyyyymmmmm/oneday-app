@@ -642,11 +642,16 @@ final class AppState {
     /// 同时只许一轮（SessionHistoryBackfiller 的防
     /// 重入契约由调用方守）
     private(set) var tailSyncInFlightThreadIDs: Set<UUID> = []
-    /// App 级对账整轮在飞闸（触发源三处：回前台/
-    /// 网络恢复/哨兵回铃——同拍并发只许一轮在跑）
-    var appRunReconcilePassInFlight = false
-    var lifecycleOrchestrationInFlight = false
-    var lastSceneActiveLifecyclePassAt: Date?
+    /// App 级对账触发闸（触发源三处：回前台/网络
+    /// 恢复/哨兵回铃）：同拍只许一轮在跑，运行期
+    /// 新触发合并成一次补跑、不丢弃
+    var appRunReconcileGate = CoalescingTriggerGate()
+    /// 生命周期编排触发闸：同上口径；被合并触发的
+    /// 标签与会话对账闭包留最新一份供补跑
+    var lifecycleGate = CoalescingTriggerGate()
+    var pendingLifecycleTrigger: String?
+    var pendingLifecycleReconcileSessions:
+        (() async -> Void)?
 
     func claimForegroundRun(threadID: UUID) {
         foregroundRunThreadIDs.insert(threadID)
@@ -1812,9 +1817,10 @@ final class AppState {
         accountDefaults = defaults
         loadSessionModelChoices()
         selfDecidedApprovalIDs = defaults.map { AppPreferences.loadSelfDecidedApprovalIDs(defaults: $0) } ?? []
-        lifecycleOrchestrationInFlight = false
-        lastSceneActiveLifecyclePassAt = nil
-        appRunReconcilePassInFlight = false
+        lifecycleGate.reset()
+        pendingLifecycleTrigger = nil
+        pendingLifecycleReconcileSessions = nil
+        appRunReconcileGate.reset()
         for task in backgroundRunWatchers.values { task.cancel() }
         backgroundRunWatchers.removeAll()
         runningThreadIDs = []
@@ -2535,18 +2541,54 @@ extension AppState {
         reconcileSessions: ( () async -> Void)? = nil
     ) async {
         guard phase == .connected else { return }
-        guard !lifecycleOrchestrationInFlight else { return }
-        if trigger == "sceneActive",
-           let last = lastSceneActiveLifecyclePassAt,
-           Date().timeIntervalSince(last) < 20 {
+        let generation = accountGeneration
+        // 运行期新触发合并成一次补跑（最新标签/闭包
+        // 为准），不再因在飞或回前台节流被丢弃——
+        // 节流窗内的数据变化同样要对账
+        guard lifecycleGate.request() else {
+            pendingLifecycleTrigger = trigger
+            if let reconcileSessions {
+                pendingLifecycleReconcileSessions =
+                    reconcileSessions
+            }
             return
         }
-        let generation = accountGeneration
-        lifecycleOrchestrationInFlight = true
-        defer { if accountGeneration == generation { lifecycleOrchestrationInFlight = false } }
-        if trigger == "sceneActive" {
-            lastSceneActiveLifecyclePassAt = Date()
+        var currentTrigger = trigger
+        var currentReconcileSessions = reconcileSessions
+        while true {
+            await performLifecycleOrchestrationPass(
+                trigger: currentTrigger,
+                modelContext: modelContext,
+                generation: generation,
+                reconcileSessions: currentReconcileSessions
+            )
+            // 换账号时闸已由 installChatStores 重置，
+            // 旧轮次不再碰新账号的闸
+            guard generation == accountGeneration else { return }
+            switch lifecycleGate.finishPass(success: true) {
+            case .done:
+                pendingLifecycleTrigger = nil
+                pendingLifecycleReconcileSessions = nil
+                return
+            case .rerun:
+                currentTrigger = pendingLifecycleTrigger
+                    ?? currentTrigger
+                currentReconcileSessions =
+                    pendingLifecycleReconcileSessions
+                    ?? currentReconcileSessions
+                pendingLifecycleTrigger = nil
+                pendingLifecycleReconcileSessions = nil
+            }
         }
+    }
+
+    private func performLifecycleOrchestrationPass(
+        trigger: String,
+        modelContext: ModelContext,
+        generation: UUID,
+        reconcileSessions: (() async -> Void)?
+    ) async {
+        guard phase == .connected else { return }
         ChatDiagTrace.record("LifecycleCoordinator pass trigger=\(trigger)")
         // 会话验证收进票据步（401→refresh→重试），
         // 编排不再串行等 bootstrap 探钥链（整删）
@@ -2561,7 +2603,6 @@ extension AppState {
         }
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await reconcileAllRunsAtAppLevel(context: modelContext)
-        guard generation == accountGeneration, !Task.isCancelled else { return }
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await pushRegistration.synchronize(appState: self)
     }
