@@ -13,14 +13,15 @@ struct ChatModelContainerBootstrap {
     let container: ModelContainer?
     let usesFallback: Bool
     let failureMessage: String?
-    /// 打开前备份的主文件（§332）：落盘打开时留的
-    /// 回滚点；内存形态/首装无库时为 nil
+    /// 打开前备份的主文件（§332）：本次打开留的回
+    /// 滚点；内存形态/首装无库/同版本免复制时为 nil
     let backupStoreURL: URL?
 }
 
 enum ChatModelContainerBootstrapFactory {
     /// 生产入口。§332（根治版包 3）起打开次序改
-    /// 为「先备份、带迁移链打开、失败才降级」：
+    /// 为「必要时先备份、带迁移链打开、失败才降
+    /// 级」（2026-12-12 性能批：同版本免复制）：
     /// Schema 只许经 CurrentChatSchema＋ChatMigra-
     /// tionPlan 立，不许再裸 Schema 直开落盘库
     static func make(
@@ -60,28 +61,37 @@ enum ChatModelContainerBootstrapFactory {
     }
 
     /// 落盘打开（可测缝：显式库文件 URL，次序与生
-    /// 产入口同构）：①迁移前备份（ChatStoreBack-
-    /// up，失败留痕后继续——备份是兜底不是闸）；
+    /// 产入口同构）：①必要时迁移前备份（ChatStore-
+    /// Backup.needsBackup 判定：同版本已成功打开过
+    /// 的同一库文件免复制，冷启动不再同步拷全库；
+    /// 将迁移/标记缺失/库文件被换照旧先备份，备份
+    /// 失败留痕后继续——备份是兜底不是闸）；
     /// ②带迁移链打开（迁移在容器 init 内沿链逐级
-    /// 走）；③打开/迁移失败留痕＋走 P10 降级（内
-    /// 存库＋明示＋原文件保留），备份随结果带出、
-    /// 提示里点名，恢复有据可依
+    /// 走）；③成功落已开标记（下次免复制的依据）；
+    /// 打开/迁移失败留痕＋走 P10 降级（内存库＋明
+    /// 示＋原文件保留）、不落标记（下次仍先备份再
+    /// 重试），备份随结果带出、提示里点名
     static func makePersistent(
         storeURL: URL
     ) -> ChatModelContainerBootstrap {
         let schema = Schema(versionedSchema: CurrentChatSchema.self)
         var backupURL: URL?
-        do {
-            backupURL = try ChatStoreBackup.backupStoreIfPresent(
-                at: storeURL,
-                versionTag: CurrentChatSchema.versionTag
-            )
-        } catch {
-            ChatDiagTrace.record(
-                "本地库迁移前备份失败："
-                    + error.localizedDescription
-                    + "——继续尝试打开原库"
-            )
+        if ChatStoreBackup.needsBackup(
+            at: storeURL,
+            versionTag: CurrentChatSchema.versionTag
+        ) {
+            do {
+                backupURL = try ChatStoreBackup.backupStoreIfPresent(
+                    at: storeURL,
+                    versionTag: CurrentChatSchema.versionTag
+                )
+            } catch {
+                ChatDiagTrace.record(
+                    "本地库迁移前备份失败："
+                        + error.localizedDescription
+                        + "——继续尝试打开原库"
+                )
+            }
         }
         let result = make(
             primary: {
@@ -114,6 +124,10 @@ enum ChatModelContainerBootstrapFactory {
             }
         )
         guard result.usesFallback else {
+            ChatStoreBackup.recordOpened(
+                at: storeURL,
+                versionTag: CurrentChatSchema.versionTag
+            )
             return ChatModelContainerBootstrap(
                 container: result.container,
                 usesFallback: false,

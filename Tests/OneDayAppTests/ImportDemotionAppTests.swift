@@ -243,6 +243,62 @@ final class ImportDemotionAppTests: XCTestCase {
         XCTAssertFalse(thread.historyUnsynced)
     }
 
+    /// 5b 重复页终止：服务端忽略 offset 每页回同
+    /// 一页——第二页整页已见即停，不再问第三页、
+    /// 不重复落、不冒充拉齐（旧口径无限翻页）
+    func testBackfillDuplicatePageTerminatesPartial() async {
+        var client = ScriptedSessionsClient()
+        client.scriptedSessions = [
+            "srv-hist": serverSession(
+                id: "srv-hist", messageCount: 150
+            ),
+        ]
+        client.scriptedMessagePages = [
+            "srv-hist|0": messages(1...100),
+            "srv-hist|100": messages(1...100),
+            "srv-hist|200": messages(1...100),
+        ]
+        let recorder = SessionMessageFetchRecorder()
+        client.messageFetchRecorder = recorder
+        let appState = AppState(client: client, demoMode: .connected)
+        let thread = makeThread(
+            serverSessionID: "srv-hist", unsynced: true
+        )
+        let outcome = await SessionHistoryBackfiller(
+            appState: appState
+        ).backfill(thread: thread, context: context)
+        XCTAssertEqual(outcome, .partial)
+        XCTAssertEqual(thread.entries.count, 100)
+        XCTAssertTrue(thread.historyUnsynced)
+        XCTAssertEqual(recorder.pageCallCount, 2)
+    }
+
+    /// 5b 窗口漂移部分重叠不误杀：页间重叠 50 条
+    /// 仍继续走查，唯一量对齐总数判拉齐
+    func testBackfillDriftOverlapStillCompletes() async {
+        var client = ScriptedSessionsClient()
+        client.scriptedSessions = [
+            "srv-hist": serverSession(
+                id: "srv-hist", messageCount: 150
+            ),
+        ]
+        client.scriptedMessagePages = [
+            "srv-hist|0": messages(51...150),
+            "srv-hist|100": messages(1...100),
+            "srv-hist|200": [],
+        ]
+        let appState = AppState(client: client, demoMode: .connected)
+        let thread = makeThread(
+            serverSessionID: "srv-hist", unsynced: true
+        )
+        let outcome = await SessionHistoryBackfiller(
+            appState: appState
+        ).backfill(thread: thread, context: context)
+        XCTAssertEqual(outcome, .complete)
+        XCTAssertEqual(thread.entries.count, 150)
+        XCTAssertFalse(thread.historyUnsynced)
+    }
+
     func testBackfillFirstPageFailureKeepsUnsyncedMark() async {
         let client = ScriptedSessionsClient()
         let appState = AppState(client: client, demoMode: .connected)
