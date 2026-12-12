@@ -19,6 +19,121 @@ import XCTest
 /// 位/周期/幅度/静止档）不测像素。
 @MainActor
 final class ChatSendConfirmPinTests: XCTestCase {
+    func testPromptRoutingRejectsAmbiguousOwnershipAndProtectsOtherSessions() throws {
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        state.installPromptHandlers()
+        for (session, run, generation) in [("main", "r", 3), ("main", "other", 4), ("side", "r", 3)] {
+            var entry = RunLedgerEntry(threadID: UUID().uuidString, sessionID: session, runID: run,
+                idempotencyKey: UUID().uuidString, userEntryID: UUID().uuidString, submittedAt: Date())
+            entry.executionGeneration = generation
+            state.runLedger.upsert(entry)
+        }
+        state.gatewaySync.ingestFrameForTesting(["method": "approval", "params": [
+            "session_id": "main", "request_id": "ambiguous", "command": "ls",
+        ]])
+        XCTAssertTrue(state.hubLiveToolApprovals.isEmpty)
+        @MainActor func event(_ session: String, _ type: String, _ seq: Int, _ generation: Int) {
+            state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+                "session_id": session, "admission_id": "r", "seq": seq, "type": type,
+                "payload": ["prompt_id": "same", "execution_generation": generation, "choices": ["deny"]],
+            ]])
+        }
+        event("main", "approval.request", 2, 4)
+        XCTAssertTrue(state.hubLiveToolApprovals.isEmpty)
+        event("side", "approval.request", 1, 3)
+        event("main", "approval.request", 3, 3)
+        XCTAssertEqual(Set(state.hubLiveToolApprovals.map(\.runRequestKey)).count, 2)
+        event("main", "approval.settled", 4, 3)
+        event("main", "approval.request", 3, 3)
+        XCTAssertEqual(state.hubLiveToolApprovals.map(\.sessionID), ["side"])
+        XCTAssertTrue(state.hubRecentToolDecisions.isEmpty)
+    }
+
+    func testBareClarifyBatchWithdrawalAndStaleReplayCannotReplaceNextQuestion() throws {
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        state.installPromptHandlers()
+        let entry = RunLedgerEntry(threadID: "t", sessionID: "s", runID: "r",
+            idempotencyKey: "k", userEntryID: UUID().uuidString, submittedAt: Date())
+        state.runLedger.upsert(entry)
+        state.gatewaySync.ingestFrameForTesting(["id": "batch", "method": "clarify", "params": [
+            "session_id": "s", "questions": [
+                ["qid": "q1", "question": "One?"], ["qid": "q2", "question": "Two?"],
+            ],
+        ]])
+        XCTAssertEqual(state.runLedger.entries.first?.clarifications.map(\.requestID), ["q1", "q2"])
+        state.runLedger.clearClarify(runID: "r", requestID: "q1", sessionID: "s", serverRequestID: "batch")
+        state.runLedger.upsert(entry)
+        XCTAssertEqual(state.runLedger.entries.first?.pendingClarify?.requestID, "q2")
+        @MainActor func frame(_ type: String, _ seq: Int, payload: [String: Any]) {
+            state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+                "session_id": "s", "seq": seq, "type": type, "payload": payload,
+            ]])
+        }
+        frame("request.cancel", 3, payload: ["id": "other", "method": "clarify"])
+        XCTAssertEqual(state.runLedger.entries.first?.pendingClarify?.requestID, "q2")
+        frame("request.cancel", 4, payload: ["id": "batch", "method": "clarify"])
+        XCTAssertNil(state.runLedger.entries.first?.pendingClarify)
+        frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
+        frame("clarify.settled", 6, payload: ["prompt_id": "modern"])
+        frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
+        XCTAssertNil(state.runLedger.entries.first?.pendingClarify)
+    }
+
+    func testResumeRestoresPendingAndAlreadyResolvedDoesNotAttributeApprovalToMe() async throws {
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        state.installPromptHandlers()
+        state.runLedger.upsert(RunLedgerEntry(threadID: "t", sessionID: "s", runID: "r",
+            idempotencyKey: "k", userEntryID: UUID().uuidString, submittedAt: Date()))
+        state.gatewaySync.rpcResponderOverride = { method, params in
+            if method == "session.resume" {
+                return .result([
+                    "session_id": "runtime", "stored_session_id": "s", "execution_generation": 8,
+                    "running": true, "last_sequence": 8, "pending": [["admission_id": "r", "status": "started"]],
+                    "prompts": [["kind": "approval", "prompt_id": "ap", "choices": ["once", "deny"]]],
+                ])
+            }
+            XCTAssertEqual(method, "approval.respond")
+            XCTAssertEqual(params["session_id"] as? String, "runtime")
+            XCTAssertEqual(params["execution_generation"] as? Int, 8)
+            XCTAssertEqual(params["prompt_id"] as? String, "ap")
+            return .result(["status": "already_resolved", "prompt_id": "ap"])
+        }
+        let refreshed = await state.refreshHubToolApprovals()
+        XCTAssertTrue(refreshed)
+        let record = try XCTUnwrap(state.hubLiveToolApprovals.first)
+        guard case .deliveredAfterReconcile = await state.submitToolApproval(record, choice: "once")
+        else { return XCTFail("Already resolved is not a receipt for this choice") }
+        XCTAssertTrue(state.hubLiveToolApprovals.isEmpty)
+        XCTAssertTrue(state.hubRecentToolDecisions.isEmpty)
+    }
+
+    func testClarifyWireUsesOuterIDOnlyForBatchAndRejectsMismatchedReceipt() async {
+        let gateway = GatewaySyncClient()
+        gateway.rpcResponderOverride = { method, params in
+            switch method {
+            case "session.resume":
+                return .result(["session_id": "runtime", "execution_generation": 9])
+            case "clarify.lock":
+                XCTAssertEqual(params["request_id"] as? String, "srq")
+                XCTAssertEqual(params["question_id"] as? String, "q")
+                XCTAssertTrue(params["answer"] is NSNull)
+                XCTAssertNil(params["session_id"])
+                return .result(["status": "ok", "remaining": []])
+            case "clarify.respond":
+                XCTAssertEqual(params["prompt_id"] as? String, "prompt")
+                XCTAssertEqual(params["session_id"] as? String, "runtime")
+                XCTAssertEqual(params["answer"] as? String, "ok")
+                XCTAssertEqual(params["execution_generation"] as? Int, 9)
+                return .result(["status": "resolved", "prompt_id": "other"])
+            default: XCTFail(method); return .unknown
+            }
+        }
+        guard case .result = await gateway.clarifyOutcome(storedSessionID: "s", generation: nil,
+            promptID: "q", answer: "", serverRequestID: "srq") else { return XCTFail() }
+        let accepted = await gateway.clarifyRespond(storedSessionID: "s", generation: 9,
+            promptID: "prompt", answer: "ok")
+        XCTAssertFalse(accepted)
+    }
 
     func testHubApprovalKeepsRunIdentityAndConfirmedDecisionAfterStreamClears() throws {
         let state = AppState()
@@ -126,17 +241,87 @@ final class ChatSendConfirmPinTests: XCTestCase {
         XCTAssertEqual(state.hubRecentToolDecisions.map(\.id), ["first"])
     }
 
-    func testToolOnlyTranscriptSurvivesWithoutFinalTextAndReplayIsOneStep() throws {
-        let user = SessionMessage(id: 1, role: "user", content: "检查进度", timestamp: 100)
-        let call = SessionMessage(id: 2, role: "assistant", content: "", timestamp: 101,
-            toolCalls: [SessionToolCall(id: "call", name: "read_file", arguments: "{}")])
-        let result = SessionMessage(id: 3, role: "tool", content: "ok", timestamp: 102,
-            toolCallID: "call", toolName: "read_file")
-        let receipt = try XCTUnwrap(LedgerStore.historicalReceipt([user, call, call, result], sessionID: "S"))
-        XCTAssertEqual(receipt.stepIDs, ["call"])
-        XCTAssertEqual(receipt.savedSteps?.first?.status, .succeeded)
-        XCTAssertEqual(receipt.status, "已记录")
-        XCTAssertNil(LedgerStore.historicalReceipt([user], sessionID: "S"))
+    func testHubOmitsPlainChatBeforeAndAfterAdmissionButKeepsExplicitActions() throws {
+        let runs = RunLedgerStore(persisted: false)
+        let store = LedgerStore(runLedger: runs, archiveEnabled: false)
+        let native = LedgerStore(runLedger: runs, archiveEnabled: false, nativePreferred: true)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://pending.invalid"))
+        var entry = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "main", runID: nil,
+            idempotencyKey: "key", userEntryID: UUID().uuidString, userText: "你好", submittedAt: Date())
+        runs.upsert(entry)
+        XCTAssertTrue(store.pendingTurns.isEmpty)
+        entry.runID = "admission"
+        entry.userRowID = "70"
+        runs.upsert(entry)
+        store.recordProgress(.init(seq: 1, event: .toolStarted(id: "t", name: "_thinking", preview: "摘要")),
+                             entry: entry, config: config)
+        store.recordProgress(.init(seq: 2, event: .contentDelta("你好")), entry: entry, config: config)
+        XCTAssertTrue(store.allItems.isEmpty)
+        XCTAssertTrue(store.pendingTurns.isEmpty)
+        XCTAssertTrue(native.pendingTurns.isEmpty)
+        XCTAssertEqual(runs.entries, [entry])
+        entry.queueHeld = true
+        runs.upsert(entry)
+        XCTAssertEqual(store.pendingTurns.map(\.action), [.heldQueue])
+        XCTAssertEqual(native.pendingTurns.map(\.action), [.heldQueue])
+        entry.queueHeld = false
+        runs.upsert(entry)
+        let question = RunClarifyPrompt(requestID: "q", question: "请选择", options: ["继续"], executionGeneration: 2)
+        runs.setClarify(question, runID: "admission", sessionID: "main")
+        XCTAssertEqual(store.pendingTurns.map(\.action), [.clarification])
+        runs.clearClarify(runID: "admission", sessionID: "main")
+        XCTAssertTrue(store.pendingTurns.isEmpty)
+        XCTAssertTrue(native.pendingTurns.isEmpty)
+        XCTAssertTrue(store.receipts.isEmpty)
+    }
+
+    func testHubApprovalMatchesSessionAndRunWithoutRepeatingTask() throws {
+        let runs = RunLedgerStore(persisted: false)
+        let store = LedgerStore(runLedger: runs, archiveEnabled: false)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://hub.invalid"))
+        func makeEntry(_ session: String) -> RunLedgerEntry {
+            RunLedgerEntry(threadID: UUID().uuidString, sessionID: session, runID: "same",
+                idempotencyKey: session, userEntryID: UUID().uuidString, submittedAt: Date())
+        }
+        let main = makeEntry("main"), side = makeEntry("side")
+        runs.upsert(main)
+        runs.upsert(side)
+        store.noteAction("请求审批", entry: main, config: config)
+        let prompt = RunApprovalPrompt(requestID: "p", command: "example", description: "example",
+            choices: ["deny"], executionGeneration: 1)
+        runs.setApproval(prompt, runID: "same", sessionID: "side")
+        XCTAssertEqual(store.pendingTurns.map(\.action), [.approval])
+        XCTAssertEqual(store.pendingTurns.first?.entry.sessionID, "side")
+        XCTAssertEqual(store.allItems.first?.status, .running)
+        store.noteAction("请求审批", entry: side, config: config)
+        XCTAssertTrue(store.pendingTurns.isEmpty)
+        XCTAssertEqual(store.allItems.count, 2)
+        XCTAssertEqual(store.allItems.filter { $0.status == .blockedApproval }.compactMap(\.sessionId), ["side"])
+        runs.clearApproval(runID: "same", sessionID: "side")
+        XCTAssertFalse(store.allItems.contains { $0.status == .blockedApproval })
+    }
+
+    func testHubIgnoresEmptyPluginHooksButKeepsConfirmedWork() {
+        func record(_ id: String, category: String = "tool", tools: Int = 0,
+                    name: String? = nil, status: String = "completed") -> ActivityRunRecord {
+            ActivityRunRecord(runID: id, sessionID: "session", status: status,
+                createdAt: 1, updatedAt: 2, category: category, toolName: name,
+                toolNames: name.map { [$0] }, toolCount: tools, fileCount: 0, approvalCount: 0)
+        }
+        let items = LedgerStore.activityItems([record("plugin:empty"), record("chat", category: "chat"),
+            record("thinking", tools: 1, name: "_thinking"), record("actual", tools: 1),
+            record("named", name: "read_file"), record("waiting", status: "waiting_for_approval"),
+            record("approval", category: "approval"), record("file", category: "file")])
+        XCTAssertEqual(items.compactMap(\.runId), ["actual", "named", "waiting", "approval", "file"])
+        for state in ["running", "completed"] {
+            let summary = record("plugin:session", tools: 1, status: state).item
+            XCTAssertEqual(summary.status, .other("已记录"))
+            XCTAssertFalse(summary.status.isActive)
+            XCTAssertNil(summary.endedAt)
+        }
+        XCTAssertEqual(record("plugin:session", tools: 1, status: "failed").item.status, .failed)
+        XCTAssertEqual(record("plugin:session", status: "waiting_for_approval").item.status, .blockedApproval)
+        XCTAssertEqual(record("individual-run", tools: 1, status: "running").item.status, .running)
     }
 
     func testFirstEvidencePromotesRequestBeforeReplyAndReplayKeepsParallelSteps() throws {
@@ -153,7 +338,8 @@ final class ChatSendConfirmPinTests: XCTestCase {
         }
         ingest(2, .reasoningDelta("thinking"))
         ingest(3, .contentDelta("hello"))
-        XCTAssertEqual(store.pendingTurns.count, 1)
+        XCTAssertTrue(store.pendingTurns.isEmpty)
+        XCTAssertTrue(store.allItems.isEmpty)
         XCTAssertTrue(store.receipts.isEmpty)
         ingest(4, .toolStarted(id: "A", name: "read_file", preview: "report.md"))
         XCTAssertEqual(store.loadState, .ready)
@@ -419,7 +605,7 @@ final class ChatSendConfirmPinTests: XCTestCase {
 
     /// 活动会话终态：消账后卡不现、记录仍在名单；
     /// 非活动会话终态：卡照现（基线行为不许改坏）
-    func testForegroundRunResolutionSuppressesCardKeepsRecord() async {
+    func testForegroundRunResolutionKeepsHistory() async {
         let store = OverviewBridgeStore()
         let mine = runNotification(id: "run-1", session: "sess-open")
         let other = runNotification(id: "run-2", session: "sess-other")
@@ -437,11 +623,8 @@ final class ChatSendConfirmPinTests: XCTestCase {
         XCTAssertEqual(
             store.notifications.map(\.read), [true, false]
         )
-        // 卡面：通知已统一收口到顶栏铃铛面板，聊天流底部不再堆卡
-        let cards = ReportCardPolicy.cards(
-            notifications: store.notifications, isMainThread: true
-        )
-        XCTAssertTrue(cards.isEmpty)
+        let records = store.historyNotifications.filter { $0.id == mine.id || $0.id == other.id }
+        XCTAssertEqual(Set(records.map(\.id)), [mine.id, other.id])
     }
     func testNativeActivityLoadUsesSharedGatewayLedgerAndDetail() async throws {
         let script = RunsScript()
@@ -480,30 +663,75 @@ final class ChatSendConfirmPinTests: XCTestCase {
         XCTAssertEqual(script.sessionReadCount, 0)
     }
 
-    func testNativeLedgerKeepsLegacyArchiveVisibleAndDoesNotOverwriteIt() async throws {
-        let config = try XCTUnwrap(ServerConfig(rawInput: "https://legacy-ledger-\(UUID().uuidString).invalid"))
-        let account = UUID().uuidString
-        let old = LedgerStore(accountID: account)
-        let entry = RunLedgerEntry(threadID: "local", sessionID: "legacy-session", runID: "old-run",
-            idempotencyKey: "old-key", userEntryID: UUID().uuidString, userText: "旧任务",
-            submittedAt: Date(timeIntervalSince1970: 10), stopRequested: false)
+    func testActivityMissingPluginKeepsLocalEvidenceAndNeverScansChatHistory() async throws {
+        let script = RunsScript()
+        script.activityError = .unexpectedStatus(endpoint: "activity", status: 404)
+        let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .off)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://local-activity-\(UUID().uuidString).invalid"))
+        try await state.connectDirect(config: config, apiKey: "fixture")
+        defer { state.disconnect() }
+        let store = state.sharedLedgerStore()
+        await store.load(appState: state)
+        XCTAssertEqual(store.activityScope, .local)
+        XCTAssertEqual(store.loadState, .ready)
+        XCTAssertNil(store.syncIssue)
+        XCTAssertNotNil(store.emptyActivityMessage)
+        XCTAssertTrue(store.allItems.isEmpty)
+
+        let entry = RunLedgerEntry(threadID: "local", sessionID: "s", runID: "r",
+            idempotencyKey: "key", userEntryID: UUID().uuidString, userText: "检查文件",
+            submittedAt: Date(), stopRequested: false)
         let card = ToolCard(id: "read", toolName: "read_file", category: .file,
             title: "读取文件", summary: "结果", result: "已读取", resultFailed: false)
-        let turn = SettledRunTurn(found: true, toolCards: [card], reasoning: nil, finalText: "完成",
+        let turn = SettledRunTurn(found: true, toolCards: [card], reasoning: nil, finalText: nil,
             failed: false, failureText: nil)
-        old.archive(entry, settled: turn, status: .completed, config: config)
-        XCTAssertEqual(old.items.count, 1)
-
-        let current = LedgerStore(accountID: account, nativePreferred: true)
-        current.openArchive(config)
-        XCTAssertTrue(current.usesServerHistory)
-        XCTAssertEqual(current.allItems.count, 0)
-        XCTAssertEqual(current.archivedItems.map(\.runId), ["old-run"])
-
-        let reopened = LedgerStore(accountID: account)
+        for _ in 0..<2 { store.archive(entry, settled: turn, status: .completed, config: config) }
+        await store.load(appState: state)
+        XCTAssertEqual(store.allItems.compactMap(\.runId), ["r"])
+        XCTAssertNil(store.emptyActivityMessage)
+        let reopened = LedgerStore(accountID: state.chatAccountID, nativePreferred: true)
         reopened.openArchive(config)
-        XCTAssertEqual(reopened.items.count, 1)
-        XCTAssertEqual(reopened.items.first?.runId, "old-run")
+        XCTAssertEqual(reopened.allItems.compactMap(\.runId), ["r"])
+        XCTAssertEqual(reopened.receipts.values.first?.stepIDs, ["read"])
+
+        // The plugin can become available on manual refresh. A matching remote
+        // record replaces the local projection without deleting its receipt.
+        script.activityError = nil
+        script.activityPage = ActivityRunPage(items: [ActivityRunRecord(
+            runID: "r", sessionID: "s", status: "completed", createdAt: 10, updatedAt: 15,
+            category: "tool", toolName: "read_file", toolNames: nil, toolCount: 1,
+            fileCount: 0, approvalCount: 0)], nextCursor: nil)
+        await reopened.load(appState: state)
+        XCTAssertEqual(reopened.activityScope, .dashboard)
+        XCTAssertEqual(reopened.allItems.map(\.id), ["gateway-run:r"])
+        XCTAssertEqual(reopened.receipts.count, 1)
+        XCTAssertEqual(script.sessionReadCount, 0)
+    }
+
+    func testActivityBrokenRoutesAndOfflineAreNotEmptySuccesses() async throws {
+        let script = RunsScript()
+        script.activityError = .unexpectedStatus(endpoint: "activity", status: 404)
+        script.activityPluginContext = OneDayPluginContext(plugin: "oneday", features: ["activity"])
+        let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .off)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://activity-errors-\(UUID().uuidString).invalid"))
+        try await state.connectDirect(config: config, apiKey: "fixture")
+        defer { state.disconnect() }
+        let store = state.sharedLedgerStore()
+        for error in [HermesError.unexpectedStatus(endpoint: "activity", status: 404),
+                      .unexpectedStatus(endpoint: "activity", status: 503), .unreachable("offline")] {
+            script.activityError = error
+            await store.load(appState: state)
+            guard case .failed = store.loadState else { return XCTFail("Expected a visible failure") }
+            XCTAssertNotNil(store.syncIssue)
+            XCTAssertNil(store.emptyActivityMessage)
+        }
+        script.activityError = nil
+        await store.load(appState: state)
+        XCTAssertEqual(store.activityScope, .dashboard)
+        XCTAssertEqual(store.loadState, .ready)
+        XCTAssertNil(store.syncIssue)
+        XCTAssertNotNil(store.emptyActivityMessage)
+        XCTAssertEqual(script.sessionReadCount, 0)
     }
 
     func testNativeActivityOfflineKeepsOnlyTheSameAccountCache() async throws {

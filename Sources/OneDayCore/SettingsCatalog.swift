@@ -489,13 +489,15 @@ public enum SettingsCatalog {
             destination: .language
         ),
         // 语音条目已随「不含语音」定案自搜索与浏览目录彻底下线
-        // 通知（总表 162/163，DESIGN §385）：分级开
-        // 关与实时活动同面，紧随语音行
+        // 聊天回复、分类提醒和实时活动共用通知设置。
         SettingsCatalogEntry(
             id: "notifications", group: .preferences,
             title: "通知",
             summary: "分类提醒与实时活动",
-            keywords: ["通知", "提醒", "分级", "实时活动", "灵动岛", "notification", "alert"],
+            keywords: [
+                "通知", "提醒", "回复完成通知", "仅后台", "分级", "实时活动", "灵动岛",
+                "notification", "alert", "reply", "background only"
+            ],
             destination: .notifications
         ),
         // 互动（§503）：反应浮排＋AI 反应两开关迁入
@@ -602,9 +604,9 @@ public enum SettingsCatalog {
         ),
         SettingsCatalogEntry(
             id: "quickDeploy", group: .agent,
-            title: "快速部署配置包",
-            summary: "一键部署中文技能、人格规矩模板与定时任务",
-            keywords: ["快速部署", "部署", "配置包", "天天", "开箱", "技能包", "hermes-kit", "deploy", "kit"],
+            title: "部署中心",
+            summary: "安装有天插件、中文技能、提示词与可选定时任务",
+            keywords: ["部署包", "快速部署", "部署", "配置包", "天天", "开箱", "技能包", "hermes-kit", "deploy", "kit"],
             destination: .quickDeploy, showsInBrowse: false
         ),
         SettingsCatalogEntry(

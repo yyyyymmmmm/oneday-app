@@ -2,10 +2,7 @@ import OneDayDesign
 import OneDayCore
 import SwiftUI
 
-/// 当前服务器页——密码权威（大厂标准）：
-/// 1) 已用密码登录：只显示状态 +「测试」，绝不问密钥、不强迫重输密码
-/// 2) 异常：一键用已存密码自动修复；仍失败才展开账号密码
-/// 3) 仅「无密码」用户才看到高级密钥覆盖（开发者后门）
+/// 当前服务器的 Dashboard 登录与连接测试。
 struct ServerDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.settingsRowSurface) private var settingsRowSurface
@@ -13,27 +10,18 @@ struct ServerDetailView: View {
     @State private var serverText = ""
     @State private var usernameText = ""
     @State private var passwordText = ""
-    @State private var apiKeyText = ""
     @State private var showPasswordReauth = false
-    @State private var showAdvancedKeySection = false
     @State private var isSaving = false
     @State private var saveResult: String?
     @State private var saveFailed = false
-    @State private var isSavingKey = false
-    @State private var keySaveResult: String?
-    @State private var keySaveFailed = false
     @State private var isRetesting = false
     @State private var hasRetested = false
     @State private var retestResult: String?
     @State private var retestFailed = false
     @State private var showDisconnectConfirm = false
 
-    private var hasGatewayKey: Bool {
-        !((appState.apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    }
-
     private var isHealthy: Bool {
-        appState.gatewayAuthIssueMessage == nil && hasGatewayKey && !retestFailed
+        appState.gatewayAuthIssueMessage == nil && appState.hasDashboardAuth && !retestFailed
     }
 
     private var heroTone: SettingsStatusTone {
@@ -46,7 +34,7 @@ struct ServerDetailView: View {
     private var heroStatusText: String {
         PasswordAuthority.statusLabel(
             hasSavedPassword: appState.hasSavedPassword,
-            hasGatewayTicket: hasGatewayKey,
+            hasGatewayTicket: appState.hasDashboardAuth,
             hasIssue: appState.gatewayAuthIssueMessage != nil,
             retestFailed: retestFailed,
             hasRetested: hasRetested,
@@ -59,7 +47,7 @@ struct ServerDetailView: View {
             hasSavedPassword: appState.hasSavedPassword,
             username: appState.resolvedDashboardUsername(),
             healthy: isHealthy,
-            hasGatewayTicket: hasGatewayKey
+            hasGatewayTicket: appState.hasDashboardAuth
         )
     }
 
@@ -233,59 +221,15 @@ struct ServerDetailView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             }
 
-            // 密码权威用户永不看见密钥入口；仅无密码的直连用户保留开发者后门
-            if !appState.hasSavedPassword {
-                Section {
-                    DisclosureGroup(isExpanded: $showAdvancedKeySection) {
-                        ServerSecretFieldRow(
-                            label: "API 密钥",
-                            text: $apiKeyText,
-                            placeholder: "仅开发者场景"
-                        )
-                        Button {
-                            Haptics.impact(.soft)
-                            Task { await saveDirectKey() }
-                        } label: {
-                            HStack {
-                                Text(isSavingKey ? "正在验证…" : "仅使用此密钥保存")
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(canSaveDirectKey ? DesignTokens.accent : DesignTokens.tertiaryText)
-                                Spacer()
-                                if isSavingKey { ProgressView().controlSize(.small) }
-                            }
-                            .frame(minHeight: 44)
-                        }
-                        .disabled(!canSaveDirectKey || isSavingKey)
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: "key.horizontal")
-                            Text("高级：开发者直连")
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                        }
-                        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                    }
-                } footer: {
-                    if let keySaveResult {
-                        Text(keySaveResult)
-                            .font(.footnote)
-                            .foregroundStyle(keySaveFailed ? DesignTokens.danger : DesignTokens.successText)
-                    } else {
-                        Text("日常请用上方「验证并同步」输入面板密码；此处仅供无面板账号的自动化场景。")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                }
-                .listRowBackground(settingsRowSurface)
-                .listRowInsets(OneDayMetrics.settingsRowInsets)
-            }
-
             ServerVersionSection()
                 .id(appState.accountGeneration)
 
-            MultiGatewaySection { newAddress, newKey in
+            MultiGatewaySection { newAddress in
                 serverText = newAddress
-                apiKeyText = newKey
+                usernameText = appState.resolvedDashboardUsername()
+                passwordText = ""
+                showPasswordReauth = false
+                retestResult = nil
                 hasRetested = true
                 retestFailed = false
                 saveResult = "已热切换至 \(newAddress)"
@@ -323,28 +267,9 @@ struct ServerDetailView: View {
         .modifier(SettingsDetailTitle())
         .onAppear {
             hydrateFields()
-            // 进页即尝试 cookie 换钥：已登录就不应再逼输密码
-            if !hasGatewayKey {
-                Task { await autoRepairIfPossible() }
-            }
+            if !appState.hasDashboardAuth { showPasswordReauth = true }
         }
     }
-
-    /// 有 Dashboard cookie 或已存密码时静默修好，成功则收起表单。
-    private func autoRepairIfPossible() async {
-        if await appState.refreshGatewayAPIKeySilentlyIfPossible() != nil {
-            hasRetested = true
-            retestFailed = false
-            showPasswordReauth = false
-            retestResult = "登录已自动恢复。"
-            return
-        }
-        // cookie 冷了且没存密码，才需要用户输入
-        if !appState.hasSavedPassword {
-            showPasswordReauth = true
-        }
-    }
-
     private func hydrateFields() {
         if serverText.isEmpty {
             serverText = appState.config?.baseString
@@ -354,10 +279,6 @@ struct ServerDetailView: View {
         if usernameText.isEmpty {
             usernameText = appState.resolvedDashboardUsername()
         }
-        // 密码会话下 apiKey 是 AT 镜像，不回填密钥框（S3）
-        if apiKeyText.isEmpty, !appState.hasPasswordSession {
-            apiKeyText = appState.apiKey ?? ""
-        }
     }
 
     private var canSaveWithPassword: Bool {
@@ -365,14 +286,6 @@ struct ServerDetailView: View {
         let u = usernameText.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = passwordText.trimmingCharacters(in: .whitespacesAndNewlines)
         return !s.isEmpty && !u.isEmpty && !p.isEmpty && !isSaving
-    }
-
-    private var canSaveDirectKey: Bool {
-        let s = serverText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let k = apiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, !k.isEmpty else { return false }
-        return s != (appState.config?.baseString ?? "")
-            || k != (appState.apiKey ?? "")
     }
 
     private func saveWithPassword() async {
@@ -384,7 +297,7 @@ struct ServerDetailView: View {
             return
         }
         let user = usernameText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pwd = passwordText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pwd = passwordText
         config.username = user
         isSaving = true
         defer { isSaving = false }
@@ -396,16 +309,6 @@ struct ServerDetailView: View {
             serverText = config.baseString
             usernameText = user
             passwordText = ""
-            // 密码登录后 apiKey 是 AT，不进密钥框（S3）
-            apiKeyText = ""
-            // 验证成功后立刻本地复检：登录对接必须完成，否则不算成功
-            guard let synced = appState.apiKey, !synced.isEmpty else {
-                saveFailed = true
-                showPasswordReauth = true
-                saveResult = "验证过程异常：登录未完成，请再试一次。"
-                Haptics.error()
-                return
-            }
             saveFailed = false
             hasRetested = true
             retestFailed = false
@@ -426,38 +329,11 @@ struct ServerDetailView: View {
         }
     }
 
-    private func saveDirectKey() async {
-        keySaveResult = nil
-        guard let config = ServerConfig(rawInput: serverText) else {
-            keySaveFailed = true
-            keySaveResult = HermesError.invalidServerAddress.userMessage
-            Haptics.error()
-            return
-        }
-        let key = apiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        isSavingKey = true
-        defer { isSavingKey = false }
-        do {
-            try await appState.connectDirect(config: config, apiKey: key)
-            apiKeyText = appState.apiKey ?? key
-            keySaveFailed = false
-            hasRetested = true
-            retestFailed = false
-            keySaveResult = "密钥已保存并校验通过。"
-            Haptics.success()
-        } catch {
-            keySaveFailed = true
-            keySaveResult = (error as? HermesError)?.userMessage ?? "保存失败。"
-            Haptics.error()
-        }
-    }
-
     private func retest() async {
         isRetesting = true
         retestResult = nil
         defer { isRetesting = false }
         do {
-            // 先认现有钥（刚验证成功的），通了就成功；不要先 reveal 把自己搞失败
             try await appState.retestConnection()
             retestFailed = false
             hasRetested = true
@@ -467,11 +343,11 @@ struct ServerDetailView: View {
         } catch {
             retestFailed = true
             hasRetested = true
-            if appState.hasSavedPassword || !(appState.apiKey ?? "").isEmpty {
-                retestResult = "自动修复未成功。请再点一次测试，或重新输入密码。"
-            } else {
+            if appState.gatewayAuthIssueMessage != nil || !appState.hasDashboardAuth {
                 showPasswordReauth = true
-                retestResult = "还没登录。请输入面板账号与密码。"
+                retestResult = "请重新登录 Hermes Dashboard。"
+            } else {
+                retestResult = (error as? HermesError)?.userMessage ?? "连接测试未通过，请稍后重试。"
             }
             Haptics.error()
         }

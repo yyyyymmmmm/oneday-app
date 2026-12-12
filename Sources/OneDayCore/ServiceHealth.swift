@@ -1,17 +1,6 @@
 import Foundation
 
-/// 服务健康统一派生（复杂化全清·第 9 项，2026-11-11）：
-/// 「服务好不好」此前三套探测三种状态枚举各说各话——
-/// 本地服务目录探测（LocalServices 的 LocalService-
-/// ProbeState）、提供商直连探针（存前验钥，目的不同、
-/// 客户端保持独立），再加 HermesClient /health 被多处
-/// 各自消费。本文件立全仓唯一的状态词表与派生口：
-/// 输入各探针的原始结果、输出同一个 ServiceHealth，
-/// 设置页版本组与连接器页都只许消费这一处派生，不许
-/// 再自拼状态词。词表纪律沿各源既有口径：读不到不往
-/// 好处猜（unknown/stale 单列）、用户自己关掉的不算
-/// 异常（notConfigured 单列）、通了但功能打折单列
-/// degraded，不与 down 混。
+/// 统一表示 Dashboard、本地服务与模型服务商的连接状态。
 public enum ServiceHealth: Equatable, Sendable {
     /// 还没探完（首帧未回）
     case checking
@@ -73,13 +62,10 @@ extension ServiceHealth {
     }
 }
 
-// MARK: - Hermes /health → 统一词表
+// MARK: - Dashboard 连接检查
 
 extension ServiceHealth {
-    /// /health 回执入表：status == "ok" 才算 up，其余
-    /// 一律 down（与连接页三步探活的硬门同一判词——
-    /// 此前各消费方有的查 isOK、有的只看不抛错，自此
-    /// 只许经这一处取值）
+    /// 只有 Dashboard 可达性检查成功才报告在线。
     public static func from(health: HealthResponse) -> ServiceHealth {
         health.isOK ? .up : .down
     }

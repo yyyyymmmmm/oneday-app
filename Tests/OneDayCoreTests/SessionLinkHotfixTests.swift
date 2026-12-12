@@ -375,7 +375,7 @@ final class SessionLinkHotfixTests: XCTestCase {
     }
 
 
-    // MARK: - #3/#23 /v1/capabilities 版本门禁解码单测
+    // MARK: - #3/#23 Dashboard 可选版本门禁解码单测
 
     func testCapabilitiesDecodesVersionGate() throws {
         let json = """

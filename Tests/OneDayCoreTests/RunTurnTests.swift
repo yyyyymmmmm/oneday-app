@@ -394,6 +394,21 @@ final class RunTurnTests: XCTestCase {
         XCTAssertFalse(settled.found)
     }
 
+    func testHistoryHonorsPublicProjectionAndSuppressesHiddenContent() throws {
+        let data = Data(#"""
+        [
+            {"id":1,"role":"user","content":"问题"},
+            {"id":2,"role":"assistant","content":"隐藏","phase":"analysis","reasoning":"隐藏"},
+            {"id":3,"role":"assistant","content":"","display_reasoning":"","reasoning_content":"隐藏"},
+            {"id":4,"role":"assistant","content":"答复","display_reasoning":"摘要","reasoning_content":"隐藏"}
+        ]
+        """#.utf8)
+        let messages = try JSONDecoder().decode([SessionMessage].self, from: data)
+        let turn = RunTranscriptSettle.settle(messages: messages)
+        XCTAssertEqual(turn.reasoning, "摘要")
+        XCTAssertEqual(turn.finalText, "答复")
+    }
+
     func testSettlePlainTextTurn() {
         let settled = RunTranscriptSettle.settle(messages: [
             message(role: "user", content: "旧问题"),
@@ -443,6 +458,19 @@ final class RunTurnTests: XCTestCase {
         XCTAssertEqual(settled.toolCards.count, 1)
         XCTAssertEqual(settled.finalText, "查完了")
         XCTAssertEqual(settled.reasoning, "先查")
+        XCTAssertEqual(settled.reasoningByToolID, ["tc1": "先查"])
+    }
+
+    func testSettleAmbiguousToolIDKeepsSummaryWithoutGuessingTheCard() {
+        let call = SessionToolCall(id: "same", name: "terminal", arguments: "{}")
+        let settled = RunTranscriptSettle.settle(messages: [
+            message(role: "user", content: "查看"),
+            message(role: "assistant", content: nil, reasoningContent: "第一步", toolCalls: [call]),
+            message(role: "assistant", content: nil, reasoningContent: "第二步", toolCalls: [call]),
+            message(role: "assistant", content: "答复")
+        ])
+        XCTAssertEqual(settled.reasoning, "第一步\n\n第二步")
+        XCTAssertTrue(settled.reasoningByToolID.isEmpty)
     }
 
     func testSettleFailedTurnRow() {
@@ -457,6 +485,63 @@ final class RunTurnTests: XCTestCase {
         XCTAssertTrue(settled.failed)
         XCTAssertEqual(settled.failureText, "HTTP 503 上游挂了")
         XCTAssertNil(settled.finalText)
+    }
+
+    func testFailedTurnKeepsOnlyPublicProcessBeforeItsFailureBoundary() {
+        let first = SessionToolCall(id: "first", name: "read_file", arguments: "{}")
+        let late = SessionToolCall(id: "late", name: "web_search", arguments: "{}")
+        let rows = [
+            SessionMessage(id: 1, role: "user", content: "查询", timestamp: 10),
+            SessionMessage(id: 2, role: "assistant", content: "", timestamp: 11,
+                           toolCalls: [first], reasoningContent: "开始查询"),
+            SessionMessage(id: 3, role: "tool", content: "已读取", toolCallID: first.id),
+            SessionMessage(id: 4, role: "user", content: "补充", displayKind: "steer"),
+            SessionMessage(id: 5, role: "assistant", content: "隐藏", toolCalls: [late],
+                           reasoningContent: "隐藏思考", displayKind: "hidden"),
+            SessionMessage(id: 6, role: "assistant", content: "", reasoningContent: "准备核对"),
+            SessionMessage(id: 7, role: "assistant", content: " HTTP 503 ", toolCalls: [late],
+                           reasoningContent: "错误回执", displayKind: "failed_turn"),
+            SessionMessage(id: 8, role: "assistant", content: "迟到", toolCalls: [late], reasoningContent: "迟到思考"),
+            SessionMessage(id: 9, role: "user", content: "下一轮"),
+            SessionMessage(id: 10, role: "assistant", content: "新答复", reasoningContent: "新摘要")
+        ]
+        let turn = RunTranscriptSettle.settle(messages: rows, anchorRowID: 1)
+        XCTAssertTrue(turn.found)
+        XCTAssertTrue(turn.failed)
+        XCTAssertEqual(turn.failureText, "HTTP 503")
+        XCTAssertEqual(turn.userRowID, 1)
+        XCTAssertEqual(turn.userRowDate, Date(timeIntervalSince1970: 10))
+        XCTAssertEqual(turn.toolCards.map(\.id), ["first"])
+        XCTAssertEqual(turn.toolCards.first?.result, "已读取")
+        XCTAssertEqual(turn.toolCardDates.count, 1)
+        XCTAssertEqual(turn.reasoningByToolID, ["first": "开始查询"])
+        XCTAssertEqual(turn.reasoning, "开始查询\n\n准备核对")
+        XCTAssertNil(turn.finalText)
+        XCTAssertTrue(turn.displayTexts.isEmpty)
+        XCTAssertNil(turn.assistantRowID)
+        let next = RunTranscriptSettle.settle(messages: rows, anchorRowID: 9)
+        XCTAssertFalse(next.failed)
+        XCTAssertEqual(next.reasoning, "新摘要")
+        XCTAssertEqual(next.finalText, "新答复")
+        let history = SessionHistoryImport.richItems(from: rows)
+        XCTAssertFalse(history.contains { $0.serverRowID == 7 || $0.toolSourceRowID == 7 })
+        XCTAssertEqual(history.first { $0.serverRowID == 6 }?.reasoning, "准备核对")
+        XCTAssertEqual(history.first { $0.toolSourceRowID == 8 }?.reasoning, "迟到思考")
+        XCTAssertFalse(SessionHistoryImport.importableEntries(from: rows).contains { $0.content.contains("HTTP 503") })
+    }
+
+    func testFailedTurnWithOnlyPublicReasoningDoesNotInventAnAnswer() {
+        let turn = RunTranscriptSettle.settle(messages: [
+            message(role: "user", content: "问题"),
+            message(role: "assistant", content: "", reasoningContent: "已检查"),
+            message(role: "assistant", content: "超时", displayKind: "failed_turn")
+        ])
+        XCTAssertTrue(turn.failed)
+        XCTAssertEqual(turn.failureText, "超时")
+        XCTAssertEqual(turn.reasoning, "已检查")
+        XCTAssertTrue(turn.reasoningByToolID.isEmpty)
+        XCTAssertFalse(turn.hasVisibleContent)
+        XCTAssertNil(turn.finalText)
     }
 
     func testSettleExcludesHiddenRows() {

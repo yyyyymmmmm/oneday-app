@@ -155,16 +155,9 @@ final class HQSendStopOrderTests: XCTestCase {
             secondsSinceLastPublish: 0.3))
     }
 
-    func testFirstTurnFrameCarriesUserRowID() {
-        XCTAssertEqual(
-            APIFirstTurnSSE.parse(
-                event: "user.row",
-                data: #"{"user_row_id":589}"#),
-            .accepted(userRowID: "589"))
-        XCTAssertEqual(
-            APIFirstTurnSSE.parse(
-                event: "run.started", data: "{}"),
-            .accepted(userRowID: nil))
+    func testAuthorityAdmissionCarriesUserRowID() {
+        let admitted = CanonicalAdmission.parse(["admission_id": "a", "status": "started", "user_row_id": 589])
+        XCTAssertEqual(admitted?.userRowID, "589")
     }
 
     func testQueuedLabelNotSending() {

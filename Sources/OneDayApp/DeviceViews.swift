@@ -246,19 +246,15 @@ struct DeviceStatusHeader: View {
     }
 
     private var channelNote: String {
+        guard controller.agentCallEnabled[source] == true else {
+            return L10n.string("读取已关闭，天天无法获取这项数据。")
+        }
         guard permission.isUsable else {
-            return "系统权限未开：首次在聊天中问到相关内容时，有天会按需自动向你申请，或在此直接开启。"
+            return L10n.string("请先在系统设置中允许有天访问这项数据。")
         }
-        guard controller.agentCallEnabled[source] ?? false else {
-            return "「允许智能体调用」开关已关：聊天发送时不会读取或附带本项数据。"
-        }
-        if supportsNativeContextInjection {
-            return "单一权限真源已就绪：聊天中问到附近、天气、路线、日程或提醒时，有天会自动附带本机实时上下文，无需额外设备桥。"
-        }
-        if controller.sessionOnline {
-            return "设备会话在线：智能体发来调用时，这台手机现读现回。"
-        }
-        return "纯原生 Hermes 模式下本项仅用于 App 内本地查看与操作。"
+        return source == .location
+            ? L10n.string("询问位置时，天天可以读取定位时间和精度。较早的位置会注明时间。")
+            : L10n.string("天天可以按需读取。创建或修改需在设备与权限中单独开启。")
     }
 
     var body: some View {
@@ -294,7 +290,7 @@ struct DeviceStatusHeader: View {
                     }
                     Toggle(isOn: agentCallBinding) {
                         VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                            Text("允许智能体调用")
+                            Text(DeviceGrant.label(source.rawValue))
                                 .font(.rowTitleL)
                                 .foregroundStyle(DesignTokens.primaryText)
                             // 0.36.3：副文压到一行短文案
@@ -321,7 +317,7 @@ struct DeviceStatusHeader: View {
                     detailRow(
                         supportsNativeContextInjection ? "连接方式" : "设备会话",
                         supportsNativeContextInjection
-                            ? ((permission.isUsable && (controller.agentCallEnabled[source] ?? false)) ? "本机上下文直连 · 已就绪" : "未放行")
+                            ? ((permission.isUsable && (controller.agentCallEnabled[source] ?? false)) ? "已允许读取" : "未放行")
                             : (controller.sessionOnline ? "在线" : "仅本机模式")
                     )
                     if let entry = controller.lastCallEntries[source] {
@@ -1117,12 +1113,13 @@ struct LocationDetailView: View {
                     let address = object["address"]?.stringValue
                     let lat = object["latitude"]?.numberValue
                     let lon = object["longitude"]?.numberValue
-                    ClientDeviceContextInjector.recordResolvedLocation(
-                        placeName: placeName,
-                        address: address,
-                        latitude: lat,
-                        longitude: lon
-                    )
+                    if let stamp = object["locatedAt"]?.stringValue,
+                       let date = DeviceISO8601.parse(stamp) {
+                        ClientDeviceDataProvider.recordResolvedLocation(
+                            placeName: placeName, address: address,
+                            latitude: lat, longitude: lon, at: date
+                        )
+                    }
                     let place = placeName ?? address
                     var accuracyText = ""
                     if case .number(let meters)? =

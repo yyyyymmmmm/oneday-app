@@ -205,36 +205,6 @@ public extension View {
     }
 }
 
-// MARK: - 分段控件落值（保留自制件的几何档案）
-
-/// 自制分段控件的尺寸真源（0.36.2，体验三件规格
-/// §1.6；Muse 文件页实测口径）：总高 48、药丸高
-/// 36、内缩 6、左右边距 16；轨道全胶囊（r＝总高/2
-/// ＝24）、药丸同心收（r＝24−6＝18，与药丸高/2 同
-/// 值、即胶囊）。旧口径「段高约 63 照图复刻」系目
-/// 测高估 15pt（总高曾达 60、药丸 52），自本版退
-/// 役；数值由 SegmentedControlSpecTests 钉死防回潮。
-/// 2026-11-15 第 88 条裁决后本表地位变更：系统
-/// segmented 为全 App 默认分段形态，通知筛选/文
-/// 件页已迁系统件、不再消费本表；本表只作保留自
-/// 制件（枢纽族几何口径）的档案与数值钉测，**新
-/// 面不许再消费本表自绘分段**——新面一律系统
-/// Picker(.segmented)，例外须主线裁决并在此登记。
-public enum SegmentedControlSpec {
-    /// 控件总高
-    public static let totalHeight: CGFloat = 48
-    /// 选中药丸高（＝总高 − 2×内缩）
-    public static let pillHeight: CGFloat = 36
-    /// 药丸内缩（容器 padding，上下左右同值）
-    public static let inset: CGFloat = 6
-    /// 控件左右页边距（本控件局部口径，覆盖 pageGutter 20）
-    public static let horizontalMargin: CGFloat = 16
-    /// 轨道圆角（全胶囊＝总高/2）
-    public static var trackCorner: CGFloat { totalHeight / 2 }
-    /// 药丸圆角（同心＝轨道圆角 − 内缩；与药丸高/2 同值）
-    public static var pillCorner: CGFloat { trackCorner - inset }
-}
-
 // MARK: - 图片查看器落值（卡态形态）
 
 /// 图片查看器卡态的尺寸真源（0.36.4，体验三件规格
@@ -271,6 +241,9 @@ public enum DesignTokens {
     /// 列表行底：与页面底同值（单源）。
     public static var rowBackground: Color { pageBackground }
     public static let settingsSurface = Color(ThemeColorRole.settingsSurface)
+    /// A custom page can be dark while its settings cards remain light, or vice versa.
+    public static let settingsText = Color(ThemeColorRole.settingsText)
+    public static let settingsHint = Color(ThemeColorRole.settingsHint)
     public static let selectionSurface = Color(ThemeColorRole.selectionSurface)
     public static let usageTrack = Color(ThemeColorRole.usageTrack)
     public static let attachmentSurface = Color(ThemeColorRole.attachmentSurface)
@@ -284,8 +257,6 @@ public enum DesignTokens {
     public static let fieldFill = Color(.secondarySystemBackground)
     /// 分组表底：HIG systemGroupedBackground。
     public static let groupedBackground = Color(.systemGroupedBackground)
-    /// 分组表内容底：HIG secondarySystemGroupedBackground。
-    public static let groupedContentBackground = Color(.secondarySystemGroupedBackground)
     /// 三级底：HIG tertiarySystemBackground。
     public static let tertiaryBackground = Color(.tertiarySystemBackground)
 
@@ -299,6 +270,9 @@ public enum DesignTokens {
 
     // MARK: - 文字（HIG 四档灰＋语义色）
 
+    /// 仅供直接绘制在主题页底上的文案使用。
+    public static let pageText = Color(ThemeColorRole.pageText)
+    public static let pageHint = Color(ThemeColorRole.pageHint)
     public static let primaryText = Color(.label)
     public static let secondaryText = Color(.secondaryLabel)
     public static let tertiaryText = Color(.tertiaryLabel)
@@ -324,14 +298,6 @@ public enum DesignTokens {
     public static let tideListeningCrest = dynamicColor(light: 0xBFD3EA, dark: 0xBFD3EA, darkAlpha: 0.7)
     /// 潮汐聆听 deep #9DB9DC（深档 α0.7）。
     public static let tideListeningDeep = dynamicColor(light: 0x9DB9DC, dark: 0x9DB9DC, darkAlpha: 0.7)
-    /// 潮汐说话 crest 陶土 #E9A48E（深档 α0.7）。
-    public static let tideSpeakingCrest = dynamicColor(light: 0xE9A48E, dark: 0xE9A48E, darkAlpha: 0.7)
-    /// 潮汐说话 deep #DE8C73（深档 α0.7）。
-    public static let tideSpeakingDeep = dynamicColor(light: 0xDE8C73, dark: 0xDE8C73, darkAlpha: 0.7)
-    /// 潮汐静止 crest 沙色 #E6D7B8（深档 α0.7）。
-    public static let tideIdleCrest = dynamicColor(light: 0xE6D7B8, dark: 0xE6D7B8, darkAlpha: 0.7)
-    /// 潮汐静止 deep #D9C59C（深档 α0.7）。
-    public static let tideIdleDeep = dynamicColor(light: 0xD9C59C, dark: 0xD9C59C, darkAlpha: 0.7)
 
     // MARK: - 字号（HIG Dynamic Type 字阶，角色表；只许这 11 档）
 
@@ -362,14 +328,8 @@ public enum DesignTokens {
 
     // MARK: - 图标尺寸（字形尺寸，非正文字号）
 
-    /// 顶栏字形：19pt。
-    public static let iconTopBar: CGFloat = 19
-    /// 小图标：12pt。
-    public static let iconSmall: CGFloat = 12
     /// 常规图标：16pt。
     public static let iconRegular: CGFloat = 16
-    /// 大图标：24pt。
-    public static let iconLarge: CGFloat = 24
 
     // MARK: - 间距（沿用既有值，单源）
 
@@ -377,19 +337,9 @@ public enum DesignTokens {
     public static let pageMargin: CGFloat = 26
     /// 提示间距 22。
     public static let promptGap: CGFloat = 22
-    /// 行内距 18。
-    public static let rowPad: CGFloat = 18
-    /// 顶栏高 48。
-    public static let topBarHeight: CGFloat = 48
-    /// 顶栏命中域 44pt。
-    public static let topBarHitArea: CGFloat = 44
 
     // MARK: - 动效（沿用既有值）
 
-    /// 屏切：0.35s ease-in-out 交叉淡化。
-    public static let screenChange = Animation.easeInOut(duration: 0.35)
-    /// 潮汐换色：0.6s ease-in-out，永不硬切。
-    public static let tideHue = Animation.easeInOut(duration: 0.6)
     /// 按钮按压：透明度 0.6，无缩放弹跳。
     public static let pressedOpacity: Double = 0.6
 
@@ -425,6 +375,9 @@ public enum DesignTokens {
         public static let secondaryText = UIColor.secondaryLabel
         public static let tertiaryText = UIColor.tertiaryLabel
         public static let quaternaryText = UIColor.quaternaryLabel
+        public static let pageHint = ThemeColorRole.pageHint.uiColor
+        public static let settingsSurface = ThemeColorRole.settingsSurface.uiColor
+        public static let settingsText = ThemeColorRole.settingsText.uiColor
         public static let accent = ThemeColorRole.accent.uiColor
         public static let success = UIColor.systemGreen
         public static let warning = UIColor.systemOrange
@@ -485,11 +438,11 @@ extension DesignTokens {
     /// 强调面前景随当前主题的明暗色决定。
     public static var onAccent: Color { Color(ThemeColorRole.onAccent) }
     /// 危险面：系统红 12%（错误底）。
-    public static var dangerSurface: Color { Color(.systemRed).opacity(0.12) }
+    public static var dangerSurface: Color { danger.opacity(0.12) }
     /// 成功面：系统绿 12%。
-    public static var successSurface: Color { Color(.systemGreen).opacity(0.12) }
-    /// 警告面：系统橙 12%。
-    public static var warningSurface: Color { Color(.systemOrange).opacity(0.12) }
+    public static var successSurface: Color { success.opacity(0.12) }
+    /// 警告面：系统橙 14%。
+    public static var warningSurface: Color { warning.opacity(0.14) }
     /// HIG 系统色全表（正当的系统色调用走这里，不许另造）。
     public static var systemIndigo: Color { Color(.systemIndigo) }
     public static var systemTeal: Color { Color(.systemTeal) }
@@ -502,16 +455,8 @@ extension DesignTokens {
     public static var systemCyan: Color { Color(.systemCyan) }
     /// 阴影底色：黑（用量处叠 opacity）。
     public static var shadowBase: Color { DesignTokens.scrimBlack }
-    /// 提示句：.title2 semibold（空态提示）。
-    public static var promptText: Font { .title2.weight(.semibold) }
     /// 摘要句：.title 28。
     public static var titleText: Font { .title }
-    // MARK: - 胶囊遗留（IvoryCapsule 组件专用；设计线撤胶囊后随组件删）
-    public static let capsuleButtonDiameter: CGFloat = 66
-    public static let capsuleInset: CGFloat = 5
-    public static let capsuleGap: CGFloat = 22
-    public static let captionToCapsule: CGFloat = 18
-    public static let capsuleBottom: CGFloat = 18
 }
 
 extension DesignTokens {
@@ -562,9 +507,6 @@ public extension Color {
 }
 
 extension DesignTokens {
-    /// 数据层十六进制常量（模型字段为 UInt32 hex，非 SwiftUI 色值）。
-    public static let tileCalendarHex: UInt32 = DeviceTileHex.calendar
-    public static let tileListHex: UInt32 = DeviceTileHex.reminders
     public static let tileLocationHex: UInt32 = DeviceTileHex.location
     /// 事件默认色（系统灰 #8E8E93，CGColor 无分量时的回落）。
     public static let systemGrayHex: UInt32 = 0x8E8E93
@@ -604,13 +546,9 @@ public enum OneDayMetrics {
     /// 分组容器（0.6.1 改挂 OpenMuse card 圆角 23，
     /// ui.tsx:49）
     public static let containerCorner: CGFloat = 24
-    /// 侧边抽屉面板右侧圆角（0.3.6 立宪大圆角，§22）
-    public static let drawerCorner: CGFloat = 28
     /// 抽屉内容左右边距（0.3.6：名字/组标签/行标题/
     /// 发丝线同一条 20 线）
     public static let drawerInset: CGFloat = 20
-    /// 名单导航行高（0.3.6 实测约 47）
-    public static let navRowHeight: CGFloat = 47
     /// 抽屉旁聊会话行高。沿革：0.20.0 按当时 Muse 图
     /// 推算取 58；2026-11-21 抽屉样板对齐包改 44——
     /// 用户亲递现行版截图五连行＋空间五行逐行实测
@@ -618,16 +556,6 @@ public enum OneDayMetrics {
     /// 行档自此统一 44（导航簇同值，见下）；仍是
     /// minHeight 语义，大字体时随内容增长
     public static let drawerRowHeight: CGFloat = 44
-    /// 抽屉选中垫圆角（OpenBot 样式采纳包，2026-11-20
-    /// 用户亲批）：选中态改整行垫底填充——圆角取
-    /// OpenBot 抽屉行 rounded-2xl 的 16，取代旧挂
-    /// fieldCorner（19，输入字段圆角、与行垫无涉）；
-    /// 填充色仍走 Palette.drawerSelectionFill（浅
-    /// #E4E5E7 与 OpenBot 选中填充 #E9E9ED 同族冷中
-    /// 性浅灰，按「优先映射现有令牌」不新立色值；
-    /// 暗档 tertiarySystemBackground 与其深档
-    /// #212121 同为深面级）
-    public static let drawerSelectionCorner: CGFloat = 16
     /// 顶栏圆钮直径（OpenBot 样式采纳包）：会话列表
     /// 页顶栏按钮改 48 圆钮（OpenBot 首页栏钮 48 口
     /// 径），画法走现行圆钮式（glassEffect 圆＋
@@ -640,10 +568,7 @@ public enum OneDayMetrics {
     /// ≈45）多一档呼吸——取 68（内容＋约 23 纵向留
     /// 白）；不照搬 OpenBot 的 80（那是 54 头像＋三
     /// 行字之设，本页两行制、密度优先，68 档一屏约
-    /// 多一行）。与 ListRowSpec.sessionRowMinHeight
-    /// （57）分工：57 仍管其余消费面（ContentRow/
-    /// UnifiedRow），本值只管本页行（rowLabel 与频
-    /// 道行），两档并存是本包明示切割、不互相冒充
+    /// 多一行），本值供全部对话页的会话行与频道行共用。
     public static let sessionListRowMinHeight: CGFloat = 68
     /// 抽屉导航簇行高（§157，用户 2026-11-11 21:01 补
     /// 充方案②）：导航行/频道行/管理行的最小行高。
@@ -741,12 +666,6 @@ public enum OneDayMetrics {
     /// 大卡/预览面（文档预览卡/横幅行/终端卡；图片查
     /// 看器卡圆角 16 与此同值、走 ImageViewerSpec）
     public static let radiusPreview: CGFloat = 16
-    /// 勾选框（24pt 方框的形状圆角，与 AppSymbolTile
-    /// 的 size×0.26 比例画法同源量级）
-    public static let radiusCheckbox: CGFloat = 6
-    /// 小徽标描边圆角（台账「补记」徽标等 caption2 级
-    /// 微形标签；HIG 全过第一波具名收编，值 4 不变）
-    public static let radiusBadge: CGFloat = 4
 
     /// 页面左右边距（内容页）
     public static let pageGutter: CGFloat = 20
@@ -764,9 +683,7 @@ public enum OneDayMetrics {
     /// 注记的参照 ≈32 系误记，实测 ≈25 bold；仅页
     /// 头 hero 消费）
     public static let hubHeroNameSize: CGFloat = 25
-    /// 列表行图标槽宽：全页同一条对齐线（0.24.0 与
-    /// 设置/抽屉统一取 30，ListRowSpec.iconSlotWidth
-    /// 同值，见 §51）
+    /// 设置和抽屉的列表行图标槽宽。
     public static let iconSlot: CGFloat = 30
     /// 智能体头像尺寸三档（§224，头像呈现 harmonize）：
     /// 全 App 渲染智能体头像的位点只许取这三档，不许
@@ -798,13 +715,6 @@ public enum OneDayMetrics {
     /// MeView.entryLabel minHeight 44＋List 行内边距的实
     /// 效行高约 56；OneDay 自 52 提到 56，行不再挤）
     public static let rowHeight: CGFloat = 56
-    /// 列表行图标字形字号（0.3.3 旧注「取 20 semibold」
-    /// 与消费点实现不符——Components 两处消费恒为无字
-    /// 重声明的 regular 渲染，0.24.0 注记纠正于此、以
-    /// 实现为准；槽宽与 dividerInset 推导见上两条）
-    /// 0.23.0 单源化：数值改引用 Core FrameworkIcon
-    /// .rowGlyphSize（20 不变），本处只留别名
-    public static let rowIconGlyph: CGFloat = FrameworkIcon.rowGlyphSize
     /// 主按钮高（0.6.1 改挂 OpenMuse button minHeight
     /// 42，ui.tsx:72）
     public static let primaryButtonHeight: CGFloat = 58
@@ -882,25 +792,8 @@ public enum OneDayMetrics {
     }
 
     // —— 梯外具名值（审查 T-4 收编：光学/手势/设备驱动）——
-    /// 流式词元流布局的词间/行间距（光学值，TokenFlow 用）
-    public static let tokenFlowSpacing: CGFloat = 5
     /// 抽屉左缘唤出热区宽（手势值：够拇指起滑、不挡正文滚动）
     public static let drawerEdgeZone: CGFloat = 24
-    /// 抽屉宽占屏比（0.3.6 立宪 peek 口径约 79%；
-    /// 0.4.1 第 10 修按用户逐像素采样改约 75%；
-    /// 2026-11-21 样板对齐包改回 0.79——现行版截图
-    /// 实测 317.0pt/402pt＝0.7886，与 Core Drawer-
-    /// CardGeometry.travelWidthFraction 单源同值；
-    /// 本令牌现无消费面（容器走 Core 派生）、留作
-    /// 口径档案，两处不许再分叉）
-    public static let drawerWidthFraction: CGFloat = 0.79
-    /// 抽屉宽上限（设备值，大屏不无限拉宽）
-    public static let drawerMaxWidth: CGFloat = 340
-    /// （tabBarZone 已于 0.4.0 删除，审计 §3.2：底栏回
-    /// 原生后底部避让由系统安全区自理，手算占位带退役）
-    /// 两行制会话行最小高（0.3.8 第 19 条，与 Core 的
-    /// ListRowSpec.sessionRowMinHeight 同值）
-    public static let sessionRowHeight: CGFloat = 57
 
     /// 间距梯队：4/8/12/16/20/24/32/48，只许取梯队值
     public static let spacingXS: CGFloat = 4
@@ -1020,13 +913,16 @@ public extension EnvironmentValues {
 }
 
 private enum ThemeColorRole: Hashable, ShapeStyle {
-    case settingsSurface, selectionSurface, usageTrack, attachmentSurface
-    case background, userFill, assistantFill, userText, assistantText, accent, onAccent, sendAction, sendActionText
+    case settingsSurface, settingsText, settingsHint, selectionSurface, usageTrack, attachmentSurface
+    case background, pageText, pageHint, userFill, assistantFill, userText, assistantText, accent, onAccent, sendAction, sendActionText
 
-    private func hex(in palette: ThemePalette, dark: Bool) -> UInt32? {
+    private func hex(in palette: ThemePalette, dark: Bool, increasedContrast: Bool) -> UInt32? {
         switch self {
-        case .settingsSurface:
-            return settingsSurface(in: palette, dark: dark)
+        case .settingsSurface, .settingsText, .settingsHint:
+            let card = settingsSurface(in: palette, dark: dark)
+            if self == .settingsSurface { return card }
+            if self == .settingsText { return WCAGContrast.automaticText(on: card) }
+            return palette.theme.pageHintColor(on: card, dark: dark, increasedContrast: increasedContrast)
         case .selectionSurface:
             let page = palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
             return Self.mix(page, with: palette.theme.actionFill(dark: dark), amount: dark ? 0.20 : 0.14)
@@ -1041,6 +937,10 @@ private enum ThemeColorRole: Hashable, ShapeStyle {
         case .sendAction: return palette.theme.actionFill(dark: dark)
         case .sendActionText: return WCAGContrast.automaticText(on: palette.theme.actionFill(dark: dark))
         case .background: return palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
+        case .pageText, .pageHint:
+            let page = palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
+            if self == .pageText { return WCAGContrast.automaticText(on: page) }
+            return palette.theme.pageHintColor(on: page, dark: dark, increasedContrast: increasedContrast)
         case .userFill: return palette.userFill ?? palette.theme.bubbleFill(dark: dark)
         case .assistantFill: return palette.assistantFill ?? palette.theme.aiCardFill(dark: dark)
         case .userText:
@@ -1068,14 +968,16 @@ private enum ThemeColorRole: Hashable, ShapeStyle {
     }
 
     func resolve(in environment: EnvironmentValues) -> Color.Resolved {
-        let hex = hex(in: environment.themePalette ?? .stored, dark: environment.colorScheme == .dark)
+        let hex = hex(in: environment.themePalette ?? .stored, dark: environment.colorScheme == .dark,
+                      increasedContrast: environment.colorSchemeContrast == .increased)
         return (hex.map(Color.init(hex:)) ?? Color(uiColor: .label)).resolve(in: environment)
     }
 
     var uiColor: UIColor {
         UIColor { traits in
             let hex = hex(in: traits[ThemePaletteTrait.self] ?? .stored,
-                          dark: traits.userInterfaceStyle == .dark)
+                          dark: traits.userInterfaceStyle == .dark,
+                          increasedContrast: traits.accessibilityContrast == .high)
             return hex.map(DesignTokens.uiColor(hex:)) ?? UIColor.label.resolvedColor(with: traits)
         }
     }

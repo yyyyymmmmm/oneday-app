@@ -33,7 +33,7 @@ public extension Font {
     /// 屏名（抽屉名字头）：Title1 28 bold——HIG 大标
     /// 题档（旧 largeTitle 34 semibold 让位：Muse 量
     /// 测口径被用户当日指令覆盖，见 §51）
-    static let screenName: Font = .title.weight(.bold)
+    static let screenName: Font = TypeRole.screenName.textStyle.font.weight(.bold)
     /// 内容页大标题（§486）：动态/点子页头标题——
     /// LargeTitle 34 bold，与 Muse 参照页同档（审
     /// 计 three-pages-20261124 量测：参照 34pt、动
@@ -61,32 +61,32 @@ public extension Font {
     static let detailTitle: Font = .title2.weight(.semibold)
     /// 行题（抽屉旁聊题/设置行题/交付物题/会话行题）：
     /// Body 17 regular（旧 title3 20 让位）
-    static let rowTitleL: Font = .body
-    /// 内容行题（ContentRow/UnifiedRow）：Body 17
+    static let rowTitleL: Font = TypeRole.rowTitleL.textStyle.font
+    /// 内容行题：Body 17
     /// regular（旧 .headline 让位——列表行题一律
     /// regular，0.24.0 字重清仓）
-    static let rowTitle: Font = .body
+    static let rowTitle: Font = TypeRole.rowTitle.textStyle.font
     /// 内容行题（§364 局部角色，台账 23）：Title3
     /// 20 semibold——点子/动态/目标三面行题专用
     /// （§117.5 例外升档＋用户 2026-11-22 同例扩
     /// 展裁定，对位 Muse 实测约 20–21 semibold）；
     /// 只许三面行题消费、不许外溢（Core TypeRole
     /// .contentListTitle 对账）
-    static let contentListTitle: Font = .title3.weight(.semibold)
+    static let contentListTitle: Font = TypeRole.contentListTitle.textStyle.font.weight(.semibold)
     /// 分组头（§485 局部角色，目标页分组头专用）：
     /// Title3 20 semibold——照 Muse 目标页段头量测
     /// ≈18–20pt semibold 深色字（Core TypeRole
     /// .groupHeader 对账）；只许目标页分组头消费、
     /// 不许外溢（与 contentListTitle 同为局部例外，
     /// 消费面不同：彼为行题、此为段头）
-    static let groupHeader: Font = .title3.weight(.semibold)
+    static let groupHeader: Font = TypeRole.groupHeader.textStyle.font.weight(.semibold)
     /// 正文：17 regular
-    static let bodyText: Font = .body
+    static let bodyText: Font = TypeRole.bodyText.textStyle.font
     /// 行副题（设置状态副行/交付物类型小字）：15 regular
-    static let rowSubtitle: Font = .subheadline
+    static let rowSubtitle: Font = TypeRole.rowSubtitle.textStyle.font
     /// 元信息（行尾时间戳/计数）：Footnote 13 regular
     /// （旧 subheadline 15 让位，HIG 时间戳档）
-    static let meta: Font = .footnote
+    static let meta: Font = TypeRole.meta.textStyle.font
     /// 元信息等宽变体（服务器 host 等标识读数）
     static let metaMonospaced: Font = .system(
         .footnote, design: .monospaced
@@ -102,13 +102,13 @@ public extension Font {
     /// 与名字头 Title1 bold、次要行 regular 之间补出
     /// 中间层级；只许抽屉消费（Core TypeRole.drawer-
     /// NavTitle 对账），不许外溢其他页面
-    static let drawerNavTitle: Font = .body.weight(.medium)
+    static let drawerNavTitle: Font = TypeRole.drawerNavTitle.textStyle.font.weight(.medium)
     /// 抽屉次要行题（§157 局部角色）：Body 17 regular
     /// ——会话行题，弱于主要导航一档（Core TypeRole
     /// .drawerRowTitle 对账）；（§157 立时同档的「管
     /// 理全部对话」行题已随该行迁出抽屉退役——管理
     /// 收口包补件，用户 2026-11-13 18:57）
-    static let drawerRowTitle: Font = .body
+    static let drawerRowTitle: Font = TypeRole.drawerRowTitle.textStyle.font
     /// 抽屉身份名（2026-11-21 样板对齐包新增局部角
     /// 色、2026-11-22 抽屉量测对齐包 C 项退役本静
     /// 态值）：基准已按用户亲令对齐样板实测 24
@@ -123,11 +123,11 @@ public extension Font {
     /// bold——导航/频道/会话同一套选中规则的加重档，
     /// 恒与 selectionFill 浅灰底同出（Core TypeRole
     /// .drawerRowTitleCurrent 对账）
-    static let drawerRowTitleCurrent: Font = .body.weight(.semibold)
+    static let drawerRowTitleCurrent: Font = TypeRole.drawerRowTitleCurrent.textStyle.font.weight(.semibold)
     /// 说明小字（思考正文/引用条摘要/状态说明）：13 regular
-    static let captionText: Font = .footnote
+    static let captionText: Font = TypeRole.captionText.textStyle.font
     /// 仅徽标：12，禁作正文
-    static let badgeOnly: Font = .caption
+    static let badgeOnly: Font = TypeRole.badgeOnly.textStyle.font
 }
 
 // MARK: - 粗体文字映射（0.36.0，无障碍 A11Y-S3）

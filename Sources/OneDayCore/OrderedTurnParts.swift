@@ -47,6 +47,10 @@ public struct TurnPart: Equatable, Sendable, Identifiable {
     public var status: TurnPartStatus
     /// 思考原文 / 旁白 / 终条全文（文本类部件专用）
     public var text: String
+    /// 标记仅用于计时的增量。收到公开快照后才允许展示或保存该部件。
+    public fileprivate(set) var awaitingReasoningPreview = false
+    /// 已实测但没有公开正文的历史区间，与空白加载占位分开。
+    fileprivate var restoredTimingOnly = false
     /// 工具卡 id（tool/interactive 专用）
     public var toolID: String?
     /// 工具名（英文原名，详情与落定重建用）
@@ -65,6 +69,8 @@ public struct TurnPart: Equatable, Sendable, Identifiable {
     public var serverRowID: Int?
     /// 文本段序号（文本部件专用，段身份对账用）
     public var segmentIndex: Int?
+    /// Server offsets include UTF-16 units trimmed from the displayed prefix.
+    fileprivate var wireUTF16End: Int?
     public var startedAt: TimeInterval
     public var endedAt: TimeInterval?
 
@@ -135,16 +141,24 @@ public enum TurnActivity: Equatable, Sendable {
 
 /// 断线恢复/续屏回填的一项（最小事实，开闭由模型维护）。
 public enum OrderedTurnRestoreItem: Equatable, Sendable {
-    case thinking(String)
+    case thinking(String, seconds: Double? = nil)
     case tool(ToolCard, interactive: Bool)
     case text(segmentIndex: Int, text: String)
+    case file(FilePart)
+
+    /// 只恢复真实计时的公开思考，未知耗时留空。
+    fileprivate var measuredSeconds: TimeInterval? {
+        guard case let .thinking(_, seconds?) = self,
+              seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
 }
 
 public struct OrderedTurnParts: Equatable, Sendable {
     public private(set) var parts: [TurnPart] = []
     public private(set) var isSettled = false
     private var serial = 0
-
+    private var restoredThinkingID: String?
     public init() {}
 
     public init(parts: [TurnPart], isSettled: Bool) {
@@ -191,7 +205,16 @@ public struct OrderedTurnParts: Equatable, Sendable {
         textParts.map(\.text).filter { !$0.isEmpty }
     }
 
-    /// 落定合并口径全文（段间空行，与 transcript 拼接同制）
+    /// 只保留可展示的增量与快照，未公开的增量不写入历史。
+    public var reasoningPreview: String? {
+        let previews = parts.compactMap { part -> String? in
+            guard part.kind == .thinking, !part.awaitingReasoningPreview else { return nil }
+            let text = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        return previews.isEmpty ? nil : previews.joined(separator: "\n\n")
+    }
+
     public var mergedFullText: String {
         fullTextSegments.joined(separator: "\n\n")
     }
@@ -240,6 +263,7 @@ public struct OrderedTurnParts: Equatable, Sendable {
         parts = []
         isSettled = false
         serial = 0
+        restoredThinkingID = nil
     }
 
     private mutating func makeID(_ kind: TurnPartKind) -> String {
@@ -264,14 +288,24 @@ public struct OrderedTurnParts: Equatable, Sendable {
     /// 思考与正文互不打断（正文部件不因思考插队关闭）。
     @discardableResult
     public mutating func appendThinking(
-        _ delta: String, now: TimeInterval
+        _ delta: String, now: TimeInterval, awaitingPreview: Bool = false
     ) -> String {
-        if let last = parts.last,
-           last.kind == .thinking, last.status == .running {
-            if !delta.isEmpty {
-                parts[parts.count - 1].text += delta
+        // 已恢复的末步直到收到新增量才继续计时。文件不打断当前步骤。
+        if let index = parts.lastIndex(where: { $0.kind != .file }),
+           parts[index].kind == .thinking,
+           parts[index].awaitingReasoningPreview == awaitingPreview {
+            if parts[index].id == restoredThinkingID, !delta.isEmpty {
+                let previous = parts[index]
+                let measured = previous.endedAt.map { $0 - previous.startedAt } ?? 0
+                parts[index].startedAt = now - measured
+                parts[index].endedAt = nil
+                parts[index].status = .running
+                restoredThinkingID = nil
             }
-            return last.id
+            if parts[index].isOpen {
+                if !delta.isEmpty { parts[index].text += delta }
+                return parts[index].id
+            }
         }
         closeParts(kinds: [.thinking], now: now)
         let id = makeID(.thinking)
@@ -279,6 +313,7 @@ public struct OrderedTurnParts: Equatable, Sendable {
             id: id, kind: .thinking, status: .running,
             text: delta, startedAt: now
         ))
+        parts[parts.count - 1].awaitingReasoningPreview = awaitingPreview
         return id
     }
 
@@ -300,17 +335,24 @@ public struct OrderedTurnParts: Equatable, Sendable {
         }), (phase == nil || parts[index].kind == phase), !parts[(index + 1)...].contains(where: {
             $0.kind.isProcess
         }) {
-            // offset＝服务端段内已流字符数：重放/回填
-            // 重叠部分剪掉，全重叠丢弃，不许正文翻倍
+            // Hermes TurnSegments counts UTF-16 code units (including leading
+            // newlines). A Swift Character may cover several units.
             var text = delta
-            if let offset, !parts[index].text.isEmpty {
-                let overlap = parts[index].text.count - offset
-                if overlap >= text.count {
-                    return parts[index].id
-                }
+            if let offset, offset >= 0, offset <= Int.max - delta.utf16.count {
+                let received = parts[index].wireUTF16End ?? parts[index].text.utf16.count
+                let overlap = received - offset
+                guard overlap < delta.utf16.count else { return parts[index].id }
                 if overlap > 0 {
-                    text = String(text.dropFirst(overlap))
+                    let suffix = delta.utf16.dropFirst(overlap)
+                    // A malformed overlap must never leave an orphan low surrogate.
+                    if let unit = suffix.first, (0xDC00...0xDFFF).contains(unit) {
+                        return parts[index].id
+                    }
+                    text = String(decoding: suffix, as: UTF16.self)
                 }
+                parts[index].wireUTF16End = offset + delta.utf16.count
+            } else {
+                parts[index].wireUTF16End = nil
             }
             if parts[index].text.isEmpty {
                 parts[index].text = Self.trimLeadingNewlines(text)
@@ -323,6 +365,9 @@ public struct OrderedTurnParts: Equatable, Sendable {
         guard !trimmed.isEmpty else { return nil }
         let id = openTextSegment(index: textParts.count, now: now, initialText: trimmed)
         if phase == .final { parts[parts.count - 1].kind = .final }
+        if let offset, offset >= 0, offset <= Int.max - delta.utf16.count {
+            parts[parts.count - 1].wireUTF16End = offset + delta.utf16.count
+        }
         return id
     }
 
@@ -332,9 +377,10 @@ public struct OrderedTurnParts: Equatable, Sendable {
     /// 步＝一次模型调用（正文 → 思考快照 → 工具），步
     /// 边界就是工具边界。
     private var currentStepStart: Int {
-        (parts.lastIndex(where: {
+        let lastTool = parts.lastIndex(where: {
             $0.kind == .tool || $0.kind == .interactive
-        }) ?? -1) + 1
+        }) ?? -1
+        return lastTool + 1
     }
 
     /// `message.interim`（already_streamed=false）：服务端
@@ -368,9 +414,7 @@ public struct OrderedTurnParts: Equatable, Sendable {
     /// 在本步正文流完、工具开始前才到（turn_response_intake.py
     /// `_relay_thinking`）。语义：替换本步思考，并排在本步
     /// 正文之前——旧实现按增量追加到数组尾，思考跑到正
-    /// 文下面、落定再跳回上面。322：快照只作直播预览，
-    /// 落定折叠不读部件原文、只放服务端摘要——快照永
-    /// 不进落定呈现。
+    /// 文下面、落定再跳回上面。只保存服务端公开的快照。
     public mutating func applyStepReasoning(
         _ text: String, now: TimeInterval
     ) {
@@ -379,23 +423,33 @@ public struct OrderedTurnParts: Equatable, Sendable {
         )
         guard !snapshot.isEmpty else { return }
         let start = currentStepStart
-        if let index = parts[start...].firstIndex(where: {
-            $0.kind == .thinking
-        }) {
-            // 含发送即立的空思考占位：原位填入快照并定格
+        restoredThinkingID = nil
+        let fragments = parts[start...].indices.filter { parts[$0].kind == .thinking }
+        if let index = fragments.first {
+            // 快照覆盖整步。恢复的预览和续传增量可能分开，保留原行和
+            // 各段实测时长，不能把断线或等待快照的时间也算进去。
+            var measured: TimeInterval?
+            for fragment in fragments {
+                let part = parts[fragment]
+                if let end = part.isOpen ? now : part.endedAt {
+                    measured = (measured ?? 0) + max(0, end - part.startedAt)
+                }
+            }
             parts[index].text = snapshot
-            if parts[index].status == .running {
-                parts[index].status = .completed
-                parts[index].endedAt = now
+            parts[index].awaitingReasoningPreview = false
+            parts[index].status = .completed
+            let startedAt = parts[index].startedAt
+            parts[index].endedAt = measured.map { startedAt + $0 }
+            for fragment in fragments.dropFirst().reversed() {
+                parts.remove(at: fragment)
             }
             return
         }
-        // 思考在本步已结束（模型响应已收齐才发此事件）
-        let stepBegan = parts[start...].map(\.startedAt).min() ?? now
+        // A snapshot without a preceding delta has no measured start time.
         parts.insert(TurnPart(
             id: makeID(.thinking), kind: .thinking,
             status: .completed, text: snapshot,
-            startedAt: stepBegan, endedAt: now
+            startedAt: now, endedAt: nil
         ), at: start)
     }
 
@@ -497,6 +551,16 @@ public struct OrderedTurnParts: Equatable, Sendable {
         return text
     }
 
+    /// Some Hermes bridges send start and completion on different sequence
+    /// numbers without a tool ID. Match only a synthetic open call of this turn.
+    public func openAnonymousToolID(named name: String) -> String? {
+        parts.last {
+            ($0.kind == .tool || $0.kind == .interactive) && $0.isOpen
+                && $0.toolID?.hasPrefix("live-anonymous-") == true
+                && (name.isEmpty || name == "tool_call" || $0.toolName == name)
+        }?.toolID
+    }
+
     /// 工具开始：先封思考与正文，再追加 tool/interactive
     /// 部件。同 id 重放不重起。返回部件 id。
     @discardableResult
@@ -564,7 +628,7 @@ public struct OrderedTurnParts: Equatable, Sendable {
         // 空文本部件、空思考占位（发送即立的「思考中」
         // 部件，服务端始终没发思考时）不入落定呈现
         parts.removeAll {
-            ($0.kind.isText || $0.kind == .thinking) && $0.text.isEmpty
+            ($0.kind.isText || ($0.kind == .thinking && !$0.restoredTimingOnly)) && $0.text.isEmpty
         }
         if let lastText = parts.lastIndex(where: { $0.kind.isText }) {
             for index in parts.indices where parts[index].kind.isText {
@@ -653,19 +717,29 @@ public struct OrderedTurnParts: Equatable, Sendable {
         _ items: [OrderedTurnRestoreItem], now: TimeInterval
     ) {
         reset()
+        // 恢复时间轴只包含已测区间。各部件仍按存盘顺序排列。
+        var cursor = now - items.compactMap(\.measuredSeconds).reduce(0, +)
         for item in items {
             switch item {
-            case .thinking(let text):
-                guard !text.isEmpty else { continue }
-                appendThinking(text, now: now)
+            case .thinking(let text, _):
+                let seconds = item.measuredSeconds
+                let timingOnly = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard !timingOnly || seconds != nil else { continue }
+                let id = makeID(.thinking)
+                var part = TurnPart(
+                    id: id, kind: .thinking, status: .completed, text: timingOnly ? "" : text,
+                    startedAt: cursor, endedAt: seconds.map { cursor + $0 }
+                )
+                part.restoredTimingOnly = timingOnly
+                parts.append(part)
+                cursor += seconds ?? 0
+                restoredThinkingID = id
             case .tool(let card, let interactive):
-                appendTool(
-                    card: card, interactive: interactive, now: now
-                )
+                appendTool(card: card, interactive: interactive, now: cursor)
             case .text(let index, let text):
-                openTextSegment(
-                    index: index, now: now, initialText: text
-                )
+                openTextSegment(index: index, now: cursor, initialText: text)
+            case .file(let file):
+                appendFile(file, now: cursor)
             }
         }
     }
@@ -721,6 +795,7 @@ public struct OrderedTurnParts: Equatable, Sendable {
         }
         if hasPublishedText { return .replying }
         for part in parts.reversed() where part.kind == .thinking {
+            if part.awaitingReasoningPreview { return .thinking(title: nil) }
             let collapsed = part.text
                 .split(whereSeparator: { $0.isWhitespace })
                 .joined(separator: " ")

@@ -196,7 +196,7 @@ struct HealthCheckView: View {
     /// 全文过 CrashReportPrivacy 同道清洗（doctor
     /// 原文可能带服务器路径/地址）后才出门。
     private func healthReportText() -> String {
-        var sections: [String] = ["Hodie 体检报告"]
+        var sections: [String] = [L10n.string("有天体检报告")]
         if let summary = savedSummary {
             var lines = [
                 "最近结论：\(summary.headline)",

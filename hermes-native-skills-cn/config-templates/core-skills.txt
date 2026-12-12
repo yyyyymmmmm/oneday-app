@@ -1,0 +1,3 @@
+claude-wide-research
+claude-delivery-qa
+claude-chat-cards

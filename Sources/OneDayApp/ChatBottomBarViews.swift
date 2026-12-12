@@ -78,8 +78,9 @@ struct ChatStandardComposerRowView: View {
     let isStreaming: Bool
     /// 本线程有未落定轮次（思考/工具/出字任一阶段）：
     /// 长按模式菜单与忙时无障碍标签认它，不认 isStreaming
-    /// （已出字才真，思考阶段选不了排队/打断即此病）
+    /// （已出字才真，思考阶段也可选择引导/排队）
     var isBusy: Bool = false
+    var canSteer: Bool = false
     let focusHandle: ComposerFocusHandle
     let linkPreviewProvider: LinkPreviewProvider
     let attachButtonView: AnyView
@@ -92,9 +93,12 @@ struct ChatStandardComposerRowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var linkPreviewDebounceTask: Task<Void, Never>?
-    @GestureState(resetTransaction: Transaction(animation: SendFlightMotion.chargeRelease))
-    private var charge: CGFloat = 0
+    @State private var charge: CGFloat = 0
     private var sendFlight: SendFlightDirector { composerStore.sendFlight }
+
+    private var canPickMode: Bool {
+        isBusy && canSteer && BusySendPolicy.isPlainText(composerStore.text, hasAttachments: hasAttachments)
+    }
 
     private var canSend: Bool {
         !composerStore.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -115,7 +119,15 @@ struct ChatStandardComposerRowView: View {
                 text: $composerStore.text,
                 focusHandle: focusHandle,
                 onFocusChange: onFocusChange,
-                caretColor: UIColor(DesignTokens.accent)
+                caretColor: UIColor(DesignTokens.accent),
+                onHardwareReturn: { command in
+                    guard canSend, !checkingBudget else { return }
+                    if command, canPickMode, let onSendWithMode {
+                        onSendWithMode(.queue)
+                    } else {
+                        onSend()
+                    }
+                }
             )
             trailingControl
         }
@@ -172,62 +184,47 @@ struct ChatStandardComposerRowView: View {
         .frame(width: ComposerLayout.buttonHeight, height: ComposerLayout.buttonHeight)
     }
 
-    /// 忙时发送键：点按走默认模式；长按出菜单单次
-    /// 选「插话／排队／打断」（Claude Code、Codex 同
-    /// 口：模式跟着这一条消息走，不留常驻开关）
+    /// 长按只覆盖本条消息。停止独立于发送方式。
     @ViewBuilder
     private var sendButton: some View {
-        if isBusy, let onSendWithMode {
+        if canPickMode, let onSendWithMode {
             sendButtonCore
                 .contextMenu {
-                    Button(role: .destructive) {
-                        onSendWithMode(.interrupt)
-                    } label: {
-                        Label("打断并发送", systemImage: "stop.circle")
-                    }
                     Button {
                         onSendWithMode(.steer)
                     } label: {
-                        // 带附件 steer 通道不吸收、实际降级
-                        // 排队：禁用并明示，不许静默降级
-                        Label(
-                            hasAttachments
-                                ? "插话（带附件将排队）"
-                                : "插话（本轮吸收）",
-                            systemImage: "arrow.triangle.turn.up.right.diamond")
+                        Label("引导当前回复", systemImage: "arrow.turn.down.right")
                     }
-                    .disabled(hasAttachments)
+                    .accessibilityIdentifier("composer.send.steer")
                     Button {
                         onSendWithMode(.queue)
                     } label: {
-                        Label("排队（本轮结束后发送）", systemImage: "text.badge.plus")
+                        Label("排队发送", systemImage: "text.line.last.and.arrowtriangle.forward")
                     }
+                    .accessibilityIdentifier("composer.send.queue")
                 } preview: {
                     SendPaperPlaneGlyph(stage: .ready, charge: 0, flight: 0, armed: true)
                 }
         } else {
             sendButtonCore
-                .overlay {
-                    if !checkingBudget && !reduceMotion {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .gesture(pullToSend)
-                            .accessibilityHidden(true)
-                    }
-                }
         }
     }
 
-    private var pullToSend: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($charge) { value, charge, transaction in
-                let distance = hypot(value.translation.width, value.translation.height)
-                transaction.animation = SendFlightMotion.press
-                charge = 1 + min(distance / 70, 1) * 0.9
-            }
-            .onEnded { _ in
-                if canSend && !checkingBudget { onSend() }
-            }
+    // 由 Button 自己决定抬手是否触发。拖离按钮只释放按压动画，不提交消息。
+    private struct PlanePressStyle: ButtonStyle {
+        @Binding var charge: CGFloat
+        let reduceMotion: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .onChange(of: configuration.isPressed) { _, pressed in
+                    guard !reduceMotion else { charge = 0; return }
+                    withAnimation(pressed ? SendFlightMotion.press : SendFlightMotion.chargeRelease) {
+                        charge = pressed ? 1 : 0
+                    }
+                }
+                .onDisappear { charge = 0 }
+        }
     }
 
     private var sendButtonCore: some View {
@@ -244,14 +241,12 @@ struct ChatStandardComposerRowView: View {
             .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlanePressStyle(charge: $charge, reduceMotion: reduceMotion))
         .disabled(checkingBudget)
         .accessibilityLabel(
             checkingBudget ? "正在核对预算"
                 : isBusy
-                    ? (hasAttachments
-                        ? "排队发送（带附件将排队）"
-                        : "插话发送（本轮吸收）")
+                    ? (canPickMode ? "引导当前回复" : "排队发送")
                 : "发送"
         )
     }
@@ -300,6 +295,25 @@ struct ChatStandardComposerRowView: View {
 /// 顺序、动画键、时序与原内联版逐字对应（搬移经
 /// 脚本逐段替换＋diff 对账，见 §373.3）。
 
+enum ComposerQueueNotice: Equatable {
+    case paused
+    case reconnecting(Int)
+
+    @MainActor
+    static func visible(held: Bool, ready: Bool, entries: @autoclosure () -> [ChatEntry]) -> Self? {
+        if held { return .paused }
+        guard !ready else { return nil }
+        let count = entries().reduce(into: 0) { count, entry in
+            guard entry.role == "user", !entry.sendFailed,
+                  entry.sendState == .queued || entry.sendState == .pending,
+                  !BusyModeStore.isSteerUnknown(entry.id),
+                  !BusyModeStore.hasUnverifiedPreviousDelivery(entry.id) else { return }
+            count += 1
+        }
+        return count == 0 ? nil : .reconnecting(count)
+    }
+}
+
 /// 发送区整栈（§257 起两承载共用）：条带行＋回底
 /// 钮行＋朗读播放条＋输入舱（ChatInputBarView）＋
 /// D3 编辑确认框（§352，自 0.50.88 起挂本子树）。
@@ -309,7 +323,7 @@ struct ChatBottomBarView: View {
     var onScrollToBottom: () -> Void
     var importRetryBarView: AnyView?
     var importRetrySessionID: String?
-    var historySyncBarView: AnyView
+    var queueNoticeView: AnyView?
     var errorBannerView: AnyView?
     var errorMessageValue: String?
     var noticeBarView: AnyView?
@@ -361,7 +375,7 @@ struct ChatBottomBarView: View {
                 importRetryBarView
                     .transition(.opacity)
             }
-            historySyncBarView
+            if let queueNoticeView { queueNoticeView.transition(.opacity) }
             if let errorBannerView {
                 errorBannerView
                     // 0.25.0（动效专包）：错误/提示条进出

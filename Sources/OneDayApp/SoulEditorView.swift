@@ -39,7 +39,7 @@ struct SoulEditorView: View {
                 if let name = store.frozenProfileName {
                     Text("当前档案：\(name)")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
             }
 
@@ -48,13 +48,17 @@ struct SoulEditorView: View {
                 Text("预览").tag(true)
             }.pickerStyle(.segmented)
             if preview {
-                ScrollView { MarkdownText(draft).frame(maxWidth: .infinity, alignment: .leading) }
+                ScrollView { MarkdownText(draft, textSurface: .page).frame(maxWidth: .infinity, alignment: .leading) }
+                    .foregroundStyle(DesignTokens.pageText)
             } else {
-            TextEditor(text: $draft)
-                .font(.body)
-                .foregroundStyle(DesignTokens.primaryText)
-                .disabled(isSaving)
-                .accessibilityLabel("人设全文")
+                TextEditor(text: $draft)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .foregroundStyle(DesignTokens.settingsText)
+                    .padding(OneDayMetrics.spacingXS)
+                    .background(DesignTokens.settingsSurface, in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard))
+                    .disabled(isSaving)
+                    .accessibilityLabel("人设全文")
             }
 
             statusLine
@@ -62,6 +66,7 @@ struct SoulEditorView: View {
         .onChange(of: draft) { if phase == .saved { phase = .editing } }
         .padding(OneDayMetrics.pageGutter)
         .background(DesignTokens.pageBackground)
+        .tint(DesignTokens.accent)
         .pageSelectionMotion(preview)
         .navigationTitle("编辑人设")
         .navigationBarTitleDisplayMode(.inline)
@@ -85,7 +90,7 @@ struct SoulEditorView: View {
                 ProgressView()
                 Text("正在保存…")
                     .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
             }
         case .saved:
             Label("已保存", systemImage: "checkmark.circle.fill")

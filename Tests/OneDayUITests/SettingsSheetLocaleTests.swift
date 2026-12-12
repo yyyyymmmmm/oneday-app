@@ -1,5 +1,56 @@
 import XCTest
 
+/// 同一组导航断言用于普通 UI 回归和已登录真机。只查看列表入口，不打开单条记录。
+enum MessageHistoryNavigation {
+    static func check(in app: XCUIApplication, requireConnection: Bool = false) {
+        let identity = app.buttons["topbar.identityCapsule"].firstMatch
+        XCTAssertTrue(identity.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["drawer.open"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["theme.toggle"].firstMatch.exists)
+        let formerBell = app.buttons.matching(NSPredicate(
+            format: "label IN %@ OR label BEGINSWITH %@", ["通知", "Notifications"], "通知，"
+        ))
+        let header = identity.frame
+        XCTAssertFalse(formerBell.allElementsBoundByIndex.contains {
+            $0.frame.intersects(header.insetBy(dx: -app.frame.width, dy: 0)) && $0.isHittable
+        })
+
+        identity.tap()
+        let closeHub = app.buttons["hub.close"].firstMatch
+        XCTAssertTrue(closeHub.waitForExistence(timeout: 8))
+        if requireConnection {
+            let status = app.descendants(matching: .any)["hub.connectionStatus"].firstMatch
+            let connected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "已连接", "Connected"),
+                object: status
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 15), .completed)
+        }
+        let messages = app.buttons["hub.messages"].firstMatch
+        XCTAssertTrue(messages.waitForExistence(timeout: 8))
+        messages.tap()
+        let history = app.navigationBars.matching(NSPredicate(
+            format: "identifier IN %@", ["消息记录", "Message records"]
+        )).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 8))
+        let closeHistory = app.buttons["hub.messages.close"].firstMatch
+        XCTAssertTrue(closeHistory.waitForExistence(timeout: 5))
+        if requireConnection {
+            // Keep the message history open across a full overview refresh.
+            XCTAssertFalse(history.waitForNonExistence(timeout: 32))
+            XCTAssertTrue(closeHistory.isHittable)
+            XCTAssertFalse(app.staticTexts["暂时联系不上"].firstMatch.exists)
+        }
+        XCTAssertFalse(app.descendants(matching: .any)["notifications.replyMode"].firstMatch.exists)
+        closeHistory.tap()
+        XCTAssertTrue(history.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(closeHub.waitForExistence(timeout: 5))
+        closeHub.tap()
+        XCTAssertTrue(closeHub.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(identity.waitForExistence(timeout: 5))
+    }
+}
+
 /// 从抽屉呈现页式设置，并验证设置的子页面和操作。
 final class SettingsSheetLocaleTests: XCTestCase {
     private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
@@ -268,6 +319,9 @@ final class SettingsSheetLocaleTests: XCTestCase {
         // 共享的双向搜行
         tapSettingsRow("通知", app: app)
         XCTAssertTrue(app.navigationBars["通知"].waitForExistence(timeout: 8))
+        let replyMode = app.descendants(matching: .any)["notifications.replyMode"].firstMatch
+        XCTAssertTrue(replyMode.waitForExistence(timeout: 5))
+        XCTAssertTrue(replyMode.isHittable)
         XCTAssertGreaterThanOrEqual(app.switches.count, 4)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
@@ -614,35 +668,12 @@ final class SettingsSheetLocaleTests: XCTestCase {
         app.launch()
         app.buttons["drawer.open"].firstMatch.tap()
         app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("部署中心", app: app)
+        XCTAssertTrue(app.navigationBars["部署中心"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["导入本地包"].firstMatch.waitForExistence(timeout: 8))
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 8))
         tapSettingsRow("开发者", app: app)
-        // 分组目录口径（2026-12-05）：开发者页分组
-        // 已改默认展开的 Section、紧凑菜单（「运行」）
-        // 前提退役——部署包行直达，不再先点开菜单
-        tapSettingsRow("部署包", app: app)
-        let scope = app.buttons.containing(.staticText, identifier: "安装范围").firstMatch
-        XCTAssertTrue(scope.waitForExistence(timeout: 8))
-        scope.tap()
-        XCTAssertTrue(app.navigationBars["安装范围"].waitForExistence(timeout: 8))
-        app.buttons["完成"].firstMatch.tap()
-        let manifest = app.buttons["查看安装清单"].firstMatch
-        XCTAssertTrue(manifest.waitForExistence(timeout: 8))
-        manifest.tap()
-        XCTAssertTrue(app.navigationBars["安装清单"].waitForExistence(timeout: 8))
-        // 逐层回退并等落定（转场期点按会被吞，实跑
-        // 实证：单点 Back 后目标页 8 秒未呈）——每层
-        // 点后等目标标题，未呈重试、最多三轮
-        for title in ["部署包", "开发者"] {
-            for _ in 0..<3
-            where !app.navigationBars[title].exists {
-                app.navigationBars.buttons["BackButton"]
-                    .firstMatch.tap()
-                _ = app.navigationBars[title]
-                    .waitForExistence(timeout: 3)
-            }
-            XCTAssertTrue(
-                app.navigationBars[title].exists,
-                "回退到「\(title)」页失败")
-        }
         // 定时任务行点按重试（转场落定前点按会被吞，
         // 实跑实证单点后 8 秒未呈页）
         for _ in 0..<3
@@ -699,13 +730,9 @@ final class SettingsSheetLocaleTests: XCTestCase {
         }
     }
 
-    func testHomeNotificationSheetOpens() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
-        app.launch()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "通知")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["通知"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["关闭"].exists)
+    func testHubMessageHistoryOpensAndReturnsToChat() {
+        let app = launchDemo(["-appLanguage", "zh-Hans"])
+        MessageHistoryNavigation.check(in: app)
     }
 
     /// 英文例：复现 A6——英文档下点齿轮，设置 sheet 应升起。

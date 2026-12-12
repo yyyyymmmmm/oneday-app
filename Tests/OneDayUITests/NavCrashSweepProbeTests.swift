@@ -26,7 +26,7 @@ final class NavCrashSweepProbeTests: XCTestCase {
         static let helpRow = "帮助"
         static let supportSegment = "反馈与支持"
         static let submitFeedbackRow = "提交反馈"
-        static let quickDeployRow = "部署包"
+        static let quickDeployRow = "部署中心"
         static let localModelsRow = "本地模型"
         static let feedTab = "动态"
     }
@@ -88,13 +88,13 @@ final class NavCrashSweepProbeTests: XCTestCase {
 
     /// 快速部署推页：同病页（体内安装范围表单／日志／待决 sheet
     /// 均含 NavigationStack，推页时即被 eager 构造）。不断言
-    /// 开 sheet——推页本身就是回归点。路径：设置 → 开发者 → 部署包。
+    /// 开 sheet——推页本身就是回归点。路径：设置 → 部署中心。
     func testQuickDeployPushNoCrash() {
         let app = launchDemo()
         defer { app.terminate() }
-        openDeveloperTools(app)
+        openSettings(app)
         let row = scrollToRow(app, label: LABEL.quickDeployRow)
-        XCTAssertTrue(row.exists, "部署包行应在场")
+        XCTAssertTrue(row.exists, "部署中心行应在场")
         row.tap()
         XCTAssertTrue(
             app.navigationBars[LABEL.quickDeployRow].waitForExistence(timeout: 10),

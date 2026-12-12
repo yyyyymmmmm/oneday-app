@@ -260,6 +260,7 @@ struct BotRosterView: View {
                     try await client.setActiveProfile(config: config, name: profile.name)
                 }
                 activeProfileName = profile.name
+                appState.refreshAfterProfileSwitch()
             }
             noticeMessage = "已唤醒专家分身「\(profile.name)」，正在切换至对话界面。"
             Haptics.success()

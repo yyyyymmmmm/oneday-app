@@ -46,6 +46,7 @@ struct ComposerTextView: UIViewRepresentable {
     /// 「跟主题变」一侧——由 ChatView 传入强调色令牌的
     /// UIKit 形态；输入框填充/边框则归中性，两事分开）
     var caretColor: UIColor
+    var onHardwareReturn: ((Bool) -> Void)? = nil
     /// 未定稿尾段字数（0.36.6 语音输入，§71）：>0 时
     /// 把文本尾部这么多字染成次级色（流式识别的未定
     /// 稿段，整段替换不跳字）；只改渲染、不改文本本
@@ -73,17 +74,20 @@ struct ComposerTextView: UIViewRepresentable {
         // 加统一几何（ComposerTextMetrics.makeTextView，
         // 与量测栈同类同参——治光标逃逸/换行不对齐的
         // 几何同源，见该文件几何节与 §18）
-        let textView = ComposerTextMetrics.makeTextView()
+        let textView = ComposerTextMetrics.makeTextView {
+            ComposerHardwareTextView(frame: .zero, textContainer: $0)
+        }
+        textView.onSend = onHardwareReturn
         textView.delegate = context.coordinator
         // 可编辑与可交互是默认值，此处显式写死（§12.1 审计
         // 项④：配置层不给聚焦留任何含糊）
         textView.isEditable = true
         textView.isUserInteractionEnabled = true
         textView.backgroundColor = .clear
-        textView.textColor = .label
+        textView.textColor = DesignTokens.UI.primaryText
         textView.typingAttributes = [
             .font: Self.bodyFont,
-            .foregroundColor: UIColor.label,
+            .foregroundColor: DesignTokens.UI.primaryText,
         ]
         textView.isScrollEnabled = false
         textView.tintColor = caretColor
@@ -129,6 +133,7 @@ struct ComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.parent = self
+        (textView as? ComposerHardwareTextView)?.onSend = onHardwareReturn
         // 组合输入（marked text）进行中不回写，避免打断 IME
         if textView.text != text, textView.markedTextRange == nil {
             textView.text = text
@@ -205,14 +210,14 @@ struct ComposerTextView: UIViewRepresentable {
                 // 前此处直读无参 bodyFont，D1 后档位以
                 // 视图为准、不许再绕回全局口重建第二份
                 .font: textView.font ?? Self.bodyFont,
-                .foregroundColor: UIColor.label,
+                .foregroundColor: DesignTokens.UI.primaryText,
             ]
         )
         if tail > 0 {
             let tailUTF16 = current.suffix(tail).utf16.count
             let totalUTF16 = current.utf16.count
             attributed.addAttribute(
-                .foregroundColor, value: UIColor.secondaryLabel,
+                .foregroundColor, value: DesignTokens.UI.secondaryText,
                 range: NSRange(
                     location: totalUTF16 - tailUTF16,
                     length: tailUTF16))
@@ -315,5 +320,21 @@ final class ComposerFocusHandle {
 
     func dismiss() {
         textView?.resignFirstResponder()
+    }
+}
+
+/// 仅接收外接键盘的回车，软键盘、输入法选词以及 Shift+回车保持 UIKit 行为。
+private final class ComposerHardwareTextView: UITextView {
+    var onSend: ((Bool) -> Void)?
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if markedTextRange == nil, let onSend,
+           let key = presses.first?.key, presses.count == 1,
+           key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter,
+           key.modifierFlags.intersection([.shift, .alternate, .control]).isEmpty {
+            onSend(key.modifierFlags.contains(.command))
+            return
+        }
+        super.pressesBegan(presses, with: event)
     }
 }

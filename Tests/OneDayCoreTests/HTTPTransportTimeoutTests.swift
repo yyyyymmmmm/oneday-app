@@ -3,7 +3,7 @@ import XCTest
 
 /// 卡死横扫线 C 高优先 A1/A2 钉：标准会话等连通性
 /// 必须有 resource 总时限封顶；不等待会话不得等
-/// 连通性；长任务会话总时限派生、流式不封总时限。
+/// 连通性；长任务会话总时限由请求超时派生。
 final class HTTPTransportTimeoutTests: XCTestCase {
     func testStandardSessionHasResourceCap() {
         let config = OneDayHTTPTransport.shared
@@ -41,15 +41,9 @@ final class HTTPTransportTimeoutTests: XCTestCase {
         )
     }
 
-    func testStreamSessionHasNoResourceCap() {
-        let config = OneDayHTTPTransport.shared
-            .streamSession.configuration
-        XCTAssertFalse(config.waitsForConnectivity)
-        XCTAssertEqual(config.timeoutIntervalForRequest, 600)
-        // 系统缺省 resource 为 7 天量级：流式只靠空闲
-        // 超时收口，不封总时限
-        XCTAssertGreaterThan(
-            config.timeoutIntervalForResource, 600
-        )
+    func testLongFileTransferStillHasResourceCap() {
+        let session = OneDayHTTPTransport.makeSession(timeout: 600)
+        defer { session.finishTasksAndInvalidate() }
+        XCTAssertEqual(session.configuration.timeoutIntervalForResource, 1200)
     }
 }

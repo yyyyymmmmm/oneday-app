@@ -123,6 +123,9 @@ struct AgentHubView: View {
     var onCardClose: (() -> Void)? = nil
 
     @Environment(AppState.self) private var appState
+    @Environment(OverviewBridgeStore.self) private var overviewStore: OverviewBridgeStore?
+    @State private var showMessages = false
+    @State private var messageDestination: NotificationDestination?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var segmentNamespace
@@ -185,19 +188,14 @@ struct AgentHubView: View {
         HubSegmentRegistry.resolve(segmentInputs)
     }
 
-    /// 通知落点的段位改道（§217 立、§434 沿用）：
-    /// 原指向任务/审核/监测三撤段的落点全部改落
-    /// 工作段——内容已并入工作台账（审批聚焦与
-    /// 监测深链字段仍由 AppState 携带、工作段内
-    /// 对号消费），落点语义一条不丢。纯函数收口
-    /// 于此供单测钉死（HubSegmentsConsolidation-
-    /// Tests）
+    /// 实时审批在审核段处理，历史记录和监测仍在工作段定位。
     static func segment(
         for destination: NotificationDestination
     ) -> HubSegmentID {
         switch destination {
-        case .approvalDecision, .approvalHome,
-             .monitorChange, .monitorsHome:
+        case .approvalHome:
+            return .audit
+        case .approvalDecision, .monitorChange, .monitorsHome:
             return .work
         case .approvalAnchor, .approvalThread,
              .feedPost, .feedHome, .session, .none:
@@ -240,6 +238,28 @@ struct AgentHubView: View {
             }
             .fullscreenPopBridge()
         }
+        .tint(DesignTokens.accent)
+        .onChange(of: appState.router.hubDestinationRequest, initial: true) { _, destination in
+            guard let destination else { return }
+            appState.router.hubDestinationRequest = nil
+            showMessages = false
+            segment = Self.segment(for: destination)
+        }
+        .onChange(of: appState.router.hubMessagesRequested, initial: true) { _, requested in
+            guard requested, overviewStore != nil else { return }
+            appState.router.hubMessagesRequested = false
+            showMessages = true
+        }
+        .sheet(isPresented: $showMessages, onDismiss: openSelectedMessage) {
+            if let overviewStore {
+                NotificationsView(store: overviewStore) { destination in
+                    messageDestination = destination
+                    showMessages = false
+                }
+                .presentationBackground(DesignTokens.pageBackground)
+                .tint(DesignTokens.accent)
+            }
+        }
         .sheet(isPresented: $showAvatarEditor) {
             AgentAvatarEditorView()
         }
@@ -261,21 +281,11 @@ struct AgentHubView: View {
             async let initial: Void = hubStore.loadInitial()
             async let ledger: Void = appState.sharedLedgerStore()
                 .load(appState: appState)
-            async let approval: Void = hubStore.loadApproval(force: true)
-            _ = await (initial, ledger, approval)
-            refreshSegmentInputs()
-            // §123（H2）：通知落点消费
-            if let destination = appState.router.hubDestinationRequest {
-                switch destination {
-                case .approvalAnchor, .approvalThread:
-                    break
-                case .none:
-                    break
-                default:
-                    segment = Self.segment(for: destination)
-                }
-                appState.router.hubDestinationRequest = nil
+            if hubStore.hasLocalApprovalSource {
+                await hubStore.loadApproval(force: true)
             }
+            _ = await (initial, ledger)
+            refreshSegmentInputs()
             // 阶段 2：非必需后台请求延后到入场弹簧（≈0.38s）结束后再并发拉取
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
@@ -403,15 +413,15 @@ struct AgentHubView: View {
                     .foregroundStyle(DesignTokens.accent)
                 Text(entry.currentLabel)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(DesignTokens.captionSmall.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
             }
             .padding(.horizontal, OneDayMetrics.spacingSM)
             .frame(height: 34)
-            .background(DesignTokens.cardSurface, in: Capsule())
+            .background(DesignTokens.settingsSurface, in: Capsule())
             .frame(minHeight: OneDayMetrics.minTapTarget)
             .contentShape(Capsule())
         }
@@ -421,6 +431,38 @@ struct AgentHubView: View {
     }
 
     // MARK: - 页头（规格 §2）
+
+    /// 先关闭记录面板，再处理目标。会话和动态需要同时退出中枢。
+    private func openSelectedMessage() {
+        guard let destination = messageDestination else { return }
+        messageDestination = nil
+        guard appState.router.requestHubDestination(destination) else { return }
+        switch destination {
+        case .approvalAnchor, .approvalThread:
+            appState.router.mainTabSwitchRequest = .chat
+            closeHub()
+        case .feedHome, .feedPost, .session:
+            closeHub()
+        case .approvalHome, .approvalDecision, .monitorChange, .monitorsHome, .none:
+            break
+        }
+    }
+
+    private var messagesButton: some View {
+        Button {
+            showMessages = true
+        } label: {
+            Image(systemName: "tray")
+                .foregroundStyle(DesignTokens.pageText)
+                .frame(width: 36, height: 36)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
+        .contentShape(Rectangle())
+        .accessibilityLabel("消息记录")
+        .accessibilityIdentifier("hub.messages")
+    }
 
     /// 分享圆钮（0.36.22）：内容换代为智能体名片——
     /// 名称＋头像＋服务器域名（仅 host），红线不含任
@@ -448,6 +490,7 @@ struct AgentHubView: View {
             }
         } label: {
             Image(systemName: "square.and.arrow.up")
+                .foregroundStyle(DesignTokens.pageText)
                 .frame(width: 36, height: 36)
         }
         .buttonStyle(.glass)
@@ -499,6 +542,7 @@ struct AgentHubView: View {
                         weight: .bold
                     ))
                     .lineLimit(1)
+                    .foregroundStyle(DesignTokens.pageText)
                     .padding(.top, OneDayMetrics.spacingM)
 
                 statusLine(store)
@@ -521,6 +565,7 @@ struct AgentHubView: View {
                     closeHub()
                 } label: {
                     Image(systemName: "xmark")
+                        .foregroundStyle(DesignTokens.pageText)
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.glass)
@@ -540,6 +585,9 @@ struct AgentHubView: View {
 
                 Spacer()
 
+                if overviewStore != nil {
+                    messagesButton
+                }
                 shareButton(store)
             }
             .padding(.horizontal, OneDayMetrics.hubGutter)
@@ -565,14 +613,19 @@ struct AgentHubView: View {
     private func statusLine(_ store: AgentHubStore) -> some View {
         let phrase = appState.capsuleActivityPhrase
         let replying = ["回复中", "正在撰写回复", "正在回复"].contains(phrase ?? "")
-        let pending = !appState.hubLiveToolApprovals.isEmpty || (store.isOnline && !store.statusText.isEmpty)
-        let title = replying ? "正在回复" : phrase ?? (pending ? "需要批准" : store.isOnline ? "已连接" : store.statusText)
+        let connection = store.chatConnection
+        let pending = store.needsApproval
+        let title = replying ? "正在回复" : phrase ?? (pending ? "需要批准" : connection.rawValue)
         let symbol: String = {
             if phrase != nil, let category = appState.liveToolCategory { return category.symbol }
             if replying { return "keyboard" }
             switch title {
             case "需要批准", "等待确认": return "info.circle.fill"
             case "已连接": return "bolt.circle.fill"
+            case "连接中", "重连中": return "arrow.triangle.2.circlepath"
+            case "已断开": return "wifi.slash"
+            case "暂不可用": return "exclamationmark.circle"
+            case "演示模式": return "play.circle"
             case "思考中": return "brain"
             case "等待选择": return "list.bullet"
             case "读取本机数据": return "iphone"
@@ -588,12 +641,20 @@ struct AgentHubView: View {
             Image(systemName: symbol)
                 .modifier(ActivityIconMotion(running: phrase != nil && !waiting && !ended, waiting: waiting))
                 .foregroundStyle(symbol == "info.circle.fill" ? DesignTokens.accent :
-                                    symbol == "bolt.circle.fill" ? DesignTokens.successText : DesignTokens.primaryText)
+                                    symbol == "bolt.circle.fill" ? DesignTokens.successText : DesignTokens.pageText)
                 .accessibilityHidden(true)
-            Text(title).foregroundStyle(DesignTokens.primaryText).lineLimit(1)
+            Group {
+                if title == "处理中" {
+                    ProcessingStatusLabel(title: L10n.string(title))
+                } else {
+                    Text(phrase == nil ? L10n.string(title) : title)
+                }
+            }
+            .foregroundStyle(DesignTokens.pageText).lineLimit(1)
         }
         .font(.body)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("hub.connectionStatus")
     }
 
     /// 头像＋编辑角标（L2，用户定案④打包）：头像
@@ -630,18 +691,18 @@ struct AgentHubView: View {
                     motion: .idle
                 )
                     .overlay {
-                        Circle().stroke(DesignTokens.separator, lineWidth: 0.5)
+                        Circle().stroke(DesignTokens.pageHint.opacity(0.3), lineWidth: 0.5)
                     }
 
                 ZStack {
                     Circle().fill(DesignTokens.pageBackground)
-                    Circle().stroke(DesignTokens.separator, lineWidth: 0.5)
+                    Circle().stroke(DesignTokens.pageHint.opacity(0.3), lineWidth: 0.5)
                     Image(systemName: "pencil")
                         .font(.system(
                             size: FrameworkIcon.badgeGlyphSize + 4,
                             weight: .bold
                         ))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                 }
                 .frame(width: 26, height: 26)
                 // §247.3 档 F 浮件档（阴影两档之一）
@@ -697,13 +758,13 @@ struct AgentHubView: View {
                             .font(DesignTokens.listRowDetail.weight(selected ? .semibold : .regular))
 
                     }
-                    .foregroundStyle(selected ? DesignTokens.primaryText : DesignTokens.secondaryText)
+                    .foregroundStyle(selected ? DesignTokens.onAccent : DesignTokens.pageHint)
                     .frame(maxWidth: .infinity)
                     .frame(height: OneDayMetrics.hubSegCapsuleHeight)
                     .background {
                         if selected {
                             Capsule()
-                                .fill(DesignTokens.cardSurface)
+                                .fill(DesignTokens.accent)
                                 .matchedGeometryEffect(id: "hubSegmentPill", in: segmentNamespace)
                         }
                     }
@@ -723,7 +784,7 @@ struct AgentHubView: View {
         }
         .padding(.horizontal, OneDayMetrics.spacingXS)
         .frame(height: OneDayMetrics.hubSegBarHeight)
-        .glassEffect(.regular, in: Capsule())
+        .glassEffect(.regular.tint(DesignTokens.pageBackground.opacity(0.65)), in: Capsule())
         .padding(.horizontal, OneDayMetrics.hubGutter)
         .padding(.top, OneDayMetrics.spacingSM)
         .padding(.bottom, OneDayMetrics.spacingSM)
@@ -775,6 +836,55 @@ struct AgentHubView: View {
     }
 }
 
+
+/// 系统分段控件会自行绘制浅灰轨道和白色选中块。中枢内的小型筛选器共用
+/// 与页签相同的强调色，辅助字号时让系统菜单提供完整标题和选中状态。
+struct HubChoiceBar<Value: Hashable>: View {
+    let label: LocalizedStringKey
+    @Binding var selection: Value
+    let choices: [(Value, LocalizedStringKey)]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            Picker(label, selection: $selection) {
+                ForEach(choices, id: \.0) { value, title in
+                    Text(title).tag(value)
+                }
+            }
+            .pickerStyle(.menu)
+            .foregroundStyle(DesignTokens.settingsText)
+            .tint(DesignTokens.accent)
+            .padding(.horizontal, OneDayMetrics.spacingSM)
+            .background(DesignTokens.settingsSurface, in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusThumb))
+        } else {
+            HStack(spacing: 0) {
+                ForEach(choices, id: \.0) { value, title in
+                    let selected = selection == value
+                    Button {
+                        guard !selected else { return }
+                        Haptics.selection()
+                        selection = value
+                    } label: {
+                        Text(title)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(selected ? DesignTokens.onAccent : DesignTokens.settingsText)
+                            .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget)
+                            .background(selected ? DesignTokens.accent : Color.clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(OneDayMetrics.spacingXS)
+            .background(DesignTokens.settingsSurface, in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(label))
+        }
+    }
+}
 
 /// 分享名片系统分享单载荷（点分享时懒生成，不在进页预渲染）
 private struct HubShareSheetPayload: Identifiable {

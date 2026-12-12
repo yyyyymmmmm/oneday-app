@@ -2,7 +2,7 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// Agent Plugins 插件市场（大厂标准）：KPI + 胶囊搜索 +「已安装｜精选」分段
+/// Hermes 原生插件管理。随部署包交付的有天插件只在部署中心安装和升级。
 struct AgentPluginsView: View {
     @Environment(AppState.self) private var appState
 
@@ -32,14 +32,20 @@ struct AgentPluginsView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var updateCount: Int {
-        installed.filter(\.updateAvailable).count
+    private var availableUpdates: [AgentPluginItem] {
+        installed.filter { $0.updateAvailable && !OneDayPluginSpec.isBundled($0.name) }
+    }
+
+    private var updateCount: Int { availableUpdates.count }
+
+    private func displayName(_ plugin: AgentPluginItem) -> String {
+        OneDayPluginSpec.isBundled(plugin.name) ? L10n.string("有天") : plugin.name
     }
 
     private var filteredInstalled: [AgentPluginItem] {
         guard !trimmedQuery.isEmpty else { return installed }
         return installed.filter {
-            $0.name.lowercased().contains(trimmedQuery)
+            displayName($0).lowercased().contains(trimmedQuery)
                 || ($0.description?.lowercased().contains(trimmedQuery) ?? false)
         }
     }
@@ -60,7 +66,7 @@ struct AgentPluginsView: View {
                 symbol: "shippingbox",
                 tint: DesignTokens.systemPurple,
                 title: "插件",
-                subtitle: "扩展能力，启停立即生效。",
+                subtitle: "管理 Hermes 插件。有天插件由部署中心统一更新。",
                 statusText: installed.isEmpty ? nil : "已装 \(installed.count)",
                 statusTone: .healthy
             )
@@ -131,7 +137,7 @@ struct AgentPluginsView: View {
                 get: { uninstallCandidate != nil },
                 set: { if !$0 { uninstallCandidate = nil } }
             ),
-            title: uninstallCandidate.map { "卸载插件「\($0.name)」？" } ?? "卸载插件？",
+            title: uninstallCandidate.map { "卸载插件「\(displayName($0))」？" } ?? "卸载插件？",
             message: uninstallConfirmMessage,
             actionTitle: "卸载"
         ) {
@@ -146,8 +152,8 @@ struct AgentPluginsView: View {
     /// 动态点子将不可用（落点④）
     private var uninstallConfirmMessage: String {
         guard let plugin = uninstallCandidate else { return "" }
-        if plugin.name == "oneday" {
-            return "会删掉 Hermes 上的插件文件，之后可以随时重新安装。卸载后动态和点子将不可用，聊天不受影响；重启 Hermes 后生效。"
+        if OneDayPluginSpec.isBundled(plugin.name) {
+            return "将移除 Hermes 上的有天插件。动态、点子与手机操作等功能会暂停，聊天不受影响。可在部署中心重新安装。"
         }
         return "会删掉 Hermes 上的插件文件，之后可以随时重新安装。重启 Hermes 后生效。"
     }
@@ -335,7 +341,7 @@ struct AgentPluginsView: View {
             SettingsRowIcon(symbol: "shippingbox")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(plugin.name)
+                    Text(displayName(plugin))
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
@@ -353,7 +359,11 @@ struct AgentPluginsView: View {
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
                 }
-                if let desc = plugin.description, !desc.isEmpty {
+                if OneDayPluginSpec.isBundled(plugin.name) {
+                    Text("随有天部署包更新")
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                } else if let desc = plugin.description, !desc.isEmpty {
                     Text(desc)
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
@@ -364,7 +374,7 @@ struct AgentPluginsView: View {
             if isBusy {
                 ProgressView().controlSize(.small)
             } else {
-                if plugin.updateAvailable {
+                if plugin.updateAvailable && !OneDayPluginSpec.isBundled(plugin.name) {
                     Button("更新") {
                         Task { await updatePlugin(plugin) }
                     }
@@ -398,7 +408,7 @@ struct AgentPluginsView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("插件「\(plugin.name)」的更多操作")
+                .accessibilityLabel("插件「\(displayName(plugin))」的更多操作")
             }
         }
         .padding(.vertical, 4)
@@ -446,15 +456,6 @@ struct AgentPluginsView: View {
         .frame(minHeight: OneDayMetrics.settingsRowHeight)
     }
 
-    private static let curatedFallbackCatalog: [AgentPluginCatalogEntry] = [
-        .init(name: "kanban", title: "多 Agent 协同看板", description: "任务认领、状态流转、依赖管理与分身指派", identifier: "hermes-plugin-kanban", installed: false),
-        .init(name: "browser-use", title: "浏览器自动化控制", description: "远程无头浏览器网页交互、截图与表单填写", identifier: "hermes-plugin-browser-use", installed: false),
-        .init(name: "memory-honcho", title: "Honcho 深度记忆引擎", description: "跨会话用户画像与长期语义推理记忆插件", identifier: "hermes-plugin-memory-honcho", installed: false),
-        .init(name: "git-worktree", title: "Git Worktree 隔离工作台", description: "多子分身并发修改代码自动隔离分支与 Diff 审阅", identifier: "hermes-plugin-git-worktree", installed: false),
-        .init(name: "web-research", title: "深度网页调研套件", description: "多源网页抓取、摘要提取与引用核验工具集", identifier: "hermes-plugin-web-research", installed: false),
-        .init(name: "voice-tts", title: "多引擎语音合成扩展", description: "接入 Edge / OpenAI / ElevenLabs / Kokoro 语音播报", identifier: "hermes-plugin-voice-tts", installed: false),
-    ]
-
     private func load() async {
         guard !isLoading else { return }
         isLoading = true
@@ -471,14 +472,14 @@ struct AgentPluginsView: View {
             }
             let fetchedHub = try await hub
             installed = fetchedHub
-            let installedNames = Set(installed.map(\.name))
-            let remoteCatalog = (try? await cat) ?? []
-            if remoteCatalog.isEmpty {
-                catalog = Self.curatedFallbackCatalog.filter { !installedNames.contains($0.name) }
-                notice = "服务端插件目录暂未返回数据，已展示 Hermes 官方精选插件目录（点击即可安装）。"
-            } else {
-                catalog = remoteCatalog
-                notice = nil
+            do {
+                let entries = try await cat
+                catalog = entries.filter {
+                    !OneDayPluginSpec.isBundled($0.name) && !OneDayPluginSpec.isBundled($0.identifier)
+                }
+            } catch {
+                catalog = []
+                notice = "暂时无法读取插件目录，请稍后重试。"
             }
             if let autoState = try? await auto {
                 autoUpdate = autoState.enabled
@@ -527,6 +528,7 @@ struct AgentPluginsView: View {
     }
 
     private func updatePlugin(_ plugin: AgentPluginItem) async {
+        guard !OneDayPluginSpec.isBundled(plugin.name) else { return }
         busyNames.insert(plugin.name)
         defer { busyNames.remove(plugin.name) }
         do {
@@ -542,29 +544,42 @@ struct AgentPluginsView: View {
     }
 
     private func updateAll() async {
+        let updates = availableUpdates.filter { !busyNames.contains($0.name) }
+        guard !isUpdatingAll, !updates.isEmpty else { return }
         isUpdatingAll = true
-        defer { isUpdatingAll = false }
-        do {
-            try await appState.performAdmin { client, config in
-                try await client.updateAllAgentPlugins(config: config)
-            }
-            notice = "已执行全部插件更新。"
-            await load()
-        } catch {
-            notice = (error as? HermesError)?.userMessage ?? "批量更新失败。"
+        let names = Set(updates.map(\.name))
+        busyNames.formUnion(names)
+        defer {
+            isUpdatingAll = false
+            busyNames.subtract(names)
         }
+        let account = appState.accountGeneration
+        var successes = 0
+        for plugin in updates {
+            guard !Task.isCancelled, appState.accountGeneration == account else { return }
+            do {
+                try await appState.performAdmin { client, config in
+                    try await client.updateAgentPlugin(config: config, name: plugin.name)
+                }
+                successes += 1
+            } catch {
+                continue
+            }
+        }
+        guard appState.accountGeneration == account else { return }
+        await load()
+        notice = "更新成功 \(successes) 个，失败 \(updates.count - successes) 个。"
     }
 
     private func deletePlugin(_ plugin: AgentPluginItem) async {
         busyNames.insert(plugin.name)
         defer { busyNames.remove(plugin.name) }
-        // 自家插件走 B 线 store 卸载，状态同步回入口行与
-        // 动态/点子空态（卸载后回到安装引导，落点④验收）
-        if plugin.name == "oneday", let config = appState.config {
-            OneDayPluginSetupSession.shared.hasStarted = false
-            await OneDayPluginSetupSession.shared.store.uninstall(config: config)
-            notice = "已卸载插件「\(plugin.name)」。"
+        if OneDayPluginSpec.isBundled(plugin.name) {
+            guard let config = appState.config else { return }
+            let removed = await OneDayPluginSetupSession.shared.store.uninstall(config: config)
+            guard appState.config == config else { return }
             await load()
+            notice = removed ? "已卸载有天插件。" : "暂未确认卸载完成，请检查插件状态和 Hermes 服务。"
             return
         }
         do {
@@ -581,13 +596,17 @@ struct AgentPluginsView: View {
     /// 自家插件在通用面被启停/更新后，同步探测一次，
     /// 免得入口行与空态还停在旧状态
     private func refreshOneDayPluginState(_ plugin: AgentPluginItem) async {
-        guard plugin.name == "oneday" else { return }
+        guard OneDayPluginSpec.isBundled(plugin.name) else { return }
         await OneDayPluginSetupSession.shared.probeIfNeeded(
             config: appState.config, force: true
         )
     }
 
     private func installCatalog(_ entry: AgentPluginCatalogEntry) async {
+        guard !OneDayPluginSpec.isBundled(entry.name), !OneDayPluginSpec.isBundled(entry.identifier) else {
+            notice = "请在部署中心安装或更新有天插件。"
+            return
+        }
         busyNames.insert(entry.name)
         defer { busyNames.remove(entry.name) }
         do {
@@ -607,6 +626,7 @@ struct AgentPluginsView: View {
     }
 
     private func installCustom(identifier: String) async -> Bool {
+        guard !OneDayPluginSpec.isBundled(identifier) else { return false }
         do {
             try await appState.performAdmin { client, config in
                 try await client.installAgentPlugin(
@@ -644,7 +664,9 @@ private struct InstallCustomPluginSheet: View {
                     TextField("GitHub owner/repo 或插件标识", text: $identifier)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    Text("支持 Hermes 官方目录名、GitHub 仓库路径（如 owner/repo）或 Git URL。")
+                    Text(OneDayPluginSpec.isBundled(trimmed)
+                         ? "请在部署中心安装或更新有天插件。"
+                         : "支持 Hermes 目录名、GitHub 仓库路径（如 owner/repo）或 Git URL。")
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -665,7 +687,7 @@ private struct InstallCustomPluginSheet: View {
                             if ok { dismiss() }
                         }
                     }
-                    .disabled(trimmed.isEmpty || isSubmitting)
+                    .disabled(trimmed.isEmpty || isSubmitting || OneDayPluginSpec.isBundled(trimmed))
                 }
             }
         }

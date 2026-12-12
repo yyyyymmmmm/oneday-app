@@ -12,8 +12,9 @@ import UniformTypeIdentifiers
 // MARK: - ChatView 发件箱、发送提交泵与 Run 驱动引擎（#33 模块化拆分）
 
 
-/// 首轮对账欠账已并入 TurnState 单账（内核1期），
-/// 读写真源 appState.turnState，不再有第二本账。
+private enum ConfirmedBusyInput {
+    case currentTurn, nextTurn, voiceStopped
+}
 
 extension ChatView {
     // MARK: - 发件箱（台账 154／G-04，DESIGN §336）
@@ -65,7 +66,7 @@ extension ChatView {
     func canManuallyRetryOutboxEntry(_ entry: ChatEntry) -> Bool {
         guard isOutboxEntry(entry) else { return false }
         let record = appState.turnState.record(for: entry.id)
-        guard record?.manualOnly != true else { return false }
+        guard record?.manualOnly != true, !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id) else { return false }
         switch entry.sendState {
         case .pending, .queued, .uploading, .linking, .failed:
             return true
@@ -89,8 +90,10 @@ extension ChatView {
     func forceRetryOutboxEntry(_ entry: ChatEntry) {
         Haptics.selection()
         let entryID = entry.id
+        guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
+        let generation = appState.accountGeneration
         appState.runLedger.remove(userEntryID: entryID)
-        pumpInFlightEntryIDs.remove(entryID)
+        BusyModeStore.clearPreviousDeliveryMarker(entryID)
         submitJobs[entryID] = nil
         appState.turnState.clear(entryID: entryID)
         entry.sendFailed = false
@@ -104,23 +107,15 @@ extension ChatView {
         try? modelContext.save()
 
         Task { @MainActor in
-            guard await appState.ensureGatewayKeyReadyForSend() != nil else {
-                showNotice(PasswordAuthority.sendBlockedNotice(
-                    hasSavedPassword: appState.hasSavedPassword
-                ))
-                appState.router.pendingSettingsRoute = .serverDetail
-                appState.router.settingsSheetRequested = true
-                return
-            }
-            guard let thread = entry.thread ?? currentThread else {
-                showNotice("找不到会话，无法重发。")
-                return
-            }
+            guard appState.config != nil else { return }
+            guard generation == appState.accountGeneration,
+                  entry.thread?.id == thread.id, entry.isPendingSend,
+                  !pumpInFlightEntryIDs.contains(entryID) else { return }
             let parts = resendJobParts(thread: thread, entry: entry)
             launchTurn(
                 thread: thread, userEntry: entry,
                 text: entry.content,
-                filePayloads: resendFilePayloads(entryID: entryID),
+                filePayloads: failedFilePayloads[entryID] ?? [],
                 presetFilePaths: entry.remoteFilePaths,
                 seedSnapshot: parts.seedSnapshot,
                 context: [parts.outgoing]
@@ -136,7 +131,10 @@ extension ChatView {
 
     /// 用户点「取消」：强制清账本/泵态并删除本地条目，禁止静默失败。
     func forceCancelOutboxEntry(_ entry: ChatEntry, announce: Bool = true) {
+        guard isOutboxEntry(entry) else { return }
         if announce { Haptics.selection() }
+        engine.preparingContext.remove(entry.id)
+        optimisticAttachments[entry.id] = nil
         ensureChatUndoManager()
         let entryID = entry.id
         appState.runLedger.remove(userEntryID: entryID)
@@ -149,9 +147,19 @@ extension ChatView {
         failedFilePayloads[entryID] = nil
         pendingResendAttachments[entryID] = nil
         outgoingFileUploads[entryID] = nil
-        try? stagedSendStore.remove(entryID: entryID)
+        // 撤销窗口内保留文件，SwiftData 的撤销组不能恢复磁盘删除。
+        let store = stagedSendStore
+        let generation = appState.accountGeneration
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            guard generation == appState.accountGeneration else { return }
+            let query = FetchDescriptor<ChatEntry>(predicate: #Predicate { $0.id == entryID })
+            guard (try? modelContext.fetchCount(query)) == 0 else { return }
+            BusyModeStore.clearEntryMode(entryID)
+            BusyModeStore.setSteerUnknown(false, for: entryID)
+            Task.detached { try? store.remove(entryID: entryID) }
+        }
         appState.turnState.clear(entryID: entryID)
-        appState.turnState.clearFirstTurnOwed(entryID)
         let thread = entry.thread ?? currentThread
         // H3 系统 Undo：删条进撤销组（组名「撤回发送」，
         // 供提示条「撤销」钮按名核对栈顶、不错撤）。
@@ -188,7 +196,7 @@ extension ChatView {
         // §451：账本在飞不再挡编辑（本条未受理、编
         // 辑后由 send() 写回原位再入泵）；只挡泵正
         // 在提交本条的瞬时窗（写回会与提交段相撞）
-        guard !pumpInFlightEntryIDs.contains(entry.id)
+        guard !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id)
         else {
             showNotice("这条正在发送中，稍等一下再编辑。")
             return
@@ -206,11 +214,43 @@ extension ChatView {
             showNotice("输入框里还有没发完的内容，先发掉或清空，再来编辑这条。")
             return
         }
+        let id = entry.id
+        let owner = appState.accountGeneration
+        let version = attachmentIntakeVersion
+        let threadID = thread.id
+        let store = stagedSendStore
+        let cached = failedFilePayloads[id]
+        let expected = entry.pendingFileCount
+        let localLookup = expected > 0 || entry.remoteFilePaths.isEmpty
+        Task { @MainActor in
+            var files = cached ?? []
+            var readFailed = false
+            if files.isEmpty, localLookup {
+                let staged = await Task.detached(priority: .userInitiated) {
+                    try? store.loadPayloads(entryID: id)
+                }.value
+                readFailed = staged == nil
+                files = staged?.map { (name: $0.name, data: $0.data) } ?? []
+            }
+            guard owner == appState.accountGeneration, threadID == currentThreadID,
+                  version == attachmentIntakeVersion, pendingAttachmentLoads == 0,
+                  entry.modelContext != nil, entry.thread?.id == threadID,
+                  isOutboxEntry(entry), !pumpInFlightEntryIDs.contains(id),
+                  input.isEmpty, attachments.isEmpty, pendingQuote == nil,
+                  pendingFeedQuote == nil, pendingSourceQuote == nil else { return }
+            guard !readFailed, expected == 0 || expected == files.count else {
+                showNotice("附件暂时无法读取，原消息已保留。请重试或重新选择附件。")
+                return
+            }
+            loadUnsentDraft(entry, filePayloads: files)
+        }
+    }
+
+    private func loadUnsentDraft(
+        _ entry: ChatEntry, filePayloads: [(name: String, data: Data)]
+    ) {
         let text = entry.content
         let imageDatas = entry.allImageDatas
-        let filePayloads = resendFilePayloads(
-            entryID: entry.id
-        )
         let quote = entry.quote
         let sourceQuote = entry.sourceQuote
         // §414：只武装＋装载，原条目原样留列（失败/
@@ -229,6 +269,7 @@ extension ChatView {
                 kind: .file(name: $0.name, data: $0.data)
             )
         }
+        unsentEditFileIDs = attachments.filter { $0.fileName != nil }.map(\.id)
         pendingQuote = quote
         switch sourceQuote {
         case .feed(let feedQuote):
@@ -261,36 +302,29 @@ extension ChatView {
     ) {
         let imageDatas = pending.compactMap(\.imageData)
         let filePayloads = pending.compactMap(\.filePayload)
-        let contentChanged = target.content != text
-            || filesRepresented
+        let fileIDs = pending.filter { $0.fileName != nil }.map(\.id)
+        let filesChanged = fileIDs != unsentEditFileIDs
+        let contentChanged = target.content != text || target.allImageDatas != imageDatas
+            || target.quote != quote || target.sourceQuote != combinedSourceQuote
+            || filesChanged
+        unsentEditFileIDs = []
+        optimisticAttachments[target.id] = imageDatas.isEmpty ? nil : imageDatas
+        let retainedPaths = target.remoteFilePaths
         target.applyUnsentEdit(
             content: text, imageDatas: imageDatas,
             quote: quote, sourceQuote: combinedSourceQuote,
             in: modelContext
         )
-        if filesRepresented {
+        if filesChanged && (filesRepresented || !filePayloads.isEmpty) {
             rememberOutgoingFiles(filePayloads, for: target.id)
-            failedFilePayloads[target.id] = nil
+            failedFilePayloads[target.id] = filePayloads.isEmpty ? nil : filePayloads
             pendingResendAttachments[target.id] = nil
-            try? stagedSendStore.remove(entryID: target.id)
-            if !filePayloads.isEmpty {
-                // 2026-12-02 卡顿卡死批：旧口径在此同
-                // 步 stage——附件全量写盘在主线程直跑，
-                // 大文件即一帧帧卡住编辑发送。改走
-                // stageDetached（§410 即发即走口）：后
-                // 续重发链读暂存一律过在飞闸（已改带
-                // 截止等待），读到的必是落定结果，语
-                // 义不变、写盘离主线程
-                stagedSendStore.stageDetached(
-                    entryID: target.id,
-                    payloads: filePayloads.map {
-                        StagedSendPayload(
-                            name: $0.name, data: $0.data
-                        )
-                    }
-                )
-            }
-            target.remoteFilePathsData = nil
+            stagedSendStore.stageDetached(
+                entryID: target.id,
+                payloads: filePayloads.map { StagedSendPayload(name: $0.name, data: $0.data) },
+                replacing: true
+            )
+            target.setPendingFiles(filePayloads.count, retaining: retainedPaths)
             try? modelContext.save()
         }
         // 发送失败机制包（语义 1 清账点③）：编辑重
@@ -304,6 +338,7 @@ extension ChatView {
             // 重发恒冲突钉死。原提交若其实已受理，
             // 其轮次仍会完成并由同步呈现——编辑
             // 是用户显式新尝试，按新条投递
+            BusyModeStore.setSteerUnknown(false, for: target.id)
             target.clientMessageID = UUID().uuidString
             try? modelContext.save()
         }
@@ -337,13 +372,14 @@ extension ChatView {
         return SubmitJob(
             thread: thread, userEntry: entry,
             text: entry.content,
-            filePayloads: resendFilePayloads(entryID: entry.id),
+            filePayloads: failedFilePayloads[entry.id] ?? [],
             presetFilePaths: entry.remoteFilePaths,
             seedSnapshot: parts.seedSnapshot,
             context: [parts.outgoing],
             frameStartedAt: nil,
             busyMode: BusyModeStore.entryMode(entry.id)
-                ?? BusyInputMode.default
+                ?? BusyInputMode.default,
+            restoreStagedFiles: true
         )
     }
 
@@ -352,20 +388,49 @@ extension ChatView {
     func performSubmission(
         job: SubmitJob
     ) async -> SubmissionOutcome {
+        var job = job
         let thread = job.thread
         let userEntry = job.userEntry
-        pumpInFlightEntryIDs.insert(userEntry.id)
-        defer { pumpInFlightEntryIDs.remove(userEntry.id) }
+        let id = userEntry.id
+        let owner = appState.accountGeneration
+        pumpInFlightEntryIDs.insert(id)
+        defer {
+            if owner == appState.accountGeneration { pumpInFlightEntryIDs.remove(id) }
+        }
+        func stillSubmitting() -> Bool {
+            !Task.isCancelled && owner == appState.accountGeneration &&
+            pumpInFlightEntryIDs.contains(id) && userEntry.modelContext === modelContext &&
+            !userEntry.isDeleted && thread.modelContext === modelContext && !thread.isDeleted &&
+            userEntry.thread?.id == thread.id
+        }
         var fileServerPaths: [String] = job.presetFilePaths
-        if fileServerPaths.isEmpty, !job.filePayloads.isEmpty {
+        let expected = userEntry.pendingFileCount
+        if job.filePayloads.isEmpty && (expected > 0 || (job.restoreStagedFiles && fileServerPaths.isEmpty)) {
+            let store = stagedSendStore
+            // 兼容没有数量标记的旧暂存。等待写盘与大文件读取都在后台完成。
+            let payloads = await Task.detached(priority: .userInitiated) {
+                try? store.loadPayloads(entryID: id)
+            }.value
+            guard stillSubmitting() else { return .stopped }
+            guard let payloads, expected == 0 || payloads.count == expected else {
+                markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
+                if currentThreadID == thread.id {
+                    showNotice("附件暂时无法读取，消息未发送。请重试或重新选择附件。", tier: .persistent)
+                }
+                return .prepareFailed
+            }
+            job.filePayloads = payloads.map { ($0.name, $0.data) }
+        }
+        if !job.filePayloads.isEmpty, fileServerPaths.isEmpty || expected > 0 {
             rememberOutgoingFiles(job.filePayloads, for: userEntry.id)
             userEntry.markSendState(.uploading, in: modelContext)
             do {
-                fileServerPaths = try await uploadPendingFiles(
+                let uploaded = try await uploadPendingFiles(
                     userEntry.id, job.filePayloads
                 )
+                fileServerPaths.append(contentsOf: uploaded)
             } catch let failure as FileUploadFailure {
-                guard pumpInFlightEntryIDs.contains(userEntry.id) else { return .stopped }
+                guard stillSubmitting() else { return .stopped }
                 markTurnFailed(
                     entry: userEntry,
                     filePayloads: job.filePayloads,
@@ -379,15 +444,15 @@ extension ChatView {
                     message: SendFailureCopy.joiningReason(
                         head: "文件「\(failure.fileName)」没能上传，这条还没发出去：",
                         reason: failure.reason,
-                        tail: "处理后点这条消息旁的感叹号重新发送。"
-                    )
+                        tail: "请处理后重新发送。"
+                    ), threadID: thread.id
                 )
                 Haptics.error()
                 return .prepareFailed
             } catch is CancellationError {
                 return .stopped
             } catch {
-                guard pumpInFlightEntryIDs.contains(userEntry.id) else { return .stopped }
+                guard stillSubmitting() else { return .stopped }
                 // 未知上传异常的文案也走分类（P5-1）：
                 // 旧口径一句「文件上传失败…请稍后再
                 // 试」包打天下，网络/服务端/解码不分。
@@ -418,21 +483,22 @@ extension ChatView {
                 Haptics.error()
                 return .prepareFailed
             }
-            guard !Task.isCancelled, pumpInFlightEntryIDs.contains(userEntry.id) else { return .stopped }
+            guard stillSubmitting() else { return .stopped }
             userEntry.markSendState(.linking, in: modelContext, save: false)
             if !fileServerPaths.isEmpty {
                 userEntry.remoteFilePathsData =
                     try? JSONEncoder().encode(fileServerPaths)
                 do {
                     try modelContext.save()
-                    try? stagedSendStore.remove(entryID: userEntry.id)
+                    let store = stagedSendStore
+                    Task.detached { try? store.remove(entryID: id) }
                 } catch {
                     // Keep the staged original available for recovery if the receipt cannot be saved.
                 }
                 failedFilePayloads[userEntry.id] = nil
                 outgoingFileUploads[userEntry.id] = nil
                 for (path, payload) in zip(
-                    fileServerPaths, job.filePayloads
+                    fileServerPaths.suffix(job.filePayloads.count), job.filePayloads
                 ) {
                     FileMetadataStore.shared.record(
                         path: path,
@@ -455,7 +521,7 @@ extension ChatView {
         } catch is CancellationError {
             return .stopped
         } catch {
-            if Task.isCancelled { return .stopped }
+            guard stillSubmitting() else { return .stopped }
             if let hermesError = error as? HermesError {
                 let kind = SendFailureKind.classify(submit: hermesError)
                 if kind == .offlineNotSent {
@@ -488,13 +554,13 @@ extension ChatView {
                 message: SendFailureCopy.joiningReason(
                     head: "会话链接失败，这条还没发出去：",
                     reason: "服务端会话建立失败",
-                    tail: "链接恢复后，点这条消息旁的感叹号重新发送。"
-                )
+                    tail: "连接恢复后，请重新发送。"
+                ), threadID: thread.id
             )
             Haptics.error()
             return .prepareFailed
         }
-        if Task.isCancelled { return .stopped }
+        guard stillSubmitting() else { return .stopped }
         // §135 D 案打点：落盘→链接一段（起点归工单
         // 自带——泵内后条不许借前条的起点串账）
         if let started = job.frameStartedAt {
@@ -523,269 +589,17 @@ extension ChatView {
 
 
 
-    /// API 边首轮（2026-12-12 主线续用治本，先生令
-    /// 主线不新开）：只读存量会话吃 session_read_only
-    /// 时，用户本条消息经插件代理走已鉴权 HTTP API
-    /// 边同 id 发首轮——服务端先绑 api binding 再
-    /// admit，之后 canonical 同 id 继续。账本幂等：
-    /// submissionID 同键，插件侧完成回放终文、在跑
-    /// 409 停泊重试、失败释放；本端流式呈现 delta，
-    /// 终文落助手条目、用户条目标送达、账本摘除。
-    /// 附件核清：图片多模态 data URL 直带、非图片
-    /// 文件 @file: 引用进文本（与 canonical api_text
-    /// 同口径）、instructions 前置——不静默丢附件。
-    func performAPIFirstTurn(
-        thread: ChatThread, tail: ChatMessage,
-        sessionID: String, userEntry: ChatEntry,
-        submissionID: String, instructions: String?,
-        model: String, provider: String?,
-        images: [Data], filePaths: [String]
-    ) async -> SubmissionOutcome {
-        guard let config = appState.config,
-              let client = appState.client as? HermesClient
-        else {
-            appState.runLedger.remove(userEntryID: userEntry.id)
-            markTurnFailed(
-                entry: userEntry, failureKind: .authRejected)
-            presentSendFailure(kind: .authRejected)
-            return .rejected
+    /// Upgrades must never replay an unverified delivery through a different service.
+    private func parkUnconfirmedDelivery(entry: ChatEntry, sessionID: String) -> SubmissionOutcome {
+        markTurnFailed(entry: entry, failureKind: .unknown)
+        appState.runLedger.remove(userEntryID: entry.id)
+        appState.gatewaySync.requestSnapshot(sessionID)
+        if currentThreadID == entry.thread?.id {
+            showNotice("投递结果待确认，已请求同步历史。请核对后再重发。", tier: .extended)
         }
-        appState.turnState.markFirstTurnOwed(userEntry.id)
-        var textParts = [instructions]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        textParts.append(tail.content)
-        if !filePaths.isEmpty {
-            textParts.append(
-                filePaths.map { "@file:\($0)" }
-                    .joined(separator: "\n"))
-        }
-        let messageText = textParts.joined(separator: "\n\n")
-        let message: JSONValue
-        if images.isEmpty {
-            message = .string(messageText)
-        } else {
-            var parts: [JSONValue] = [
-                .object([
-                    "type": .string("text"),
-                    "text": .string(messageText),
-                ])
-            ]
-            for image in images {
-                parts.append(.object([
-                    "type": .string("image_url"),
-                    "image_url": .object([
-                        "url": .string(
-                            "data:image/jpeg;base64,"
-                                + image.base64EncodedString()),
-                    ]),
-                ]))
-            }
-            message = .array(parts)
-        }
-        ChatDiagTrace.record(
-            "API 边首轮 session=\(sessionID) "
-                + "submission=\(submissionID)")
-        liveTurnStore = ChatLiveTurnStore()
-        resetStreamPresentation()
-        activeRunUserEntryID = userEntry.id.uuidString
-        activeRunThreadID = thread.id
-        appState.markThreadRunning(thread.id)
-        let ticker = startPublishTicker()
-        defer { ticker.cancel() }
-        var finalContent: String?
-        var failureMessage: String?
-        var explicitRunFailure = false
-        var preClaimRefusal = false
-        var unknownAttempts = 0
-        var duplicateWaits = 0
-        // 首帧即清「发送中」（2026-12-12 发送慢专
-        // 题洞 A）：API 边无独立受理回执，首个
-        // delta/commentary/toolProgress/completed
-        // 帧即服务端已受理在跑的等价证据——同点补
-        // accepted＋submitAccepted，与 canonical
-        // 受理点同语义，不等落定（旧口径全程不清、
-        // 正文在流顶栏仍报发送中）。后续停泊/终局
-        // 失败照常覆写状态，不被本标记钉死
-        var firstEvidenceMarked = false
-        func markFirstEvidence(userRowID: String? = nil) {
-            // 首轮帧带 user_row_id 时即使已清标也要
-            // 补钉原气泡（回执绑原气泡收口点）；无行
-            // 号帧只清标一次（HTTP200/claim 即清）
-            if firstEvidenceMarked, userRowID == nil { return }
-            firstEvidenceMarked = true
-            runMachine.apply(.submitAccepted)
-            markAcceptedEntryAccepted(
-                thread: thread,
-                userEntryID: userEntry.id.uuidString,
-                submissionID: submissionID,
-                rowID: userRowID.flatMap(Int.init))
-        }
-        // 双份发送治本（2026-12-12）：首轮流断/终文
-        // 未达恒同 submission_id 回插件对账（完成回
-        // 放终文、在跑 409 等待），永不判业务拒绝、
-        // 永不让泵/重发走 canonical 再跑一轮；对账
-        // 耗尽只停泊待续。判定单源 APIFirstTurnReconcile
-        reconcile: while true {
-            do {
-                stream: for try await event in client.apiFirstTurnStream(
-                    config: config, sessionID: sessionID,
-                    submissionID: submissionID, message: message,
-                    model: model, provider: provider)
-                {
-                    if Task.isCancelled {
-                        engine.markLedgerStopRequested(
-                            userEntryID: userEntry.id)
-                        finishRunPresentation(
-                            failed: false, cancelled: true)
-                        return .stopped
-                    }
-                    switch event {
-                    case .accepted(let userRowID):
-                        markFirstEvidence(userRowID: userRowID)
-                    case .reasoningDelta, .reasoningAvailable:
-                        // 首轮 reasoning 同归约入口：
-                        // delta 累加、available 整块对账
-                        if reasoningStartedAt == nil {
-                            reasoningStartedAt = Date()
-                        }
-                        markFirstEvidence()
-                        _ = liveTurnStore.applyFirstTurnEvent(
-                            event, now: Self.liveNow)
-                    case .delta, .commentary:
-                        markFirstEvidence()
-                        _ = liveTurnStore.applyFirstTurnEvent(
-                            event, now: Self.liveNow)
-                        offerStreamPublish()
-                    case .toolProgress:
-                        markFirstEvidence()
-                        appState.liveActivityPhrase = "处理中"
-                    case .completed(let content, _):
-                        markFirstEvidence()
-                        finalContent = content
-                    case .runFailed(let message):
-                        explicitRunFailure = true
-                        failureMessage = message
-                    case .failed(let message):
-                        failureMessage = message
-                    case .done, .ignored:
-                        break
-                    }
-                    // 终局帧即收流（363 忙碌卡死治本）：
-                    // completed/done/runFailed/failed 到
-                    // 达命运已定，当场断流进落定——旧口
-                    // 径等 HTTP EOF，代理半开不送 EOF 时
-                    // 单泵被已落定的上一轮占死、后续消
-                    // 息永不投递。断流触发 stream 任务
-                    // 取消，服务端轮次已终局不受影响
-                    if event.endsStream {
-                        break stream
-                    }
-                }
-            } catch let error as HermesError {
-                if case .serverError(_, _, let code) = error,
-                   code == "duplicate_in_flight" {
-                    // 同键首轮还在服务端跑：原地等待后
-                    // 同键对账回放终文，不停泊交泵（泵
-                    // 会走 canonical 双跑，旧病根）。但
-                    // 等待必须有界：旧口径无限 5 秒循环，
-                    // 服务端 claim 租约 1800 秒内单泵被
-                    // 占死。等满 120 秒改停泊（欠账标记
-                    // 不清、泵带钟同键续对账，永不走
-                    // canonical），先放泵处理后续判定
-                    duplicateWaits += 1
-                    // 409 等待期呈现排队非发送中（HQ 清
-                    // 标口径）：同键已在服务端跑，本条是
-                    // 排队等回放，不是还在投递
-                    if !firstEvidenceMarked {
-                        userEntry.markSendState(
-                            .queued, in: modelContext)
-                    }
-                    if duplicateWaits > 24 {
-                        appState.runLedger.remove(
-                            userEntryID: userEntry.id)
-                        userEntry.markPendingSend(
-                            in: modelContext)
-                        finishRunPresentation(
-                            failed: false, cancelled: true)
-                        return .offlineParked
-                    }
-                    try? await Task.sleep(for: .seconds(5))
-                    if Task.isCancelled { return .stopped }
-                    continue reconcile
-                }
-                if case .serverError(_, _, let code) = error,
-                   code == "gateway_key_unconfigured"
-                    || code == "submission_conflict" {
-                    preClaimRefusal = true
-                }
-                failureMessage = error.userMessage
-            } catch {
-                failureMessage = error.localizedDescription
-            }
-            switch APIFirstTurnReconcile.disposition(
-                hasFinalContent: finalContent != nil,
-                explicitRunFailure: explicitRunFailure,
-                preClaimRefusal: preClaimRefusal,
-                unknownAttempts: unknownAttempts)
-            {
-            case .settled, .terminalFailure:
-                break reconcile
-            case .retrySameKey:
-                unknownAttempts += 1
-                try? await Task.sleep(for: .seconds(3))
-                if Task.isCancelled { return .stopped }
-                continue reconcile
-            case .parkUnknown:
-                appState.runLedger.remove(
-                    userEntryID: userEntry.id)
-                userEntry.markPendingSend(in: modelContext)
-                finishRunPresentation(
-                    failed: false, cancelled: true)
-                return .offlineParked
-            }
-        }
-        if let finalContent {
-            liveTurnStore.settle(now: Self.liveNow)
-            flushStreamPublish()
-            if !finalContent.isEmpty {
-                let assistantEntry = ChatEntry(
-                    role: "assistant", content: finalContent,
-                    thread: thread)
-                assistantEntry.turnOwnerID = userEntry.id
-                assistantEntry.turnPartRole = "answer"
-                modelContext.insert(assistantEntry)
-            }
-            thread.updatedAt = Date()
-            appState.turnState.clearFirstTurnOwed(userEntry.id)
-            userEntry.markSendState(.delivered, in: modelContext)
-            optimisticAttachments.removeValue(forKey: userEntry.id)
-            appState.turnState.clear(entryID: userEntry.id)
-            appState.runLedger.remove(userEntryID: userEntry.id)
-            try? modelContext.save()
-            finishRunPresentation(failed: false)
-            return .accepted
-        }
-        appState.runLedger.remove(userEntryID: userEntry.id)
-        // 只有明确终局（run 已执行失败/受理前拒绝）
-        // 到这里；未知态已在对账环停泊，永不落此面
-        appState.turnState.clearFirstTurnOwed(userEntry.id)
-        let terminalKind: SendFailureKind = preClaimRefusal
-            ? .authRejected : .runGeneric
-        markTurnFailed(entry: userEntry, failureKind: terminalKind)
-        presentSendFailure(
-            kind: terminalKind,
-            detail: failureMessage ?? "API 边首轮没能完成")
-        finishRunPresentation(failed: true)
         return .rejected
     }
 
-    /// Canonical 提交段：账本先落、prompt.submit 投递
-    /// （submission_id=clientMessageID，同键重发只回同
-    /// 一 admission）；受理三分呈现（bound 钉 user_row_id /
-    /// accepted-unbound / unknown 未确认）；明确拒绝才判
-    /// 失败，未知留账交消费环 receipt/同键收口。忙时
-    /// 三模式拆动词：queue=submit queued、steer=session.steer、
-    /// interrupt=session.interrupt(hold_queue:false)+submit。
     func performSubmit(
         thread: ChatThread, tail: ChatMessage,
         sessionID: String?, userEntry: ChatEntry,
@@ -802,25 +616,42 @@ extension ChatView {
             presentSendFailure(kind: .authRejected)
             return .rejected
         }
-        var sessionID = initialSessionID
+        let sessionID = initialSessionID
         let owner = appState.accountGeneration
         // HQ 停止 epoch：本发捕获纪元，各等待点后查
         // 对照——Stop 已按过则撤回投递永不发出；已投
         // 递回执停后到达则补 interrupt（受理段）
-        let sendEpoch = engine.stopOrder.stopEpoch
+        let sendEpoch = engine.stopOrders[thread.id, default: StopOrderMachine()].stopEpoch
+        let entryID = userEntry.id
+        let localThreadID = thread.id
+        // 先等新会话完成绑定，再固定本次投递的归属。切换前台对话不改变投递目标。
+        let submissionID = ensureIdempotencyKey(for: userEntry)
+        @MainActor func stillOwnsSubmission(allowUnregistered: Bool = false) -> Bool {
+            guard owner == appState.accountGeneration, pumpInFlightEntryIDs.contains(entryID),
+                  appState.ownsRunSession(sessionID, thread: thread, context: modelContext),
+                  userEntry.modelContext === modelContext, !userEntry.isDeleted,
+                  userEntry.thread?.id == localThreadID, userEntry.clientMessageID == submissionID else { return false }
+            guard let live = appState.runLedger.entry(forUserEntryID: entryID) else { return allowUnregistered }
+            return live.threadID == localThreadID.uuidString && live.sessionID == sessionID
+                && live.idempotencyKey == submissionID
+        }
+        @MainActor func canContinueSubmission(allowUnregistered: Bool = false) -> Bool {
+            guard !Task.isCancelled, stillOwnsSubmission(allowUnregistered: allowUnregistered) else { return false }
+            if engine.stopOrders[localThreadID]?.isVoided(sendEpoch: sendEpoch) == true {
+                // 尚未发出 submit 时，不能让上一轮的停止请求落到新消息上。
+                appState.runLedger.remove(userEntryID: entryID)
+                userEntry.markPendingSend(in: modelContext)
+                return false
+            }
+            return true
+        }
         // 预算门单跑（2026-12-12 362 复查）：只
         // 在 send 入口 withChatBudget 查一遍，旧
         // 口径 submit 前再查一遍网络用量、串在
         // .sending 内拉长发送中窗口，双跑整删。
         // 重发/停泊续投不重查（入口已裁、用户明
         // 示重试），与入口单口径一致
-        guard await appState.ensureGatewayKeyReadyForSend() != nil else {
-            markTurnFailed(
-                entry: userEntry, failureKind: .authRejected
-            )
-            presentSendFailure(kind: .authRejected)
-            return .rejected
-        }
+        guard canContinueSubmission(allowUnregistered: true) else { return .stopped }
         let choice = appState.sessionModelChoice(
             serverSessionID: sessionID, threadID: thread.id
         )
@@ -829,19 +660,12 @@ extension ChatView {
             markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
             presentSendFailure(
                 kind: .prepareFailed,
-                message: "还没选好模型，这条没发出去。请在顶部选一个模型后再发。"
+                message: "请在顶部选择模型后重新发送。", threadID: thread.id
             )
             return .prepareFailed
         }
-        let submissionID = ensureIdempotencyKey(for: userEntry)
-        if appState.turnState.owesFirstTurn(userEntry.id) {
-            return await performAPIFirstTurn(
-                thread: thread, tail: tail,
-                sessionID: sessionID, userEntry: userEntry,
-                submissionID: submissionID,
-                instructions: instructions,
-                model: modelName, provider: choice.providerField,
-                images: images, filePaths: filePaths)
+        if BusyModeStore.hasUnverifiedPreviousDelivery(userEntry.id) {
+            return parkUnconfirmedDelivery(entry: userEntry, sessionID: sessionID)
         }
         let prior = appState.runLedger.entry(forUserEntryID: userEntry.id)
         var ledger = RunLedgerEntry(
@@ -877,12 +701,14 @@ extension ChatView {
         // 调用发出，删旧 8 秒干等→停泊→15 秒钟。
         // 等满/已知必死才停泊，同键续投安全，恢复
         // 信号踢泵续发。
-        guard await appState.gatewaySync.waitReady() else {
+        let ready = await appState.gatewaySync.waitReady()
+        guard canContinueSubmission() else { return .stopped }
+        guard ready else {
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
-            if appState.gatewaySync.sendUnsupported {
+            if currentThreadID == thread.id, appState.gatewaySync.sendUnsupported {
                 showNotice(L10n.string(
-                    "当前服务器不支持发送（旧版网关），消息已保留待发"),
+                    "当前服务器不支持新版会话协议，消息已保留"),
                     tier: .brief)
             }
             return .offlineParked
@@ -891,26 +717,14 @@ extension ChatView {
             engine.markLedgerStopRequested(userEntryID: userEntry.id)
             return .stopped
         }
-        // 存量会话不按前缀预判只读：2026-12-12 NAS
-        // 实测 oneday-main-*（api_server 建、有历史）
-        // 可直接续写，import 落行（空/带种子皆然）才
-        // 拒 session_read_only。旧口径见 oneday- 就
-        // 预切换，把可写主线无故换新会话、上下文截断
-        // 成 16000 字种子。现行：先投原会话，吃
-        // session_read_only 拒绝再走 API 边同 id 首轮
-        // （下方 refused 分支，先生令主线不新开）；
-        // 附件暂存只认明确 session_read_only 才同路
-        // 走 API 边，其余失败停泊同路重试（下）。
-        var didAPIFirstTurn = false
-        var attached: GatewaySyncClient.AttachedSession
+        let attached: GatewaySyncClient.AttachedSession
         // 暖连接删强制快照往返（2026-12-12 发送慢
         // 专题⑥，HQ submit 前无快照这一记同口径）：
         // attach 缓存命中即直行，暖连接纯文本由
         // resume+submit 两记串行往返减为 submit 一
         // 记。新鲜度分工：忙闲以本地账本在飞为准
         // （otherInFlight），缓存 running 只作参考；
-        // steer/interrupt 内部自带一记 refreshSnapshot
-        // 取新鲜代次（忙时双跑收为一遍）；缓存判闲
+        // 忙时在发送引导前刷新原轮的代次。缓存判闲
         // 但服务端实忙时 submit 吃 4009，下方当场刷
         // 快照改 queued 同键重投纠正，不盲重试。无
         // 缓存才走 attachOutcome 三分定性（resume
@@ -924,8 +738,9 @@ extension ChatView {
             storedSessionID: sessionID) {
             attached = cached
         } else {
-            switch await appState.gatewaySync.attachOutcome(
-                storedSessionID: sessionID) {
+            let attachment = await appState.gatewaySync.attachOutcome(storedSessionID: sessionID)
+            guard canContinueSubmission() else { return .stopped }
+            switch attachment {
             case .attached(let session):
             attached = session
         case .refused(let refusal):
@@ -938,7 +753,7 @@ extension ChatView {
                     code: refusal.code))
             presentSendFailure(
                 kind: CanonicalFailure.kind(code: refusal.code),
-                message: "这个会话在服务器上已无法继续（\(refusal.code)），这条没发出去。请新建会话后重发。")
+                message: "这个会话暂时无法继续，请重试或新建会话。", threadID: thread.id)
             return .rejected
         case .unknown:
             // 传输未知：停泊带钟重试，同键续投安全
@@ -947,27 +762,19 @@ extension ChatView {
             return .offlineParked
             }
         }
-        ledger.executionGeneration = attached.generation
-        appState.runLedger.upsert(ledger)
         // 附件：图片 attach_bytes 后结构化直带；非图片
         // 文件走官方 file.attach 暂存、@file: 引用进
         // api_text（结构化 attachments 带文件必吃
         // 4001，NAS v1.0.2 实测，见 GatewaySyncClient
-        // attachFile）。暂存失败分型（2026-12-12 逻辑
-        // 总图⑤）：只认明确 session_read_only（只读存
-        // 量必拒、实测）才走 API 边同 id 首轮原始带
-        // 入；其余拒绝/未知一律停泊同路重试——暂存失
-        // 败不证明会话只读，盲目换 API 首轮会把附件
-        // 形态与受理账全换一条路。停泊口径同 attach
-        // 未知：摘账、回待发、泵带钟同键续投，暂存
-        // 重跑幂等（同路径重暂存）
+        // attachFile）。只读明确拒绝，网络中断保留待发条目。
         var attachments: [CanonicalAttachment] = []
         var fileRefs: [String] = []
         var stageRefusalCodes: [String] = []
         var stageFailed = false
         for path in filePaths {
-            switch await appState.gatewaySync.attachFile(
-                storedSessionID: sessionID, path: path) {
+            let file = await appState.gatewaySync.attachFile(storedSessionID: sessionID, path: path)
+            guard canContinueSubmission() else { return .stopped }
+            switch file {
             case .staged(let ref):
                 fileRefs.append(ref)
             case .refused(let code):
@@ -978,10 +785,10 @@ extension ChatView {
             }
         }
         for image in images {
-            switch await appState.gatewaySync
-                .attachImageBytes(
-                    storedSessionID: sessionID,
-                    base64: image.base64EncodedString()) {
+            let result = await appState.gatewaySync.attachImageBytes(
+                storedSessionID: sessionID, base64: image.base64EncodedString())
+            guard canContinueSubmission() else { return .stopped }
+            switch result {
             case .staged(let uploaded):
                 attachments.append(uploaded)
             case .refused(let code):
@@ -993,13 +800,11 @@ extension ChatView {
         }
         if stageFailed {
             if stageRefusalCodes.contains("session_read_only") {
-                return await performAPIFirstTurn(
-                    thread: thread, tail: tail,
-                    sessionID: sessionID, userEntry: userEntry,
-                    submissionID: submissionID,
-                    instructions: instructions,
-                    model: modelName, provider: choice.providerField,
-                    images: images, filePaths: filePaths)
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                markTurnFailed(entry: userEntry, failureKind: .businessRejected)
+                presentSendFailure(kind: .businessRejected, message: "此会话为只读，附件未发送。请在可写会话中发送。",
+                                   threadID: thread.id)
+                return .rejected
             }
             ChatDiagTrace.record(
                 "attachment_stage_parked: codes=\(stageRefusalCodes)")
@@ -1008,140 +813,116 @@ extension ChatView {
             return .offlineParked
         }
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
-            .contains { $0.userEntryID != userEntry.id.uuidString }
+            .contains { $0.userEntryID != userEntry.id.uuidString && $0.sessionID == sessionID }
         var busy = attached.running || otherInFlight
-        // 忙闲账新鲜度（363 忙碌卡死）：attached 缓存
-        // 的 running 只在 attach/refresh 时写、事件不
-        // 更新——上一轮落定后缓存恒 true，默认 steer
-        // 模式会把新消息 steer 进已闲会话，吃未知回
-        // 执再停泊对账，targetBusy 又拿同一份陈账判
-        // 忙，15 秒一圈永不放行。判忙时先刷一记快照
-        // 以服务端 running 为准（steer/interrupt 内
-        // 部为代次新鲜仍自刷一记，不省那记）；
-        // 刷不到才保留陈账保守判忙。otherInFlight 是
-        // 本地账本残留，不单独证明服务端忙——快照
-        // 判闲且无新鲜 running 时不许它把 steer 停
-        // 泊钉死
-        var serverRunning: Bool?
-        if busy,
-           let fresh = await appState.gatewaySync
-               .refreshSnapshot(storedSessionID: sessionID) {
-            attached = fresh
-            serverRunning = fresh.running
-            ledger.executionGeneration = fresh.generation
-            appState.runLedger.upsert(ledger)
-            // 服务端快照是忙闲真值：running 或已有
-            // pending admission 才算忙；本地 other-
-            // InFlight 残账（上一轮终局未摘）不单独
-            // 判忙——否则 queue 模式 queued:true 投
-            // 进闲会话可能被 held、steer 模式停泊死
-            // 循环。真在飞轮次必在快照 running/
-            // pending 里，不靠本地账猜
-            busy = fresh.running || !fresh.pending.isEmpty
+        let checkingSteer = BusyModeStore.isSteerUnknown(userEntry.id)
+        let targetID = userEntry.steerTargetRunID
+        var snapshot: GatewaySyncClient.AttachedSession?
+        if busy || checkingSteer || targetID != nil {
+            snapshot = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
+            guard canContinueSubmission() else { return .stopped }
+            if let snapshot { busy = snapshot.running || !snapshot.pending.isEmpty }
         }
-        // steer 未知停泊对账（派活双跑批）：上轮 steer
-        // 回执丢失的条目，续投前先 transcript 对账——
-        // 已吸收认账收口、证明未吸收才放行、判不清继
-        // 续停泊。不许跳过对账直接再 steer/submit，
-        // 那是同一句跑两遍的双跑口
-        if BusyModeStore.isSteerUnknown(userEntry.id) {
-            let messages = try? await appState.performAdmin { client, cfg in
-                try await client.sessionMessages(
-                    config: cfg, id: sessionID
-                )
+        guard canContinueSubmission() else { return .stopped }
+        func currentTarget() -> RunLedgerEntry? {
+            guard let targetID, targetID == userEntry.steerTargetRunID else { return nil }
+            let matches = appState.runLedger.entries(forThreadID: thread.id).filter {
+                $0.runID == targetID && $0.sessionID == sessionID && $0.userEntryID != userEntry.id.uuidString
             }
+            return matches.count == 1 ? matches.first : nil
+        }
+        let target = currentTarget()
+        // The turn relationship is durable. A presentation label must never
+        // determine which message owns the answer after a restart.
+        func notifyNextTurn() {
+            guard currentThreadID == thread.id else { return }
+            showNotice(L10n.string("这条消息将在当前回复结束后发送"), tier: .brief)
+        }
+        func finishCorrection(_ disposition: ConfirmedBusyInput) -> SubmissionOutcome {
+            if disposition == .currentTurn {
+                userEntry.turnPartRole = "steer"
+                if let target { userEntry.turnOwnerID = UUID(uuidString: target.userEntryID) }
+                else if userEntry.turnOwnerID == userEntry.id { userEntry.turnOwnerID = nil }
+            } else {
+                userEntry.turnOwnerID = userEntry.id
+                userEntry.turnPartRole = disposition == .nextTurn ? "requeuedSteer" : nil
+                userEntry.steerTargetRunID = nil
+                BusyModeStore.setEntryMode(.queue, for: userEntry.id)
+            }
+            if disposition == .nextTurn { notifyNextTurn() }
+            userEntry.markSendState(.delivered, in: modelContext)
+            BusyModeStore.setSteerUnknown(false, for: userEntry.id)
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            appState.turnState.clear(entryID: userEntry.id)
+            return .accepted
+        }
+        if checkingSteer {
+            let messages = try? await appState.performAdmin { client, cfg in
+                try await client.sessionMessages(config: cfg, id: sessionID)
+            }
+            guard canContinueSubmission() else { return .stopped }
+            let targetBusy = snapshot.map { session in
+                session.running && (session.pending.isEmpty || session.pending.contains {
+                    $0.admissionID == targetID && $0.status == .started && !$0.steering
+                })
+            } ?? true
             switch SteerUnknownReconcile.decision(
                 messages: messages, text: tail.content,
-                entryCreatedAt: userEntry.createdAt,
-                // targetBusy 只认服务端新鲜 running：
-                // 本地陈账判忙会让对账恒 park、永不
-                // 放行提交（363 卡死形态之一）；刷不
-                // 到快照时 serverRunning 为 nil、退回
-                // 陈账保守停泊
-                targetBusy: serverRunning ?? busy
+                entryCreatedAt: userEntry.createdAt, targetBusy: targetBusy
             ) {
             case .absorbed:
-                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
-                appState.runLedger.remove(userEntryID: userEntry.id)
-                BusyModeStore.setBadge(.steered, for: userEntry.id)
-                userEntry.markSendState(.delivered, in: modelContext)
-                appState.turnState.clear(entryID: userEntry.id)
-                return .accepted
+                return finishCorrection(.currentTurn)
             case .park:
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 userEntry.markPendingSend(in: modelContext)
                 return .steerUnknownParked
-            case .notAbsorbed:
-                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
-            }
-        }
-        if busy, busyMode == .steer, attachments.isEmpty, fileRefs.isEmpty {
-            let outcome = await appState.gatewaySync.steer(
-                storedSessionID: sessionID, text: tail.content,
-                generation: attached.generation)
-            switch outcome {
-            case .absorbed:
-                appState.runLedger.remove(userEntryID: userEntry.id)
-                BusyModeStore.setBadge(.steered, for: userEntry.id)
-                userEntry.markSendState(.delivered, in: modelContext)
-                appState.turnState.clear(entryID: userEntry.id)
-                showNotice(
-                    L10n.string("当前任务已接收插话"),
-                    tier: .brief
-                )
-                return .accepted
-            case .unknown:
-                // 回执丢失、可能已吸收：停泊对账，不许
-                // 换路排队 submit 重发同一句（旧口径落
-                // 回排队＝已吸收时双跑）。标记跨进程，
-                // 泵排钟续投时先过上方对账门
-                BusyModeStore.setSteerUnknown(true, for: userEntry.id)
+            case .unconfirmed:
+                // 原轮已结束，历史中还不能证实送达。保留未知标记和手动核对入口，
+                // 让后续消息继续提交，不靠再次投递来探测上一条的结果。
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 userEntry.markPendingSend(in: modelContext)
-                showNotice(
-                    L10n.string("插话结果未确认，已停泊对账，不会重复发送"),
-                    tier: .brief
-                )
+                appState.turnState.holdUnconfirmedSteer(entryID: userEntry.id)
+                if currentThreadID == thread.id {
+                    showNotice("这条补充的送达情况暂时无法确认，已保留，未重复发送。", tier: .extended)
+                }
+                return .rejected
+            }
+        }
+        let requestedSteer = busyMode == .steer && targetID != nil
+        if requestedSteer, let snapshot, attachments.isEmpty, fileRefs.isEmpty,
+           instructions?.isEmpty != false,
+           let verified = snapshot.redirectTarget(targetID, run: target) {
+            // 补全的是已经启动的原轮，不能把它的代次写给尚未提交的新消息。
+            if target?.executionGeneration == nil { appState.runLedger.upsert(verified) }
+            BusyModeStore.setSteerUnknown(true, for: userEntry.id)
+            let outcome = await appState.gatewaySync.steer(
+                session: snapshot, text: tail.content, target: verified,
+                currentTarget: { canContinueSubmission() ? currentTarget() : nil })
+            guard stillOwnsSubmission() else { return .stopped }
+            switch outcome {
+            case .absorbed, .pendingStep: return finishCorrection(.currentTurn)
+            case .nextTurn: return finishCorrection(.nextTurn)
+            case .voiceStopped: return finishCorrection(.voiceStopped)
+            case .unknown:
+                appState.runLedger.remove(userEntryID: userEntry.id)
+                userEntry.markPendingSend(in: modelContext)
+                if currentThreadID == thread.id {
+                    showNotice("正在确认这条消息是否已加入回复，请勿重复发送。", tier: .brief)
+                }
                 return .steerUnknownParked
             case .notAbsorbed:
-                // 证明未吸收（拒绝/没发出去）：落回排
-                // 队提交不双跑，徽标明示降级
-                BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
-            }
-        } else if busy, busyMode == .steer {
-            // 带附件 steer 不吸收、实际排队：徽标明示
-            // 降级，不许静默（菜单侧已禁用插话项，点按
-            // 默认 steer 走到这里靠徽标交代）
-            BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
-        }
-        if busy, busyMode == .interrupt {
-            let interrupted = await appState.gatewaySync.interrupt(
-                storedSessionID: sessionID,
-                generation: attached.generation, holdQueue: false)
-            if interrupted {
-                BusyModeStore.setBadge(.interrupted, for: userEntry.id)
-                showNotice(L10n.string("已打断上一轮"), tier: .brief)
-            } else {
-                // 没打断成不许假报：降级排队并明说
-                BusyModeStore.setBadge(.degradedQueue, for: userEntry.id)
-                showNotice(
-                    L10n.string("未能打断上一轮，这条已排队"),
-                    tier: .brief)
+                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
+                guard canContinueSubmission() else { return .stopped }
             }
         }
-        // 停止后 held 队列靠下一次 submit 放行（真服
-        // 实测：submit 后 queue_held 转 false、held
-        // 条目先行）。本地 held 标记同步清掉，否则
-        // 消费环队首被 held 挡死、服务端跑完本地
-        // 永不落定
-        for var held in appState.runLedger
-            .entries(forThreadID: thread.id)
-        where held.queueHeld
-            && held.userEntryID != userEntry.id.uuidString {
-            held.queueHeld = false
-            appState.runLedger.upsert(held)
+        // 一旦改走有提交标识的正常请求，之后任何重试也必须沿用该路径。
+        if userEntry.steerTargetRunID != nil {
+            userEntry.steerTargetRunID = nil
+            userEntry.turnPartRole = nil
+            BusyModeStore.setEntryMode(.queue, for: userEntry.id)
+            try? modelContext.save()
         }
-        if engine.stopOrder.isVoided(sendEpoch: sendEpoch) {
+        if engine.stopOrders[thread.id, default: StopOrderMachine()].isVoided(sendEpoch: sendEpoch) {
             // 停后撤回：未投递不发出，条目回待发巷
             // （文字留气泡可重发，HQ 回输入框同义）
             appState.runLedger.remove(userEntryID: userEntry.id)
@@ -1150,6 +931,14 @@ extension ChatView {
         }
         var attempt = 0
         while true {
+            // 重试休眠可被取消。停止后绝不再投，已经在途的回执交给对账。
+            guard stillOwnsSubmission() else { return .stopped }
+            guard !Task.isCancelled, pumpInFlightEntryIDs.contains(userEntry.id),
+                  !engine.stopOrders[thread.id, default: StopOrderMachine()].isVoided(sendEpoch: sendEpoch)
+            else {
+                engine.markLedgerStopRequested(userEntryID: userEntry.id)
+                return .stopped
+            }
             attempt += 1
             let apiTextParts = [instructions]
                 .compactMap { $0 }.filter { !$0.isEmpty }
@@ -1167,24 +956,36 @@ extension ChatView {
                 text: tail.content, apiText: apiTextOrNil,
                 model: modelName, provider: choice.providerField,
                 queued: busy, attachments: attachments)
-            if Task.isCancelled {
-                engine.markLedgerStopRequested(userEntryID: userEntry.id)
-                return .stopped
+            guard stillOwnsSubmission() else { return .stopped }
+            let stoppedInFlight = Task.isCancelled ||
+                engine.stopOrders[thread.id, default: StopOrderMachine()].isVoided(sendEpoch: sendEpoch)
+            if stoppedInFlight {
+                // 已返回 admission 时继续登记，停止只针对本条消息。
+                guard case .admission = outcome else {
+                    engine.markLedgerStopRequested(userEntryID: userEntry.id)
+                    return .stopped
+                }
             }
             switch outcome {
             case .admission(let admission):
+                if admission.admissionID != nil, admission.status != .unknown,
+                   !admission.queueHeld, !stoppedInFlight {
+                    appState.runLedger.releaseQueue(threadID: thread.id, sessionID: sessionID)
+                }
+                if requestedSteer, busy, admission.status == .queued, !admission.queueHeld, !stoppedInFlight {
+                    notifyNextTurn()
+                }
                 ledger.runID = admission.admissionID
                 ledger.executionGeneration = admission.generation
-                    ?? attached.generation
                 ledger.userRowID = admission.userRowID
                 // receipt 不带 queue_held、submit 本身
                 // 放行 held：新条目恒非 held
-                ledger.queueHeld = false
+                ledger.queueHeld = admission.queueHeld
                 appState.runLedger.upsert(ledger)
                 // 回执绑原气泡收口：三档同点清标＋钉桩
                 // （bound 带行号钉原条目，余档无行号只
                 // 清标、后续 receipt/事件/落定补绑必达）
-                if engine.stopOrder.isVoided(sendEpoch: sendEpoch) {
+                if stoppedInFlight {
                     // 回执停后到达（HQ 表二第 8 步）：照常
                     // 清标钉桩，但对新轮补发 interrupt——
                     // 第一发可能赶在受理前到达
@@ -1193,8 +994,10 @@ extension ChatView {
                     _ = await appState.gatewaySync.interrupt(
                         storedSessionID: sessionID,
                         generation: ledger.executionGeneration,
-                        holdQueue: true)
+                        admissionID: ledger.runID, holdQueue: true)
+                    guard stillOwnsSubmission() else { return .stopped }
                 }
+                ChatDiagTrace.record("会话 已收到受理 前台=\(engine.sceneIsActive) 接收中=\(engine.isDrivingRun)")
                 switch admission.presentation {
                 case .bound(let rowID):
                     markAcceptedEntryAccepted(
@@ -1222,20 +1025,12 @@ extension ChatView {
                 clearPendingDeliveryMark(entry: userEntry)
                 return .accepted
             case .refused(let refusal):
-                // 只读存量同 id 续用（先生令主线不新开）：
-                // 用户本条走 API 边首轮补 binding，之后
-                // canonical 同 id；附件原始带入不重暂存
-                if refusal.code == "session_read_only",
-                   !didAPIFirstTurn {
-                    didAPIFirstTurn = true
-                    return await performAPIFirstTurn(
-                        thread: thread, tail: tail,
-                        sessionID: sessionID, userEntry: userEntry,
-                        submissionID: submissionID,
-                        instructions: instructions,
-                        model: modelName,
-                        provider: choice.providerField,
-                        images: images, filePaths: filePaths)
+                if refusal.code == "session_read_only" {
+                    appState.runLedger.remove(userEntryID: userEntry.id)
+                    markTurnFailed(entry: userEntry, failureKind: .businessRejected)
+                    presentSendFailure(kind: .businessRejected, message: "此会话为只读，消息未发送。请在可写会话中发送。",
+                                       threadID: thread.id)
+                    return .rejected
                 }
                 // 同键异载荷冲突：原提交其实已被受理
                 // （编辑/换模型重发），快照 pending 按
@@ -1247,10 +1042,11 @@ extension ChatView {
                    let pending = snapshot.pending.first(where: {
                        $0.submissionID == submissionID
                    }) {
+                    guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
                     ledger.runID = pending.admissionID
                     ledger.queueHeld = snapshot.queueHeld
-                    ledger.executionGeneration =
-                        pending.generation ?? snapshot.generation
+                    ledger.executionGeneration = pending.generation
+                        ?? snapshot.redirectTarget(pending.admissionID, run: ledger)?.executionGeneration
                     appState.runLedger.upsert(ledger)
                     markAcceptedEntryAccepted(
                         thread: thread,
@@ -1264,16 +1060,10 @@ extension ChatView {
                 // 兜底）——首吃 4009 当场刷一记快照、
                 // 改 queued 同键重投（排队受理，不盲
                 // 等）；已 queued 仍 4009 才有界重试
+                guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
                 if refusal.code == "4009", !busy {
                     busy = true
-                    if let fresh = await appState.gatewaySync
-                        .refreshSnapshot(
-                            storedSessionID: sessionID) {
-                        attached = fresh
-                        ledger.executionGeneration =
-                            fresh.generation
-                        appState.runLedger.upsert(ledger)
-                    }
+                    _ = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
                     continue
                 }
                 if refusal.code == "4009", attempt <= 3 {
@@ -1380,7 +1170,8 @@ extension ChatView {
         // 后轮（见 AppState+RunReconcile 分工注）
         // 同轮单驱归引擎槽裁决（认领集整删）：App 级
         // 对账在驱本轮时前台让行，落定摘账后自订阅续驱
-        guard engine.beginDrive(entryID: entry.userEntryID)
+        guard thread.id == currentThreadID, thread.id.uuidString == entry.threadID,
+              engine.beginDrive(entryID: entry.userEntryID)
         else { return }
         defer { engine.endDrive(entryID: entry.userEntryID) }
         liveTurnStore = ChatLiveTurnStore()
@@ -1429,49 +1220,13 @@ extension ChatView {
             let partials = Self.turnPartialCandidates(
                 in: thread, userEntry: userEntry
             )
-            livePartialEntryIDs = partials.map(\.id)
-            // 第 93 条：半截按段回填——落盘条目按时
-            // 序走查，工具卡与助理段各自归位重建事件
-            // 序；时序最末一条若是助理段，它就是断线
-            // 时打开着的段（重挂后的增量只许拼进它），
-            // 其余助理段一律封存只读。旧形态只取最末
-            // 一段正文吞回单一缓冲：多段半截的前段就
-            // 此从呈现消失、且与打开段混存。旧版落盘
-            // 的单条合并半截（一段到底）在此即整条作
-            // 打开段，行为与旧形态一致
-            let ordered = partials.sorted {
-                $0.createdAt < $1.createdAt
-            }
-            var restored: [OrderedTurnRestoreItem] = []
-            var segmentIndex = 0
-            var restoredThinking = false
-            for partial in ordered {
-                if partial.role == "tool",
-                   let card = partial.toolCard {
-                    restored.append(.tool(
-                        card,
-                        interactive: Self
-                            .isUserFacingInteractiveToolCard(card)
-                    ))
-                } else if partial.role == "assistant", partial.turnPartRole != "partialFile",
-                          !partial.content.isEmpty {
-                    if !restoredThinking,
-                       let reasoning = partial.reasoning,
-                       !reasoning.isEmpty {
-                        restored.append(.thinking(reasoning))
-                        restoredThinking = true
-                    }
-                    restored.append(.text(
-                        segmentIndex: segmentIndex,
-                        text: partial.content
-                    ))
-                    segmentIndex += 1
-                }
-            }
-            liveTurnStore.restore(restored, now: Self.liveNow)
+            livePartialEntryIDs = partials.sorted { $0.createdAt < $1.createdAt }.map(\.id)
+            lastEventSeq = entry.checkpointSequence(
+                livePartialEntryIDs, epoch: appState.gatewaySync.replayEpoch(for: entry.sessionID))
+            liveTurnStore.restore(
+                TurnProcessPreservation.Checkpoint.restore(partials), now: Self.liveNow)
             flushStreamPublish()
-            } else {
-            }
+        }
         // §385（总表 163）：续接在跑的一轮同起实时
         // 活动，落定即收。置位即挂 defer 统一复位：
         // 旧口径两条 early return（取消/线程不符、
@@ -1495,23 +1250,24 @@ extension ChatView {
                 }
             }
         }
+        appState.liveActivityPhrase = "处理中"
         await RunLiveActivityCenter.shared.begin(
             taskName: thread.title,
             sessionID: thread.serverSessionID
         )
-        guard !Task.isCancelled, activeRunThreadID == thread.id else { return }
-        appState.liveActivityPhrase = "处理中"
-        // 提交泵和冷启动恢复共用此入口。无半截的已受理轮直接接收 SSE，
+        guard !Task.isCancelled, drivingRunToken == driveToken,
+              ownsLiveRows, activeRunThreadID == thread.id else { return }
+        // 提交泵和冷启动恢复共用此入口。无半截的已受理轮直接接收网关事件，
         // 已有半截时沿用恢复逻辑，避免把重放的前缀再写入已保存正文。
         let showLive = livePartialEntryIDs.isEmpty && entry.runID != nil && !entry.stopRequested
-        let ticker = showLive ? startPublishTicker() : nil
+        let ticker = entry.runID != nil && !entry.stopRequested ? startPublishTicker() : nil
         defer { ticker?.cancel() }
         var mutableEntry = entry
         await reconcileRun(
             thread: thread, entry: &mutableEntry,
             demoMode: false, subscribeFirst: showLive
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, drivingRunToken == driveToken else { return }
         isDrivingRun = false
         appState.liveActivityPhrase = nil
         await RunLiveActivityCenter.shared.end()
@@ -1573,16 +1329,17 @@ extension ChatView {
         // forget 先删，取消失败/已开跑（cancel 回
         // started 不取消，实测）时服务端照跑、本地
         // 条目已没，回复成孤儿
+        let owner = appState.accountGeneration
         Task { @MainActor in
             let cancelled = await appState.gatewaySync.cancelQueued(
                 storedSessionID: sessionID, admissionID: admissionID)
+            guard owner == appState.accountGeneration, thread.modelContext != nil,
+                  appState.runLedger.entry(forUserEntryID: entryID)?.runID == admissionID else { return }
             guard cancelled else {
                 ChatDiagTrace.record(
                     "withdraw_cancel_failed: admission \(admissionID) "
                         + "entry \(entryID.uuidString)")
-                showNotice(
-                    L10n.string("这条已开始处理，没能撤回"),
-                    tier: .brief)
+                if currentThreadID == thread.id { showNotice("未能确认撤回，请检查消息状态。") }
                 engine.kickConsumer()
                 return
             }
@@ -1594,9 +1351,10 @@ extension ChatView {
             failedFilePayloads[entryID] = nil
             pendingResendAttachments[entryID] = nil
             outgoingFileUploads[entryID] = nil
-            try? stagedSendStore.remove(entryID: entryID)
+            let store = stagedSendStore
+            Task.detached { try? store.remove(entryID: entryID) }
+            BusyModeStore.clearEntryMode(entryID)
             appState.turnState.clear(entryID: entryID)
-            appState.turnState.clearFirstTurnOwed(entryID)
             if let live = thread.entries.first(
                 where: { $0.id == entryID }) {
                 modelContext.delete(live)
@@ -1607,30 +1365,13 @@ extension ChatView {
         }
     }
 
-    /// 发件箱触发口（台账 154／G-04）：回前台/网络
-    /// 恢复/切线程/进页四处同调本口。§451 起 drain
-    /// 退役投递职责（旧 drainOutboxLoop 的串行派发
-    /// 整条删除）——本口只剩记账卫生＋踢提交泵/消
-    /// 费环：投递归泵（落盘即提交、严格保序）、已
-    /// 受理轮次的驱动归消费环。
-    ///
-    /// 关键：缺登录态时绝不静默放弃——先静默恢复会话再踢泵。
-    /// 否则会出现「管理面读取全绿、消息永远不发到服务器」
-    /// （泵 guard 直接 return，本地只剩灰色时钟）。
+    /// 回前台、网络恢复、切换对话时继续当前账号的提交和回执消费。
     func drainOutboxIfNeeded() {
-        guard !appState.isDemo, appState.config != nil,
-              let thread = currentThread
-        else { return }
-        Task { @MainActor in
-            if (appState.apiKey ?? "").isEmpty && !appState.hasDashboardAuth {
-                _ = await appState.refreshGatewayAPIKeySilentlyIfPossible()
-            }
-            let ready = !(appState.apiKey ?? "").isEmpty || appState.hasDashboardAuth
-            guard ready else { return }
-            outboxHousekeeping(in: thread)
-            engine.kickPump(thread: thread)
-            engine.kickConsumer()
-        }
+        guard !appState.isDemo, appState.config != nil, appState.hasDashboardAuth,
+              let thread = currentThread else { return }
+        outboxHousekeeping(in: thread)
+        engine.kickPump(thread: thread)
+        engine.kickConsumer()
     }
 
     /// 记账卫生：只清**本会话**已终局条目的工单/
@@ -1831,28 +1572,6 @@ extension ChatView {
             if isMain {
                 scheduleMainBackgroundSync()
             }
-            if !isMain, SideChatLink.needsModelRelock(
-                linkedModel: thread.linkedModel,
-                capsuleModel: appState.chatModel(
-                    serverSessionID: thread.serverSessionID,
-                    threadID: thread.id
-                )
-            ) {
-                let capsule = appState.chatModel(
-                    serverSessionID: thread.serverSessionID,
-                    threadID: thread.id
-                )
-                var pushed = false
-                pushed = await HermesSessionProvisioner.tryRelockModel(
-                    appState: appState,
-                    sessionID: sessionID,
-                    model: capsule
-                )
-                if pushed {
-                    thread.linkedModel = capsule
-                    try? modelContext.save()
-                }
-            }
             if !isMain {
                 // §331：种子/回补欠账顺带排后台（防重
                 // 入在调度器；本轮发送不等待、不受其
@@ -1901,7 +1620,16 @@ extension ChatView {
                         existingID: thread.serverSessionID,
                         seedEmpty: seedEmpty
                     ) == .canonicalCreate {
+                        let owner = appState.accountGeneration
+                        let expectedSessionID = thread.serverSessionID
+                        func mayCreate() -> Bool {
+                            !Task.isCancelled && appState.accountGeneration == owner && thread.modelContext != nil
+                                && thread.serverSessionID == expectedSessionID && store.mainThreadID != thread.id
+                        }
                         appState.startGatewaySyncIfNeeded()
+                        guard await appState.gatewaySync.waitReady(seconds: 8), mayCreate() else {
+                            throw HermesError.unreachable("建会话失败：连接未就绪，请稍后重试")
+                        }
                         let createModel = appState.chatModel(
                             serverSessionID: nil,
                             threadID: thread.id)
@@ -1909,11 +1637,13 @@ extension ChatView {
                             .gatewaySync.createCanonicalSession(
                                 title: nil,
                                 model: createModel,
-                                provider: nil)
+                                provider: nil,
+                                requestID: "side-" + thread.id.uuidString)
                         else {
                             throw HermesError.unreachable(
                                 "建会话失败：连接未就绪，请稍后重试")
                         }
+                        guard mayCreate() else { throw CancellationError() }
                         thread.serverSessionID = created.storedID
                         thread.linkedModel = createModel
                         thread.seedSyncState = .notOwed
@@ -2019,6 +1749,8 @@ extension ChatView {
         else { return }
         // 演示流本地直演（无服务端）：逐字入直播部件后落定条目
         liveTurnStore = ChatLiveTurnStore()
+        activeRunThreadID = thread.id
+        activeRunUserEntryID = thread.sortedEntries.last(where: { $0.role == "user" })?.id.uuidString
         isDrivingRun = true
         defer { isDrivingRun = false }
         let ticker = startPublishTicker()
@@ -2044,26 +1776,67 @@ extension ChatView {
     /// 出字心跳（2026-12-06）：改由 CADisplayLink 驱动，
     /// 与屏幕刷新对齐（30Hz 档＝60Hz 屏每两帧、120Hz 屏
     /// 每四帧一拍），不再用 Task.sleep(32ms) 漂移拍
-    func startPublishTicker() -> Task<Void, Never> {
-        Task { @MainActor in
+    func startPublishTicker(store: ChatLiveTurnStore? = nil) -> Task<Void, Never> {
+        let target = store ?? liveTurnStore
+        return Task { @MainActor in
+            guard !Task.isCancelled else { return }
             let link = StreamPublishDisplayLink {
+                guard target.needsPublishFrame else { return false }
+                guard target === engine.foregroundStore else { return false }
                 tickStreamPublish()
+                return target.needsPublishFrame
             }
+            // A resumed subscription can supersede an earlier drive. Only
+            // its own clock may push a frame or detach from this store.
+            target.publishTicker?.invalidate()
+            target.publishTicker = link
+            if target.needsPublishFrame { link.requestFrame() }
             // 取消即打断 sleep、退出循环后拆链
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3600))
             }
             link.invalidate()
+            if target.publishTicker === link { target.publishTicker = nil }
         }
     }
 
-    /// Canonical 事件订阅：part 事件驱动直播 fold
-    /// （有序部件单账），终态看
-    /// message.complete / session.info running=false。
     enum FollowEventsOutcome: Equatable {
         case received
-        case bufferUnavailable
+        case receipt(CanonicalAdmission)
         case endedIdle
+    }
+
+    /// The drive token alone cannot authorize a late result after a new
+    /// account, replacement admission or session has taken over the screen.
+    private func currentFollowEntry(
+        _ entry: RunLedgerEntry, owner: UUID, token: UUID?
+    ) -> RunLedgerEntry? {
+        guard owner == appState.accountGeneration, ownsDrive(token, entry: entry),
+              let id = UUID(uuidString: entry.userEntryID),
+              let current = appState.runLedger.entry(forUserEntryID: id),
+              current.threadID == entry.threadID, current.sessionID == entry.sessionID,
+              current.runID == entry.runID, current.idempotencyKey == entry.idempotencyKey
+        else { return nil }
+        return current
+    }
+
+    private func bindFollowReceipt(
+        _ receipt: CanonicalAdmission, to entry: RunLedgerEntry, thread: ChatThread
+    ) -> RunLedgerEntry {
+        var updated = entry
+        updated.executionGeneration = receipt.generation ?? entry.executionGeneration
+        updated.userRowID = receipt.userRowID ?? entry.userRowID
+        if let rowID = receipt.userRowID {
+            markAcceptedEntryAccepted(
+                thread: thread, userEntryID: entry.userEntryID,
+                submissionID: entry.idempotencyKey, rowID: Int(rowID))
+        }
+        // A receipt does not carry the queue hold. Keep the freshly read
+        // snapshot and avoid waking the ledger for unchanged heartbeats.
+        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID {
+            appState.runLedger.upsert(updated)
+        }
+        return updated
     }
 
     @discardableResult
@@ -2072,24 +1845,54 @@ extension ChatView {
         demoMode: Bool,
         hangBudgetSeconds: TimeInterval = ClientRunHangPolicy.followWindowSeconds
     ) async -> FollowEventsOutcome {
-        guard hangBudgetSeconds > 0, !demoMode else { return .endedIdle }
+        let token = drivingRunToken
+        let owner = appState.accountGeneration
+        guard hangBudgetSeconds > 0, !demoMode, thread.id == currentThreadID,
+              let admissionID = entry.runID,
+              currentFollowEntry(entry, owner: owner, token: token) != nil,
+              await appState.gatewaySync.attach(storedSessionID: entry.sessionID) != nil,
+              currentFollowEntry(entry, owner: owner, token: token) != nil
+        else { return .endedIdle }
+
+        // Keep one consumer alive during silent checks. Reattaching on
+        // every poll would discard the live tool stack and replay deltas.
+        let watch = ForegroundReceiptWatch()
         let worker = Task { @MainActor in
-            await self.consumeCanonicalEvents(thread: thread, entry: entry)
+            defer { watch.finish() }
+            return await consumeCanonicalEvents(
+                thread: thread, entry: entry, watch: watch, owner: owner, token: token)
         }
-        let watchdog = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(hangBudgetSeconds))
-            worker.cancel()
-        }
-        let result = await withTaskCancellationHandler {
-            await worker.value
+        return await withTaskCancellationHandler {
+            let receipt = await watch.poll(
+                for: hangBudgetSeconds,
+                isCurrent: { currentFollowEntry(entry, owner: owner, token: token) != nil },
+                receipt: {
+                    guard let reply = await appState.gatewaySync.receipt(
+                        storedSessionID: entry.sessionID, admissionID: admissionID, timeout: 5),
+                          let current = currentFollowEntry(entry, owner: owner, token: token),
+                          reply.submissionID == nil || reply.submissionID == current.idempotencyKey,
+                          reply.userRowID == nil || current.userRowID == nil || reply.userRowID == current.userRowID
+                    else { return nil }
+                    return reply
+                },
+                onActive: { reply in
+                    guard let current = currentFollowEntry(entry, owner: owner, token: token) else { return }
+                    _ = bindFollowReceipt(reply, to: current, thread: thread)
+                })
+            // A live terminal frame owns its final drain. Otherwise finish
+            // the subscriber before the receipt path settles this turn.
+            if !watch.finished { worker.cancel() }
+            let result = await worker.value
+            if let receipt { return .receipt(receipt) }
+            return result
         } onCancel: { worker.cancel() }
-        watchdog.cancel()
-        return result
     }
 
     private func consumeCanonicalEvents(
-        thread: ChatThread, entry: RunLedgerEntry
+        thread: ChatThread, entry: RunLedgerEntry, watch: ForegroundReceiptWatch,
+        owner: UUID, token: UUID?
     ) async -> FollowEventsOutcome {
+        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return .endedIdle }
         if appState.liveActivityPhrase == nil
             || appState.liveActivityPhrase?.isEmpty == true {
             appState.liveActivityPhrase = "处理中"
@@ -2099,27 +1902,14 @@ extension ChatView {
             appState.turnState.advance(
                 entryID: uid, to: .running, at: Date())
         }
-        appState.startGatewaySyncIfNeeded()
-        _ = await appState.gatewaySync.attach(
-            storedSessionID: entry.sessionID)
-        let owner = appState.accountGeneration
         var received = false
         var liveToolStack: [(id: String, phrase: String, category: ToolCardCategory)] = []
-        // approval/clarify server request 与事件流并行接
-        let requestTask = Task { @MainActor in
-            for await request in appState.gatewaySync
-                .canonicalServerRequests(storedSessionID: entry.sessionID) {
-                if Task.isCancelled { return }
-                self.handleCanonicalServerRequest(
-                    request, thread: thread, entry: entry)
-            }
-        }
-        defer { requestTask.cancel() }
+        // Bare requests and canonical events share the account-scoped ledger.
+        // A foreground subscription must never assign another turn's requests.
         for await event in appState.gatewaySync.canonicalEvents(
             storedSessionID: entry.sessionID, admissionID: admissionID) {
-            if Task.isCancelled || owner != appState.accountGeneration
-                || currentThreadID != thread.id
-                || activeRunUserEntryID != entry.userEntryID { break }
+            guard currentFollowEntry(entry, owner: owner, token: token) != nil,
+                  currentThreadID == thread.id else { break }
             // 同会话后轮帧不串入本轮：admission 键过滤，
             // 无键内容帧丢弃（真服只有 session.info 无键），
             // seq 水位内帧一律去重。
@@ -2130,7 +1920,19 @@ extension ChatView {
                 lastEventSeq = max(lastEventSeq, seq)
             }
             received = true
-            if let generation = event.generation,
+            // An idle notification can race a later admission or belong to another
+            // client. Wake the receipt loop; never declare success from it.
+            if event.type == "session.info" {
+                if event.running == false { watch.requestCheck() }
+                continue
+            }
+            // Only this admission's traffic delays silent receipt checks.
+            watch.noteActivity()
+            if event.type.hasPrefix("approval.") || event.type.hasPrefix("clarify.") || event.type == "request.cancel" {
+                // A replay may predate the admission receipt. Re-apply only by
+                // the matching prompt's cursor and never change turn generation.
+                appState.recordPromptEvent(event)
+            } else if let generation = event.generation,
                var ledger = appState.runLedger.entry(
                    forUserEntryID: UUID(uuidString: entry.userEntryID) ?? UUID()) {
                 if ledger.executionGeneration != generation {
@@ -2155,12 +1957,12 @@ extension ChatView {
             // 前缀延长；非 interrupted 且停止未送达才
             // 整篇落定。终局帧（complete/info/error）
             // 恒放行确认终局
-            if engine.stopOrder.interrupted,
+            if engine.stopOrders[thread.id, default: StopOrderMachine()].interrupted,
                appState.runLedger.entry(
                    forUserEntryID: UUID(
                        uuidString: entry.userEntryID) ?? UUID()
                )?.stopRequested == true {
-                let verdict = engine.stopOrder.lateFrame(
+                let verdict = engine.stopOrders[thread.id, default: StopOrderMachine()].lateFrame(
                     isComplete: event.type == "message.complete",
                     completeInterrupted:
                         event.completeStatus == "interrupted"
@@ -2170,31 +1972,32 @@ extension ChatView {
                 switch verdict {
                 case .drop:
                     if event.isTerminal {
-                        engine.stopOrder.terminalFrameReached()
+                        engine.stopOrders[thread.id]?.terminalFrameReached()
                     }
                     continue
                 case .extendOnly, .settleWholeReply, .admit:
                     if event.isTerminal {
-                        engine.stopOrder.terminalFrameReached()
+                        engine.stopOrders[thread.id]?.terminalFrameReached()
                     }
                 }
             }
-            guard let envelope = event.envelope else {
-                if event.type == "session.info", event.running == false,
-                   event.admissionID == admissionID {
-                    runMachine.apply(.statusTerminal(
-                        terminalStatusHint?.status ?? .completed))
-                    // 同终局帧口径：running=false 即
-                    // 同步落定，不等 transcript 对账
-                    flushStreamPublish()
-                    settleRunFromStatusOutput(
-                        thread: thread, entry: entry)
-                    return .received
+            guard let envelope = event.envelope else { continue }
+            if case .terminal = envelope.event { watch.finish() }
+            if case .terminal(.completed, let output) = envelope.event {
+                let store = liveTurnStore
+                await store.drainForCompletion(finalText: output) {
+                    engine.foregroundStore === store && ownsDrive(token, entry: entry)
+                        && owner == appState.accountGeneration && currentThreadID == thread.id
+                        && activeRunUserEntryID == entry.userEntryID && !Task.isCancelled
+                        && !runMachine.stopRequested
                 }
-                continue
+                guard ownsDrive(token, entry: entry), owner == appState.accountGeneration,
+                      currentThreadID == thread.id, engine.foregroundStore === store,
+                      activeRunUserEntryID == entry.userEntryID else { return .endedIdle }
             }
             let effect = liveTurnStore.applyEvent(
-                envelope, now: Self.liveNow)
+                envelope, now: Self.liveNow,
+                displayReasoningStream: event.type == "reasoning.delta" && processVisibility.showReasoning)
             switch effect {
             case .textGrew:
                 offerStreamPublish()
@@ -2206,7 +2009,7 @@ extension ChatView {
                     reasoningStartedAt = Date()
                 }
                 if liveToolStack.isEmpty,
-                   activeRunApproval == nil, activeRunClarify == nil {
+                   activeRunApproval == nil, visibleClarify == nil {
                     // 文案单派生：running+思考活跃才思考中
                     setLivePhrase(TurnState(phase: .running)
                         .statusText(reasoningActive: true))
@@ -2230,57 +2033,37 @@ extension ChatView {
                         liveToolStack.count > 1
                             ? "\(top.phrase) · \(liveToolStack.count)项" : top.phrase,
                         category: top.category)
-                } else if activeRunApproval == nil, activeRunClarify == nil {
+                } else if activeRunApproval == nil, visibleClarify == nil {
                     appState.liveActivityPhrase = "整理结果"
                 }
                 if Self.isIdentityMutatingTool(name, preview: preview) {
                     Task { await appState.refreshIdentitySurfaces(force: true) }
                 }
             case .approval(let prompt):
-                if activeRunApproval?.requestID != prompt.requestID {
-                    sealStreamSegment()
-                }
-                appState.runLedger.setApproval(
-                    prompt, runID: admissionID, sequence: envelope.seq)
+                guard activeRunApproval == prompt else { continue }
+                sealStreamSegment()
                 if let uid = UUID(uuidString: entry.userEntryID) {
-                    appState.turnState.advance(
-                        entryID: uid, to: .waitingApproval, at: Date())
+                    appState.turnState.advance(entryID: uid, to: .waitingApproval, at: Date())
                 }
                 appState.liveActivityPhrase = TurnState(phase: .waitingApproval).statusText()
                 Haptics.impact(.medium)
-            case .approvalDone(let requestID, let choice):
-                if let id = requestID ?? activeRunApproval?.requestID {
-                    let confirmed = choice.flatMap {
-                        ["once", "session", "always", "deny"].contains($0)
-                            ? $0 : nil
-                    }
-                    let snapshot = appState.hubLiveToolApprovals.first {
-                        $0.runID == admissionID && $0.id == id
-                    } ?? ExecApprovalRecord(
-                        requestID: id, runID: admissionID,
-                        sessionID: entry.sessionID, answerable: false)
-                    appState.clearHubLiveToolApproval(
-                        requestID: id, runID: admissionID,
-                        sequence: envelope.seq,
-                        decidedChoice: confirmed,
-                        confirmedRecord: snapshot)
-                }
             case .clarify(let prompt):
-                if activeRunClarify?.requestID != prompt.requestID {
-                    sealStreamSegment()
-                }
-                activeRunClarify = prompt
+                guard visibleClarify == prompt else { continue }
+                sealStreamSegment()
                 appState.liveActivityPhrase = TurnState(phase: .waitingChoice).statusText()
                 Haptics.impact(.light)
-            case .clarifyDone:
-                activeRunClarify = nil
+            case .approvalDone, .clarifyDone:
+                if activeRunApproval == nil && visibleClarify == nil {
+                    appState.liveActivityPhrase = nil
+                }
             case .file:
                 break
             case .terminal(let kind, let output):
                 appState.runLedger.clearApproval(
-                    runID: admissionID, sequence: envelope.seq)
+                    runID: admissionID, sessionID: entry.sessionID, sequence: envelope.seq)
+                appState.runLedger.clearClarify(
+                    runID: admissionID, sessionID: entry.sessionID, sequence: envelope.seq)
                 appState.liveActivityPhrase = nil
-                activeRunClarify = nil
                 terminalOutputHint = output
                 // 终局部件定格已在归约入口同帧完成
                 flushStreamPublish()
@@ -2304,66 +2087,18 @@ extension ChatView {
                 break
             }
         }
-        guard !Task.isCancelled, owner == appState.accountGeneration,
+        guard ownsDrive(token, entry: entry), owner == appState.accountGeneration,
               currentThreadID == thread.id else { return .endedIdle }
         if !runMachine.isSettled,
            case .generating(_) = runMachine.phase {
             runMachine.apply(.streamLost)
             flushStreamPublish()
             persistRunPartials(thread: thread)
-            if activeRunApproval == nil, activeRunClarify == nil {
+            if activeRunApproval == nil, visibleClarify == nil {
                 appState.liveActivityPhrase = nil
             }
         }
         return received ? .received : .endedIdle
-    }
-
-    /// approval/clarify server request -> 既有卡面 prompt。
-    func handleCanonicalServerRequest(
-        _ request: GatewaySyncClient.CanonicalServerRequest,
-        thread: ChatThread, entry: RunLedgerEntry
-    ) {
-        let params = request.params
-        let generation = entry.executionGeneration
-            ?? appState.gatewaySync.attachedSession(
-                storedSessionID: entry.sessionID)?.generation
-        if request.method == "approval" {
-            guard let requestID = params["request_id"] as? String,
-                  let admissionID = entry.runID else { return }
-            let prompt = RunApprovalPrompt(
-                requestID: requestID,
-                command: params["command"] as? String ?? "",
-                description: params["description"] as? String
-                    ?? "需要你确认执行此操作",
-                choices: params["choices"] as? [String]
-                    ?? ["once", "session", "deny"],
-                executionGeneration: generation)
-            if activeRunApproval?.requestID != requestID {
-                sealStreamSegment()
-            }
-            appState.runLedger.setApproval(prompt, runID: admissionID)
-            appState.liveActivityPhrase = TurnState(phase: .waitingApproval).statusText()
-            Haptics.impact(.medium)
-        } else if request.method == "clarify" {
-            let questions = params["questions"] as? [[String: Any]] ?? []
-            guard let first = questions.first,
-                  let qid = first["qid"] as? String else { return }
-            let prompt = RunClarifyPrompt(
-                requestID: qid,
-                question: first["question"] as? String ?? "",
-                options: first["choices"] as? [String] ?? [],
-                executionGeneration: generation)
-            if activeRunClarify?.requestID != qid {
-                sealStreamSegment()
-            }
-            activeRunClarify = prompt
-            if let admissionID = entry.runID {
-                appState.runLedger.setClarify(
-                    prompt, runID: admissionID)
-            }
-            appState.liveActivityPhrase = TurnState(phase: .waitingChoice).statusText()
-            Haptics.impact(.light)
-        }
     }
 
     /// 进行态短语：队列／等待／同步，避免空转「处理中」
@@ -2402,7 +2137,7 @@ extension ChatView {
     func noteRunReplying(toolsIdle: Bool) {
         guard toolsIdle,
               activeRunApproval == nil,
-              activeRunClarify == nil
+              visibleClarify == nil
         else { return }
         setLivePhrase("回复中")
     }
@@ -2416,7 +2151,8 @@ extension ChatView {
     func appendLiveToolCard(
         id: String, name: String, preview: String
     ) {
-        let cardID = id.isEmpty ? "live-\(lastEventSeq)" : id
+        let cardID = id.isEmpty
+            ? "live-anonymous-\(lastEventSeq)-\(liveTurnStore.toolCards.count)" : id
         guard !liveTurnStore.toolCards.contains(
             where: { $0.id == cardID }
         ) else { return }
@@ -2456,17 +2192,14 @@ extension ChatView {
         id: String, name: String, preview: String,
         failed: Bool
     ) {
-        let cardID = id.isEmpty ? "live-\(lastEventSeq)" : id
-        guard let old = liveTurnStore.toolCards.first(
-            where: { $0.id == cardID }
-        ) else {
-            appendLiveToolCard(id: id, name: name, preview: "")
-            completeLiveToolCard(
-                id: id, name: name, preview: preview,
-                failed: failed
-            )
-            return
+        let cardID = id.isEmpty
+            ? liveTurnStore.turnParts.openAnonymousToolID(named: name)
+                ?? "live-anonymous-\(lastEventSeq)-\(liveTurnStore.toolCards.count)"
+            : id
+        if !liveTurnStore.toolCards.contains(where: { $0.id == cardID }) {
+            appendLiveToolCard(id: cardID, name: name, preview: "")
         }
+        guard let old = liveTurnStore.toolCards.first(where: { $0.id == cardID }) else { return }
         // 0.36.10（诊断 D3-6）：直播结果先过 unwrap 与
         // 落定同口径——旧实现 preview 原文直存，与落
         // 定的剥包裹/分型形态前后两套，同一卡直播与
@@ -2552,6 +2285,14 @@ extension ChatView {
     /// transcript 落定成品。未知态 resolve_unknown 放行
     /// FIFO；无 admission 同 submission_id 重投取回。
     /// 预算耗尽留账下次续，不报错不重发新键。
+    private func ownsDrive(_ token: UUID?, entry: RunLedgerEntry) -> Bool {
+        guard !Task.isCancelled, token != nil, token == drivingRunToken,
+              let thread = currentThread else { return false }
+        return appState.ownsRunSession(entry.sessionID, thread: thread, context: modelContext)
+            && entry.threadID == currentThreadID?.uuidString
+            && engine.ownsPresentation(threadID: currentThreadID, entryID: entry.userEntryID)
+    }
+
     func reconcileRun(
         thread: ChatThread, entry: inout RunLedgerEntry,
         demoMode: Bool, subscribeFirst: Bool = false
@@ -2561,6 +2302,8 @@ extension ChatView {
               !demoMode, appState.config != nil
         else { return }
         if entry.queueHeld { return }
+        let token = drivingRunToken
+        let owner = appState.accountGeneration
         if runMachine.phase == .unknown {
             runMachine.apply(.foregrounded)
         }
@@ -2570,6 +2313,7 @@ extension ChatView {
         // 不再对 runID=nil 账本再调 performSubmit——
         // 泵是唯一投递者。未受理账本在此停环并踢泵
         // 同键续投（恢复路），受理后账本自订阅踢环
+        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return }
         if entry.runID == nil {
             engine.kickPump(thread: thread)
             return
@@ -2578,67 +2322,20 @@ extension ChatView {
             _ = await appState.gatewaySync.interrupt(
                 storedSessionID: entry.sessionID,
                 generation: entry.executionGeneration,
-                holdQueue: true)
+                admissionID: entry.runID, holdQueue: true)
         }
         let deadline = Date().addingTimeInterval(600)
         while !runMachine.isSettled, Date() < deadline {
-            if Task.isCancelled { return }
-            // receipt 查账与事件订阅并行（2026-12-12
-            // 发送慢专题⑥）：旧口径先串行一记 receipt
-            // RPC 才订阅，首字呈现被查账往返挡一拍
-            // （事件虽在 eventBuffer 缓冲、订阅后回
-            // 放不丢，但上屏时刻被推迟）。现先起
-            // follow 订阅直播+回放，再并发等 receipt；
-            // receipt 判终局/未知时取消 follow 并等它
-            // 收尾后单点 settle（follow 本身不落定
-            // transcript，不双 settle），queued/
-            // started/steered 则继续等 follow 结果，
-            // 与旧串行口径同命运、只省一记串行等待
-            let entrySnapshot = entry
-            let followTask = Task { @MainActor in
-                await followRunEvents(
-                    thread: thread, entry: entrySnapshot,
-                    demoMode: false,
-                    hangBudgetSeconds: subscribeFirst
-                        ? ClientRunHangPolicy
-                            .followWindowSeconds : 30)
-            }
-            var receipt: CanonicalAdmission?
-            if let admissionID = entry.runID {
-                receipt = await appState.gatewaySync.receipt(
-                    storedSessionID: entry.sessionID,
-                    admissionID: admissionID)
-            }
-            if Task.isCancelled {
-                followTask.cancel()
-                return
-            }
-            if let admissionID = entry.runID, let receipt {
-                entry.executionGeneration = receipt.generation
-                    ?? entry.executionGeneration
-                entry.userRowID = receipt.userRowID ?? entry.userRowID
-                // receipt 补绑必达（旧洞：只写账本不钉
-                // 条目）：回执行号同点钉回原气泡＋清标
-                if let rowID = receipt.userRowID {
-                    markAcceptedEntryAccepted(
-                        thread: thread,
-                        userEntryID: entry.userEntryID,
-                        submissionID: entry.idempotencyKey,
-                        rowID: Int(rowID))
-                }
-                // receipt 不带 queue_held（实测字段表）：
-                // held 只归快照/停止/放行三处写，旧口径
-                // 在此覆写 false 会把 park 队列误放行
-                appState.runLedger.upsert(entry)
+            guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return }
+            let outcome = await followRunEvents(
+                thread: thread, entry: entry, demoMode: false,
+                hangBudgetSeconds: subscribeFirst ? ClientRunHangPolicy.followWindowSeconds : 30)
+            guard let latest = currentFollowEntry(entry, owner: owner, token: token) else { return }
+            entry = latest
+            if case .receipt(let receipt) = outcome, let admissionID = entry.runID {
+                entry = bindFollowReceipt(receipt, to: latest, thread: thread)
                 switch receipt.status {
                 case .terminal, .cancelled:
-                    followTask.cancel()
-                    _ = await followTask.value
-                    // 终局帧已同步落定摘账则不二次落定
-                    if appState.runLedger.entry(
-                        forUserEntryID: entryID) == nil {
-                        return
-                    }
                     terminalStatusHint = receipt.terminalHint(
                         stopRequested: entry.stopRequested)
                     terminalOutputHint = receipt.resultText
@@ -2651,20 +2348,20 @@ extension ChatView {
                         if await settleRunFromTranscript(
                             thread: thread, entry: entry) { return }
                         try? await Task.sleep(for: .seconds(1))
-                        if Task.isCancelled { return }
+                        if !ownsDrive(token, entry: entry) { return }
                     }
                     settleRunFromStatusOutput(thread: thread, entry: entry)
                     return
                 case .unknown:
-                    followTask.cancel()
-                    _ = await followTask.value
                     _ = await appState.gatewaySync.resolveUnknown(
                         storedSessionID: entry.sessionID,
                         admissionID: admissionID,
                         generation: receipt.generation
                             ?? entry.executionGeneration)
+                    guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return }
                     if await settleRunFromTranscript(
                         thread: thread, entry: entry) { return }
+                    guard ownsDrive(token, entry: entry) else { return }
                     _ = recordMissingRunVisit(
                         thread: thread, entry: &entry, demoMode: false)
                     return
@@ -2672,12 +2369,6 @@ extension ChatView {
                     break
                 }
             }
-            let outcome = await withTaskCancellationHandler {
-                await followTask.value
-            } onCancel: {
-                followTask.cancel()
-            }
-            if Task.isCancelled { return }
             if runMachine.isSettled {
                 // 终局帧已同步落定并摘账（照 HQ）：
                 // transcript 只作事后校正（syncTail
@@ -2690,19 +2381,14 @@ extension ChatView {
                     if await settleRunFromTranscript(
                         thread: thread, entry: entry) { return }
                     try? await Task.sleep(for: .seconds(1))
-                    if Task.isCancelled { return }
+                    if !ownsDrive(token, entry: entry) { return }
                 }
                 settleRunFromStatusOutput(thread: thread, entry: entry)
                 return
             }
-            if outcome == .received {
-                // 收到帧≠已终局：断线中段流结束同样
-                // received，旧口径在此拿半截当成品
-                // 落定删账，服务端真完成成孤儿。回
-                // receipt 查账续环（稍歇防回放忙转）
-                try? await Task.sleep(for: .seconds(1))
-                continue
-            }
+            // A failed resume, replay gap, or socket close can finish the
+            // stream immediately. Never turn those failures into a hot loop.
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
             if runMachine.phase == .unknown {
                 runMachine.apply(.foregrounded)
             }
@@ -2716,12 +2402,16 @@ extension ChatView {
     func settleRunFromTranscript(
         thread: ChatThread, entry: RunLedgerEntry
     ) async -> Bool {
+        let token = drivingRunToken
+        let owner = appState.accountGeneration
+        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return false }
         guard let messages = try? await appState
             .performAdmin({ client, cfg in
                 try await client.sessionMessages(
                     config: cfg, id: entry.sessionID
                 )
             }) else { return false }
+        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return false }
         // 0.36.29（题 B 自愈）：段落定之前先对账补
         // 缺——存档有、本地缺的 user 条目补回（定
         // 案与口径见 healMissingUserEntries），补完
@@ -2799,7 +2489,7 @@ extension ChatView {
                 sessionID: entry.sessionID, threadID: thread.id,
                 runID: entry.runID,
                 finalText: settled.failed ? nil : settled.finalText,
-                appIsActive: scenePhase == .active
+                appIsActive: engine.sceneIsActive
             )
         }
         return true
@@ -2813,6 +2503,7 @@ extension ChatView {
     func settleRunFromStatusOutput(
         thread: ChatThread, entry: RunLedgerEntry
     ) {
+        guard ownsDrive(drivingRunToken, entry: entry) else { return }
         let userStopped = runMachine.stopRequested || entry.stopRequested
         if runMachine.terminalKind == .failed && !userStopped {
             if !appState.isDemo, let config = appState.config {
@@ -2861,14 +2552,14 @@ extension ChatView {
         // 制）——旧单闸全文是跨段直接拼接，与落库
         // 形态不一致
         var recovered = liveTurnStore.turnParts
-        if let output, !userStopped, runMachine.terminalKind != .interrupted, runMachine.terminalKind != .cancelled {
+        if !recovered.isSettled, let output, !userStopped, runMachine.terminalKind != .interrupted, runMachine.terminalKind != .cancelled {
             recovered.applyTerminalOutput(
                 output, now: Self.liveNow
             )
         }
         let segments = recovered.fullTextSegments
         var settled = SettledRunTurn(
-            found: true, toolCards: liveTurnStore.toolCards, reasoning: nil,
+            found: true, toolCards: liveTurnStore.toolCards, reasoning: recovered.reasoningPreview,
             finalText: segments.isEmpty ? nil : segments.joined(separator: "\n\n"),
             failed: false, failureText: nil, finalTexts: segments
         )
@@ -2884,7 +2575,7 @@ extension ChatView {
                 sessionID: entry.sessionID, threadID: thread.id,
                 runID: entry.runID,
                 finalText: settled.failed ? nil : settled.finalText,
-                appIsActive: scenePhase == .active
+                appIsActive: engine.sceneIsActive
             )
         }
 
@@ -2947,7 +2638,7 @@ extension ChatView {
                             == resolvedSubmissionID)
             }
         }
-        guard let userEntry, userEntry.role == "user"
+        guard let userEntry, userEntry.role == "user", userEntry.thread?.id == thread.id
         else { return }
         if case .pin(let pinned) = ReceiptRowBinding.decision(
             existingRowID: userEntry.serverRowID,
@@ -2978,9 +2669,8 @@ extension ChatView {
         settled: SettledRunTurn,
         unverified: Bool = false
     ) {
-        rowStateLedger.clearExpansion(
-            for: Self.thinkingRowKey(token: entry.userEntryID)
-        )
+        guard ownsLiveRows, activeRunUserEntryID == entry.userEntryID,
+              currentThreadID == thread.id else { return }
         let watchedTurn = sendFrameStartedAt != nil
         if entry.threadID == thread.id.uuidString,
            let started = sendFrameStartedAt {
@@ -2994,23 +2684,20 @@ extension ChatView {
         runMachine.apply(.transcriptSettled)
         let phase = runMachine.phase
         let userStopped = runMachine.stopRequested || entry.stopRequested
-        // 思考时长落盘夹紧（322）：<0 丢弃；超过用户
-        // 发消息→落定即丢弃，表头回落「已思考」
-        let thinkingSeconds: Double? = {
-            guard let start = reasoningStartedAt else { return nil }
-            let raw = Date().timeIntervalSince(start)
-            guard raw >= 0 else { return nil }
-            if let userEntry = thread.entries.first(where: {
-                $0.id.uuidString == entry.userEntryID
-            }), raw > Date().timeIntervalSince(userEntry.createdAt) {
-                return nil
-            }
-            return raw
-        }()
-        var liveSegments = liveTurnStore.structureParts.filter {
-            liveTurnStore.publishedSegmentsSnapshot[$0.id] != nil
-        }[...]
-        let streamKey = liveStreamRowKey()
+        // Measure closed reasoning intervals only. Tool execution, answer output
+        // and network reconciliation must not increase the displayed duration.
+        let isOwned = activeRunThreadID == thread.id && activeRunUserEntryID == entry.userEntryID
+        let thinkingSeconds = isOwned
+            ? ChatRowBuilder.thinkingSeconds(parts: liveTurnStore.turnParts.parts) : nil
+        var settled = settled
+        if isOwned, settled.reasoning == nil {
+            settled.reasoning = liveTurnStore.turnParts.reasoningPreview
+        }
+        // Read keys before replacing live rows. Reducer segments may already
+        // have been regrouped, folded or replaced by the terminal transcript.
+        let bubbleKeys = isOwned && thread.id == currentThreadID
+            ? nativeHandle.streamedBubbleKeys(for: liveStreamRowKey()) : []
+        var landedIDs: [UUID] = []
         ChatDiagTrace.record(
             "落定 texts=\(settled.displayTexts.count) "
                 + "thinking=\(reasoningStartedAt != nil)"
@@ -3025,6 +2712,8 @@ extension ChatView {
             statusHint: hint, context: modelContext,
             presentation: AppState.SettledTurnPresentation(
                 thinkingSeconds: thinkingSeconds,
+                checkpoints: isOwned ? TurnProcessPreservation.Checkpoint.capture(
+                    liveTurnStore.turnParts.parts, now: Self.liveNow) : [],
                 unverified: unverified,
                 // 直播段已在 settleRunFromTranscript 保留
                 // 前缀，不重复 retain
@@ -3036,25 +2725,8 @@ extension ChatView {
                 onUserDelivered: { [self] userEntryID in
                     optimisticAttachments.removeValue(forKey: userEntryID)
                 },
-                onAssistantLanded: { [self] assistantEntry, text, isLast in
-                    if let match = liveSegments.firstIndex(where: {
-                        liveTurnStore.publishedSegmentsSnapshot[$0.id]?
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                            == text.trimmingCharacters(
-                                in: .whitespacesAndNewlines)
-                    }) {
-                        streamSettleMap.record(
-                            entryID: assistantEntry.id,
-                            streamRowKey: "\(streamKey)-\(liveSegments[match].id)")
-                        liveSegments = liveSegments.dropFirst(
-                            liveSegments.distance(
-                                from: liveSegments.startIndex, to: match) + 1)
-                    } else if isLast {
-                        streamSettleMap.record(
-                            entryID: assistantEntry.id,
-                            streamRowKey: StreamingRowIdentity
-                                .streamRowKey(userEntryID: entry.userEntryID))
-                    }
+                onAssistantLanded: { assistantEntry, _, _ in
+                    landedIDs.append(assistantEntry.id)
                 }
             ))
         switch outcome {
@@ -3070,6 +2742,19 @@ extension ChatView {
             finishRunPresentation(failed: true)
             return
         case .settled(let landedAssistantEntry, let texts):
+            if !bubbleKeys.isEmpty {
+                // Map actual visible bubbles, not equal text or the last part
+                // of a merged paragraph. Single replies need no second plan.
+                var visibleIDs = landedIDs
+                if landedIDs.count > 1 {
+                    let plan = renderPlan(for: thread)
+                    let projection = displayedTurnProjection(for: thread, plan: plan)
+                    visibleIDs = projection.visibleLandedIDs(landedIDs, in: plan.items)
+                }
+                for (id, key) in zip(visibleIDs, bubbleKeys) {
+                    streamSettleMap.record(entryID: id, streamRowKey: key)
+                }
+            }
             if phase == .finished, !settled.failed,
                let taskID = appState.sessionLedger
                    .assistantTaskID(forThreadID: thread.id),
@@ -3095,16 +2780,10 @@ extension ChatView {
                 }
             }
             if phase == .finished {
-                if settled.finalText?.isEmpty == false {
-                    Haptics.success()
-                    if watchedTurn, let landedAssistantEntry {
-                        SpeechPlayer.shared.autoReadIfEnabled(
-                            entryID: landedAssistantEntry.id,
-                            content: settled.finalText
-                                ?? landedAssistantEntry.content,
-                            appState: appState
-                        )
-                    }
+                if watchedTurn, let landedAssistantEntry, let text = settled.finalText, !text.isEmpty {
+                    SpeechPlayer.shared.autoReadIfEnabled(
+                        entryID: landedAssistantEntry.id, content: text, appState: appState
+                    )
                 }
                 if thread.serverSessionID != nil,
                    thread.id != appState.sessionLedger.mainThreadID {
@@ -3114,6 +2793,7 @@ extension ChatView {
             finishRunPresentation(failed: false)
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
+                guard currentThreadID == thread.id else { return }
                 syncTailIfIdle(force: true)
             }
             Task {
@@ -3185,7 +2865,6 @@ extension ChatView {
                     && $0.createdAt > userEntry.createdAt
                     && $0.startsChatTurn
                     && !$0.isPendingSend
-                    && !BusyModeStore.isSteered($0.id)
             }
         )?.createdAt
         return thread.entries.filter {
@@ -3219,122 +2898,37 @@ extension ChatView {
         try? modelContext.save()
     }
 
-    /// 结果未知时的半截落盘（进程被回收也不凭空消
-    /// 失）：工具卡与已累积正文按条目落盘、记 id 供
-    /// 落定时整段替换（与旧 interrupted 落盘同制）。
-    /// 第 93 条：正文按段成条——封存段与当前段各成
-    /// 一条助理条目、按部件序与工具卡
-    /// 交错落盘（时序即恢复回填的段序凭据）；旧形态
-    /// 把整轮正文拼成一条，跨段混存正是串字在落盘
-    /// 侧的同根形态（回填只能整段吞回单一缓冲、前
-    /// 段与后段就此混为一谈）。标记外的卡/段（回填
-    /// 重挂等）按卡序/段序殿后补齐，不丢件
+    /// Save against the original owner even if the user has already selected
+    /// another thread. Never reset the newly visible thread during handoff.
+    @discardableResult
+    func saveRunCheckpoint(thread: ChatThread, entryID: String, store: ChatLiveTurnStore) -> [UUID]? {
+        guard let ownerID = UUID(uuidString: entryID),
+              let entry = appState.runLedger.entry(forUserEntryID: ownerID),
+              entry.threadID == thread.id.uuidString,
+              appState.ownsRunSession(entry.sessionID, thread: thread, context: modelContext),
+              let user = thread.entries.first(where: { $0.id == ownerID && $0.role == "user" }),
+              user.thread?.id == thread.id else { return nil }
+        let rows = TurnProcessPreservation.Checkpoint.capture(store.turnParts.parts, now: Self.liveNow)
+        guard !rows.isEmpty else { return nil }
+        let previous = TurnProcessPreservation.Checkpoint.saved(in: thread, ownerID: entryID)
+        let ids = TurnProcessPreservation.Checkpoint.write(
+            rows, thread: thread, ownerID: ownerID, context: modelContext)
+        guard !ids.isEmpty else { return nil }
+        for old in previous { modelContext.delete(old) }
+        appState.runLedger.recordCheckpoint(
+            entry: entry, rows: ids, sequence: store.lastEventSeq,
+            epoch: appState.gatewaySync.replayEpoch(for: entry.sessionID))
+        ChatSaveCoalescer.shared.scheduleSave(context: modelContext, reason: "livePartial")
+        return ids
+    }
+
     func persistRunPartials(thread: ChatThread) {
-        // §409 步 E：部件数组/累积器已是纯累积形态，
-        // fullSegments/fullText 每拍恒精确——旧
-        // flush 定稿两行随发布语义退役删除，落盘
-        // 直读两口径（条目写入逻辑逐字不变）
-        deleteLivePartialEntries(in: thread)
-        // 思考从部件取（各步快照按序合并），不再另设累积器
-        let reasoningText = liveTurnStore.turnParts.parts
-            .filter { $0.kind == .thinking && !$0.text.isEmpty }
-            .map(\.text)
-            .joined(separator: "\n\n")
-        let endDate = Date()
-        var ids: [UUID] = []
-        var slot = 0
-        var insertedAssistant = false
-        let owner = activeRunUserEntryID.flatMap(UUID.init(uuidString:))
-        var lastText: ChatEntry?
-        func persistCard(_ card: ToolCard) {
-            let cardEntry = ChatEntry(
-                role: "tool", content: "", thread: thread,
-                toolCard: card
-            )
-            cardEntry.createdAt = endDate.addingTimeInterval(
-                Double(slot) * 0.001
-            )
-            slot += 1
-            modelContext.insert(cardEntry)
-            ids.append(cardEntry.id)
-            cardEntry.turnOwnerID = owner
-            cardEntry.turnPartRole = "partialTool"
-        }
-        func persistFilePart(_ file: FilePart) {
-            // 文件部件半截落盘：以 content_blocks 信封
-            // 为条目正文（与落定同形），重进后气泡按
-            // 信封渲染文件卡；下载状态不落盘（重进后
-            // 按 file_id 回读下载器状态）
-            guard let content = MessageBlockCodec.encode([.file(file)]) else { return }
-            let fileEntry = ChatEntry(
-                role: "assistant", content: content,
-                thread: thread
-            )
-            fileEntry.createdAt = endDate.addingTimeInterval(
-                Double(slot) * 0.001
-            )
-            slot += 1
-            modelContext.insert(fileEntry)
-            insertedAssistant = true
-            ids.append(fileEntry.id)
-            fileEntry.turnOwnerID = owner
-            fileEntry.turnPartRole = "partialFile"
-        }
-        func persistSegment(_ text: String) {
-            // 思考挂第一条助理条目：思考是本轮的单一
-            // 折叠单元、不按段拆（与落定口径同）
-            let assistantEntry = ChatEntry(
-                role: "assistant", content: text,
-                thread: thread,
-                reasoning: !insertedAssistant
-                    && !reasoningText.isEmpty
-                    ? reasoningText : nil,
-                reasoningSeconds: nil
-            )
-            assistantEntry.createdAt = endDate
-                .addingTimeInterval(Double(slot) * 0.001)
-            slot += 1
-            modelContext.insert(assistantEntry)
-            insertedAssistant = true
-            ids.append(assistantEntry.id)
-            assistantEntry.turnOwnerID = owner
-            assistantEntry.turnPartRole = "partialText"
-            lastText = assistantEntry
-        }
-        // 有序部件即落盘序：旁白/终条段与交互卡按
-        // 到达序交错，时序即恢复回填的段序凭据
-        for part in liveTurnStore.turnParts.parts {
-            switch part.kind {
-            case .narration, .final:
-                if !part.text.isEmpty {
-                    persistSegment(part.text)
-                }
-            case .tool, .interactive:
-                if let card = part.toolCard {
-                    persistCard(card)
-                }
-            case .file:
-                if let file = part.file {
-                    persistFilePart(file)
-                }
-            case .thinking:
-                continue
-            }
-        }
-        lastText?.turnPartRole = "partialAnswer"
-        if insertedAssistant {
-            thread.updatedAt = Date()
-        }
-        if !ids.isEmpty {
-            ChatSaveCoalescer.shared.scheduleSave(
-                context: modelContext,
-                reason: "livePartial"
-            )
-        }
+        guard activeRunThreadID == thread.id, let owner = activeRunUserEntryID,
+              let ids = saveRunCheckpoint(thread: thread, entryID: owner, store: liveTurnStore)
+        else { return }
+        // The consumer may reattach without leaving this screen. Keep the
+        // matching prefix in the reducer so subsequent deltas extend it.
         livePartialEntryIDs = ids
-        // 兜底落盘后呈现交给落盘条目：直播区整清，
-        // 同一内容不许直播区与条目各一份
-        resetStreamPresentation()
     }
 
     func deleteLivePartialEntries(
@@ -3363,9 +2957,9 @@ extension ChatView {
         // 线程）才投，避免当面看完还弹
         let liveCenter = RunLiveActivityCenter.shared
         let runStartedAt = liveCenter.currentStartedAt
-        let runSessionID = liveCenter.currentSessionID
-            ?? currentThread?.serverSessionID
-        let runTaskName = currentThread?.title ?? ""
+        let finishedThread = activeRunThreadID.flatMap { threadByLocalID($0) }
+        let runSessionID = finishedThread?.serverSessionID ?? liveCenter.currentSessionID
+        let runTaskName = finishedThread?.title ?? ""
         let viewingThisRun = currentThread?.id == activeRunThreadID
         if cancelled {
             Task { await liveCenter.end() }
@@ -3396,9 +2990,9 @@ extension ChatView {
                 }
             }
         }
-        // §494：全部落定/失败/取消出口共用收尾
-        // ——发布态同点整清，直播行随占位条件消
-        // 失、落定条目同键接位
+        // A visible cell can still observe its old store for a frame, or
+        // through a deferred list update during a drag. Never blank that cell.
+        liveTurnStore = liveTurnStore.successorAfterSettlement()
         resetStreamPresentation()
         reasoningStartedAt = nil
         sendTask = nil
@@ -3417,7 +3011,6 @@ extension ChatView {
         appState.liveActivityPhrase = nil
         // 直播部件已随 resetStreamPresentation 整清，
         // 落定条目入列后无残留直播卡同屏
-        activeRunClarify = nil
         // 第 93 条：封存段真值在装配器本体内，下
         // 一轮驱动起点归零，视图侧无镜像可清
     }
@@ -3425,74 +3018,97 @@ extension ChatView {
 
     /// Resume 放行 Stop park 的队列（下一次发送也会放行）。
     func resumeHeldQueue() {
-        guard let thread = currentThread else { return }
-        let held = appState.runLedger.entries(forThreadID: thread.id)
-            .filter(\.queueHeld)
-        guard let first = held.first else { return }
+        guard let thread = currentThread,
+              let sessionID = thread.serverSessionID,
+              appState.runLedger.entries(forThreadID: thread.id)
+                .contains(where: { $0.queueHeld && $0.sessionID == sessionID }),
+              resumingQueues.insert(thread.id).inserted else { return }
+        let threadID = thread.id
+        let owner = appState.accountGeneration
         Task { @MainActor in
-            let resumed = await appState.gatewaySync.resumeQueue(
-                storedSessionID: first.sessionID)
+            defer { resumingQueues.remove(threadID) }
+            guard owner == appState.accountGeneration else { return }
+            let resumed = await appState.gatewaySync.resumeQueue(storedSessionID: sessionID)
+            guard owner == appState.accountGeneration, thread.serverSessionID == sessionID else { return }
             guard resumed else {
-                showNotice(
-                    L10n.string("队列没能放行，稍后再试"),
-                    tier: .brief)
+                if currentThreadID == threadID { showNotice(L10n.string("未能继续队列，请稍后重试"), tier: .brief) }
                 return
             }
-            for var entry in held {
-                entry.queueHeld = false
-                appState.runLedger.upsert(entry)
-            }
-            engine.kickConsumer()
+            appState.runLedger.releaseQueue(threadID: threadID, sessionID: sessionID)
+            if currentThreadID == threadID { engine.kickConsumer() }
         }
     }
 
     func respondActiveRunApproval(runID: String, prompt: RunApprovalPrompt, choice: String) {
-        guard visibleRunEntry?.runID == runID, activeRunApproval == prompt,
-              let record = appState.hubLiveToolApprovals.first(where: { $0.runID == runID && $0.id == prompt.requestID }) else { return }
+        guard let entry = visibleRunEntry, entry.runID == runID, activeRunApproval == prompt,
+              let record = appState.hubLiveToolApprovals.first(where: {
+                  $0.sessionID == entry.sessionID && $0.runID == runID && $0.id == prompt.requestID
+              }) else { return }
         Haptics.impact(.light)
         let owner = appState.accountGeneration
         Task {
             guard owner == appState.accountGeneration else { return }
             let outcome = await appState.submitToolApproval(record, choice: choice)
-            guard owner == appState.accountGeneration, visibleRunEntry?.runID == runID else { return }
+            guard owner == appState.accountGeneration, visibleRunEntry?.userEntryID == entry.userEntryID else { return }
             switch outcome {
             case .sent:
-                showNotice(L10n.string(choice == "deny" ? "已拒绝此操作" : "已批准继续执行"), tier: .brief)
+                break
             case .stillPending, .unconfirmed:
+                guard activeRunApproval == prompt else { return }
                 showNotice(L10n.string("审批响应尚未确认，请刷新后重试"), tier: .brief)
             case .deliveredAfterReconcile: break
             }
         }
     }
 
-    /// run 控制面回执提交的四种收尾（统一对账口的
-    /// App 侧结果，与 ApprovalSubmitOutcome 同构）：
-    /// sent＝POST 明确成功；deliveredAfterReconcile
-    /// ＝回执丢失/报错但对账实证服务端已办成；still
-    /// Pending＝对账实证仍挂起；unconfirmed＝对账也
-    /// 查不到。各面拿到结果后只管自己的卡与文案
-    /// 回答澄清：clarify.respond generation 围栏。
+    /// Keep the question (and edited text) until Hermes confirms or withdraws it.
     func respondActiveRunClarify(
         runID: String, prompt: RunClarifyPrompt, answer: String
     ) {
-        guard let entry = appState.runLedger.entries.first(
-            where: { $0.runID == runID }) else { return }
-        activeRunClarify = nil
-        Task {
-            let ok = await appState.gatewaySync.clarifyRespond(
+        guard let entry = visibleRunEntry, entry.runID == runID,
+              visibleClarify == prompt, !entry.stopRequested else { return }
+        let owner = appState.accountGeneration
+        let ledger = appState.runLedger
+        let key = entry.userEntryID
+        guard ledger.beginClarifySubmission(key) else { return }
+        Task { @MainActor in
+            defer { ledger.endClarifySubmission(key) }
+            @MainActor func isCurrent() -> Bool {
+                guard owner == appState.accountGeneration, ledger === appState.runLedger else { return false }
+                return ledger.entries.contains {
+                    $0.userEntryID == key && $0.runID == runID && $0.sessionID == entry.sessionID
+                        && !$0.stopRequested && $0.pendingClarify == prompt
+                }
+            }
+            guard isCurrent() else { return }
+            appState.startGatewaySyncIfNeeded()
+            let ready = await appState.gatewaySync.waitReady(seconds: 5)
+            guard isCurrent() else { return }
+            let outcome: GatewaySyncClient.RPCOutcome = ready ? await appState.gatewaySync.clarifyOutcome(
                 storedSessionID: entry.sessionID,
-                generation: prompt.executionGeneration
-                    ?? entry.executionGeneration,
-                promptID: prompt.requestID, answer: answer)
-            if ok {
-                appState.runLedger.clearClarify(
-                    runID: runID, requestID: prompt.requestID)
-                showNotice(
-                    L10n.string("已提交答复，任务继续执行"), tier: .brief)
-            } else {
-                activeRunClarify = prompt
-                showNotice(
-                    L10n.string("答复发送失败，请重试"), tier: .brief)
+                generation: prompt.executionGeneration ?? entry.executionGeneration,
+                promptID: prompt.requestID, answer: answer, serverRequestID: prompt.serverRequestID,
+                isCurrent: isCurrent) : .unknown
+            guard isCurrent() else { return }
+            switch outcome {
+            case .result(let receipt):
+                let expired = receipt["status"] as? String == "expired"
+                ledger.clearClarify(runID: runID, requestID: expired ? nil : prompt.requestID,
+                                    sessionID: entry.sessionID, serverRequestID: prompt.serverRequestID)
+                if let frame = prompt.serverRequestID, let remaining = receipt["remaining"] as? [String] {
+                    for question in entry.remainingClarifications where question.serverRequestID == frame
+                        && !remaining.contains(question.requestID) {
+                        ledger.clearClarify(runID: runID, requestID: question.requestID,
+                                            sessionID: entry.sessionID, serverRequestID: frame)
+                    }
+                }
+            case .refused(let error) where ["not_found", "session_not_found", "stale_generation"].contains(error.code):
+                ledger.clearClarify(runID: runID, requestID: prompt.requestID,
+                                    sessionID: entry.sessionID, serverRequestID: prompt.serverRequestID)
+            case .refused, .unknown:
+                if ready { _ = await appState.gatewaySync.refreshSnapshot(storedSessionID: entry.sessionID) }
+                guard isCurrent(), visibleRunEntry?.userEntryID == key else { return }
+                showNotice(L10n.string("答复尚未确认，请重试"), tier: .brief)
             }
         }
     }
@@ -3549,10 +3165,8 @@ extension ChatView {
         engine.bind(host: ChatEngine.Host(
             currentThread: { [self] in currentThread },
             threadByID: { [self] id in
-                threads.first { $0.id == id }
-                    ?? (currentThread?.id == id ? currentThread : nil)
+                threadByLocalID(id)
             },
-            isSceneActive: { [self] in scenePhase == .active },
             isOutboxEntry: { [self] entry in isOutboxEntry(entry) },
             rebuiltJob: { [self] thread, entry in
                 rebuiltSubmitJob(thread: thread, entry: entry)
@@ -3589,11 +3203,13 @@ extension ChatView {
             finishPresentation: { [self] failed, cancelled in
                 finishRunPresentation(failed: failed, cancelled: cancelled)
             },
-            handoffToBackground: { [self] threadID in
+            handoffToBackground: { [self] threadID, entryID, previous in
+                if let entryID, let thread = threadByLocalID(threadID) {
+                    saveRunCheckpoint(thread: thread, entryID: entryID, store: previous)
+                }
                 handoffActiveRunToBackground(previousThreadID: threadID)
             },
             clearActivePresentation: { [self] in
-                activeRunClarify = nil
                 appState.liveActivityPhrase = nil
             },
             markStopRequested: { [self] in
@@ -3657,20 +3273,25 @@ extension ChatView {
 @MainActor
 final class StreamPublishDisplayLink: NSObject {
     private var link: CADisplayLink?
-    private let onTick: @MainActor () -> Void
+    private let onTick: @MainActor () -> Bool
 
-    init(onTick: @escaping @MainActor () -> Void) {
+    init(onTick: @escaping @MainActor () -> Bool) {
         self.onTick = onTick
         super.init()
         let link = CADisplayLink(target: self, selector: #selector(fire))
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: 30, maximum: 30, preferred: 30
         )
+        link.isPaused = true
         link.add(to: .main, forMode: .common)
         self.link = link
     }
 
-    @objc private func fire() { onTick() }
+    func requestFrame() { link?.isPaused = false }
+
+    @objc private func fire() {
+        if !onTick() { link?.isPaused = true }
+    }
 
     func invalidate() {
         link?.invalidate()

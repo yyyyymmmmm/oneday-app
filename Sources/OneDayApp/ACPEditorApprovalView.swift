@@ -198,7 +198,7 @@ struct ACPEditorApprovalView: View {
                     .foregroundStyle(DesignTokens.danger)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(DesignTokens.danger.opacity(0.12), in: Capsule())
+                    .background(DesignTokens.dangerSurface, in: Capsule())
                     .buttonStyle(.odPressable)
                     .contentShape(Rectangle())
                     .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)

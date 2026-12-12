@@ -90,8 +90,6 @@ struct FeedView: View {
     }
     /// 简报编辑器（0.38.0 两层制）呈现
     @State private var briefEditorShown = false
-    /// OneDay 插件代装（落点②）：store 归共享 session，
-    /// 关 sheet 不中断；本页只持呈现旗与观察
     @StateObject private var pluginSetup = OneDayPluginSetupSession.shared
     @State private var showPluginSetup = false
     /// 页头身份簇开中枢（§486：簇自聊天页同件接入
@@ -315,12 +313,16 @@ struct FeedView: View {
             }
         }
         .task { await loadIfNeeded() }
-        .task {
-            // 进动态页触发插件探测（落点②首连提示）
+        .task(id: appState.accountGeneration) {
             await pluginSetup.probeIfNeeded(config: appState.config)
         }
-        .sheet(isPresented: $showPluginSetup) {
-            OneDayPluginSetupView(config: appState.config)
+        .sheet(isPresented: $showPluginSetup, onDismiss: {
+            Task {
+                await pluginSetup.probeIfNeeded(config: appState.config, force: true)
+                await reload()
+            }
+        }) {
+            NavigationStack { QuickDeployView() }
         }
         .onChange(of: appState.accountGeneration) { _, _ in
             swipeRemoval.undo(animated: false)
@@ -507,8 +509,6 @@ struct FeedView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, OneDayMetrics.pageGutter)
         case .notConnected(let message):
-            // 插件缺席时明说插件未装并给一键装入口，
-            // 不再只写「服务未开通」（落点②）
             if appState.config != nil, pluginSetup.needsAttention {
                 OneDayPluginSetupEmptyState(
                     featureName: "动态",
@@ -523,27 +523,16 @@ struct FeedView: View {
                     }
                 )
             } else {
-                ContentUnavailableView {
-                    Label("还没连上你的服务", systemImage: "link.badge.plus")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("重新检查") {
-                        Task { await reload() }
-                    }
-                    .buttonStyle(.bordered)
+                ODLoadUnavailableState(.disconnected, message: message) {
+                    Task { await reload() }
                 }
             }
         case .failed(let message):
-            ContentUnavailableView {
-                Label("动态没读出来，可能是网络或服务暂时没响应", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("重试") {
-                    Task { await reload() }
-                }
-                .buttonStyle(.bordered)
+            ODLoadUnavailableState(
+                .failed(title: "动态没读出来，可能是网络或服务暂时没响应"),
+                message: message
+            ) {
+                Task { await reload() }
             }
         case .ready:
             readyContent(snapshot)

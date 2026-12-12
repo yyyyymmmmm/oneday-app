@@ -5,9 +5,7 @@ import Foundation
 /// （GET /api/mcp/servers，与既有 MCP 数据链同源、
 /// 不另造第二套状态口径），每条强制带证据档位；
 /// 「可连接」是静态目录，全部如实标未接入＋接入路
-/// 径，App 内不设假的连接按钮。内部桥（write-gate/
-/// overview/oneday/box-bridge）是 OneDay 自身设施，
-/// 不列作用户连接器。
+/// 径，App 内不设假的连接按钮。OneDay 内部服务不列作用户连接器。
 ///
 /// 2026-11-10 实查（只读，证据全表见 DESIGN-V4
 /// §55.1）：服务器内存 51%（红线 80% 内）；config

@@ -1,9 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 预设本地存储：预设定义完全保存在 App 本地 UserDefaults JSON 文档中，
-/// 不再请求已废除的旧伴生桥 `/api/oneday-bridge/meta/model-combos`。
-/// 旧桥一次性迁移已整删：无本地文档即空文档起步。
+/// 预设只保存在本机 UserDefaults 中，首次使用从空文档开始。
 @MainActor
 @Observable
 final class PresetStore {

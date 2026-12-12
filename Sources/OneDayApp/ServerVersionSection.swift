@@ -127,7 +127,7 @@ struct ServerVersionSection: View {
                 NavigationLink(value: SettingsRoute.gateway) {
                     HStack(spacing: OneDayMetrics.spacingSM) {
                         SettingsRowIcon(symbol: "network")
-                        Text("网关状态")
+                        Text("消息平台网关")
                             .font(.rowTitleL)
                             .foregroundStyle(DesignTokens.primaryText)
                         Spacer(minLength: OneDayMetrics.spacingS)

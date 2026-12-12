@@ -70,7 +70,7 @@ import SwiftUI
         do {
             return try await context.evaluatePolicy(
                 .deviceOwnerAuthentication,
-                localizedReason: L10n.string("确认是你本人在打开 Hodie")
+                localizedReason: L10n.string("确认是你本人在打开有天")
             ) && activeContext === context
         } catch {
             guard activeContext === context, !Task.isCancelled else { return false }

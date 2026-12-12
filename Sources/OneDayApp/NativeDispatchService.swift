@@ -79,17 +79,15 @@ enum NativeDispatchService {
         guard appState.config != nil, !appState.isDemo else {
             throw DispatchError.notConnected
         }
+        let owner = appState.accountGeneration
         if let notice = await TokenBudgetPolicy.check(appState) {
             throw DispatchError.budgetBlocked(notice)
         }
-        guard await appState.ensureGatewayKeyReadyForSend() != nil else {
-            throw DispatchError.notConnected
-        }
         appState.startGatewaySyncIfNeeded()
-        guard await appState.gatewaySync.waitReady() else {
+        guard await appState.gatewaySync.waitReady(),
+              owner == appState.accountGeneration, !Task.isCancelled else {
             throw DispatchError.gatewayUnavailable
         }
-        let owner = appState.accountGeneration
         let existingID = existingThread?.serverSessionID
         let usableID: String? = {
             guard let existingID, !existingID.isEmpty,
@@ -120,7 +118,7 @@ enum NativeDispatchService {
             guard let created = await appState.gatewaySync
                 .createCanonicalSession(
                     title: title, model: modelName,
-                    provider: choice.providerField
+                    provider: choice.providerField, requestID: "dispatch-" + intent.submissionID
                 )
             else { throw DispatchError.createFailed }
             sessionID = created.storedID
@@ -135,6 +133,7 @@ enum NativeDispatchService {
         let attached = await appState.gatewaySync.attach(
             storedSessionID: sessionID
         )
+        guard owner == appState.accountGeneration, !Task.isCancelled else { throw DispatchError.gatewayUnavailable }
         let apiText = seedContext.map { $0 + "\n\n" + intent.text }
         let outcome = await appState.gatewaySync.submit(
             storedSessionID: sessionID,
@@ -143,6 +142,7 @@ enum NativeDispatchService {
             model: modelName, provider: choice.providerField,
             queued: attached?.running ?? false
         )
+        guard owner == appState.accountGeneration else { throw DispatchError.gatewayUnavailable }
         switch outcome {
         case .admission(let admission):
             let thread = materializeThread(
@@ -174,61 +174,6 @@ enum NativeDispatchService {
             try? modelContext.save()
             appState.markThreadRunning(thread.id)
             return Outcome(thread: thread, sessionID: sessionID, admitted: true)
-        case .refused(let refusal)
-            where refusal.code == "session_read_only":
-            // 只读存量同 id 首轮（API 边补 binding）：
-            // 收终文后落线程/条目，之后 canonical 同 id
-            guard let config = appState.config,
-                  let client = appState.client as? HermesClient
-            else { throw DispatchError.notConnected }
-            var finalContent: String?
-            var failure: String?
-            do {
-                for try await event in client.apiFirstTurnStream(
-                    config: config, sessionID: sessionID,
-                    submissionID: intent.submissionID,
-                    message: .string(intent.text),
-                    model: modelName,
-                    provider: choice.providerField)
-                {
-                    switch event {
-                    case .completed(let content, _):
-                        finalContent = content
-                    case .failed(let message):
-                        failure = message
-                    default:
-                        break
-                    }
-                }
-            } catch {
-                failure = error.localizedDescription
-            }
-            guard let finalContent else {
-                throw DispatchError.refused(
-                    failure ?? refusal.code)
-            }
-            let thread = materializeThread(
-                existingThread, title: title, sessionID: sessionID,
-                modelName: modelName, modelContext: modelContext
-            )
-            let materialized = materializeEntry(
-                thread: thread, intent: intent,
-                modelContext: modelContext
-            )
-            let entry = materialized.entry
-            entry.markSendState(.delivered, in: modelContext)
-            if materialized.isNew, !finalContent.isEmpty {
-                let assistant = ChatEntry(
-                    role: "assistant", content: finalContent,
-                    thread: thread)
-                assistant.turnOwnerID = entry.id
-                assistant.turnPartRole = "answer"
-                modelContext.insert(assistant)
-            }
-            thread.updatedAt = Date()
-            try? modelContext.save()
-            return Outcome(
-                thread: thread, sessionID: sessionID, admitted: true)
         case .refused(let refusal):
             // 存量虚构绑定顺手清掉，不许继续冒充真会话
             if let existingThread,

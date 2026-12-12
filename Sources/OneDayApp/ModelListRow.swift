@@ -50,12 +50,12 @@ struct ModelListRow: View {
                             ? .system(.callout, design: .monospaced)
                             : .body
                     )
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                     .lineLimit(titleLineLimit)
                 if let subline {
                     Text(subline)
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
             }
             Spacer(minLength: OneDayMetrics.spacingS)

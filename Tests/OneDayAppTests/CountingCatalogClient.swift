@@ -27,10 +27,6 @@ final class CatalogCallRecorder: @unchecked Sendable {
 }
 
 struct CountingCatalogClient: HermesClientProtocol {
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
     var recorder: CatalogCallRecorder
     /// rawConfig 应答延迟（秒）：并发单飞测靠它让多
     /// 个触发真重叠在飞
@@ -65,20 +61,7 @@ struct CountingCatalogClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func models(config: ServerConfig, apiKey: String) async throws -> [String] {
-        recorder.record("models")
-        return ["gw-alias"]
-    }
-
-    func capabilities(config: ServerConfig, apiKey: String) async throws -> CapabilitiesResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse {
         throw HermesError.unreachable("离线桩")
     }
 
@@ -234,16 +217,6 @@ struct CountingCatalogClient: HermesClientProtocol {
     func importServerSession(
         config: ServerConfig, requestID: String,
         expectedRevision: Int, sessionBody: [String: JSONValue]
-    ) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
     ) async throws {
         throw HermesError.unreachable("离线桩")
     }
@@ -536,10 +509,6 @@ struct CountingCatalogClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
-        nil
-    }
-
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")
     }
@@ -587,11 +556,11 @@ struct CountingCatalogClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func setReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
+    func setReaction(config: ServerConfig, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 
-    func clearReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
+    func clearReaction(config: ServerConfig, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 

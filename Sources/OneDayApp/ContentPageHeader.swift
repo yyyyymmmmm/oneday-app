@@ -51,6 +51,7 @@ struct ContentPageHeader<Trailing: View>: View {
                     avatar: appState.agentAvatarImage,
                     characterPresetID: appState.agentCharacterPresetID,
                     avatarRevision: appState.agentProfileStore.revision,
+                    pendingActionCount: appState.hubPendingActionCount,
                     liveActivityPhrase: appState.capsuleActivityPhrase,
                     hubZoomNamespace: hubZoomNamespace,
                     onOpenHub: { showHub = true }
@@ -70,7 +71,7 @@ struct ContentPageHeader<Trailing: View>: View {
 }
 
 /// 页头圆盘视觉（单源）：系统玻璃盘＋字形＋命中域
-/// （与聊天顶栏左右钮同一 HeaderButtonSpec）
+/// （与聊天顶栏侧栏按钮共用 HeaderButtonSpec）
 struct PageHeaderCircleGlyph: View {
     let symbol: String
     var showUnreadDot: Bool = false

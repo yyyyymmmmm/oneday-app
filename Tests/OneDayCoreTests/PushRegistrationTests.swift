@@ -262,6 +262,15 @@ final class PushRegistrationTests: XCTestCase {
         )
     }
 
+    func testInboxRoutesRespectSpecificActions() {
+        for kind in ["feedback_reply", "push"] {
+            XCTAssertEqual(PushNotificationRouteResolver.resolve(userInfo: ["kind": kind]), .messages)
+        }
+        XCTAssertEqual(PushNotificationRouteResolver.resolve(userInfo: [
+            "kind": "push", "action_kind": "open_session", "ref_id": "main"
+        ]), .session(sessionID: "main"))
+    }
+
     func testRouteRun() {
         XCTAssertEqual(
             PushNotificationRouteResolver.resolve(

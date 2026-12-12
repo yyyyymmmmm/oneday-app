@@ -48,7 +48,8 @@ public struct TurnEventReducer: Equatable, Sendable {
 
     @discardableResult
     public mutating func apply(
-        _ envelope: RunEventEnvelope, now: TimeInterval
+        _ envelope: RunEventEnvelope, now: TimeInterval,
+        displayReasoningStream: Bool = false
     ) -> Effect {
         switch envelope.event {
         case .contentDelta(let delta):
@@ -72,7 +73,9 @@ public struct TurnEventReducer: Equatable, Sendable {
         case .reasoningDelta(let text):
             guard !text.isEmpty else { return .none }
             reasoningActive = true
-            parts.appendThinking(text, now: now)
+            // Only the session-gated WebSocket event has a streaming display contract.
+            // Other transports wait for the separate public preview.
+            parts.appendThinking(text, now: now, awaitingPreview: !displayReasoningStream)
             return .reasoning
         case .reasoningAvailable(let text):
             guard !text.trimmingCharacters(
@@ -108,35 +111,6 @@ public struct TurnEventReducer: Equatable, Sendable {
             }
             return .terminal(kind: kind, output: output)
         case .other:
-            return .none
-        }
-    }
-
-    /// HTTP 首轮事件同入口：首轮 SSE 先译成本入口的
-    /// envelope 再归约，不另开 fold。reasoning 文本
-    /// 不再丢弃（旧口径只置思考起点、原文全丢）。
-    @discardableResult
-    public mutating func applyFirstTurn(
-        _ event: APIFirstTurnEvent, now: TimeInterval
-    ) -> Effect {
-        switch event {
-        case .reasoningDelta(let text):
-            return apply(
-                RunEventEnvelope(
-                    seq: nil, event: .reasoningDelta(text)),
-                now: now)
-        case .reasoningAvailable(let text):
-            return apply(
-                RunEventEnvelope(
-                    seq: nil, event: .reasoningAvailable(text)),
-                now: now)
-        case .delta(let text), .commentary(let text):
-            return apply(
-                RunEventEnvelope(
-                    seq: nil, event: .contentDelta(text)),
-                now: now)
-        case .accepted(_), .toolProgress, .completed,
-             .failed, .runFailed, .done, .ignored:
             return .none
         }
     }

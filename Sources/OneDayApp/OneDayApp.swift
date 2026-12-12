@@ -596,9 +596,6 @@ struct RootView: View {
     /// preferredColorScheme。
     @AppStorage("appearanceMode") private var appearanceModeRaw =
         AppearanceMode.system.rawValue
-    /// 墨滴翻转控制器（唯一实例，RootView 持有并经 environment 下发；
-    /// 倾倒遮罩层挂在本 ZStack 最上层）。
-    @State private var inkFlipController = InkDropThemeFlipController()
     /// 外观·聊天主题/形象大小（0.26.0）：根层只观察
     /// （body 里读一次挂上依赖）——任一键变更即重渲
     /// 整棵树，Palette 主题角色与各页档位在重渲中重
@@ -659,12 +656,7 @@ struct RootView: View {
                     }
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
-            if inkFlipController.isOverlayVisible {
-                InkDropThemeFlipOverlay(controller: inkFlipController)
-            }
         }
-        .coordinateSpace(name: "inkDropRoot")
-        .environment(inkFlipController)
         .pageSelectionMotion(appState.phase)
         .onChange(of: appearanceModeRaw, initial: true) { _, raw in
             AppearanceWindowStyle.apply(raw)

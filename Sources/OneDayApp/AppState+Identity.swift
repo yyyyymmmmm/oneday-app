@@ -2,159 +2,79 @@ import Foundation
 import OneDayCore
 import SwiftUI
 
-// MARK: - AppState 智能体身份与头像同步领域（大厂模块化拆分）
+extension ActiveProfileResponse {
+    /// Hermes 的 active 是下次启动时的 CLI 默认值，current 才是此服务实际使用的档案。
+    /// custom 是服务端在无法解析当前目录时返回的占位值，不能拿它寻址 SOUL。
+    var dashboardProfile: String? {
+        guard let current, !current.isEmpty,
+              current == current.trimmingCharacters(in: .whitespacesAndNewlines),
+              ![".", "..", "custom"].contains(current),
+              current.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\?#")) == nil
+        else { return nil }
+        return current
+    }
+}
 
 extension AppState {
-    private func fetchResolvedIdentityName() async
-        -> (name: String, updatedAt: Date?)? {
-        guard let profile = await fetchProfileSoulIdentity() else { return nil }
-        if AgentName.hasResolvedName(in: profile.raw), profile.name != "我是谁" {
-            return (profile.name, profile.updatedAt)
+    func dashboardProfileName() async throws -> String {
+        let response = try await performAdmin { client, config in
+            try await client.activeProfile(config: config)
         }
-        guard let legacy = await fetchWorkspaceFileIdentity() else { return nil }
-        return (legacy.name, legacy.updatedAt)
+        guard let name = response.dashboardProfile else {
+            throw IdentityBridgeError.failed(L10n.string("无法确认当前档案，请刷新后重试。"))
+        }
+        return name
     }
 
     private struct IdentityNameHit {
+        let profile: String
         let name: String
         let updatedAt: Date?
-        let raw: String
-        var fromIdentityFile: Bool = false
     }
 
-    private func fetchProfileSoulIdentity() async -> IdentityNameHit? {
-        guard let profiles = try? await performAdmin({ client, config in
-            try await client.profiles(config: config)
-        }),
-              let profile = profiles.first(where: { $0.isDefault == true })
-                ?? profiles.first,
-              let document = try? await performAdmin({ client, config in
-                  try await client.profileSoul(config: config, name: profile.name)
-              })
-        else { return nil }
-        return IdentityNameHit(
-            name: AgentName.resolve(soulContent: document.content),
-            updatedAt: document.updatedAt,
-            raw: document.content
-        )
-    }
-
-    /// 读 AI 实际改写的身份文件（与对话里列出的路径对齐）
-    private func fetchWorkspaceFileIdentity() async -> IdentityNameHit? {
-        guard config != nil else { return nil }
-        let paths = await identityFileCandidatePaths()
-        let hits = await withTaskGroup(of: (Int, IdentityNameHit?).self) { group in
-            for (index, path) in paths.enumerated() {
-                group.addTask { @MainActor @Sendable in
-                    guard let data = try? await self.performAdmin({ client, config in
-                        try await client.fileData(config: config, path: path)
-                    }),
-                          let text = String(data: data, encoding: .utf8),
-                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    else { return (index, nil) }
-                    let name = AgentName.resolve(soulContent: text)
-                    let isIdentityFile = path.lowercased().contains("identity")
-                    if AgentName.hasResolvedName(in: text), name != "我是谁" {
-                        return (index, IdentityNameHit(
-                            name: name, updatedAt: nil, raw: text,
-                            fromIdentityFile: isIdentityFile
-                        ))
-                    }
-                    return (index, nil)
-                }
-            }
-            var collected: [(Int, IdentityNameHit)] = []
-            for await (index, hit) in group {
-                if let hit { collected.append((index, hit)) }
-            }
-            return collected.sorted { $0.0 < $1.0 }.map(\.1)
-        }
-        if let idHit = hits.first(where: \.fromIdentityFile) {
-            return idHit
-        }
-        return hits.first(where: { $0.name != AgentName.fallback }) ?? hits.first
-    }
-
-    private func identityFileCandidatePaths() async -> [String] {
-        var paths = [
-            "/opt/data/memories/oneday/identity/IDENTITY.md",
-            "/opt/data/SOUL.md",
-            "/opt/data/IDENTITY.md",
-            "memories/oneday/identity/IDENTITY.md",
-            "SOUL.md",
-            "IDENTITY.md",
-        ]
-        if let root = try? await performAdmin({ client, config in
-            try await HermesWorkspaceRoot.resolve(using: client, config: config)
-        }), !root.isEmpty {
-            paths.insert(contentsOf: [
-                "\(root)/memories/oneday/identity/IDENTITY.md",
-                "\(root)/SOUL.md",
-                "\(root)/IDENTITY.md",
-                "\(root)/../SOUL.md",
-                "\(root)/../memories/oneday/identity/IDENTITY.md",
-            ], at: 0)
-        }
-        // 去重保序
-        var seen = Set<String>()
-        return paths.filter { seen.insert($0).inserted }
-    }
-
-    /// 服务器名回读后的统一收尾（§253）：先处置迁移
-    /// 待推——§253 迁移时本机旧改名胜出且与回读名不
-    /// 同时，先直连写穿服务端（§383 包一），成功后重读一次以
-    /// 服务端回读为准落缓存；写穿失败保留缓存里的待
-    /// 推值呈现、本次回读不覆盖（下个触发点再试）。
-    /// 无待推时整份替换名字缓存
-    private func adoptFetchedIdentityName(
-        _ fetched: (name: String, updatedAt: Date?)
-    ) async {
+    private func fetchResolvedIdentityName() async -> IdentityNameHit? {
         let generation = accountGeneration
-        if agentProfileStore.namePushPending,
-           let pending = agentProfileStore.cachedName {
-            if pending == fetched.name {
+        guard let profile = try? await dashboardProfileName(), generation == accountGeneration,
+              let document = try? await performAdmin({ client, config in
+                  try await client.profileSoul(config: config, name: profile)
+              }), generation == accountGeneration,
+              document.profileName == nil || document.profileName == profile else { return nil }
+        let name = AgentName.resolve(soulContent: document.content)
+        let resolved = AgentName.hasResolvedName(in: document.content) && name != "我是谁"
+        return IdentityNameHit(
+            profile: profile, name: resolved ? name : AgentName.fallback,
+            updatedAt: document.updatedAt)
+    }
+
+    /// 待推名字必须带原账号与原档案。旧数据未记录目标时只采纳服务端回读，不猜写入位置。
+    private var pendingNameTargetKey: String {
+        "identity.pendingTarget.\(ServerStorageScope.shared.activeHash)"
+    }
+
+    private func pendingNameMatches(profile: String, name: String) -> Bool {
+        UserDefaults.standard.string(forKey: pendingNameTargetKey)
+            == MemoryDigest.sha256Hex(profile + "\u{0}" + name)
+    }
+
+    private func adoptFetchedIdentityName(_ fetched: IdentityNameHit) async {
+        let generation = accountGeneration
+        if agentProfileStore.namePushPending {
+            if let pending = agentProfileStore.cachedName, pending != fetched.name,
+               pendingNameMatches(profile: fetched.profile, name: pending) {
+                guard (try? await writeAgentNameDirect(pending, profile: fetched.profile)) != nil,
+                      generation == accountGeneration,
+                      let again = await fetchResolvedIdentityName(), generation == accountGeneration,
+                      again.profile == fetched.profile, again.name == pending,
+                      agentProfileStore.cachedName == pending else { return }
                 agentProfileStore.markNamePushed()
-            } else if config != nil {
-                // 工作区 IDENTITY／SOUL 已是多源胜出名且
-                // 与迁移待推不同＝AI 已改名；丢掉待推，
-                // 勿把旧「大宝」写穿回去盖掉新名
-                let workspace = await fetchWorkspaceFileIdentity()
-                guard generation == accountGeneration else { return }
-                if let workspace,
-                   workspace.name == fetched.name,
-                   workspace.name != pending {
-                    agentProfileStore.markNamePushed()
-                    agentProfileStore.applyName(
-                        fetched.name,
-                        serverUpdatedAt: fetched.updatedAt
-                    )
-                    return
-                }
-                let pushed = (try? await writeAgentNameDirect(
-                    pending
-                )) != nil
-                guard generation == accountGeneration else { return }
-                if pushed {
-                    agentProfileStore.markNamePushed()
-                    let again = await fetchResolvedIdentityName()
-                    guard generation == accountGeneration else { return }
-                    if let again {
-                        agentProfileStore.applyName(
-                            again.name, serverUpdatedAt: again.updatedAt
-                        )
-                    } else {
-                        agentProfileStore.applyName(
-                            pending, serverUpdatedAt: nil
-                        )
-                    }
-                    return
-                }
+                UserDefaults.standard.removeObject(forKey: pendingNameTargetKey)
+                agentProfileStore.applyName(again.name, serverUpdatedAt: again.updatedAt)
                 return
             }
+            agentProfileStore.markNamePushed()
+            UserDefaults.standard.removeObject(forKey: pendingNameTargetKey)
         }
-        agentProfileStore.applyName(
-            fetched.name, serverUpdatedAt: fetched.updatedAt
-        )
+        agentProfileStore.applyName(fetched.name, serverUpdatedAt: fetched.updatedAt)
     }
 
     /// 解析身份名（幂等：只真正拉取一次；失败也记已解
@@ -197,6 +117,7 @@ extension AppState {
     func reresolveIdentityName(soulContent: String) {
         identityNameResolved = true
         agentProfileStore.markNamePushed()
+        UserDefaults.standard.removeObject(forKey: pendingNameTargetKey)
         agentProfileStore.applyName(
             AgentName.resolve(soulContent: soulContent),
             serverUpdatedAt: Date()
@@ -241,18 +162,8 @@ extension AppState {
         )
     }
 
-    /// 改名直连写（§383 包一）：校验（Core，与
-    /// 桥规则同口径）→ 默认档案 soul 读改写（与
-    /// 名读同源：profiles 取默认档）→ 留痕自报。
-    /// 桥 _set_name 的备份/name-state 账随迁退
-    /// 出 App 写路（桥侧对他路写入有 mtime 兜底，
-    /// §383.2 记账）；写后回读验名由调用方的回
-    /// 读尾链承接。错误口径与 §253 写穿一致：校
-    /// 验失败给具体人话、401 映射未授权、余皆通
-    /// 用失败文案不露原文
-    private func writeAgentNameDirect(
-        _ rawName: String
-    ) async throws {
+    /// 写入明确的档案，回读原稿后再次核验服务端当前作用域。
+    private func writeAgentNameDirect(_ rawName: String, profile: String) async throws {
         guard config != nil else {
             throw IdentityBridgeError.noKey
         }
@@ -266,21 +177,12 @@ extension AppState {
         }
         let generation = accountGeneration
         do {
-            let profiles = try await performAdmin { client, config in
-                try await client.profiles(config: config)
-            }
-            guard generation == accountGeneration else { throw CancellationError() }
-            guard let profile = profiles.first(where: {
-                $0.isDefault == true
-            }) ?? profiles.first else {
-                throw IdentityBridgeError.failed(
-                    L10n.string("身份名保存失败，请稍后再试。")
-                )
-            }
             try await performAdmin { client, config in
-                let document = try await client.profileSoul(
-                    config: config, name: profile.name
-                )
+                let document = try await client.profileSoul(config: config, name: profile)
+                guard generation == self.accountGeneration,
+                      document.profileName == nil || document.profileName == profile else {
+                    throw CancellationError()
+                }
                 guard let updated = AgentName.applyingNewName(
                     name, to: document.content
                 ) else {
@@ -288,9 +190,12 @@ extension AppState {
                         L10n.string("身份名保存失败，请稍后再试。")
                     )
                 }
-                guard generation == self.accountGeneration else { throw CancellationError() }
+                let scope = try await client.activeProfile(config: config)
+                guard scope.dashboardProfile == profile, generation == self.accountGeneration,
+                      self.pendingNameMatches(profile: profile, name: name),
+                      self.agentProfileStore.cachedName == name else { throw CancellationError() }
                 try await client.updateProfileSoul(
-                    config: config, name: profile.name,
+                    config: config, name: profile,
                     content: updated
                 )
             }
@@ -338,32 +243,7 @@ extension AppState {
         }
     }
 
-    // MARK: - 身份写穿（§253：App 改名/换头像直达服务端单真值）
-    //
-    // 写口共用口径：成功后以服务端回读/仓指针整份
-    // 替换缓存——App 不留第二真值。本机同步校验失败
-    // 原样抛回编辑器呈现（IdentityBridgeError 文案
-    // 已过 §232 安全门）；后台写穿失败不回滚本机、
-    // 置待推标记＋诊断留痕，本机值作待推真源待刷新
-    // 链先推后读收口（2026-12-02，审计 8a）。演示
-    // 模式无真服务端：只动缓存演示、不发网
-    // 络（与演示数据同性子）。改名面 §383 包一修订：
-    // 改名走 Dashboard 直连写（校验与标题行手术在
-    // Core、与桥规则同口径；留痕经桥 POST /traces
-    // 自报补账）；换头像仍走服务端既有窄口写穿。
-
-    /// App 改名（§253 立口、§383 包一迁 Dashboard 直连写）
-    /// 迟钝治理：校验是本机纯函数、不合口径仍当场抛
-    /// 回编辑器；合口径则本机先落名即完成，直连写＋
-    /// 回读整链移出用户等待路径（原先编辑器要等档案
-    /// 读→SOUL 读→SOUL 写→双源回读约 8 趟顺序往返
-    /// 才关页）。后台链内次序不变：写成且回读与刚写
-    /// 名一致才整份替换缓存落定；写失败/回读缺失/回
-    /// 读不一致一律置待推标记＋诊断留痕（2026-12-02
-    /// 接通，审计 8a）——本机名不回滚且自此为待推真
-    /// 源，后续身份刷新触发点走 adopt 先推后读收口，
-    /// 不许再被服务端旧值整份盖回（旧口径失败纯静默
-    /// 无标记，改名会悄悄变回去）。
+    /// 先核实档案归属，再将名字和目标绑定。断线后只能在原档案续写。
     func renameAgent(to newName: String) async throws {
         if isDemo {
             agentProfileStore.applyName(newName, serverUpdatedAt: nil)
@@ -377,16 +257,21 @@ extension AppState {
                 Self.agentNameWriteMessage(error)
             )
         }
-        agentProfileStore.applyName(validated, serverUpdatedAt: nil)
         let generation = accountGeneration
+        let profile = try await dashboardProfileName()
+        guard generation == accountGeneration else { throw CancellationError() }
+        UserDefaults.standard.set(
+            MemoryDigest.sha256Hex(profile + "\u{0}" + validated), forKey: pendingNameTargetKey
+        )
+        agentProfileStore.applyName(validated, serverUpdatedAt: nil)
         let store = agentProfileStore
         store.markNamePushPending()
         Task {
-            guard generation == accountGeneration else { return }
+            guard generation == accountGeneration, pendingNameMatches(profile: profile, name: validated) else { return }
             do {
-                try await writeAgentNameDirect(validated)
+                try await writeAgentNameDirect(validated, profile: profile)
             } catch {
-                guard generation == accountGeneration else { return }
+                guard generation == accountGeneration, pendingNameMatches(profile: profile, name: validated) else { return }
                 agentProfileStore.markNamePushPending()
                 ChatDiagTrace.record(
                     "identity-name-push-failed: "
@@ -394,14 +279,15 @@ extension AppState {
                 )
                 return
             }
-            guard generation == accountGeneration else { return }
+            guard generation == accountGeneration, pendingNameMatches(profile: profile, name: validated) else { return }
             let fetched = await fetchResolvedIdentityName()
-            guard generation == accountGeneration else { return }
-            if let fetched,
+            guard generation == accountGeneration, pendingNameMatches(profile: profile, name: validated) else { return }
+            if let fetched, fetched.profile == profile,
                fetched.name == validated {
                 // 整链落定：顺手清掉历史待推（本次写穿
                 // 已把现行名推上并回读核实）
                 agentProfileStore.markNamePushed()
+                UserDefaults.standard.removeObject(forKey: pendingNameTargetKey)
                 agentProfileStore.applyName(
                     fetched.name,
                     serverUpdatedAt: fetched.updatedAt

@@ -3,9 +3,6 @@ import OneDayCore
 
 /// 统一传输层别名（桥基类整删后迁此）
 typealias OneDayNetworkTransport = OneDayHTTPTransport
-#if canImport(EventSource)
-import EventSource
-#endif
 
 /// Hermes 服务端对接协议：连接页三步探活、总览与聊天走对话面，
 /// 智能体/设置的总览外全部功能走 Dashboard 管理面（/api/*，
@@ -24,14 +21,13 @@ protocol HermesClientProtocol: Sendable {
     func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage
     func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail
 
-    /// 探活一：GET /health（免鉴权）
+    /// 通过 Dashboard 的 /api/status 检查服务器可达性。
     func health(config: ServerConfig) async throws -> HealthResponse
     /// 探活二：Dashboard basic 登录验面板密码拿会话
     /// cookie（与网页端同一把用户密码；cookie 由
     /// URLSession 共享存储持有，本方法只判成败）
     func login(config: ServerConfig, username: String, password: String) async throws
-    /// 密码登录并抽 AT/RT（新本体密码管全部）；旧服/
-    /// 假客户端回 nil，调用方再按 capabilities 分流。
+    /// 密码登录后提取 AT/RT，若仅有会话 Cookie 则由登录口确认身份。
     func loginPasswordSession(
         config: ServerConfig, username: String, password: String
     ) async throws -> PasswordSessionTokens?
@@ -63,27 +59,10 @@ protocol HermesClientProtocol: Sendable {
     func updateReceipt(config: ServerConfig) async throws -> UpdateReceiptResponse
     /// GET /api/config（需会话；401 由调用方走重登重试）
     func configSummary(config: ServerConfig) async throws -> ServerConfigSummary
-    /// 探活三：GET /v1/models（Bearer API 密钥），返回模型 id 列表
-    func models(config: ServerConfig, apiKey: String) async throws -> [String]
-    /// GET /v1/capabilities（Bearer）：能力发现正源
-    /// ——静态旗标＋端点表（部署包补丁能力不在广告
-    /// 内，靠下方探针补齐；DESIGN §357 连接自检）
-    func capabilities(
-        config: ServerConfig, apiKey: String
-    ) async throws -> CapabilitiesResponse
+    /// 验证当前 Dashboard 会话，使用与 WS 票据相同的登录凭据。
+    func validateDashboardSession(config: ServerConfig) async throws
     /// Dashboard 当前配置和原生 schema 提供设置行的生效值与可选项。
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse
-    /// GET /health/detailed（Bearer）：深度健康——
-    /// readiness 逐项检查＋网关/平台/今日指标
-    func healthDetailed(
-        config: ServerConfig, apiKey: String
-    ) async throws -> HealthDetailedResponse
-
-    /// 分支克隆：Dashboard 读消息 + import 新会话（cookie）。
-    /// 不走网关 `POST …/fork`（公网常 404）。
-    func forkServerSession(
-        config: ServerConfig, apiKey: String, id: String, title: String?
-    ) async throws -> ServerSession
     /// POST /v1/diagnostics/crash-reports：批量上报本地崩溃诊断
     func uploadCrashReports(
         config: ServerConfig, apiKey: String, reports: [CrashReportRecord]
@@ -214,15 +193,9 @@ protocol HermesClientProtocol: Sendable {
     func serverSessions(config: ServerConfig, limit: Int, includeChildren: Bool) async throws -> SessionsPage
     /// GET /api/sessions/{id}
     func serverSession(config: ServerConfig, id: String) async throws -> ServerSession
-    /// 网关直建会话行（Bearer 打网关 `POST /api/sessions`，属主
-    /// 自家写口）：Dashboard import 是独占维护操作、网关运行中
-    /// 被 Hermes 拒绝（503 owner_unavailable，源码
-    /// gateway/runtime_ownership.py）时的回退路。只落行（可带
-    /// model 锁），不带种子——种子仍走 import／后台同步。
     func fileCatalog(config: ServerConfig, before: Int64?) async throws -> FileCatalogPage
     func fileCatalogTicket(config: ServerConfig, fileID: String) async throws -> FilePart
     func hideCatalogFile(config: ServerConfig, fileID: String) async throws
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws
     /// 种子导入（0.27.0）：POST /api/sessions/import
     /// （Dashboard 面 cookie 通道）一次落会话行＋全
     /// 量历史消息——带会话头的发送历史以服务端为
@@ -237,15 +210,6 @@ protocol HermesClientProtocol: Sendable {
     func importServerSession(
         config: ServerConfig, requestID: String,
         expectedRevision: Int, sessionBody: [String: JSONValue]
-    ) async throws
-    /// 会话内切换模型（0.21.0）：POST /api/sessions/
-    /// {id}/model——服务端自动按确认锁持久化；已链
-    /// 接线程胶囊改选时推一次（口径见 SideChatLink
-    /// .needsModelRelock）
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws
-    /// 网关面重锁（Bearer）；公网 nginx 未转时会失败。
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
     ) async throws
     /// GET /api/sessions/{id}/messages
     func sessionMessages(config: ServerConfig, id: String) async throws -> [SessionMessage]
@@ -619,16 +583,6 @@ protocol HermesClientProtocol: Sendable {
     ) async throws -> PushTokenRegisteredResponse
     func removePushDevice(config: ServerConfig, installation: UUID) async throws
 
-    /// 只读路由探针（连接自检专用）：GET 指定路径，
-    /// 只回状态码＋服务端错误码、永不抛错——传输失
-    /// 败回 nil（呈现层据此显「未探」，不下结论）。
-    /// 判据按部署包 CAPABILITIES 探针法（405＝POST
-    /// 路由在位；404 结合错误码分流）。apiKey 为 nil
-    /// 时不带 Bearer（免鉴权路由照探）
-    func routeProbe(
-        config: ServerConfig, apiKey: String?, path: String
-    ) async -> RouteProbeResult?
-
     // MARK: 平台用户配对（H5，DESIGN §359；Dashboard cookie 面）
 
     /// GET /api/pairing（cookie）：消息平台用户配对
@@ -797,24 +751,13 @@ protocol HermesClientProtocol: Sendable {
     /// GET /api/ops/hooks：已配置 shell 钩子＋同意状态（只读）
     func opsHooks(config: ServerConfig) async throws -> OpsHooksPage
 
-    // MARK: 消息反应（台账 187；网关 Bearer 面，与认领同族）
+    // MARK: Dashboard 工作区消息反应
 
-    /// PUT /v1/reactions/{session_id}/{row_id} {emoji}：
-    /// 给一条服务端消息行点反应——服务端 Tapback 语
-    /// 义（一人一条、异点替换）＋handler 幂等归一（同
-    /// 值重试不撤回）；回执是该行写后反应全集，客户
-    /// 端以它覆写镜像。行不在会话谱系→404 message_
-    /// not_found，映射 HermesError.reactionTargetGone
     func setReaction(
-        config: ServerConfig, apiKey: String,
-        sessionID: String, rowID: Int, emoji: String
+        config: ServerConfig, sessionID: String, rowID: Int, emoji: String
     ) async throws -> ReactionUpdate
-    /// DELETE /v1/reactions/{session_id}/{row_id}：撤
-    /// 回自己的反应——无反应时服务端同样回 200 空集
-    /// （幂等），回执同上
     func clearReaction(
-        config: ServerConfig, apiKey: String,
-        sessionID: String, rowID: Int
+        config: ServerConfig, sessionID: String, rowID: Int
     ) async throws -> ReactionUpdate
 
     // MARK: 工作区文件与系统（0.2.1）
@@ -822,9 +765,7 @@ protocol HermesClientProtocol: Sendable {
     /// GET /api/files?path=（path 为 nil 时服务端回默认根，
     /// 2026-11-08 实查根被 locked_root 锁在 /opt/data）
     func files(config: ServerConfig, path: String?) async throws -> FilesListing
-    /// GET /api/notifications?limit=50（需会话）：中枢
-    /// 通知账本，与网页端同源。旧服无此端点时抛错，
-    /// 调用方降级为只显简报，不打失败面。
+    /// GET /api/plugins/oneday/notifications?limit=50，按当前服务器读取消息记录。
     func serverNotifications(
         config: ServerConfig
     ) async throws -> ServerNotificationListResponse
@@ -1026,12 +967,6 @@ extension HermesClientProtocol {
         )
     }
 
-    func forkServerSession(
-        config: ServerConfig, apiKey: String, id: String, title: String?
-    ) async throws -> ServerSession {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("会话分支接口"), status: 501)
-    }
-
     func uploadCrashReports(
         config: ServerConfig, apiKey: String, reports: [CrashReportRecord]
     ) async throws -> CrashReportsUploadReceipt {
@@ -1160,7 +1095,7 @@ extension HermesClientProtocol {
     }
 
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
-        throw HermesError.unexpectedStatus(endpoint: L10n.string("OneDay 插件状态"), status: 501)
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("有天插件状态"), status: 501)
     }
 
     func voiceLiveStatus(config: ServerConfig) async throws -> VoiceLiveStatus {
@@ -1376,7 +1311,7 @@ extension HermesClient {
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
         try await getJSON(
             config: config, path: "/api/plugins/oneday/context",
-            endpoint: L10n.string("OneDay 插件状态")
+            endpoint: L10n.string("有天插件状态")
         )
     }
 }
@@ -1384,11 +1319,6 @@ extension HermesClient {
 final class HermesClient: HermesClientProtocol, @unchecked Sendable {
     /// 短请求会话（探活/提交/状态/会话面等普通请求）
     let session: URLSession
-    /// 流式会话（0.36.20，§86.5）：只供 events 订阅——
-    /// 会话级空闲超时与请求级同为
-    /// 600，把「会话级 30 与请求级 600 谁支配流空闲判
-    /// 死」的口径之争从构造上掐死（见 §86.5 定谳）
-    let streamSession: URLSession
     let decoder = JSONDecoder()
     let encoder = JSONEncoder()
 
@@ -1396,7 +1326,7 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
     /// 收到完整 HTTP 响应（任何状态码——收到响应本身
     /// 即证明通道可达）时回调一次，供 AppState 转给
     /// 在线判定清零（治审计 R4：业务与探活互不作证）。
-    /// /health 不在此列（探活有自己的记账，别让探活
+    /// /api/status 不在此列（探活有自己的记账，别让探活
     /// 的响应先把失败计数洗掉）。回调在 URLSession 队
     /// 列触发、非隔离，转手方须自行跳回主隔离
     var onTransportSuccess: (@Sendable () -> Void)? {
@@ -1404,15 +1334,9 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         set { OneDayNetworkTransport.shared.onTransportSuccess = newValue }
     }
 
-    var onGatewayAuthRejected: (@Sendable (_ endpoint: String) -> Void)? {
-        get { OneDayNetworkTransport.shared.onGatewayAuthRejected }
-        set { OneDayNetworkTransport.shared.onGatewayAuthRejected = newValue }
-    }
-
     init() {
         // 第五批 #2：HermesClient 与所有 BridgeClient 共用同一 OneDayNetworkTransport 连接池与传输通道
         session = OneDayNetworkTransport.shared.standardSession
-        streamSession = OneDayNetworkTransport.shared.streamSession
     }
 
     // MARK: - 基础请求
@@ -1433,6 +1357,17 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
             return .unreachable(L10n.string("网络错误"))
         }
         return HermesError.fromURLError(urlError)
+    }
+
+    /// Retry-After header parsing (seconds form only).
+    static func retryAfterSeconds(
+        from http: HTTPURLResponse
+    ) -> Double? {
+        guard let raw = http.value(
+            forHTTPHeaderField: "Retry-After"
+        ), let seconds = Double(raw), seconds >= 0
+        else { return nil }
+        return seconds
     }
 
     func dataRequest(
@@ -1468,21 +1403,15 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         return components.url ?? base
     }
 
-    /// Bearer 面校验（鉴权横扫 S7）：dashboard/plugin
-    /// 面见 Bearer 只验 Bearer、不回落 cookie，旧 AT/
-    /// 网关钥打过去会连带判死新鲜 cookie（feed 同病
-    /// 出处）。通用 helper 在此单点把关：只有网关面
-    /// 路径（/v1/*、/health*）或显式 gatewaySurface
-    /// 才许带 Bearer，其余一律丢弃走纯 cookie——
-    /// 调用方传错也不复发。
+    /// 仅独立服务允许使用 Bearer。Dashboard 和插件请求统一使用登录会话。
     static func gatewayBearer(
-        _ bearer: String?, path: String, gatewaySurface: Bool = false
+        _ bearer: String?, path: String
     ) -> String? {
         guard let bearer, !bearer.isEmpty else { return nil }
         let clean = path.hasPrefix("/") ? path : "/" + path
         let isGatewayPath = clean == "/v1" || clean.hasPrefix("/v1/")
             || clean == "/health" || clean.hasPrefix("/health/")
-        guard gatewaySurface || isGatewayPath else {
+        guard isGatewayPath else {
             return nil
         }
         return bearer
@@ -1516,65 +1445,20 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         }
     }
 
-    /// Bearer GET＋解码（网关面只读三式：能力发现/深
-    /// 度健康/待批聚合）：401/403 → apiKeyRejected；
-    /// 其余非 200 统一经 HermesError.fromHTTPResponse 拦截
-    func bearerGetJSON<T: Decodable>(
-        config: ServerConfig, apiKey: String, path: String,
-        endpoint: String
-    ) async throws -> T {
-        guard let bearer = Self.gatewayBearer(apiKey, path: path) else {
-            throw HermesError.apiKeyRejected
-        }
-        var request = URLRequest(url: config.endpoint(path))
-        request.setValue(
-            "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
-        )
-        let (data, http) = try await dataRequest(request)
-        guard http.statusCode == 200 else {
-            if http.statusCode == 401 || http.statusCode == 403 {
-                OneDayNetworkTransport.shared.notifyGatewayAuthRejected(endpoint: endpoint)
-                throw HermesError.apiKeyRejected
-            }
-            throw HermesError.fromHTTPResponse(
-                endpoint: endpoint,
-                status: http.statusCode,
-                data: data,
-                retryAfterSeconds: Self.retryAfterSeconds(from: http)
-            )
-        }
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            throw HermesError.decodingFailed(endpoint: endpoint)
-        }
-    }
-
     /// 带 JSON body 的写请求：2xx 即成功；非 2xx 统一经错误码拦截器解析人话。
     func sendJSON(
         config: ServerConfig, path: String, method: String, endpoint: String,
         body: [String: JSONValue]? = nil, timeout: TimeInterval? = nil,
-        query: [URLQueryItem] = [], bearer: String? = nil,
-        gatewaySurface: Bool = false
+        query: [URLQueryItem] = [], bearer: String? = nil
     ) async throws {
-        let target: URL
-        if gatewaySurface {
-            var components = URLComponents(
-                url: config.gatewayEndpoint(path),
-                resolvingAgainstBaseURL: false
-            )
-            if !query.isEmpty { components?.queryItems = query }
-            target = components?.url ?? config.gatewayEndpoint(path)
-        } else {
-            target = url(config: config, path: path, query: query)
-        }
+        let target = url(config: config, path: path, query: query)
         var request = URLRequest(url: target)
         request.httpMethod = method
         if let timeout {
             request.timeoutInterval = timeout
         }
         if let bearer = Self.gatewayBearer(
-            bearer, path: path, gatewaySurface: gatewaySurface
+            bearer, path: path
         ) {
             request.setValue(
                 "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
@@ -1627,18 +1511,13 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
     // MARK: - 探活与接口
 
     func health(config: ServerConfig) async throws -> HealthResponse {
-        var request = URLRequest(url: config.endpoint("/health"))
-        request.timeoutInterval = 15
-        let (data, http) = try await dataRequest(request)
-        guard http.statusCode == 200 else {
-            throw HermesError.healthCheckFailed(status: http.statusCode)
+        // 连接与聊天共用 Dashboard 地址。消息平台的可选 API 服务可能未启用。
+        let dashboard = try await status(config: config)
+        guard dashboard.version != nil || dashboard.components != nil
+                || dashboard.gatewayRunning != nil || dashboard.overall != nil else {
+            throw HermesError.decodingFailed(endpoint: L10n.string("状态接口"))
         }
-        do {
-            let health = try decoder.decode(HealthResponse.self, from: data)
-            return health
-        } catch {
-            throw HermesError.decodingFailed(endpoint: L10n.string("健康检查"))
-        }
+        return HealthResponse(status: "ok", platform: "Dashboard", version: dashboard.version)
     }
 
     func login(config: ServerConfig, username: String, password: String) async throws {
@@ -1718,37 +1597,22 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
         try await getJSON(config: config, path: "/api/config", endpoint: L10n.string("配置接口"))
     }
 
-    func models(config: ServerConfig, apiKey: String) async throws -> [String] {
-        var request = URLRequest(url: config.endpoint("/v1/models"))
-        // 鉴权探活禁止吃缓存：否则旧 200 会把坏钥判成仍有效，
-        // 进而把网关真 401 误映射成 gateway_route_rejected。
+    func validateDashboardSession(config: ServerConfig) async throws {
+        var request = URLRequest(url: config.endpoint("/api/auth/me"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 15
         let (data, http) = try await dataRequest(request)
-        switch http.statusCode {
-        case 200:
-            break
-        case 401, 403:
-            throw HermesError.apiKeyRejected
-        default:
-            throw HermesError.unexpectedStatus(endpoint: L10n.string("模型接口"), status: http.statusCode)
+        guard http.statusCode == 200 else {
+            throw HermesError.fromHTTPResponse(
+                endpoint: "Dashboard 登录", status: http.statusCode, data: data,
+                retryAfterSeconds: Self.retryAfterSeconds(from: http)
+            )
         }
-        do {
-            return try decoder.decode(ModelsResponse.self, from: data).ids
-        } catch {
-            throw HermesError.decodingFailed(endpoint: L10n.string("模型接口"))
+        guard let identity = try? decoder.decode([String: JSONValue].self, from: data),
+              let userID = identity["user_id"]?.stringValue, !userID.isEmpty,
+              identity["provider"]?.stringValue != "loopback" else {
+            throw HermesError.sessionExpired
         }
-    }
-
-    func capabilities(
-        config: ServerConfig, apiKey: String
-    ) async throws -> CapabilitiesResponse {
-        try await bearerGetJSON(
-            config: config, apiKey: apiKey, path: "/v1/capabilities",
-            endpoint: L10n.string("能力接口")
-        )
     }
 
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
@@ -1761,64 +1625,6 @@ final class HermesClient: HermesClientProtocol, @unchecked Sendable {
             throw HermesError.decodingFailed(endpoint: L10n.string("设置"))
         }
         return SettingsRegistryResponse(config: values, fields: fields)
-    }
-
-    func healthDetailed(
-        config: ServerConfig, apiKey: String
-    ) async throws -> HealthDetailedResponse {
-        try await bearerGetJSON(
-            config: config, apiKey: apiKey, path: "/health/detailed",
-            endpoint: L10n.string("深度健康接口")
-        )
-    }
-
-    /// Retry-After header parsing (seconds form only).
-    static func retryAfterSeconds(
-        from http: HTTPURLResponse
-    ) -> Double? {
-        guard let raw = http.value(
-            forHTTPHeaderField: "Retry-After"
-        ), let seconds = Double(raw), seconds >= 0
-        else { return nil }
-        return seconds
-    }
-
-    func forkServerSession(
-        config: ServerConfig, apiKey: String, id: String, title: String?
-    ) async throws -> ServerSession {
-        // 网关 `POST …/fork`（Bearer）在公网 nginx 常 404。
-        // 统一：Dashboard GET 消息 → import 新会话（cookie）。
-        _ = apiKey
-        let messages = try await sessionMessages(config: config, id: id)
-        let source = try? await serverSession(config: config, id: id)
-        let seeds = SideChatLink.seedTranscript(
-            from: messages.map {
-                SeedEntry(
-                    role: $0.role,
-                    content: $0.content,
-                    timestamp: $0.timestamp
-                )
-            }
-        )
-        let newID = "oneday-fork-\(UUID().uuidString.lowercased())"
-        let forkTitle = title
-            ?? source?.serverTitle.map { "\($0)（分支）" }
-        let body = SideChatLink.importSessionBody(
-            id: newID,
-            title: forkTitle,
-            model: source?.model,
-            messages: seeds,
-            lockUpdatedAt: Date().timeIntervalSince1970
-        )
-        try await importServerSession(
-            config: config,
-            requestID: SideChatLink.seedRequestID(
-                sessionID: newID, messages: seeds
-            ),
-            expectedRevision: 0,
-            sessionBody: body
-        )
-        return try await serverSession(config: config, id: newID)
     }
 
     /// 纯原生崩溃日志归档：持久化至工作区 `oneday/crash_reports.json`（零 `/v1/diagnostics/crash-reports` 404）
@@ -2014,6 +1820,10 @@ struct EmptyResponse: Decodable {}
 /// login，清 cookie 即登出；真客户端在
 /// HermesClient+PasswordSession 覆写全链。
 extension HermesClientProtocol {
+    func validateDashboardSession(config: ServerConfig) async throws {
+        _ = try await configSummary(config: config)
+    }
+
     func loginPasswordSession(
         config: ServerConfig, username: String, password: String
     ) async throws -> PasswordSessionTokens? {

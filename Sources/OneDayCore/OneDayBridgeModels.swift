@@ -1,18 +1,7 @@
 import Foundation
 
-/// oneday-bridge 冻结契约模型（0.11.0，P4 目标＋P5 点子）：
-/// 桥是同机 sidecar 的目标/点子仓，基址为当前服务器的
-/// `/api/oneday-bridge`，鉴权复用 write-gate 钥匙（与
-/// 总览桥同一把、用户零新增粘贴）。契约逐字冻结：
-///
-/// - GET    /goals → {items:[Goal]}；POST /goals → 201 Goal
-/// - PATCH  /goals/{id}（标题/备注编辑）；DELETE → {ok:true}
-/// - GET    /ideas → {items:[Idea]}；POST /ideas → 201 Idea
-/// - DELETE /ideas/{id} → {ok:true}
-/// - 时间一律 epoch 秒（float）；title 空 → 400、id 不存在 → 404
-///
-/// 本文件只放 DTO＋请求体组装＋纯派生（进度/勾选计划/
-/// 转任务计划/本地已转标记编解码），网络与状态在 App 层。
+/// 目标与点子的数据模型和本地派生逻辑。目标来自看板，点子由 OneDay 插件提供。
+/// 网络访问与状态管理由 App 层负责。
 
 // MARK: - 目标 DTO
 
@@ -1638,12 +1627,8 @@ public struct BridgeDelivery: Decodable, Equatable, Sendable {
         return hex.allSatisfy { "0123456789abcdef".contains($0) }
     }
 
-    /// Plugin file-catalog id shape: the file's SHA-256
-    /// as 64 lowercase hex (oneday_deliver_file registers
-    /// under it and the catalog ticket endpoint keys on
-    /// it). Distinct from the legacy dlv_ registry id —
-    /// both are valid delivery_id values in a file fence,
-    /// they just resolve through different endpoints.
+    /// Only a catalog SHA-256 can request a download ticket. An older
+    /// opaque identifier can refer to metadata embedded in a message.
     public static func isCatalogSHAID(_ id: String) -> Bool {
         id.utf8.count == 64 && id.utf8.allSatisfy {
             (48...57).contains($0) || (97...102).contains($0)
@@ -1741,22 +1726,9 @@ public struct BridgeDelivery: Decodable, Equatable, Sendable {
     }
 }
 
-/// 登记快照图档位（GET /deliveries/{id}/<档位>）：
-/// thumb＝360 档、cover＝封面档，与 §33 变体阶
-/// 梯同名同义、不另起口径
-public enum DeliveryImageVariant: String, Sendable {
-    case thumb
-    case cover
-}
-
 // MARK: - 桥错误口径（§139 自 App 层 OneDayBridgeClient 下沉 Core）
 
-/// oneday-bridge 错误口径：与总览桥同分法——「没有钥匙」
-/// 「钥匙被拒（401）」是桥未连接（钥匙问题），要在面
-/// 上如实露；集合端点 404 是「桥未开通」；条目端点
-/// 404 是记录已不在；其余失败给人话、不混报。
-/// §139 起定义在 Core：错误→加载态的映射（StoreLoadState）
-/// 与本类型同层共置，App 层客户端只负责抛出。
+/// 区分缺少登录信息、未授权、服务不可用和单条记录已不存在。
 public enum OneDayBridgeError: Error, Sendable, Equatable {
     case noKey
     case unauthorized

@@ -134,16 +134,3 @@ public enum SideChatArchive {
         return (visible, archived)
     }
 }
-
-/// 回告入线判定：通知统一收口到顶栏铃铛面板，不在主线聊天流底部常驻堆卡
-public enum ReportCardPolicy {
-    public static let defaultLimit = 3
-
-    public static func cards(
-        notifications: [OverviewNotification],
-        isMainThread: Bool,
-        limit: Int = defaultLimit
-    ) -> [OverviewNotification] {
-        return []
-    }
-}

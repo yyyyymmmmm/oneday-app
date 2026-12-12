@@ -2,8 +2,7 @@ import Foundation
 import OneDayCore
 
 /// 监测数据中枢（纯原生 Hermes 模式）：
-/// 直接读取与操控官方 Hermes `/api/cron/jobs`，将定时监测任务映射为 `BridgeMonitor`，
-/// 不再请求已废除的 `/api/oneday-bridge/monitors`。
+/// 与中枢共用 CronStore 的名单，映射为监测任务。
 @MainActor
 @Observable
 final class MonitorsStore {
@@ -51,7 +50,7 @@ final class MonitorsStore {
         await load(
             appState: appState, now: now,
             fetch: { _ in
-                try await self.fetchNativeCronMonitors(appState: appState)
+                try await self.fetchNativeCronMonitors(appState: appState, force: true)
             }
         )
     }
@@ -100,10 +99,23 @@ final class MonitorsStore {
         }
     }
 
-    private func fetchNativeCronMonitors(appState: AppState) async throws -> [BridgeMonitor] {
-        let jobs = try await appState.performAdmin { client, config in
-            try await client.cronJobs(config: config)
-        }
+    private func fetchNativeCronMonitors(appState: AppState, force: Bool = false) async throws -> [BridgeMonitor] {
+        let store = appState.sharedCronStore()
+        if force { await store.refresh() } else { await store.loadIfNeeded() }
+        guard store.belongsToCurrentAccount else { throw CancellationError() }
+        guard store.hasLoaded, !store.loadFailed else { throw HermesError.transientNetwork }
+        return Self.monitors(from: store.jobs)
+    }
+
+    func installCronSnapshot(_ store: CronStore, appState: AppState) {
+        guard let config = appState.config, store.belongsToCurrentAccount,
+              store.hasLoaded, !store.loadFailed else { return }
+        installLoadedMonitors(Self.monitors(from: store.jobs))
+        freshness.stamp(configKey: config.baseString, now: Date())
+        loadState = .ready
+    }
+
+    private static func monitors(from jobs: [CronJob]) -> [BridgeMonitor] {
         let now = Date().timeIntervalSince1970
         return jobs.map { job in
             BridgeMonitor(
@@ -127,11 +139,9 @@ final class MonitorsStore {
     }
 
     private func refetch(appState: AppState) async {
-        guard let config = appState.config else { return }
-        if let fetched = try? await fetchNativeCronMonitors(appState: appState) {
-            installLoadedMonitors(fetched)
-            freshness.stamp(configKey: config.baseString, now: Date())
-        }
+        let store = appState.sharedCronStore()
+        await store.refreshAfterChange()
+        installCronSnapshot(store, appState: appState)
     }
 
     func installLoadedMonitors(_ loaded: [BridgeMonitor]) {

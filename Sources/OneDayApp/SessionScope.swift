@@ -26,7 +26,7 @@ final class SessionScope {
     private var _ledgerStore: LedgerStore?
     private var _ledgerGeneration: UUID?
     private var _kanbanStore: KanbanStore?
-    private var _monitorsStore: MonitorsStore?
+    private var _monitorsStore: (generation: UUID, config: ServerConfig?, store: MonitorsStore)?
     private var _ideasStore: IdeasStore?
     private var _goalsStore: GoalsStore?
     private var _libraryListStore: LibraryListStore?
@@ -40,7 +40,7 @@ final class SessionScope {
         if let existing = _hubStore { return existing }
         let store = AgentHubStore(
             appState: appState,
-            gateClient: isDemo ? DemoWriteGateClient() : WriteGateClient()
+            gateClient: isDemo ? DemoWriteGateClient() : nil
         )
         _hubStore = store
         return store
@@ -51,7 +51,7 @@ final class SessionScope {
     func hubStoreIfLoaded() -> AgentHubStore? { _hubStore }
 
     func cronStore() -> CronStore {
-        if let existing = _cronStore { return existing }
+        if let existing = _cronStore, existing.belongsToCurrentAccount { return existing }
         let store = CronStore(appState: appState)
         _cronStore = store
         return store
@@ -74,9 +74,10 @@ final class SessionScope {
     }
 
     func monitorsStore() -> MonitorsStore {
-        if let existing = _monitorsStore { return existing }
+        if let existing = _monitorsStore, existing.generation == appState.accountGeneration,
+           existing.config == appState.config { return existing.store }
         let store = MonitorsStore()
-        _monitorsStore = store
+        _monitorsStore = (appState.accountGeneration, appState.config, store)
         return store
     }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Compression
 import Foundation
 
@@ -36,6 +37,7 @@ public enum MinimalZipReader {
     private static let localHeaderSignature: UInt32 = 0x04034b50
 
     public static func extractFiles(from archiveData: Data) throws -> [MinimalZipEntry] {
+        guard archiveData.count <= QuickDeployKitPackage.sizeLimit else { throw MinimalZipError.invalidArchive }
         let bytes = [UInt8](archiveData)
         guard bytes.count >= 22 else { throw MinimalZipError.invalidArchive }
 
@@ -60,6 +62,9 @@ public enum MinimalZipReader {
 
         // 2. 遍历 Central Directory，提取每个非目录条目
         var entries: [MinimalZipEntry] = []
+        guard totalEntries <= 4096 else { throw MinimalZipError.invalidArchive }
+        var seen = Set<String>()
+        var expanded = 0
         entries.reserveCapacity(totalEntries)
         var cdPos = centralDirOffset
 
@@ -79,18 +84,23 @@ public enum MinimalZipReader {
             let nameStart = cdPos + 46
             let nameEnd = nameStart + nameLen
             guard nameEnd <= bytes.count else { throw MinimalZipError.invalidArchive }
-            let rawPath = String(decoding: bytes[nameStart..<nameEnd], as: UTF8.self)
+            guard let rawPath = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8),
+                  !rawPath.isEmpty, !rawPath.hasPrefix("/"), !rawPath.contains("\\"),
+                  !rawPath.contains(":"), rawPath.rangeOfCharacter(from: .controlCharacters) == nil,
+                  readUInt16LE(bytes, at: cdPos + 8) & 1 == 0,
+                  readUInt16LE(bytes, at: cdPos + 40) & 0xf000 != 0xa000 else {
+                throw MinimalZipError.invalidArchive
+            }
             cdPos = nameEnd + extraLen + commentLen
-
-            // 跳过目录项、macOS 元数据与路径穿越
-            guard !rawPath.hasSuffix("/") else { continue }
-            let normalized = normalizePath(rawPath)
-            guard !normalized.isEmpty,
-                  !normalized.hasPrefix("__MACOSX/"),
-                  !normalized.hasSuffix("/.DS_Store"),
-                  normalized != ".DS_Store",
-                  !normalized.contains("..") else {
-                continue
+            let directory = rawPath.hasSuffix("/")
+            let normalized = directory ? String(rawPath.dropLast()) : rawPath
+            guard normalized.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." }),
+                  seen.insert(normalized.lowercased()).inserted else { throw MinimalZipError.invalidArchive }
+            expanded += uncompressedSize
+            guard expanded <= 32 * 1024 * 1024, uncompressedSize <= 8 * 1024 * 1024,
+                  compressionMethod != 0 || compressedSize == uncompressedSize else {
+                throw MinimalZipError.invalidArchive
             }
 
             // 3. 定位 Local File Header 读取压缩数据
@@ -102,10 +112,14 @@ public enum MinimalZipReader {
             let localExtraLen = Int(readUInt16LE(bytes, at: localHeaderOffset + 28))
             let dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
             let dataEnd = dataStart + compressedSize
-            guard dataStart >= 0, dataEnd <= bytes.count else {
+            guard dataEnd <= centralDirOffset, localNameLen == nameLen,
+                  bytes[(localHeaderOffset + 30)..<(localHeaderOffset + 30 + localNameLen)]
+                    .elementsEqual(bytes[nameStart..<nameEnd]) else {
                 throw MinimalZipError.invalidArchive
             }
 
+            if directory || normalized.hasPrefix("__MACOSX/") ||
+                normalized.hasSuffix("/.DS_Store") || normalized == ".DS_Store" { continue }
             let fileData: Data
             switch compressionMethod {
             case 0: // STORE
@@ -151,17 +165,10 @@ public enum MinimalZipReader {
                 )
             }
         }
-        guard decodedCount > 0 else {
+        guard decodedCount == expectedSize else {
             throw MinimalZipError.decompressionFailed(path)
         }
         return Data(dst.prefix(decodedCount))
-    }
-
-    private static func normalizePath(_ raw: String) -> String {
-        var s = raw.replacingOccurrences(of: "\\", with: "/")
-        while s.hasPrefix("./") { s = String(s.dropFirst(2)) }
-        while s.hasPrefix("/") { s = String(s.dropFirst()) }
-        return s
     }
 
     private static func readUInt16LE(_ bytes: [UInt8], at offset: Int) -> UInt16 {
@@ -179,13 +186,10 @@ public enum MinimalZipReader {
 // MARK: - Hermes 中文配置包解析模型
 
 public enum QuickDeployKitError: Error, LocalizedError, Sendable {
-    case bundledKitMissing
     case invalidKitStructure
 
     public var errorDescription: String? {
         switch self {
-        case .bundledKitMissing:
-            return "未在安装包内找到内置配置包，你也可以导入本地 ZIP 配置包。"
         case .invalidKitStructure:
             return "未在该压缩包中检测到 skills/ 或 standing-context/ 目录，请确认选择了正确的 Hermes 配置包。"
         }
@@ -202,13 +206,6 @@ public enum QuickDeployInstallMode: String, CaseIterable, Identifiable, Sendable
         switch self {
         case .core: return "精简档（推荐）"
         case .full: return "全量档"
-        }
-    }
-
-    public var tokenHint: String {
-        switch self {
-        case .core: return "16 本高频常驻 + 46 本进技能库 · 约 1,050 token/轮"
-        case .full: return "全部 62 本常驻技能目录 · 约 2,300 token/轮"
         }
     }
 }
@@ -248,27 +245,12 @@ private struct CronPresetsEnvelope: Decodable {
 }
 
 public struct QuickDeployKitPackage: Sendable {
-    public static let bundledResourceName = "hermes-kit-cn-v4.0"
+    public static let sizeLimit = 16 * 1024 * 1024
+    public let pluginVersion: String?
+    public let containsInstaller: Bool
+    public var sha256: String { HodieKitManifest.digest(archiveData) }
 
-    /// 默认 16 本高频核心常驻技能目录名（与 install-to-hermes.sh v4.0 保持单源一致，含聊天卡片与记忆养护）
-    public static let coreSkillFolders: Set<String> = [
-        "claude-chat-cards",
-        "claude-doc-document",
-        "claude-doc-markdown",
-        "claude-doc-pdf",
-        "claude-doc-presentation",
-        "claude-doc-spreadsheet",
-        "claude-wide-research",
-        "claude-daily-briefing",
-        "claude-idea-capture",
-        "claude-delivery-qa",
-        "claude-skill-authoring",
-        "claude-self-awareness",
-        "claude-forget",
-        "claude-places-search",
-        "claude-skill-manager",
-        "claude-memory-housekeeping",
-    ]
+    private static let coreManifestPath = "config-templates/core-skills.txt"
 
     public let sourceName: String
     public let versionLabel: String
@@ -302,9 +284,21 @@ public struct QuickDeployKitPackage: Sendable {
         var templates: [QuickDeployTemplateFile] = []
         var cronPresets: [QuickDeployCronPreset] = []
         var deployConfig: QuickDeployDeployConfig?
-        var versionLabel = "v4.0"
+        var versionLabel = ""
+        var declaredCore: Set<String>?
 
         for entry in strippedEntries {
+            if entry.path == coreManifestPath {
+                guard declaredCore == nil, let text = String(data: entry.data, encoding: .utf8) else {
+                    throw QuickDeployKitError.invalidKitStructure
+                }
+                let names = text.split(whereSeparator: \.isNewline).map(String.init)
+                guard !names.isEmpty, names.count == Set(names).count else {
+                    throw QuickDeployKitError.invalidKitStructure
+                }
+                declaredCore = Set(names)
+                continue
+            }
             if entry.path == "README.md",
                let text = String(data: entry.data, encoding: .utf8),
                let detected = extractVersion(from: text) {
@@ -342,14 +336,16 @@ public struct QuickDeployKitPackage: Sendable {
             }
 
             if entry.path == "config-templates/cron-presets.json" {
-                if let envelope = try? JSONDecoder().decode(CronPresetsEnvelope.self, from: entry.data) {
-                    cronPresets = envelope.presets
+                let envelope = try JSONDecoder().decode(CronPresetsEnvelope.self, from: entry.data)
+                guard Set(envelope.presets.map(\.name)).count == envelope.presets.count else {
+                    throw QuickDeployKitError.invalidKitStructure
                 }
+                cronPresets = envelope.presets
                 continue
             }
 
             if entry.path == "config-templates/deploy-config.json" {
-                deployConfig = try? JSONDecoder().decode(
+                deployConfig = try JSONDecoder().decode(
                     QuickDeployDeployConfig.self,
                     from: entry.data
                 )
@@ -361,6 +357,13 @@ public struct QuickDeployKitPackage: Sendable {
             throw QuickDeployKitError.invalidKitStructure
         }
 
+        if let declaredCore {
+            guard declaredCore.allSatisfy({ folder in
+                skillFilesByFolder[folder]?.contains(where: { $0.relativePath == "SKILL.md" }) == true
+            }) else { throw QuickDeployKitError.invalidKitStructure }
+        }
+        // 未声明档位的自选包只自动启用已知基础项，其余保留在技能库。
+        let coreSkillFolders = declaredCore ?? ["claude-wide-research", "claude-delivery-qa", "claude-chat-cards"]
         let skills: [QuickDeploySkillBundle] = skillFilesByFolder.keys.sorted().map { folder in
             let files = (skillFilesByFolder[folder] ?? []).sorted { $0.relativePath < $1.relativePath }
             let displayName = extractSkillDisplayName(from: files) ?? folder
@@ -372,7 +375,21 @@ public struct QuickDeployKitPackage: Sendable {
             )
         }
 
+        let paths = Set(rawEntries.map(\.path))
+        let installer = paths.contains("install-to-hermes.sh")
+        let plugin = rawEntries.first { $0.path == "plugin/oneday/plugin.yaml" }
+        var pluginVersion: String?
+        if installer, paths.contains("plugin/oneday/__init__.py"),
+           paths.contains("plugin/oneday/dashboard/plugin_api.py"),
+           let plugin, let manifest = String(data: plugin.data, encoding: .utf8),
+           manifest.contains("name: oneday"),
+           let line = manifest.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("version:") }),
+           let range = line.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) {
+            pluginVersion = String(line[range])
+        }
         return QuickDeployKitPackage(
+            pluginVersion: pluginVersion,
+            containsInstaller: installer,
             sourceName: sourceName,
             versionLabel: versionLabel,
             archiveData: archiveData,
@@ -418,5 +435,59 @@ public struct QuickDeployKitPackage: Sendable {
             }
         }
         return nil
+    }
+}
+
+
+/// The release directory can move without changing the manifest or its archive.
+public struct HodieKitManifest: Decodable, Sendable {
+    public struct Plugin: Decodable, Sendable {
+        public let id, version: String
+    }
+    public let schema, size, skills, coreSkills, scheduledTasks: Int
+    public let product, version, file, sha256: String
+    public let plugin: Plugin
+
+    public enum Problem: LocalizedError {
+        case invalidSource, invalidManifest, mismatch, download
+        public var errorDescription: String? {
+            switch self {
+            case .invalidSource: return "请填写可信的 HTTPS 清单地址，不要包含账号、密码或令牌。"
+            case .invalidManifest: return "清单内容或版本不受支持。请检查发布文件。"
+            case .mismatch: return "部署包与清单不一致，已停止加载。"
+            case .download: return "下载失败。请检查网络、文件大小、地址和访问权限。"
+            }
+        }
+    }
+    public static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func source(_ string: String) throws -> URL {
+        guard let url = URL(string: string), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, url.pathExtension.lowercased() == "json" else {
+            throw Problem.invalidSource
+        }
+        return url
+    }
+
+    public func archiveURL(relativeTo url: URL) throws -> URL {
+        _ = try Self.source(url.absoluteString)
+        guard schema == 1, product == "Hodie", plugin.id == "oneday",
+              (1...QuickDeployKitPackage.sizeLimit).contains(size),
+              version.range(of: #"^\d+\.\d+(\.\d+)?$"#, options: .regularExpression) != nil,
+              file == "hodie-kit-cn-v\(version).zip",
+              sha256.count == 64, sha256.allSatisfy(\.isHexDigit) else { throw Problem.invalidManifest }
+        return url.deletingLastPathComponent().appendingPathComponent(file)
+    }
+
+    public func verifiedPackage(_ data: Data) throws -> QuickDeployKitPackage {
+        guard data.count == size, Self.digest(data) == sha256 else { throw Problem.mismatch }
+        let kit = try QuickDeployKitPackage.parse(archiveData: data, sourceName: file)
+        guard kit.versionLabel == "v" + version, kit.pluginVersion == plugin.version,
+              kit.skills.count == skills, kit.coreSkills.count == coreSkills,
+              kit.cronPresets.count == scheduledTasks else { throw Problem.mismatch }
+        return kit
     }
 }

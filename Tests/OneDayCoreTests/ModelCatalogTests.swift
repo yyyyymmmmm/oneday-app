@@ -2,7 +2,7 @@ import OneDayCore
 import XCTest
 
 /// 0.2.4 模型目录根治的回归网（2026-11-09 服务器实测口径）：
-/// 网关 /v1/models 只返回别名 hermes-agent，它不是上游模型，
+/// hermes-agent 是网关别名，不能作为上游模型使用，
 /// 写进默认配置会被上游 400——候选必须硬排除、写入必须拦截。
 final class ModelCatalogTests: XCTestCase {
     private let gatewayAliases: Set<String> = ["hermes-agent"]

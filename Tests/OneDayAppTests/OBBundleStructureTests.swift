@@ -1,3 +1,4 @@
+import OneDayCore
 import XCTest
 
 /// OB 合包结构钉测（台账 174–179；DESIGN §391）：六条
@@ -221,45 +222,48 @@ final class OBBundleStructureTests: XCTestCase {
         let appearance = try codeLines(
             source("Sources/OneDayApp/AppearanceView.swift")
         )
-        // §503 改判：personalizationSection 拆为背景/
-        // 圆角两节（原二合一节退役），键引用不变
-        // 2026-11-25 合并改钉（归因亲验）：all-8-issues 波次
-        // 外观页改版明示移除「气泡圆角」微调项（Appearance-
-        // View 文件头注），bubbleCornerSection 与 chatBubble-
-        // Style 键引用随之退役；Core 读口（Palette 侧断言）
-        // 不动、仍由下方把守
-        // 2026-12-05 测试口径更新改钉：外观 v4/v5 改
-        // 版后纹理节独立成 AppearancePatternSection
-        // 结构件（旧 personalizationSection 拆节的
-        // patternSection 属性形态退役）
-        XCTAssertTrue(appearance.contains("AppearancePatternSection"))
+        let tokens = try codeLines(source("Sources/OneDayDesign/DesignTokens.swift"))
+        let app = try codeLines(source("Sources/OneDayApp/OneDayApp.swift"))
+        let chat = try codeLines(source("Sources/OneDayApp/ChatView.swift"))
+
+        // 外观选择与根视图取同一组键。选择预设背景后须清除自定义色。
+        XCTAssertTrue(appearance.contains("AppearancePageBackgroundSection()"))
         XCTAssertFalse(appearance.contains("bubbleCornerSection"))
-        XCTAssertTrue(
-            appearance.contains(
-                "AppearanceStorageKeys.chatBackground"
-            )
-        )
-        let palette = try codeLines(
-            source("Sources/OneDayDesign/Palette.swift")
-        )
-        // 圆角与聊天背景都走 Core 读口现读
-        XCTAssertTrue(
-            palette.contains("AppearancePreferences.bubbleStyle()")
-        )
-        XCTAssertTrue(
-            palette.contains(
-                "AppearancePreferences.backgroundStyle()"
-            )
-        )
-        XCTAssertTrue(palette.contains("static var chatBackground"))
-        // §503：聊天页背景层改走单源呈现面 ChatBack-
-        // groundSurface（其内读 Palette.chatBack-
-        // ground 个性化口＋图案叠绘），外观预览同面
-        XCTAssertTrue(palette.contains("struct ChatBackgroundSurface"))
-        XCTAssertTrue(palette.contains("Palette.chatBackground"))
-        let chat = try codeLines(
-            source("Sources/OneDayApp/ChatView.swift")
-        )
-        XCTAssertTrue(chat.contains("ChatBackgroundSurface()"))
+        XCTAssertFalse(appearance.contains("AppearanceStorageKeys.chatBubbleStyle"))
+        for key in ["pageBackgroundStyle", "chatTheme", "chatBackgroundColorOverride"] {
+            let binding = "@AppStorage(AppearanceStorageKeys.\(key))"
+            XCTAssertTrue(appearance.contains(binding), binding)
+            XCTAssertTrue(tokens.contains(binding), binding)
+        }
+        XCTAssertTrue(appearance.contains("storedStyle = style.rawValue"))
+        XCTAssertTrue(appearance.contains("customColor = -1"))
+        XCTAssertTrue(tokens.contains("AppearancePreferences.bubbleStyle().bubbleCorner"))
+        XCTAssertTrue(tokens.contains("AppearancePreferences.bubbleStyle().bubbleTailCorner"))
+
+        // 预览、SwiftUI 正文与 UIKit 原生列表共用 Core 的页面背景选择和颜色解析。
+        XCTAssertTrue(appearance.contains("PageBackgroundStyle.selection(storedStyle, themeID: appliedID)"))
+        XCTAssertTrue(appearance.contains("style.color(dark: dark, theme: base, custom:"))
+        XCTAssertTrue(tokens.contains("AppearancePreferences.backgroundColorOverride()"))
+        XCTAssertTrue(tokens.contains("pageStyle: .selection(pageStyle, themeID: themeID)"))
+        XCTAssertTrue(tokens.contains("case .background: return palette.pageStyle.color("))
+        XCTAssertTrue(tokens.contains("static let chatBackground = Color(ThemeColorRole.background)"))
+        XCTAssertTrue(tokens.contains("static var pageBackground: Color { chatBackground }"))
+        XCTAssertTrue(tokens.contains(#".environment(\.themePalette, palette)"#))
+        XCTAssertTrue(tokens.contains(#".environment(\.uiKitThemePalette, palette)"#))
+        XCTAssertTrue(app.contains(".themeRefresh()"))
+        XCTAssertTrue(chat.contains("DesignTokens.chatBackground"))
+        XCTAssertTrue(chat.contains("DesignTokens.pageBackground"))
+
+        // 同时验证实际优先顺序，避免只引用了正确的名字却选错了颜色。
+        let theme = ChatThemes.theme(forID: ChatThemes.defaultID)
+        XCTAssertEqual(PageBackgroundStyle.selection(nil, themeID: nil), .white)
+        XCTAssertEqual(PageBackgroundStyle.selection(nil, themeID: theme.id), .theme)
+        XCTAssertEqual(PageBackgroundStyle.selection("lightGray", themeID: theme.id), .lightGray)
+        for dark in [false, true] {
+            XCTAssertEqual(PageBackgroundStyle.theme.color(dark: dark, theme: theme),
+                           theme.chatBackground(dark: dark))
+            XCTAssertEqual(PageBackgroundStyle.theme.color(dark: dark, theme: theme, custom: 0x123456),
+                           0x123456)
+        }
     }
 }

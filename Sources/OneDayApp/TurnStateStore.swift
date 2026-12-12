@@ -1,11 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 聊天内核1期状态单账 Store（2026-12-12）：一条
-/// 用户轮次一本账（TurnState）——相位/三段耗时/
-/// 自动重试/首轮欠账同账。旧重试账与首轮欠账两
-/// Store 整删：存量在 init 一次性导入本账、旧键
-/// 随即删除，不双写。演示模式纯内存不落盘。
+/// 本地记录各轮相位、耗时和重试状态。
 @MainActor
 @Observable
 /// §416 新鲜度普查豁免：状态单账事件驱动，无读触发拉取
@@ -44,11 +40,18 @@ final class TurnStateStore {
             }
             imported = true
         }
-        if let owed = defaults.stringArray(
-            forKey: Key.legacyOwed) {
-            for id in owed {
-                records[id, default: TurnState()]
-                    .firstTurnOwed = true
+        // One-time, read-only upgrade. A delivery with no verifiable
+        // receipt must never run a second time after a client update.
+        var uncertain = Set(defaults.stringArray(forKey: Key.legacyOwed) ?? [])
+        if let data = defaults.data(forKey: Key.records),
+           let items = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
+            for (id, value) in items where value["firstTurnOwed"] as? Bool == true {
+                uncertain.insert(id)
+            }
+        }
+        if !uncertain.isEmpty {
+            for id in uncertain where UUID(uuidString: id) != nil {
+                defaults.set(true, forKey: "chat.unverifiedDelivery." + id)
             }
             imported = true
         }
@@ -76,39 +79,6 @@ final class TurnStateStore {
         store(state, for: entryID)
     }
 
-    // MARK: 首轮欠账（并入单账）
-
-    func markFirstTurnOwed(_ entryID: UUID) {
-        var state = records[entryID.uuidString] ?? TurnState()
-        guard !state.firstTurnOwed else { return }
-        state.firstTurnOwed = true
-        store(state, for: entryID)
-    }
-
-    func clearFirstTurnOwed(_ entryID: UUID) {
-        guard var state = records[entryID.uuidString],
-              state.firstTurnOwed else { return }
-        state.firstTurnOwed = false
-        store(state, for: entryID)
-    }
-
-    func owesFirstTurn(_ entryID: UUID) -> Bool {
-        records[entryID.uuidString]?.firstTurnOwed == true
-    }
-
-    /// 记账卫生：条目已不存在的欠账残账整清（只清
-    /// 欠账位，不动他条目重试账）
-    func pruneOwed(validEntryIDs: Set<String>) {
-        var changed = false
-        for id in Array(records.keys)
-        where records[id]?.firstTurnOwed == true
-            && !validEntryIDs.contains(id) {
-            records[id]?.firstTurnOwed = false
-            changed = true
-        }
-        if changed { persist() }
-    }
-
     // MARK: 自动重试（并入单账）
 
     func noteAutoAttempt(
@@ -129,6 +99,13 @@ final class TurnStateStore {
         var state = records[entryID.uuidString] ?? TurnState()
         guard state.retry.lastFailureKind != kind else { return }
         state.retry.lastFailureKind = kind
+        store(state, for: entryID)
+    }
+
+    /// 引导的送达未知，保留待确认状态，不占用后续提交车道。
+    func holdUnconfirmedSteer(entryID: UUID) {
+        var state = records[entryID.uuidString] ?? TurnState()
+        state.retry.manualOnly = true
         store(state, for: entryID)
     }
 

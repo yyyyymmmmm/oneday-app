@@ -102,6 +102,37 @@ final class ChatThemeTests: XCTestCase {
         }
     }
 
+    func testHubHintFollowsThemeEvenWhenPageStyleIsFixed() {
+        for dark in [false, true] {
+            let page: UInt32 = dark ? 0x121212 : 0xFFFFFF
+            let blue = ChatThemes.theme(forID: "messageBlue").pageHintColor(on: page, dark: dark)
+            let green = ChatThemes.theme(forID: "pineInk").pageHintColor(on: page, dark: dark)
+            XCTAssertNotEqual(blue, green)
+        }
+    }
+
+    func testHubHintContrastOnEveryPageStyleAndCustomBackground() {
+        for theme in ChatThemes.all {
+            for dark in [false, true] {
+                let backgrounds = PageBackgroundStyle.allCases.map { $0.color(dark: dark, theme: theme) }
+                    + [theme.tintLight, theme.tintDark, 0xFFFFFF, 0x000000, 0x777777, 0xD584BA, 0x17384A]
+                for page in backgrounds {
+                    for increased in [false, true] {
+                        let hint = theme.pageHintColor(on: page, dark: dark, increasedContrast: increased)
+                        let best = WCAGContrast.ratio(
+                            hexForeground: WCAGContrast.automaticText(on: page), hexBackground: page
+                        )
+                        let target = increased ? min(7.0, best) : WCAGContrast.minimumBodyTextRatio
+                        XCTAssertGreaterThanOrEqual(
+                            WCAGContrast.ratio(hexForeground: hint, hexBackground: page), target,
+                            "\(theme.id) dark=\(dark) page=\(page) increased=\(increased)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     func testAvatarTierMapping() {
         XCTAssertEqual(
             AvatarSizeTier.allCases, [.small, .medium, .large]

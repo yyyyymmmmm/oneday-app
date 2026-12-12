@@ -606,6 +606,17 @@ private final class DeferredProsePayload {
 }
 
 struct ChatNativeRow {
+    /// Only text bubbles which actually streamed are eligible for the size
+    /// handoff. A normal history row can also have a "stream-" key.
+    struct StreamBubble: Equatable {
+        let text: String
+        let style: String
+    }
+    static func bubbleGap(joined: Bool, belowProcess: Bool) -> CGFloat? {
+        joined || belowProcess ? OneDayMetrics.chatGroupGap : nil
+    }
+    let streamBubble: StreamBubble?
+    let completedSegmentAt: TimeInterval?
     let memberIDs: Set<UUID>
     func represents(_ id: UUID) -> Bool { entryID == id || memberIDs.contains(id) }
     let key: String
@@ -646,11 +657,15 @@ struct ChatNativeRow {
             .fallbackHeight,
         heightIsProvisional: Bool = false,
         gapBefore: CGFloat? = nil,
+        completedSegmentAt: TimeInterval? = nil,
+        streamBubble: StreamBubble? = nil,
         makeProse: (() -> ChatNativeProsePayload?)? = nil,
         makeContextMenuData: (() -> ChatRowActionSheetData)? = nil,
         contextMenuAlignsTrailing: Bool = false,
         makeView: @escaping () -> AnyView
     ) {
+        self.completedSegmentAt = completedSegmentAt
+        self.streamBubble = streamBubble
         self.key = key
         self.entryID = entryID
         self.memberIDs = memberIDs
@@ -978,7 +993,7 @@ final class ChatNativeProseContentView: UIView,
         ])
 
         replyArrow.translatesAutoresizingMaskIntoConstraints = false
-        replyArrow.tintColor = .secondaryLabel
+        replyArrow.tintColor = DesignTokens.UI.secondaryText
         replyArrow.alpha = 0
         highlightView.insertSubview(replyArrow, belowSubview: bubbleView)
         NSLayoutConstraint.activate([
@@ -1329,6 +1344,7 @@ final class ChatNativeHostingCell: UICollectionViewCell {
 /// 调用成错误、不标则两容器 witness 隔离不一致），
 /// 故 ChatView 链以四个分发器按当前面派发、链本
 /// 体仍只一份（见 ChatView surface* 分发器）
+@MainActor
 final class ChatNativeListHandle {
     var latestDistance: CGFloat = 0
     var contentEndVisible = false
@@ -1336,6 +1352,10 @@ final class ChatNativeListHandle {
     var bottomInset: CGFloat = 0
 
     weak var controller: ChatRootViewController?
+
+    func streamedBubbleKeys(for turnKey: String) -> [String] {
+        controller?.streamedBubbleKeys(for: turnKey) ?? []
+    }
 
     func scrollToBottom(animated: Bool) {
         controller?.scrollToBottom(animated: animated)
@@ -1407,6 +1427,10 @@ final class ChatNativeListHandle {
     func animateNextRowHeightChange() {
         controller?.animateNextRowHeightChange()
     }
+
+    func prepareProcessDisclosure(for key: String, animated: Bool, expanding: Bool = false) {
+        controller?.prepareProcessDisclosure(for: key, animated: animated, expanding: expanding)
+    }
 }
 
 /// UIKit owns interpolation and the final layout. Only the outgoing item's starting pose is customized.
@@ -1459,9 +1483,7 @@ final class ChatRootViewController: UIViewController,
     private var rowsByKey: [String: ChatNativeRow] = [:]
     private var revisionsByKey:
         [String: ChatNativeRowRevision] = [:]
-    /// 非条目行的锚占位 id（与 gen3 同式：捕获命中
-    /// 时顺延到下一条目行）
-    private var frameIDByKey: [String: UUID] = [:]
+    private(set) var displayedThreadID: UUID?
     private var outgoingEntryID: UUID?
     private var insertingEntryID: UUID?
     private var messageLayout: ChatMessageCollectionLayout? {
@@ -1469,6 +1491,7 @@ final class ChatRootViewController: UIViewController,
     }
 
     func beginOutgoingBubble(_ id: UUID) {
+        cancelProcessDisclosure()
         outgoingEntryID = nil
         guard viewIfLoaded?.window != nil, !UIAccessibility.isReduceMotionEnabled,
               !userInteracting, !userBrowsing, !pausedTailFollow,
@@ -1497,6 +1520,10 @@ final class ChatRootViewController: UIViewController,
     /// internal 读口取其帧
     private(set) var composerHost:
         UIHostingController<AnyView>?
+    #if DEBUG
+    // 输入卡单独上报的几何，装配测试用来核对宿主约束，不参与布局。
+    private(set) var testComposerCardFrame: CGRect?
+    #endif
     private var composerHeightConstraint: NSLayoutConstraint?
     private var pendingComposerHeight: CGFloat?
     /// §302：键盘帧更新回调（representable 桥接
@@ -1583,16 +1610,141 @@ final class ChatRootViewController: UIViewController,
     /// 账、落定拍 pass 外合并施工，见 apply 注）
     private var pendingLayoutInvalidation = false
     private var pendingHeightAnchor: (key: String, offset: CGFloat)?
+    // A nil top follows the newest row's bottom. A historical row keeps
+    // its header in place through the estimate and the measured height.
+    private var processDisclosure: (key: String, top: CGFloat?, expanding: Bool, until: CFTimeInterval)?
+
+    private var holdingProcessHeader: Bool {
+        guard let anchor = processDisclosure, anchor.top != nil else { return false }
+        return CACurrentMediaTime() < anchor.until
+    }
+
+    func prepareProcessDisclosure(for key: String, animated: Bool, expanding: Bool = false) {
+        cancelProcessDisclosure()
+        guard !userInteracting, !userBrowsing, !collectionView.isDragging,
+              !collectionView.isDecelerating, pendingAnchor == nil, focusTargetID == nil,
+              let path = dataSource.indexPath(for: key),
+              let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        let follow = rows.last?.key == key && !pausedTailFollow && !readingVisibleProcess
+            && currentDistance() <= Self.resumeFollowingDistance
+        cancelStreamGlide(keepVisiblePosition: !follow)
+        let top: CGFloat? = follow ? nil : frame.minY - collectionView.contentOffset.y
+        processDisclosure = (key, top, expanding, CACurrentMediaTime() + Self.rowHeightAnimationTolerance)
+        pendingHeightAnchor = nil
+        pendingTailFollow = false
+        landingIntent = false
+        rowHeightAnimationDeadline = 0
+        if animated { animateNextRowHeightChange() }
+    }
+
+    private func cancelProcessDisclosure() {
+        guard processDisclosure != nil else { return }
+        processDisclosure = nil
+        rowHeightAnimationDeadline = 0
+    }
+
+    @discardableResult
+    private func restoreProcessDisclosure() -> Bool {
+        guard let anchor = processDisclosure else { return false }
+        guard CACurrentMediaTime() < anchor.until,
+              !userInteracting, !userBrowsing, !collectionView.isDragging,
+              !collectionView.isDecelerating, pendingAnchor == nil, focusTargetID == nil,
+              let path = dataSource.indexPath(for: anchor.key),
+              let frame = collectionView.layoutAttributesForItem(at: path)?.frame else {
+            cancelProcessDisclosure()
+            return false
+        }
+        pendingHeightAnchor = nil
+        if let top = anchor.top {
+            // A partially covered inner reader would claim an upward swipe
+            // before the user can even see its last line. Move only as far as
+            // needed to expose the expanded row above the keyboard/composer.
+            let inset = collectionView.adjustedContentInset
+            let bottom = collectionView.bounds.height - inset.bottom
+            let visibleTop = anchor.expanding
+                ? min(top, max(inset.top, bottom - frame.height))
+                : top
+            let y = min(max(frame.minY - visibleTop, -inset.top), maxOffsetY())
+            if abs(collectionView.contentOffset.y - y) > 0.5 { collectionView.contentOffset.y = y }
+        } else if canFollowTail {
+            pinToBottom()
+        }
+        return true
+    }
 
     private var pendingTailFollow = false
     private var pausedTailFollow = false
+    // The general near-bottom threshold is intentionally generous (48 pt).
+    // An explicit swipe of even one text line must still stop auto-follow.
+    private static let resumeFollowingDistance: CGFloat = 6
+    private static let streamGlideKey = "OneDay.streamGrowth"
+    private var pendingStreamOrigin: CGFloat?
+
+    // A reader may be dragging the nested process while this collection
+    // remains exactly at the tail. Don't let new answer lines push it away.
+    private weak var processReadingView: UIView?
+    private var readingVisibleProcess: Bool {
+        guard let viewport = processReadingView, viewport.window != nil,
+              viewport.isDescendant(of: collectionView) else { return false }
+        return collectionView.bounds.inset(by: collectionView.adjustedContentInset)
+            .intersects(viewport.convert(viewport.bounds, to: collectionView))
+    }
+
+    func setProcessReading(_ reading: Bool, in viewport: UIView) {
+        if reading {
+            cancelProcessDisclosure()
+            processReadingView = viewport
+            if readingVisibleProcess {
+                pendingTailFollow = false
+                landingIntent = false
+                cancelStreamGlide(keepVisiblePosition: true)
+            }
+        } else if processReadingView === viewport {
+            processReadingView = nil
+        }
+    }
+
+    private var canFollowTail: Bool {
+        !pausedTailFollow && !userInteracting && !userBrowsing && !readingVisibleProcess && !holdingProcessHeader
+            && !collectionView.isTracking && !collectionView.isDragging
+            && !collectionView.isDecelerating && pendingAnchor == nil && focusTargetID == nil
+    }
+
+    /// Only the presentation layer glides. The scroll ledger, keyboard,
+    /// hit testing after cancellation and the next measured height all use
+    /// the exact, already pinned destination. A second line picks up from
+    /// the current visible position without stacking scroll animations.
+    private func glideStreamGrowth(from start: CGFloat) {
+        let end = collectionView.contentOffset.y
+        let distance = end - start
+        guard canFollowTail, !keyboardTransactionInFlight, bottomScrollAnimator == nil,
+              insertingEntryID == nil, collectionView.window != nil,
+              !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              distance > 0.5, distance <= min(280, collectionView.bounds.height * 0.4) else {
+            cancelStreamGlide()
+            return
+        }
+        let shift = CABasicAnimation(keyPath: "bounds.origin.y")
+        shift.fromValue = start
+        shift.toValue = end
+        shift.duration = distance <= 44 ? 0.16 : distance <= 110 ? 0.22 : 0.28
+        shift.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.25, 1)
+        collectionView.layer.add(shift, forKey: Self.streamGlideKey)
+    }
+
+    private func cancelStreamGlide(keepVisiblePosition: Bool = false) {
+        pendingStreamOrigin = nil
+        guard collectionView.layer.animation(forKey: Self.streamGlideKey) != nil else { return }
+        let visible = collectionView.layer.presentation()?.bounds.origin.y
+        collectionView.layer.removeAnimation(forKey: Self.streamGlideKey)
+        if keepVisiblePosition, let visible {
+            collectionView.contentOffset.y = min(max(visible, -collectionView.contentInset.top), maxOffsetY())
+        }
+    }
 
     /// 在写入新的 contentSize 之前保留底部锚点。行高和输入栏留位落定后再移动。
     private func captureTailFollow() {
-        guard !pausedTailFollow, !userInteracting, !userBrowsing,
-              !collectionView.isTracking, !collectionView.isDecelerating,
-              !rows.isEmpty, collectionView.bounds.height > 0,
-              pendingAnchor == nil, focusTargetID == nil,
+        guard canFollowTail, !rows.isEmpty, collectionView.bounds.height > 0,
               currentDistance() <= Self.atBottomTolerance else { return }
         pendingTailFollow = true
     }
@@ -1600,7 +1752,7 @@ final class ChatRootViewController: UIViewController,
     private func rememberPositionBeforeHeightChange() {
         guard pendingHeightAnchor == nil, !userInteracting && !userBrowsing,
               !landingIntent, !keyboardPinIntent, focusTargetID == nil,
-              currentDistance() > Self.atBottomTolerance else { return }
+              pausedTailFollow || readingVisibleProcess || currentDistance() > Self.atBottomTolerance else { return }
 
         let visibleTop = collectionView.contentOffset.y + collectionView.contentInset.top
         let visibleItems = collectionView.indexPathsForVisibleItems.sorted()
@@ -2137,10 +2289,9 @@ final class ChatRootViewController: UIViewController,
         // 量定（共用口三闸与逐行构造同）——高度
         // 在本 pass 消费前已定，§329 构造纪律
         // 不变
-        for index in 0..<rowCount
-        where box.heightByKey[
-            box.rowOrder[index]
-        ]?.provisional == true {
+        let visible = box.visibleWindow.clamped(to: box.rowOrder.indices)
+        for index in visible {
+            guard box.syncMeasureBudget > 0 else { break }
             settleProvisionalHeight(
                 box: box, key: box.rowOrder[index],
                 rowIndex: index
@@ -2185,15 +2336,14 @@ final class ChatRootViewController: UIViewController,
             // 设 interItemSpacing；总高＝Σ高＋Σ前
             // 距，与逐行 section 构造逐值等价
             if index > 0 {
+                let gap = box.gapBefore(at: index)
                 item.edgeSpacing =
                     NSCollectionLayoutEdgeSpacing(
                         leading: nil,
-                        top: .fixed(
-                            box.gapBefore(at: index)
-                        ),
+                        top: .fixed(gap),
                         trailing: nil, bottom: nil
                     )
-                contentHeight += box.gapBefore(at: index)
+                contentHeight += gap
             }
             subitems.append(item)
             contentHeight += height
@@ -2312,6 +2462,7 @@ final class ChatRootViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelStreamGlide()
     }
 
     // MARK: 键盘跟随（§302 回 §194 形态）
@@ -2381,8 +2532,9 @@ final class ChatRootViewController: UIViewController,
         // 几何变完再判，新几何下恒不在底、永不重
         // 钉（旧链病灶）。收起即消（回落方向留位
         // 收缩不搁浅内容，布局拍在底链自理）
+        cancelStreamGlide()
         if up, !keyboardUp {
-            keyboardPinIntent = !userInteracting
+            keyboardPinIntent = canFollowTail
                 && collectionView.bounds.height > 0
                 && currentDistance() <= Self.atBottomTolerance
             keyboardHidePinIntent = false
@@ -2393,7 +2545,7 @@ final class ChatRootViewController: UIViewController,
             // 起即消、布局拍自理」使合后落偏无人收
             // 拾（定因见 kb-smooth-spec §438 二章）
             if keyboardUp {
-                keyboardHidePinIntent = !userInteracting
+                keyboardHidePinIntent = canFollowTail
                     && collectionView.bounds.height > 0
                     && currentDistance()
                         <= Self.atBottomTolerance
@@ -3003,6 +3155,9 @@ final class ChatRootViewController: UIViewController,
                 host.removeFromParent()
                 composerHost = nil
                 composerHeightConstraint = nil
+                #if DEBUG
+                testComposerCardFrame = nil
+                #endif
                 pendingComposerHeight = nil
             }
             return
@@ -3024,6 +3179,13 @@ final class ChatRootViewController: UIViewController,
                 } action: { [weak self] height in
                     self?.scheduleComposerHeight(height)
                 }
+                #if DEBUG
+                .onPreferenceChange(ComposerCardFrameKey.self) { [weak self] frame in
+                    Task { @MainActor in
+                        self?.testComposerCardFrame = frame
+                    }
+                }
+                #endif
                 .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
         )
     }
@@ -3038,8 +3200,7 @@ final class ChatRootViewController: UIViewController,
             guard let self, let latest = self.pendingComposerHeight else { return }
             self.pendingComposerHeight = nil
             guard let constraint = self.composerHeightConstraint, abs(constraint.constant - latest) > 0.5 else { return }
-            let followBottom = !self.userInteracting && !self.userBrowsing
-                && self.focusTargetID == nil && self.pendingAnchor == nil
+            let followBottom = self.canFollowTail
                 && self.currentDistance() <= Self.atBottomTolerance
             constraint.constant = latest
             if self.keyboardTransactionInFlight {
@@ -3210,8 +3371,8 @@ final class ChatRootViewController: UIViewController,
         // §438：键盘事务窗内钉底归事务块独占——布
         // 局拍以事务中途几何直设 offset 会打断事务
         // 插值（窗末落定拍收敛照旧）
-        if ((wasAtBottom && !pausedTailFollow) || landingIntent || keyboardPinIntent)
-            && !userInteracting
+        if (wasAtBottom || landingIntent || keyboardPinIntent)
+            && canFollowTail
             && !keyboardTransactionInFlight {
             pinToBottom()
             // §302.3：布局拍只钉不消费意图——末钉
@@ -3342,6 +3503,7 @@ final class ChatRootViewController: UIViewController,
     private enum FeedFreeze {
         case scroll
         case drawer
+        case draining
     }
 
     private func currentFeedFreeze() -> FeedFreeze? {
@@ -3362,7 +3524,8 @@ final class ChatRootViewController: UIViewController,
         if scrollFrozen || drawerFrozen {
             return .scroll
         }
-        return nil
+        // 松手后的旧快照尚未刷新，新变化必须先合并，否则旧快照会覆盖新消息。
+        return pendingApply == nil ? nil : .draining
     }
 
     /// 冻结喂入入槽（apply 与 applyChanges 共
@@ -3394,7 +3557,17 @@ final class ChatRootViewController: UIViewController,
             )
         case .scroll:
             settleDeferredDuringScroll = true
+            scheduleTrackingCheckIfNeeded()
+        case .draining:
+            scheduleSettle()
         }
+    }
+
+    // 轻触或长按可能只有 isTracking，没有拖动结束回调。
+    // 仅在此阶段等待抬指，进入真正拖动后由 delegate 唤醒。
+    private func scheduleTrackingCheckIfNeeded() {
+        guard !userBrowsing, collectionView.isTracking else { return }
+        scheduleSettle(delay: 0.08)
     }
 
     /// 落定拍消费冻结槽的派发口：新路槽走
@@ -3620,16 +3793,43 @@ final class ChatRootViewController: UIViewController,
     /// applyChangesNow 共用）：临界喂入而匣内
     /// 有同键同修订确高→以确高回填（值与标记
     /// 同步清零）；确定高喂入即入匣确高备忘
-    private var hostedSizes: [String: (revision: ChatNativeRowRevision, size: CGSize)] = [:]
+    private struct HostedSize {
+        let revision: ChatNativeRowRevision
+        let size: CGSize
+        let liveBubble: ChatNativeRow.StreamBubble?
+    }
+    private var hostedSizes: [String: HostedSize] = [:]
+
+    /// Read the last applied list, not the terminal reducer's replacement
+    /// parts. Merged paragraphs share the first visible part's row key.
+    func streamedBubbleKeys(for turnKey: String) -> [String] {
+        let prefix = turnKey + "-"
+        return rows.compactMap { row in
+            guard row.entryID == nil, row.streamBubble != nil, row.key.hasPrefix(prefix) else { return nil }
+            return row.key
+        }
+    }
 
     private func acceptHostedSize(key: String, revision: ChatNativeRowRevision, size: CGSize) {
         guard size.height.isFinite, size.height > 0,
               abs(collectionView.bounds.width - layoutBox.horizontalPadding * 2 - size.width) < 1,
               var entry = layoutBox.heightByKey[key], entry.revision == revision else { return }
         let height = ceil(size.height)
-        hostedSizes[key] = (revision, CGSize(width: size.width, height: height))
+        let source = rowsByKey[key]
+        hostedSizes[key] = HostedSize(
+            revision: revision, size: CGSize(width: size.width, height: height),
+            liveBubble: source?.entryID == nil ? source?.streamBubble : nil)
         guard entry.provisional || abs(entry.height - height) > 0.5 else { return }
         captureTailFollow()
+        let growsAtTail = key.hasPrefix("stream-")
+            || (key.hasPrefix("thinking-") && rowHeightAnimationDeadline <= CACurrentMediaTime())
+        if pendingTailFollow, pendingStreamOrigin == nil, growsAtTail,
+           rowsByKey[key]?.entryID == nil, height > entry.height + 0.5, canFollowTail {
+            let layer = collectionView.layer
+            pendingStreamOrigin = layer.animation(forKey: Self.streamGlideKey) == nil
+                ? collectionView.contentOffset.y
+                : layer.presentation()?.bounds.origin.y ?? collectionView.contentOffset.y
+        }
         rememberPositionBeforeHeightChange()
         entry.height = height
         entry.provisional = false
@@ -3643,9 +3843,15 @@ final class ChatRootViewController: UIViewController,
     private func mergedHeight(
         for row: ChatNativeRow
     ) -> (height: CGFloat, provisional: Bool) {
-        if let fitted = hostedSizes[row.key], fitted.revision == row.revision,
+        if let fitted = hostedSizes[row.key],
            abs(fitted.size.width - (collectionView.bounds.width - layoutBox.horizontalPadding * 2)) < 1 {
-            return (fitted.size.height, false)
+            if fitted.revision == row.revision { return (fitted.size.height, false) }
+            if row.entryID != nil, let previous = fitted.liveBubble, previous == row.streamBubble {
+                // Transfer once, before layout invalidation. The settled
+                // host can still refine the height from its geometry.
+                hostedSizes[row.key] = HostedSize(revision: row.revision, size: fitted.size, liveBubble: nil)
+                return (fitted.size.height, false)
+            }
         }
         if row.heightIsProvisional,
            let exact = layoutBox
@@ -4548,6 +4754,7 @@ final class ChatRootViewController: UIViewController,
             // 速／didEndDecelerating）一次性合并落写。
             // 手势中不改视口几何（诊断守卫口径）
             settleDeferredDuringScroll = true
+            scheduleTrackingCheckIfNeeded()
             let now = CACurrentMediaTime()
             if now - lastScrollReportAt >= 0.08 {
                 lastScrollReportAt = now
@@ -4594,6 +4801,7 @@ final class ChatRootViewController: UIViewController,
         }
         // §366：抽屉窗末唤醒拍认领（本拍绕时间窗合
         // 并立即施工——冻结账已等满一窗、不许再攒）
+        settleDeferredDuringScroll = false
         let drawerWakeBeat = settleDeferredDuringDrawer
         settleDeferredDuringDrawer = false
         if settleClearingStage == 1 {
@@ -4677,6 +4885,8 @@ final class ChatRootViewController: UIViewController,
                         .invalidateLayout()
                     self.view.layoutIfNeeded()
                     self.collectionView.layoutIfNeeded()
+                    // The offset and the opened row move on the same curve.
+                    self.restoreProcessDisclosure()
                 }
                 if animateRowHeights,
                    !UIAccessibility.isReduceMotionEnabled {
@@ -4729,10 +4939,12 @@ final class ChatRootViewController: UIViewController,
         let followTail = pendingTailFollow && !pausedTailFollow
         if !pendingLayoutInvalidation { pendingTailFollow = false }
         var didRestoreAnchor = false
-        if let anchor = pendingAnchor {
+        if let anchor = pendingAnchor, !rows.isEmpty {
             pendingAnchor = nil
             pendingHeightAnchor = nil
             executeRestore(anchor)
+            didRestoreAnchor = true
+        } else if restoreProcessDisclosure() {
             didRestoreAnchor = true
         } else if landingIntent && !userInteracting {
             let prePinDistance = currentDistance()
@@ -4764,9 +4976,7 @@ final class ChatRootViewController: UIViewController,
             if prePinDistance <= Self.atBottomTolerance
                 && currentDistance() <= Self.atBottomTolerance
                 && stableLongEnough
-                && !rows.contains(
-                    where: { $0.key == "live-placeholder" }
-                ) {
+                && rowsByKey["live-placeholder"] == nil {
                 // §302.3 消费判据＝上一钉熬过整拍：
                 // 本拍开口（布局冲刷后、钉前）已在
                 // 底＋钉后仍在底＋contentSize 与上一
@@ -4829,13 +5039,16 @@ final class ChatRootViewController: UIViewController,
         // 级不变）。事务中逐拍重钉＝末行恒贴舱顶、
         // 不被动画中的舱盖住/压扁（用户视频 f011
         // 的缝状卡即无钉时舱滑过尾行所致）
-        if !didRestoreAnchor, !userInteracting, !userBrowsing,
-           focusTargetID == nil, keyboardPinIntent || shouldFollowComposer || followTail {
+        if !didRestoreAnchor, canFollowTail, keyboardPinIntent || shouldFollowComposer || followTail {
             pendingHeightAnchor = nil
             pinToBottom()
+            if !pendingLayoutInvalidation, followTail, let origin = pendingStreamOrigin {
+                glideStreamGrowth(from: origin)
+            }
         } else if !pendingLayoutInvalidation {
             restorePositionAfterHeightChange()
         }
+        if !pendingLayoutInvalidation { pendingStreamOrigin = nil }
         stepSearchFocus()
         layoutArrow()
         report()
@@ -5103,9 +5316,9 @@ final class ChatRootViewController: UIViewController,
             focusBottomExtension = 0
             scheduleSettle()
         }
-        collectionView.contentOffset = CGPoint(
-            x: 0, y: maxOffsetY()
-        )
+        let target = maxOffsetY()
+        guard abs(collectionView.contentOffset.y - target) > 0.25 else { return }
+        collectionView.contentOffset = CGPoint(x: 0, y: target)
     }
 
     private func report() {
@@ -5225,13 +5438,17 @@ final class ChatRootViewController: UIViewController,
     func scrollViewWillBeginDragging(
         _ scrollView: UIScrollView
     ) {
+        cancelProcessDisclosure()
         outgoingEntryID = nil
         insertingEntryID = nil
         messageLayout?.outgoingIndexPath = nil
         bottomScrollAnimator?.stopAnimation(true)
         bottomScrollAnimator = nil
+        pendingAnchor = nil
+        callbacks?.onDragBegin?()
         // 用户接管：落点意图即消（H6 的意图边界）
         userInteracting = true
+        cancelStreamGlide(keepVisiblePosition: true)
         pausedTailFollow = true
         pendingTailFollow = false
         pendingHeightAnchor = nil
@@ -5255,11 +5472,7 @@ final class ChatRootViewController: UIViewController,
         landingSettleStableSince = nil
         // 台账 150：搜索落点同弃——读者的位置优先
         // 于机器落点（OB 的 drags 计数同口径）
-        focusConvergence.abort()
-        focusTargetID = nil
-        focusScrollAnimating = false
-        focusScrollTarget = nil
-        focusBottomExtension = 0
+        cancelSearchPositioning()
     }
 
     func scrollViewDidEndDragging(
@@ -5270,7 +5483,7 @@ final class ChatRootViewController: UIViewController,
             userInteracting = false
             // §335：无减速＝浏览结束、浏览态同清
             userBrowsing = false
-            pausedTailFollow = currentDistance() > Self.atBottomTolerance
+            pausedTailFollow = currentDistance() > Self.resumeFollowingDistance
             flushDeferredSettle()
         }
     }
@@ -5294,7 +5507,7 @@ final class ChatRootViewController: UIViewController,
         userInteracting = false
         // §335：减速落定＝浏览结束、浏览态同清
         userBrowsing = false
-        pausedTailFollow = currentDistance() > Self.atBottomTolerance
+        pausedTailFollow = currentDistance() > Self.resumeFollowingDistance
         flushDeferredSettle()
     }
 
@@ -5333,12 +5546,66 @@ final class ChatRootViewController: UIViewController,
         scheduleSettle()
     }
 
+    /// UIKit 仍持有旧行时捕获旧位置。SwiftUI 的 onChange 与 representable
+    /// 更新没有先后保证，不能在换完行后再按旧会话的 ID 取位置。
+    @discardableResult
+    func changeDisplayedThread(
+        to id: UUID?, restoreAnchor: () -> ChatListAnchor,
+        saveAnchor: (ChatListAnchor, UUID) -> Void
+    ) -> Bool {
+        guard displayedThreadID != id else { return false }
+        cancelProcessDisclosure()
+        if let previous = displayedThreadID,
+           let anchor = pendingAnchor ?? captureAnchor() {
+            saveAnchor(anchor, previous)
+        }
+        cancelStreamGlide()
+        processReadingView = nil
+        displayedThreadID = id
+        // 旧会话的惯性、搜索、发送动画和延迟刷新均不能接管新会话。
+        if collectionView.isDecelerating || focusScrollAnimating {
+            collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+        }
+        if !collectionView.isDragging && !collectionView.isTracking {
+            userInteracting = false
+            userBrowsing = false
+        }
+        pendingApply = nil
+        pendingHeightAnchor = nil
+        pendingTailFollow = false
+        outgoingEntryID = nil
+        insertingEntryID = nil
+        messageLayout?.outgoingIndexPath = nil
+        bottomScrollAnimator?.stopAnimation(true)
+        bottomScrollAnimator = nil
+        cancelSearchPositioning()
+        lastReportedTopVisible = nil
+        keyboardPinIntent = false
+        keyboardHidePinIntent = false
+        landingIntent = false
+        pendingAnchor = id == nil ? nil : restoreAnchor()
+        pausedTailFollow = pendingAnchor?.atBottom == false
+        return true
+    }
+
+    private func cancelSearchPositioning() {
+        focusConvergence.abort()
+        focusTargetID = nil
+        focusScrollAnimating = false
+        focusScrollTarget = nil
+        focusBottomExtension = 0
+    }
+
     // MARK: 命令口（句柄转发目标，与 gen3 容器同名同义）
 
     func scrollToBottom(animated: Bool) {
+        cancelProcessDisclosure()
+        processReadingView = nil
+        cancelStreamGlide()
         // 台账 150 补：他路落点命令接管——焦点深
         // 位扩展同点收口（落底按未扩口径施工）
-        focusBottomExtension = 0
+        pendingAnchor = nil
+        cancelSearchPositioning()
         pausedTailFollow = false
         bottomScrollAnimator?.stopAnimation(true)
         bottomScrollAnimator = nil
@@ -5351,7 +5618,7 @@ final class ChatRootViewController: UIViewController,
         guard insertingEntryID == nil else { return }
         collectionView.layoutIfNeeded()
         let target = maxOffsetY()
-        if animated {
+        if animated && !UIAccessibility.isReduceMotionEnabled {
             dismissArrowImmediatelyIfVisible()
             let distance = currentDistance()
             let duration: TimeInterval
@@ -5396,12 +5663,18 @@ final class ChatRootViewController: UIViewController,
     }
 
     func scrollToEntry(_ id: UUID, animated: Bool) {
+        cancelProcessDisclosure()
+        cancelStreamGlide()
         // 台账 150 补：同 scrollToBottom——他路落
         // 点命令接管时焦点扩展同点收口
-        focusBottomExtension = 0
         guard let index = rows.firstIndex(
             where: { $0.represents(id) }
         ) else { return }
+        pendingAnchor = nil
+        cancelSearchPositioning()
+        landingIntent = false
+        pendingTailFollow = false
+        pausedTailFollow = true
         collectionView.layoutIfNeeded()
         guard let attrs = collectionView
             .layoutAttributesForItem(
@@ -5417,7 +5690,7 @@ final class ChatRootViewController: UIViewController,
             maxOffsetY()
         )
         collectionView.setContentOffset(
-            CGPoint(x: 0, y: target), animated: animated
+            CGPoint(x: 0, y: target), animated: animated && !UIAccessibility.isReduceMotionEnabled
         )
     }
 
@@ -5427,9 +5700,12 @@ final class ChatRootViewController: UIViewController,
     /// 再把读者钉回底部。目标不在行集即无声落空
     /// （会话照常开在原落点）
     func focusEntry(_ id: UUID) {
+        cancelProcessDisclosure()
+        cancelStreamGlide()
         pendingHeightAnchor = nil
         guard rows.contains(where: { $0.represents(id) })
         else { return }
+        pendingAnchor = nil
         landingIntent = false
         landingSettleContentSize = nil
         landingSettleOffset = nil
@@ -5443,17 +5719,18 @@ final class ChatRootViewController: UIViewController,
 
     func captureAnchor() -> ChatListAnchor? {
         guard !rows.isEmpty else { return nil }
-        if currentDistance() <= Self.atBottomTolerance {
+        if !pausedTailFollow && !readingVisibleProcess && currentDistance() <= Self.atBottomTolerance {
             return .bottom
         }
         let visibleTop = collectionView.contentOffset.y
             + collectionView.contentInset.top
-        for (index, row) in rows.enumerated() {
-            guard let attrs = collectionView
-                .layoutAttributesForItem(
-                    at: indexPath(forRow: index)
-                )
+        // 只询问可见布局。历史再长，切会话也不逐行索取布局属性。
+        for path in collectionView.indexPathsForVisibleItems.sorted() {
+            let index = rowIndex(for: path)
+            guard rows.indices.contains(index),
+                  let attrs = collectionView.layoutAttributesForItem(at: path)
             else { continue }
+            let row = rows[index]
             guard attrs.frame.maxY > visibleTop
             else { continue }
             if let entryID = row.entryID {
@@ -5484,6 +5761,8 @@ final class ChatRootViewController: UIViewController,
     }
 
     func restore(_ anchor: ChatListAnchor) {
+        cancelProcessDisclosure()
+        cancelStreamGlide()
         pendingTailFollow = false
         pausedTailFollow = !anchor.atBottom
         pendingHeightAnchor = nil
@@ -5508,8 +5787,21 @@ final class ChatRootViewController: UIViewController,
             scrollToBottom(animated: false)
             return
         }
+        guard let id = anchor.entryID,
+              let index = rows.firstIndex(where: { $0.represents(id) }),
+              let frame = collectionView.layoutAttributesForItem(
+                at: indexPath(forRow: index)
+              )?.frame else {
+            // 消息已被删除时不能沿用上一会话的偏移量。
+            scrollToBottom(animated: false)
+            return
+        }
+        landingIntent = false
+        pendingTailFollow = false
+        pausedTailFollow = true
         if let offset = ChatListAnchor.restoredOffsetY(
-            frames: pureFrames(),
+            frames: [.init(id: id, y: Double(frame.minY - layoutParams.topPadding),
+                           height: Double(frame.height))],
             anchor: anchor,
             contentOriginY: Double(
                 layoutParams.topPadding
@@ -5541,36 +5833,6 @@ final class ChatRootViewController: UIViewController,
     /// 径）：帧出布局属性（未物化 item 为布局估算
     /// 帧——锚恢复的近似源，恢复后距底由现测校验，
     /// H7）
-    private func pureFrames() -> [ChatListAnchor.RowFrame] {
-        rows.enumerated().map { index, row in
-            let frame = collectionView
-                .layoutAttributesForItem(
-                    at: indexPath(forRow: index)
-                )?.frame ?? .zero
-            return ChatListAnchor.RowFrame(
-                id: frameID(for: row),
-                y: Double(
-                    frame.minY - layoutParams.topPadding
-                ),
-                height: Double(frame.height)
-            )
-        }
-    }
-
-    private func frameID(
-        for row: ChatNativeRow
-    ) -> UUID {
-        if let entryID = row.entryID { return entryID }
-        if let existing = frameIDByKey[row.key] {
-            return existing
-        }
-        let generated = UUID()
-        frameIDByKey[row.key] = generated
-        return generated
-    }
-
-    // MARK: 回底钮浮层（容器 overlay，与 gen3 同式）
-
     private func applyArrow(view newView: AnyView?) {
         if let newView {
             let host: UIHostingController<AnyView>
@@ -5871,7 +6133,13 @@ struct ChatNativeListView: UIViewControllerRepresentable {
         controller.exactHeightProvider = exactHeightProvider
         handle.controller = controller
         wireKeyboardFeed(to: controller)
-        if let changeSet {
+        let changedThread = controller.changeDisplayedThread(
+            to: callbacks.threadID,
+            restoreAnchor: { callbacks.initialAnchor?() ?? .bottom },
+            saveAnchor: { ChatListAnchorStore.setAnchor($0, for: $1) }
+        )
+        // 延迟变更集可能还以旧线程为基准。跨线程时只传完整快照。
+        if let changeSet, !changedThread {
             controller.applyChanges(
                 rows: rows,
                 changeSet: changeSet,
@@ -5944,6 +6212,9 @@ struct ChatNativeListCallbacks {
     var onScrollGeometry: () -> Void
     var onTopVisibleEntry: (UUID?) -> Void
     var onBlankTap: () -> Void
+    var threadID: UUID?
+    var initialAnchor: (() -> ChatListAnchor)?
+    var onDragBegin: (() -> Void)?
 }
 
 /// 扩展锚的落盘口：旧 SideChatScrollAnchor 只有

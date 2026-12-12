@@ -755,25 +755,49 @@ public enum RichHistoryItem: Sendable {
     case toolCard(ToolCard, date: Date?)
 }
 
+/// Tool IDs may be reused by later turns. Transcript and Hub read through
+/// the same result index so neither view can borrow a later result.
+struct ToolTurnResults {
+    private struct Key: Hashable {
+        let turn: Int
+        let id: String
+    }
+
+    static func startsTurn(_ message: SessionMessage) -> Bool {
+        message.role == "user" && !SessionHistoryImport.isSteerRow(message)
+    }
+
+    private var rows: [Key: SessionMessage] = [:]
+
+    init(_ messages: [SessionMessage]) {
+        var turn = 0
+        for message in messages {
+            if Self.startsTurn(message) { turn += 1 }
+            if message.role == "tool", let id = message.toolCallID, !id.isEmpty {
+                rows[Key(turn: turn, id: id)] = message
+            }
+        }
+    }
+
+    subscript(turn: Int, id: String) -> SessionMessage? { rows[Key(turn: turn, id: id)] }
+}
+
 public enum ToolCardBuilder {
     public static func build(
         from messages: [SessionMessage]
     ) -> [RichHistoryItem] {
-        var rowsByCallID: [String: SessionMessage] = [:]
-        for message in messages where message.role == "tool" {
-            if let callID = message.toolCallID {
-                rowsByCallID[callID] = message
-            }
-        }
+        let results = ToolTurnResults(messages)
         var items: [RichHistoryItem] = []
+        var turn = 0
         for message in messages {
+            if ToolTurnResults.startsTurn(message) { turn += 1 }
             guard message.role == "user" || message.role == "assistant"
             else { continue }
             items.append(.message(message))
             for (index, call) in message.toolCalls.enumerated() {
                 items.append(.toolCard(
                     card(for: call, index: index, in: message,
-                         row: rowsByCallID[call.id]),
+                         row: results[turn, call.id]),
                     // 同刻工具项补序：消息时刻＋(index+1)ms
                     // 微偏移——落盘后 sortedEntries 同刻以
                     // UUID 随机序排工具卡即此病；偏移远小

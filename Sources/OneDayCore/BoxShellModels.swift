@@ -2,11 +2,7 @@ import Foundation
 
 // MARK: - 盒终端契约模型（P9 电脑面·终端段，2026-11-09 冻结）
 //
-// 契约以 box-shell-contract-20261109.md 为准：POST
-// /api/box-bridge/shell {command} → {ok, output,
-// exitCode, truncated}。桥以 MCP 长活会话调厂商 shell
-// 工具（持久会话、cwd /workspace），命令由用户逐条手输
-// 原样透传。三条如实口径钉在本层：① 成败以 exitCode
+// MCP 终端结果包含退出码、输出与截断状态。成败以 exitCode
 // 为第一口径（0 成功/非 0 失败），exitCode 缺失才回落
 // ok，两者皆缺按失败处理——不许猜成功；② output 为
 // 厂商合并输出原文，空输出呈现「（无输出）」占位，不许

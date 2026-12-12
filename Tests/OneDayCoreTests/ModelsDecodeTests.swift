@@ -42,11 +42,4 @@ final class ModelsDecodeTests: XCTestCase {
         XCTAssertEqual(summary.providerNames, ["openai-api"])
         XCTAssertEqual(summary.toolsets, ["hermes-cli"])
     }
-
-    func testModels() throws {
-        let json = #"{"object": "list", "data": [{"id": "hermes-agent", "object": "model"}]}"#
-        let models = try decoder.decode(ModelsResponse.self, from: Data(json.utf8))
-        XCTAssertEqual(models.ids, ["hermes-agent"])
-    }
-
 }

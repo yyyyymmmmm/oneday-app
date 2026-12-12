@@ -392,13 +392,13 @@ struct SendFlightBubble<Content: View>: View {
 
     private func receipt(delivered: Bool) -> some View {
         HStack(spacing: 4) {
-            ZStack(alignment: .trailing) {
-                Text(presentationLabel ?? "发送中").opacity(
-                    !delivered && presentationLabel != nil ? 1 : 0)
-                Text("已送达").opacity(delivered ? 1 : 0)
+            if !delivered, let presentationLabel {
+                Text(presentationLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(DesignTokens.pageHint)
             }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(DesignTokens.secondaryText)
+            // The animated check remains the visual receipt. VoiceOver gets
+            // the spoken equivalent without an additional visible label.
             SendFlightDoubleCheck()
                 .trim(from: 0, to: delivered ? 1 : 0)
                 .stroke(DesignTokens.accent, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
@@ -408,7 +408,7 @@ struct SendFlightBubble<Content: View>: View {
         .frame(height: SendFlightMessage.receiptHeight)
         .accessibilityElement(children: .ignore)
         .opacity(message.fading ? 0 : 1)
-        .accessibilityHidden(message.fading)
+        .accessibilityHidden(message.fading || (!delivered && presentationLabel == nil))
         .accessibilityLabel(
             delivered ? "已送达" : (presentationLabel ?? ""))
         .accessibilityIdentifier("chat.deliveryReceipt")

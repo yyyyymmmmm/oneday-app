@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import OneDayCore
 import SwiftData
 import XCTest
@@ -28,6 +30,246 @@ final class ThinkingPreservationTests: XCTestCase {
             title: "运行命令", summary: "ls",
             result: "ok", resultFailed: false
         )
+    }
+
+    func testCheckpointRetainsOrderWithoutCrossingThreadOrCountingTimeAway() throws {
+        let context = try makeContext()
+        let primary = ChatThread(title: "主聊"), side = ChatThread(title: "旁聊")
+        context.insert(primary)
+        context.insert(side)
+        let user = ChatEntry(role: "user", content: "主问题", thread: primary)
+        let other = ChatEntry(role: "user", content: "旁问题", thread: side)
+        context.insert(user)
+        context.insert(other)
+        let engine = ChatEngine()
+        engine.activeRunThreadID = primary.id
+        engine.activeRunUserEntryID = user.id.uuidString
+        let old = engine.foregroundStore
+        let file = FilePart(fileID: "report", fileName: "report.txt", isCatalogFile: true)
+        old.restore([.thinking("先检查", seconds: 2), .tool(card("same"), interactive: false),
+                     .file(file), .thinking("再汇总", seconds: 3)], now: 5)
+        old.lastEventSeq = 9
+        engine.focusThread(side.id)
+        engine.preparingContext.insert(side.id)
+        XCTAssertFalse(engine.ownsPresentation(threadID: side.id))
+        XCTAssertTrue(engine.foregroundStore.turnParts.parts.isEmpty)
+        engine.activeRunThreadID = side.id
+        engine.activeRunUserEntryID = other.id.uuidString
+        let fresh = engine.foregroundStore
+        fresh.restore([.thinking("旁聊摘要", seconds: 1), .tool(card("same"), interactive: false)], now: 10)
+        let rows = TurnProcessPreservation.Checkpoint.capture(old.turnParts.parts, now: 70)
+        XCTAssertTrue(TurnProcessPreservation.Checkpoint.write(
+            rows, thread: side, ownerID: user.id, context: context).isEmpty)
+        let ids = TurnProcessPreservation.Checkpoint.write(
+            rows, thread: primary, ownerID: user.id, context: context)
+        try context.save()
+        let saved = TurnProcessPreservation.Checkpoint.saved(in: primary, ownerID: user.id.uuidString)
+        XCTAssertEqual(ids, saved.map(\.id))
+        XCTAssertEqual(saved.compactMap(\.turnPartRole), ["partialTool", "partialFile", "partialThought"])
+        XCTAssertEqual(side.entries.count, 1)
+        old.reset()
+        XCTAssertTrue(engine.foregroundStore === fresh)
+        XCTAssertEqual(fresh.turnParts.reasoningPreview, "旁聊摘要")
+        XCTAssertEqual(fresh.toolCards.count, 1)
+        engine.focusThread(primary.id)
+        let resumed = engine.foregroundStore
+        resumed.restore(TurnProcessPreservation.Checkpoint.restore(saved), now: 3_600)
+        XCTAssertEqual(resumed.turnParts.parts.map(\.kind), [.thinking, .tool, .file, .thinking])
+        XCTAssertEqual(resumed.turnParts.reasoningPreview, "先检查\n\n再汇总")
+        XCTAssertEqual(resumed.turnParts.fileParts.map(\.fileID), ["report"])
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: resumed.structureParts), 5)
+    }
+
+    func testBackgroundTerminalPreservesMeasuredThoughtsOnBothSidesOfTool() throws {
+        let context = try makeContext()
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let thread = ChatThread(title: "主聊")
+        thread.serverSessionID = "s"
+        context.insert(thread)
+        let user = ChatEntry(role: "user", content: "问题", thread: thread)
+        context.insert(user)
+        var turn = OrderedTurnParts()
+        turn.restore([.thinking("先检查", seconds: 2), .tool(card("step-1"), interactive: false),
+                      .thinking("再汇总", seconds: 4)], now: 10)
+        let rows = TurnProcessPreservation.Checkpoint.capture(turn.parts, now: 10)
+        _ = TurnProcessPreservation.Checkpoint.write(
+            rows, thread: thread, ownerID: user.id, context: context)
+        try context.save()
+        let ledger = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "s", runID: "a",
+                                    idempotencyKey: "one", userEntryID: user.id.uuidString, submittedAt: user.createdAt)
+        let result = SettledRunTurn(found: true, toolCards: [card("step-1")],
+                                    reasoning: nil, finalText: "答复", failed: false, failureText: nil)
+        state.applySettledTurnData(thread: thread, entry: ledger, settled: result, statusHint: nil, context: context)
+        try context.save()
+        let entries = thread.sortedEntries.filter { !$0.isDeleted && $0.turnOwnerID == user.id }
+        XCTAssertEqual(entries.compactMap(\.reasoning), ["先检查", "再汇总"])
+        XCTAssertEqual(entries.compactMap(\.reasoningSeconds), [2, 4])
+        XCTAssertEqual(entries.compactMap(\.turnPartRole), ["tool", "answer"])
+        let tool = try XCTUnwrap(entries.first)
+        let answer = try XCTUnwrap(entries.last)
+        let summaries = ChatView.settledTurnSteps([.entry(user), .traceGroup([tool]), .entry(answer)])
+        XCTAssertEqual(summaries.values.first?.steps.map(\.kind), [.thought, .progress, .thought])
+    }
+
+    func testCheckpointSequenceDoesNotSuppressAnotherSessionOrNewEpoch() throws {
+        let a = UUID(), b = UUID()
+        var ledger = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "s", runID: "run",
+                                    idempotencyKey: "one", userEntryID: UUID().uuidString, submittedAt: Date())
+        ledger.recordCheckpoint([a, b], sequence: 44, epoch: "one")
+        ledger = try JSONDecoder().decode(RunLedgerEntry.self, from: JSONEncoder().encode(ledger))
+        XCTAssertEqual(ledger.checkpointSequence([a, b], epoch: "one"), 44)
+        XCTAssertEqual(ledger.checkpointSequence([b], epoch: "one"), -1)
+        XCTAssertEqual(ledger.checkpointSequence([a, b], epoch: "two"), -1)
+        ledger.runID = "other"
+        XCTAssertEqual(ledger.checkpointSequence([a, b], epoch: "one"), -1)
+        ledger.runID = "run"
+        ledger.sessionID = "side"
+        XCTAssertEqual(ledger.checkpointSequence([a, b], epoch: "one"), -1)
+    }
+
+    func testProjectedHistoryJoinsPlainTextWithoutChangingEntries() throws {
+        let user = ChatEntry(role: "user", content: "问")
+        let intro = ChatEntry(role: "assistant", content: "重要提示")
+        let answer = ChatEntry(role: "assistant", content: "答复", reasoning: "公开摘要")
+        let items: [ChatView.EntryRenderItem] = [.entry(user), .entry(intro), .entry(answer)]
+        let plan = ChatView.settledTurnProjection(items)
+        XCTAssertEqual(plan.covered, [intro.id])
+        XCTAssertEqual(plan.members[answer.id], [intro.id])
+        XCTAssertEqual(plan.visibleLandedIDs([intro.id, answer.id], in: items), [answer.id])
+        XCTAssertEqual(plan.joinedText[answer.id], "重要提示\n\n答复")
+        XCTAssertEqual(plan.steps[answer.id]?.steps.map(\.text), ["公开摘要"])
+        XCTAssertEqual([intro.content, answer.content], ["重要提示", "答复"])
+        let protected = ChatView.settledTurnProjection(items) { $0.id == intro.id }
+        XCTAssertTrue(protected.covered.isEmpty)
+        XCTAssertTrue(protected.joinedText.isEmpty)
+        XCTAssertEqual(protected.visibleLandedIDs([answer.id, intro.id], in: items), [intro.id, answer.id])
+        intro.content = "请看 [文档](https://example.org)"
+        XCTAssertTrue(ChatView.settledTurnProjection(items).covered.isEmpty)
+    }
+
+    func testShortProgressIsAvailableInExpandedHistoryAndNeverDeletesText() {
+        let user = ChatEntry(role: "user", content: "问")
+        let intro = ChatEntry(role: "assistant", content: "我先查一下。")
+        let tool = ChatEntry(role: "tool", content: "", toolCard: card("t"))
+        let answer = ChatEntry(role: "assistant", content: "完整答复")
+        let items: [ChatView.EntryRenderItem] = [
+            .entry(user), .entry(intro), .traceGroup([tool]), .entry(answer)
+        ]
+        let plan = ChatView.settledTurnProjection(items)
+        XCTAssertEqual(plan.covered, [intro.id])
+        XCTAssertEqual(plan.steps[answer.id]?.steps.map(\.text), ["我先查一下。", "运行命令"])
+        XCTAssertEqual(plan.visibleLandedIDs([intro.id, answer.id], in: items), [answer.id])
+        XCTAssertEqual(intro.content, "我先查一下。")
+        XCTAssertTrue(ChatView.settledTurnProjection(
+            items, visibility: .init(showToolProgress: false)).covered.isEmpty)
+        intro.content += "查到 3 个问题。"
+        XCTAssertTrue(ChatView.settledTurnProjection(items).covered.isEmpty)
+        intro.content = "我先查一下。"
+        answer.turnPartRole = "partialAnswer"
+        XCTAssertTrue(ChatView.settledTurnProjection(items).covered.isEmpty)
+    }
+
+    func testSettledProcessStaysAboveFirstVisibleBubbleAndOmitsEmptyDisclosure() throws {
+        let user = ChatEntry(role: "user", content: "问")
+        let first = ChatEntry(role: "assistant", content: "第一项检查没有发现连接问题。")
+        let tool = ChatEntry(role: "tool", content: "", toolCard: card("t"))
+        let answer = ChatEntry(role: "assistant", content: "后续结果")
+        let items: [ChatView.EntryRenderItem] = [.entry(user), .entry(first), .traceGroup([tool]), .entry(answer)]
+        let imported = ChatView.settledTurnProjection(items)
+        XCTAssertEqual(imported.steps[answer.id]?.steps.map(\.text), ["运行命令"])
+        XCTAssertNil(imported.steps[first.id])
+        for entry in [first, tool, answer] { entry.turnOwnerID = user.id }
+        let plan = ChatView.settledTurnProjection(items)
+        XCTAssertEqual(plan.steps[first.id]?.steps.map(\.text), ["运行命令"])
+        XCTAssertNil(plan.steps[answer.id])
+        answer.reasoningSeconds = 12
+        let timed = try XCTUnwrap(ChatView.settledTurnSteps([.entry(user), .entry(answer)])[answer.id])
+        XCTAssertTrue(timed.steps.isEmpty)
+        XCTAssertEqual(timed.seconds, 12)
+    }
+
+    func testToolHistoryUsesUserTurnEvenAfterFilteringAlreadyCachedRows() throws {
+        let context = try makeContext()
+        let call = SessionToolCall(id: "shared", name: "terminal", arguments: "{}")
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: "第一次"),
+            SessionMessage(id: 2, role: "user", content: "补充", displayKind: "steer"),
+            SessionMessage(id: 3, role: "assistant", content: "", toolCalls: [call, call]),
+            SessionMessage(id: 4, role: "user", content: "第二次"),
+            SessionMessage(id: 5, role: "assistant", content: "", toolCalls: [call])
+        ]
+        let items = SessionHistoryImport.richItems(from: messages)
+        let tools = items.filter { $0.toolCard != nil }
+        XCTAssertEqual(tools.compactMap(\.toolTurnRowID), [1, 1, 4])
+        for _ in 0..<2 {
+            let thread = ChatThread(title: "测试")
+            context.insert(thread)
+            let users = SessionHistoryInserter.insertReturningEntries(
+                items: items.filter { $0.role == "user" }, into: thread, context: context)
+            let inserted = SessionHistoryInserter.insertReturningEntries(
+                items: tools, into: thread, context: context)
+            XCTAssertEqual(inserted.compactMap(\.turnOwnerID), users.filter(\.startsChatTurn).map(\.id))
+            XCTAssertEqual(inserted.count, 2)
+            XCTAssertEqual(SessionHistoryInserter.insert(items: tools, into: thread, context: context), 0)
+        }
+    }
+
+    func testRepeatedSettlementAndHistoryKeepOneToolPerTurnWithoutChangingOldEntries() throws {
+        let context = try makeContext()
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let thread = ChatThread(title: "测试")
+        context.insert(thread)
+        func user(_ row: Int) -> ChatEntry {
+            let entry = ChatEntry(role: "user", content: "测试", thread: thread)
+            entry.serverRowID = row
+            entry.createdAt = Date(timeIntervalSince1970: Double(row))
+            context.insert(entry)
+            return entry
+        }
+        let first = user(1)
+        let second = user(10)
+        let old = ChatEntry(role: "tool", content: "", thread: thread, toolCard: card("same"))
+        old.createdAt = Date(timeIntervalSince1970: 2)
+        context.insert(old)
+        try context.save()
+        let originalID = old.id
+        for owner in [first, second, second] {
+            let ledger = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "session", runID: "run",
+                idempotencyKey: owner.id.uuidString, userEntryID: owner.id.uuidString, submittedAt: owner.createdAt)
+            let result = SettledRunTurn(found: true, toolCards: [card("same"), card("same")],
+                reasoning: nil, finalText: nil, failed: false, failureText: nil)
+            state.applySettledTurnData(thread: thread, entry: ledger, settled: result,
+                                       statusHint: nil, context: context, presentation: .init())
+        }
+        let later = SessionHistoryImport.RichItem(role: "tool", content: "",
+            date: Date(timeIntervalSince1970: 15), imagePaths: [], toolCard: card("same"), toolTurnRowID: 10)
+        XCTAssertEqual(SessionHistoryInserter.insert(items: [later], into: thread, context: context), 0)
+        try context.save()
+        let tools = thread.entries.filter { $0.role == "tool" }
+        XCTAssertEqual(tools.count, 2)
+        XCTAssertTrue(tools.contains { $0.id == originalID && $0.turnOwnerID == nil })
+        XCTAssertEqual(tools.compactMap(\.turnOwnerID), [second.id])
+    }
+
+    func testImportedSteerIsNotANewTurnAndPreservesItsWords() throws {
+        let context = try makeContext()
+        let thread = ChatThread(title: "测试")
+        context.insert(thread)
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: "查日志"),
+            SessionMessage(id: 2, role: "assistant", content: "发现问题", reasoningContent: "摘要一"),
+            SessionMessage(id: 3, role: "user", content: "只看今天", displayKind: "steer"),
+            SessionMessage(id: 4, role: "assistant", content: "完成", reasoningContent: "摘要二")
+        ]
+        let entries = SessionHistoryInserter.insertReturningEntries(
+            items: SessionHistoryImport.richItems(from: messages), into: thread, context: context)
+        try context.save()
+        XCTAssertEqual(entries.filter(\.startsChatTurn).map(\.content), ["查日志"])
+        XCTAssertEqual(entries.first(where: { $0.turnPartRole == "steer" })?.content, "只看今天")
+        let plan = ChatView.settledTurnProjection(entries.map(ChatView.EntryRenderItem.entry))
+        XCTAssertEqual(plan.steps.count, 1)
+        XCTAssertEqual(plan.steps.values.first?.steps.map(\.text), ["摘要一\n\n摘要二"])
+        XCTAssertTrue(plan.covered.isEmpty)
     }
 
     /// 纯思考（无正文/工具）：建载体条目，思考有处挂
@@ -214,5 +456,176 @@ final class ThinkingPreservationTests: XCTestCase {
             "只有半截")
         XCTAssertNil(TurnProcessPreservation.mergedReasoning(
             settled: nil, partial: nil))
+    }
+}
+
+@MainActor
+final class LiveReasoningFlowTests: XCTestCase {
+    func testStreamingDisplayRequiresPermissionAndFinalSnapshotReplacesDeltas() throws {
+        let a = ChatLiveTurnStore(), b = ChatLiveTurnStore()
+        let first = RunEventEnvelope(seq: 1, event: .reasoningDelta("检查"))
+        let next = RunEventEnvelope(seq: 2, event: .reasoningDelta("进度"))
+        _ = a.applyEvent(first, now: 0, displayReasoningStream: true)
+        _ = a.applyEvent(next, now: 1, displayReasoningStream: true)
+        _ = b.applyEvent(first, now: 0)
+        _ = b.applyEvent(.init(seq: 1, event: .reasoningDelta("只计时")), now: 1)
+        let id = try XCTUnwrap(a.structureParts.first?.id)
+        XCTAssertEqual(a.turnParts.reasoningPreview, "检查进度")
+        XCTAssertNil(b.turnParts.reasoningPreview)
+        XCTAssertTrue(ChatRowBuilder.processSteps(parts: b.structureParts, phase: .live).allSatisfy(\.text.isEmpty))
+        XCTAssertTrue(ChatRowBuilder.processSteps(parts: a.structureParts, phase: .live,
+                                                   visibility: .init(showReasoning: false)).isEmpty)
+        XCTAssertTrue(a.turnParts.fullTextSegments.isEmpty)
+        _ = a.applyEvent(.init(seq: 3, event: .reasoningAvailable("进度摘要")), now: 3)
+        XCTAssertEqual(a.structureParts.count, 1)
+        XCTAssertEqual(a.structureParts.first?.id, id)
+        XCTAssertEqual(a.turnParts.reasoningPreview, "进度摘要")
+        XCTAssertNil(b.turnParts.reasoningPreview)
+        a.reset()
+        XCTAssertTrue(a.structureParts.isEmpty)
+    }
+
+    func testExpandedReaderIsScopedToItsRowAndConversation() {
+        let ledger = ChatRowStateLedger()
+        let key = ChatRowBuilder.processKey(token: "a")
+        ledger.setExpansion(true, for: key)
+        let a = ledger.processReader(for: key)
+        XCTAssertTrue(a === ledger.processReader(for: key))
+        XCTAssertFalse(a === ledger.processReader(for: ChatRowBuilder.processKey(token: "b")))
+        ledger.setExpansion(false, for: key)
+        let reopened = ledger.processReader(for: key)
+        XCTAssertFalse(a === reopened)
+        ledger.resetProcessReaders()
+        XCTAssertFalse(reopened === ledger.processReader(for: key))
+    }
+
+    func testExpandedLiveFooterFollowsGrowthPausesAndReturnsToLatest() async throws {
+        let store = ChatLiveTurnStore()
+        let reader = ProcessInlineReadingState()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func find(_ name: String, in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == name { return view }
+            for child in view.subviews {
+                if let match = find(name, in: child) { return match }
+            }
+            return nil
+        }
+        var total = 0
+        var sequence = 0
+        func render(_ count: Int, dark: Bool = false, large: Bool = false) async throws -> UIScrollView {
+            let delta = (total..<(total + count)).map { i in
+                "正在核对第 \(i + 1) 项服务的检查结果，确认连接状态与响应时间。"
+            }.joined(separator: "\n\n")
+            total += count
+            sequence += 1
+            _ = store.applyEvent(.init(seq: sequence, event: .reasoningDelta(delta + "\n\n")),
+                                 now: TimeInterval(sequence), displayReasoningStream: true)
+            let summary = ChatRowBuilder.processSummary(parts: store.structureParts, token: "live-1", phase: .live)
+            let footer = ChatLiveActivityFooter(store: store, agentName: "Hermes", phaseLabel: "思考中",
+                showsActivity: true, expanded: true, steps: ProcessInlineStep.steps(from: summary),
+                onToggle: {}, startedAt: Date().addingTimeInterval(-16))
+            host.overrideUserInterfaceStyle = dark ? .dark : .light
+            host.rootView = AnyView(footer
+                .environment(\.processInlineReader, reader)
+                .environment(\.dynamicTypeSize, large ? .accessibility5 : .large)
+                .frame(maxWidth: 375, alignment: .leading))
+            try await Task.sleep(for: .milliseconds(450))
+            host.view.layoutIfNeeded()
+            return try XCTUnwrap(find("chat.turnSteps.viewport", in: host.view) as? UIScrollView)
+        }
+        func capture(_ name: String) {
+            let view = host.view!
+            let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        var scroll = try await render(9)
+        XCTAssertGreaterThan(scroll.contentOffset.y, 0)
+        let original = scroll.contentOffset.y
+        scroll = try await render(2)
+        XCTAssertGreaterThan(scroll.contentOffset.y, original)
+        XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1)
+        let fade = try XCTUnwrap(scroll.layer.mask as? CAGradientLayer)
+        XCTAssertEqual(fade.locations?[2].doubleValue ?? 0, 1, accuracy: 0.001)
+        capture("reasoning-following")
+        scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+        scroll.contentOffset.y = 30
+        scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+        scroll = try await render(3)
+        XCTAssertEqual(scroll.contentOffset.y, 30, accuracy: 1)
+        let latest = try XCTUnwrap(find("chat.turnSteps.latest", in: host.view) as? UIButton)
+        XCTAssertFalse(latest.isHidden)
+        XCTAssertLessThan(try XCTUnwrap((scroll.layer.mask as? CAGradientLayer)?.locations?[2].doubleValue), 1)
+        capture("reasoning-reading")
+        latest.sendActions(for: .touchUpInside)
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertTrue(reader.follows)
+        XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1)
+        scroll = try await render(1, dark: true, large: true)
+        XCTAssertLessThanOrEqual(scroll.bounds.width, 375)
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+        XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1)
+        capture("reasoning-dark-accessibility")
+    }
+}
+
+
+final class ReasoningEffortContractTests: XCTestCase {
+    func testLadderAndProviderSpecificCapabilities() throws {
+        XCTAssertEqual(ReasoningEffortLevel.allCases.map(\.rawValue),
+                       ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+        let options: JSONValue = .object([
+            "model": .string("demo"),
+            "providers": .array([
+                .object(["is_current": .bool(false)]),
+                .object(["is_current": .bool(true), "slug": .string("active"),
+                    "capabilities": .object(["demo": .object([
+                        "reasoning": .bool(true), "can_disable_reasoning": .bool(false),
+                        "reasoning_efforts": .array([.string("ultra"), .string("xhigh")]),
+                        "fast": .bool(true)
+                    ])])])
+            ])
+        ])
+        let caps = try XCTUnwrap(ReasoningModelCapabilities(model: "demo", options: options))
+        XCTAssertTrue(caps.fast)
+        XCTAssertEqual(caps.levels, [.xhigh, .ultra])
+        XCTAssertNil(ReasoningModelCapabilities(model: "changed", options: options))
+    }
+
+    func testDisabledAndUnspecifiedReasoning() throws {
+        let options: JSONValue = .object(["model": .string("plain"), "providers": .array([
+            .object(["is_current": .bool(true), "capabilities": .object([
+                "plain": .object(["reasoning": .bool(false)])
+            ])])
+        ])])
+        let caps = try XCTUnwrap(ReasoningModelCapabilities(model: "plain", options: options))
+        XCTAssertTrue(caps.levels.isEmpty)
+        XCTAssertFalse(caps.fast)
+        let generic = try XCTUnwrap(ReasoningModelCapabilities(
+            model: "unlisted", options: .object(["model": .string("unlisted")])))
+        XCTAssertEqual(generic.levels, ReasoningEffortLevel.allCases)
+    }
+
+    func testWriteTouchesOnlyChosenFieldAndRequiresMatchingReadback() {
+        let effort = ReasoningConfigChange.effort(.xhigh)
+        let patch = effort.patch(model: "a")
+        XCTAssertEqual(patch, ["agent": .object(["reasoning_overrides": .object(["a": .string("xhigh")])])])
+        XCTAssertTrue(effort.confirmed(model: "a", config: patch))
+        XCTAssertFalse(effort.confirmed(model: "b", config: patch))
+        XCTAssertFalse(ReasoningConfigChange.effort(.ultra).confirmed(model: "a", config: patch))
+        XCTAssertEqual(ReasoningConfigChange.level(.bool(false)), ReasoningEffortLevel.none)
+        XCTAssertFalse(ReasoningConfigChange.fast(false).confirmed(model: "a", config: [:]))
+        XCTAssertTrue(ReasoningConfigChange.fast(true).confirmed(
+            model: "a", config: ["agent": .object(["service_tier": .string("priority")])]))
+        XCTAssertNil(ReasoningConfigChange.fastState("auto"))
     }
 }

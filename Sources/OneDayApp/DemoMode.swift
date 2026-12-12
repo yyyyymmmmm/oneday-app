@@ -125,7 +125,7 @@ enum DemoSeeder {
             if index == 1 {
                 // 思考折叠行演示样本（2026-12-12）：
                 // 挂首条助手回复，首屏可见折叠行
-                entry.reasoning = "核对安装包版本，再检查更新说明是否齐全。"
+                entry.reasoning = "核对网关和 API 的连接状态，再检查内存与磁盘用量。"
                 entry.reasoningSeconds = 12
             }
             entry.serverRowID = 1000 + index

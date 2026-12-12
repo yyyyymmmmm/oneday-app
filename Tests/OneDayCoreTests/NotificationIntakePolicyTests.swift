@@ -265,23 +265,6 @@ final class NotificationIntakePolicyTests: XCTestCase {
         )
     }
 
-    // MARK: - 待批同数：角标待批轴＝快照原值
-
-    func testBadgePendingComponentIsSnapshotVerbatim() {
-        let snapshot = OverviewSnapshot(
-            hermesUp: true, activeSessions: 0,
-            pendingApprovals: 3, unreadNotifications: 0,
-            generatedAt: ""
-        )
-        XCTAssertEqual(OverviewBadge.count(snapshot: snapshot), 3)
-        let mixed = OverviewSnapshot(
-            hermesUp: true, activeSessions: 0,
-            pendingApprovals: 3, unreadNotifications: 2,
-            generatedAt: ""
-        )
-        XCTAssertEqual(OverviewBadge.count(snapshot: mixed), 5)
-    }
-
     // MARK: - 二级聚合：同类短窗链式合并
 
     func testRowsAggregateBurstWithinWindow() {

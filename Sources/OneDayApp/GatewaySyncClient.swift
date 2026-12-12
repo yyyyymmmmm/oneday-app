@@ -7,7 +7,7 @@ import UIKit
 
 /// WS canonical 连接层（一期同步 + 二期发送动词）：
 /// /api/ws canonical authority 长连接。握手（每 socket 必发
-/// client.capabilities + client.hello 单往返拿水位回放）、
+/// client.hello 单往返声明能力并拿水位回放）、
 /// sessions.changed 驱动名单同步、直播帧推进水位、
 /// 断线 full-jitter 重连梯（0.3s 基、15s 封顶）。
 /// 纯判定全在 OneDayCore.GatewaySyncCore，本类只管 socket。
@@ -16,24 +16,9 @@ import UIKit
 final class GatewaySyncClient {
     /// socket 活着（可收 sessions.changed 等广播）。
     private(set) var isConnected = false
-    /// canonical 可发：gateway.ready 判 authority
-    /// 为真、hello 帧发完即 publish 置位（抄 HQ
-    /// publish-before-hello-answer），不等 hello
-    /// 回帧/补帧。旧后端降级只收同步时
-    /// isConnected=true 而本旗保持 false。
+    /// 仅在 Session Authority 的 client.hello 被确认后开放提交。
     private(set) var isReady = false
     private(set) var sessionAuthority = false
-    /// 本 socket 已明确无 canonical authority：
-    /// waitReady 快速失败交泵停泊带钟，不许等满
-    /// 60 秒再无钟 stranded（363 卡死形态之一）。
-    /// 新拨号/断线清理时复位，下一 socket 重新判
-    private var authorityRefused = false
-    /// 网关无 session_authority（普通 sidecar）：
-    /// 本客户端只走 canonical 发送，明确不支持
-    /// 发送——界面须明示，不许假装排队等待
-    /// （先生核验②；sidecar 参数/事件规则不同，
-    /// 不删检查硬投）。目标网关为官方 v1.0.2
-    /// authority 形态，sidecar 兼容不做。
     private(set) var sendUnsupported = false
     /// 最近一次断线/降级原因（界面常驻呈现用，
     /// 不许只写不读）。
@@ -46,21 +31,22 @@ final class GatewaySyncClient {
     /// publish 就绪信号（AppState 接线递增 epoch
     /// 踢发件箱泵；旧口径无人赋值、恢复信号断，整改）。
     var onReady: (() -> Void)?
+    /// A new hello can reuse a fresh dashboard snapshot. An explicit change cannot.
+    enum CronRefreshSignal: Sendable, Equatable { case gatewayReady, changed }
+    var onCronRefresh: ((CronRefreshSignal) -> Void)?
     /// canonical 直播事件（message/tool/session.info 等原始帧字典）。
     var onCanonicalEvent: (([String: Any]) -> Void)?
-    /// approval/clarify server request（method, storedSessionID, params）。
-    var onServerRequest: ((String, String, [String: Any]) -> Void)?
+    /// Both foreground and background cards are owned by the durable ledger.
+    var onServerRequest: ((String, GatewayOpenRequest) -> Void)?
+    var onPromptEvent: ((CanonicalLiveEvent) -> Void)?
+    var onPromptSnapshot: ((String, CanonicalSessionSnapshot) -> Void)?
+    var onOpenRequests: ((String, [GatewayOpenRequest], Int?) -> Void)?
     /// Test-only scripted canonical RPC responder. Production
     /// never sets it; when set, waitReady/rpcOutcome use it
     /// instead of a socket so pump/approval tests exercise
     /// the real canonical verb layer without a server.
     var rpcResponderOverride:
         (@MainActor (String, [String: Any]) async -> RPCOutcome)?
-
-    struct CanonicalServerRequest: @unchecked Sendable {
-        var method: String
-        var params: [String: Any]
-    }
 
     func ingestFrameForTesting(_ root: [String: Any]) {
         guard let data = try? JSONSerialization.data(
@@ -74,8 +60,14 @@ final class GatewaySyncClient {
         var generation: Int?
         var running: Bool
         var queueHeld: Bool
+        var supportsQueueHold = false
         var pending: [CanonicalPendingAdmission] = []
         var lastSequence: Int?
+        func redirectTarget(_ id: String?, run: RunLedgerEntry?) -> RunLedgerEntry? {
+            BusySendPolicy.redirectTarget(
+                target: id, session: storedID, generation: generation, running: running,
+                queueHeld: queueHeld, pending: pending, run: run)
+        }
         func pendingAdmission(
             admissionID: String?, submissionID: String?
         ) -> CanonicalPendingAdmission? {
@@ -91,7 +83,6 @@ final class GatewaySyncClient {
     private var attached: [String: AttachedSession] = [:]
     private var eventBuffer: [CanonicalLiveEvent] = []
     private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
-    private var requestSubscribers: [UUID: (String, String, [String: Any]) -> Void] = [:]
     /// 事件流收口口：socket 断开/stop 时 finish 全部
     /// 订阅流，消费者（前台 follow/后台哨兵）随即醒来
     /// 走 receipt 对账，不许在死流上无限等帧
@@ -100,8 +91,49 @@ final class GatewaySyncClient {
     private var loopTask: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var book = GatewayWatermarkBook()
+    func replayEpoch(for sessionID: String) -> String { book.marks[sessionID]?.epoch ?? "" }
     private var gate = GatewaySessionsChangedGate()
     private var bookKey: String?
+    // Persist outstanding history repairs per server/account independently of live watermarks.
+    private var snapshotTickets: [String: UUID] = [:]
+    private var snapshotMarks: [String: GatewayWatermark] = [:]
+    private var snapshotPlans: [String: GatewayRecoveryPlan] = [:]
+
+    func snapshotTicket(for sessionID: String) -> UUID? { snapshotTickets[sessionID] }
+
+    func requestSnapshot(_ sessionID: String, mark: GatewayWatermark? = nil,
+                         plan: GatewayRecoveryPlan? = nil) {
+        guard !sessionID.isEmpty else { return }
+        snapshotTickets[sessionID] = UUID()
+        snapshotMarks[sessionID] = mark
+        snapshotPlans[sessionID] = plan
+        if let bookKey { UserDefaults.standard.set(Array(snapshotTickets.keys), forKey: bookKey + ".repairs") }
+        onSnapshotNeeded?(sessionID)
+    }
+
+    @discardableResult
+    func snapshotPersisted(_ sessionID: String, ticket: UUID) -> Bool {
+        guard snapshotTickets[sessionID] == ticket else { return false }
+        snapshotTickets[sessionID] = nil
+        let recovery = snapshotPlans.removeValue(forKey: sessionID)
+        if let mark = snapshotMarks.removeValue(forKey: sessionID) {
+            book.record(sessionID: sessionID, seq: mark.seq, epoch: mark.epoch)
+            saveBook()
+        }
+        if let bookKey { UserDefaults.standard.set(Array(snapshotTickets.keys), forKey: bookKey + ".repairs") }
+        guard let socket, isReady, sessionAuthority else { return true }
+        Task { @MainActor [weak self] in
+            guard let self, self.socket === socket else { return }
+            let tail = await self.eventsSince(sessionID: sessionID, task: socket)
+            guard self.socket === socket, self.snapshotTickets[sessionID] == nil else { return }
+            // Keep the attempt count across asynchronous history writes.
+            var plan = recovery ?? GatewayRecoveryPlan()
+            plan.snapshotFinished(ok: true)
+            plan.tailFinished(tail)
+            await self.driveRecovery(plan: &plan, sessionID: sessionID, firstDecision: tail, task: socket)
+        }
+        return true
+    }
     private var nextID = 1
     /// 等回帧的请求：id → 续体（hello / events.since）。
     private var pending: [Int: CheckedContinuation<GatewayRPCResultBox?, Never>] = [:]
@@ -166,6 +198,9 @@ final class GatewaySyncClient {
         ticketProvider = ticket
         bookKey = key
         loadBook()
+        for sessionID in UserDefaults.standard.stringArray(forKey: key + ".repairs") ?? [] {
+            snapshotTickets[sessionID] = UUID()
+        }
         loopTask = Task { [weak self] in
             await self?.runLoop(config: config, ticket: ticket)
         }
@@ -185,7 +220,6 @@ final class GatewaySyncClient {
         isConnected = false
         isReady = false
         sessionAuthority = false
-        authorityRefused = false
         sendUnsupported = false
         attempt = 0
         everReady = false
@@ -197,6 +231,9 @@ final class GatewaySyncClient {
         // 带进新连接——存量 id 同形（oneday-main-*）
         // 时旧帧会被回放进新账号的轮次
         eventBuffer = []
+        snapshotTickets = [:]
+        snapshotMarks = [:]
+        snapshotPlans = [:]
         earlyResults = [:]
         failAllPending()
         finishAllStreams()
@@ -210,10 +247,11 @@ final class GatewaySyncClient {
     /// 固定 15 秒钟主路径。已知必死（后台已关/路径
     /// 不可达）立即返回 false 不干等。
     func waitReady(seconds: Double = 60) async -> Bool {
+        if sendUnsupported { return false }
         if rpcResponderOverride != nil { return true }
         if isReady { return true }
         if backgroundClosed || !networkUp
-            || authorityRefused { return false }
+            || sendUnsupported { return false }
         callerWantsSocket()
         let id = UUID()
         return await withTaskCancellationHandler {
@@ -223,7 +261,7 @@ final class GatewaySyncClient {
                     return
                 }
                 if backgroundClosed || !networkUp
-                    || authorityRefused
+                    || sendUnsupported
                     || Task.isCancelled {
                     cont.resume(returning: false)
                     return
@@ -254,19 +292,31 @@ final class GatewaySyncClient {
         }
     }
 
-    /// publish（抄 HQ publish-before-hello-answer）：
-    /// gateway.ready 到、hello 帧发完即放行发送，
-    /// hello 回帧/补帧异步并行跑、只挡历史读取。
+    /// A TCP connection and a ready banner alone cannot authorize submission.
+    @discardableResult
+    func acceptReady(_ ready: GatewayReadyFrame) -> Bool {
+        sessionAuthority = ready.sessionAuthority && ready.resumedHandshake
+        sendUnsupported = !sessionAuthority
+        if !sessionAuthority {
+            isConnected = false
+            isReady = false
+            lastError = "服务器未启用新版会话协议，消息已保留待发"
+            wakeReadyWaiters(false)
+        }
+        return sessionAuthority
+    }
+
     private func publishReady() {
         guard sessionAuthority else { return }
         if socketOpenedAt == nil { socketOpenedAt = Date() }
         everReady = true
-        authorityRefused = false
         sendUnsupported = false
         isReady = true
         lastError = nil
         wakeReadyWaiters(true)
+        for id in Array(snapshotTickets.keys) { onSnapshotNeeded?(id) }
         onReady?()
+        onCronRefresh?(.gatewayReady)
     }
 
     /// 有调用方在等 socket（抄 HQ callerWantsSocket）：
@@ -318,7 +368,9 @@ final class GatewaySyncClient {
         socket = nil
         isConnected = false
         isReady = false
+        sessionAuthority = false
         failAllPending()
+        finishAllStreams()
         wakeLoop()
     }
 
@@ -388,6 +440,7 @@ final class GatewaySyncClient {
                 self.helloTask?.cancel()
                 self.helloTask = nil
                 self.failAllPending()
+                self.finishAllStreams()
                 self.wakeReadyWaiters(false)
                 self.endBackgroundTask()
             }
@@ -515,15 +568,20 @@ final class GatewaySyncClient {
             isConnected = false
             isReady = false
             sessionAuthority = false
-            authorityRefused = false
-            sendUnsupported = false
             socket = nil
             attached = [:]
             helloTask?.cancel()
             helloTask = nil
             failAllPending()
+            finishAllStreams()
             if Task.isCancelled { break }
             if !mayDial { continue }
+            if sendUnsupported {
+                // A new ticket won't add authority support. Keep the error
+                // visible while allowing manual reconnect or an upgrade.
+                await sleepLoop(seconds: 60)
+                continue
+            }
             let delay = GatewayReconnectLadder.delay(
                 attempt: delayAttempt,
                 random01: Double.random(in: 0...1)
@@ -616,25 +674,13 @@ final class GatewaySyncClient {
         guard let ready = GatewayReadyFrame.parse(readyData) else {
             throw URLError(.cannotParseResponse)
         }
-        sessionAuthority = ready.sessionAuthority
+        guard acceptReady(ready) else { return }
         socketOpenedAt = Date()
         lastInboundAt = Date()
-
-        // 每 socket 必发两帧：capabilities 先行
-        // （不发 approval/clarify 被 fail-fast），hello
-        // 单往返拿能力+水位回放（只报最近 8 游标）。
-        let capsID = claimID()
+        // client.hello must be the first request. It already contains the
+        // client capabilities and the per-session replay cursors.
         let helloID = claimID()
-        if let frame = GatewayHandshake.requestFrame(
-            id: capsID,
-            method: "client.capabilities",
-            params: GatewayHandshake.capabilitiesParams(
-                appVersion: Self.appVersion
-            )
-        ) {
-            try await task.send(.string(frame))
-        }
-        let helloFrame = GatewayHandshake.requestFrame(
+        guard let helloFrame = GatewayHandshake.requestFrame(
             id: helloID,
             method: "client.hello",
             params: GatewayHandshake.helloParams(
@@ -642,7 +688,7 @@ final class GatewaySyncClient {
                 book: book,
                 replayEpoch: ready.replayEpoch
             )
-        )
+        ) else { throw URLError(.cannotParseResponse) }
         // 接收泵先起：处理直播帧并分发回帧；泵退出
         // 即唤醒全部等待者，hello 等待不死锁。
         let pump = Task { [weak self] in
@@ -654,38 +700,18 @@ final class GatewaySyncClient {
         }
         defer { heartbeat.cancel() }
         isConnected = true
-        if let helloFrame {
-            try await task.send(.string(helloFrame))
+        try await task.send(.string(helloFrame))
+        guard socket === task, isConnected, epoch == dialEpoch,
+              let result = await awaitResult(id: helloID, timeout: 10)?.dict,
+              let hello = GatewayHelloResult.parse(result: result),
+              socket === task, isConnected, epoch == dialEpoch, !Task.isCancelled
+        else {
+            if socket === task, isConnected { lastError = "会话握手未完成，正在重连" }
+            throw URLError(.networkConnectionLost)
         }
-        // publish-before-hello（抄 HQ）：hello 帧发完
-        // 立刻放行发送；回帧/补帧异步并行，hello
-        // 失败同 socket 降级 events.since，不断线、
-        // 不进退避。旧「hello+串行补帧全完才 isReady」
-        // 整删。
-        if sessionAuthority {
-            publishReady()
-        } else {
-            isReady = false
-            authorityRefused = true
-            sendUnsupported = true
-            lastError = "当前服务器不支持发送（旧版网关），消息已保留待发"
-            // 已知必死即唤醒等待者交泵停泊带钟，
-            // 不许 waitReady 在永假门上等满 60 秒
-            wakeReadyWaiters(false)
-        }
+        publishReady()
         helloTask = Task { [weak self] in
-            guard let self else { return }
-            let helloBox = await self.awaitResult(
-                id: helloID, timeout: 10)
-            guard !Task.isCancelled, self.socket === task
-            else { return }
-            if let result = helloBox?.dict,
-               let hello = GatewayHelloResult.parse(
-                   result: result) {
-                await self.applyHello(hello, task: task)
-            } else if self.sessionAuthority {
-                await self.degradeHello(task: task)
-            }
+            await self?.applyHello(hello, task: task)
         }
         await pump.value
         throw URLError(.networkConnectionLost)
@@ -695,6 +721,7 @@ final class GatewaySyncClient {
         while !Task.isCancelled {
             do {
                 let data = try await receiveData(task)
+                guard socket === task, !Task.isCancelled else { return }
                 handleFrame(data)
             } catch {
                 break
@@ -783,7 +810,6 @@ final class GatewaySyncClient {
         let finishers = streamFinishers
         streamFinishers = [:]
         eventSubscribers = [:]
-        requestSubscribers = [:]
         for finish in finishers.values { finish() }
     }
 
@@ -791,6 +817,12 @@ final class GatewaySyncClient {
         lastInboundAt = Date()
         guard let root = try? JSONSerialization.jsonObject(with: data)
             as? [String: Any] else { return }
+        if root["method"] as? String == "event",
+           let params = root["params"] as? [String: Any],
+           params["type"] as? String == "cron.changed" {
+            onCronRefresh?(.changed)
+            return
+        }
         if let changed = GatewaySessionsChanged.parse(data) {
             let verdict = gate.admit(changed)
             if verdict != .duplicate {
@@ -799,9 +831,20 @@ final class GatewaySyncClient {
         }
         if var event = CanonicalEventParser.parse(root) {
             // runtime id -> stored id for consumers keyed by ledger
-            if let hit = attached.values.first(
-                where: { $0.runtimeID == event.sessionID }) {
-                event.sessionID = hit.storedID
+            let hit = attached.values.first { $0.runtimeID == event.sessionID }
+            if let hit { event.sessionID = hit.storedID }
+            if event.type == "session.replay_gap" {
+                // Subscriber overflow ends just this session's stream. The
+                // socket remains healthy, so waiting for a reconnect will
+                // never wake the affected admission. Force the next receipt
+                // to resume this session and request a durable history read.
+                attached[event.sessionID] = nil
+                for handler in eventSubscribers.values { handler(event) }
+                requestSnapshot(event.sessionID)
+                return
+            }
+            if event.type.hasPrefix("approval.") || event.type.hasPrefix("clarify.") || event.type == "request.cancel" {
+                onPromptEvent?(event)
             }
             eventBuffer.append(event)
             if eventBuffer.count > 1000 {
@@ -820,14 +863,11 @@ final class GatewaySyncClient {
             }
             return
         }
-        if let request = CanonicalEventParser.parseServerRequest(root) {
+        if let request = GatewayOpenRequest.parse(root) {
             let stored = attached.values.first(
                 where: { $0.runtimeID == request.sessionID })?.storedID
                 ?? request.sessionID
-            onServerRequest?(request.method, stored, request.params)
-            for handler in requestSubscribers.values {
-                handler(request.method, stored, request.params)
-            }
+            onServerRequest?(stored, request)
             return
         }
         // RPC 回帧：按 id 交续体（error 帧交 refusal）
@@ -848,52 +888,35 @@ final class GatewaySyncClient {
         }
     }
 
-    func canonicalServerRequests(
-        storedSessionID: String
-    ) -> AsyncStream<CanonicalServerRequest> {
-        AsyncStream { continuation in
-            let key = UUID()
-            requestSubscribers[key] = { method, stored, params in
-                if stored == storedSessionID {
-                    continuation.yield(CanonicalServerRequest(method: method, params: params))
-                }
-            }
-            streamFinishers[key] = { continuation.finish() }
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in
-                    self?.requestSubscribers[key] = nil
-                    self?.streamFinishers[key] = nil
-                }
-            }
-        }
-    }
-
-    /// 直播事件流：先回放缓冲里同 admission 的帧（排队轮
-    /// 在前轮驱动期到达的帧不丢），再接直播。无 admission
-    /// 键的帧只走直播、不回放（防旧轮帧串入新轮）。
+    /// Replay this admission's sequenced events before subscribing to live
+    /// updates. A disconnect between the attach and subscription must end
+    /// the stream immediately so the consumer can query prompt.receipt.
     func canonicalEvents(
-        storedSessionID: String, admissionID: String?
+        storedSessionID: String, admissionID: String
     ) -> AsyncStream<CanonicalLiveEvent> {
-        AsyncStream { continuation in
-            let key = UUID()
-            if let admissionID {
-                for event in eventBuffer
-                where event.sessionID == storedSessionID
-                    && event.admissionID == admissionID
-                    && CanonicalReplayPolicy.shouldReplay(event) {
-                    continuation.yield(event)
-                }
+        let key = UUID()
+        return AsyncStream { continuation in
+            guard !storedSessionID.isEmpty, !admissionID.isEmpty else {
+                continuation.finish()
+                return
+            }
+            let replay = eventBuffer.filter {
+                $0.sessionID == storedSessionID && $0.admissionID == admissionID
+                    && CanonicalReplayPolicy.shouldReplay($0)
+            }.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
+            for event in replay { continuation.yield(event) }
+            guard attached[storedSessionID] != nil,
+                  (isReady && socket != nil) || rpcResponderOverride != nil else {
+                continuation.finish()
+                return
             }
             eventSubscribers[key] = { event in
                 guard event.sessionID == storedSessionID else { return }
-                // Cross-turn guard: another admission's frames and
-                // admission-less content frames never enter this
-                // turn's stream (session.info idle notices pass).
-                if let admissionID,
-                   !CanonicalEventGuard.admits(
-                       event, admissionID: admissionID) {
+                if event.type == "session.replay_gap" {
+                    continuation.finish()
                     return
                 }
+                guard CanonicalEventGuard.admits(event, admissionID: admissionID) else { return }
                 continuation.yield(event)
             }
             streamFinishers[key] = { continuation.finish() }
@@ -916,13 +939,19 @@ final class GatewaySyncClient {
         _ hello: GatewayHelloResult,
         task: URLSessionWebSocketTask
     ) async {
+        guard !Task.isCancelled, socket === task else { return }
+        if let requests = hello.openRequests {
+            for window in hello.windows where window.error == nil {
+                restoreOpenRequests(requests, for: window.sessionID, through: window.latestSeq)
+            }
+        }
         let deadline = Date().addingTimeInterval(10)
         var index = 0
         while index < hello.windows.count {
             if Task.isCancelled || socket !== task { return }
             if Date() >= deadline {
                 for window in hello.windows[index...] {
-                    onSnapshotNeeded?(window.sessionID)
+                    requestSnapshot(window.sessionID)
                 }
                 break
             }
@@ -952,40 +981,6 @@ final class GatewaySyncClient {
         saveBook()
     }
 
-    /// hello 失败/超时同 socket 降级（抄 HQ）：不
-    /// 断线、不进退避，按最近 8 游标走 events.since
-    /// 补帧；发送门保持 publish 状态。
-    private func degradeHello(
-        task: URLSessionWebSocketTask
-    ) async {
-        let sessionIDs = Array(book.order.suffix(
-            GatewayWatermarkBook.helloCursorBudget))
-        var index = 0
-        while index < sessionIDs.count {
-            if Task.isCancelled || socket !== task { return }
-            let batch = Array(
-                sessionIDs[index..<min(
-                    index + 2, sessionIDs.count)])
-            let jobs = batch.map { sessionID in
-                Task { [weak self] in
-                    guard let self else { return }
-                    var plan = GatewayRecoveryPlan()
-                    let decision = await self.eventsSince(
-                        sessionID: sessionID, task: task)
-                    plan.replayFinished(decision)
-                    await self.driveRecovery(
-                        plan: &plan,
-                        sessionID: sessionID,
-                        firstDecision: decision,
-                        task: task)
-                }
-            }
-            for job in jobs { await job.value }
-            index += batch.count
-        }
-        saveBook()
-    }
-
     /// ①补帧判定 →（gap/truncated）②快照重读信号 →
     /// ③尾部 events.since 收口。快照本体走既有历史对账，
     /// 本层只发信号并以服务端 latest 重置水位。
@@ -998,6 +993,7 @@ final class GatewaySyncClient {
         var decision = firstDecision
         var appliedSeqs = Set<Int>()
         while true {
+            guard !Task.isCancelled, socket === task else { return }
             // 补帧与实时同入口：正文/任务 ID 交聊天页
             // 应用成功后才记序号（先生核验①）。旧形态
             // 只推进水位丢正文，靠历史重读时好时坏。
@@ -1019,11 +1015,15 @@ final class GatewaySyncClient {
                 decision = await eventsSince(sessionID: sessionID, task: task)
                 plan.replayFinished(decision)
             case .activateSnapshot:
+                // Continue with the tail only once the owning history store confirms its write.
+                var mark: GatewayWatermark?
                 if case .snapshotRequired(let reset, let epoch) = decision {
-                    book.record(sessionID: sessionID, seq: reset, epoch: epoch)
+                    mark = GatewayWatermark(seq: reset, epoch: epoch)
+                } else if case .gapRepair(_, let first) = decision {
+                    mark = GatewayWatermark(seq: max(0, first - 1), epoch: book.marks[sessionID]?.epoch ?? "")
                 }
-                onSnapshotNeeded?(sessionID)
-                plan.snapshotFinished(ok: true)
+                requestSnapshot(sessionID, mark: mark, plan: plan)
+                return
             case .tailSince:
                 if case .applied(_, let newMark) = decision {
                     let epoch = book.marks[sessionID]?.epoch ?? ""
@@ -1061,9 +1061,13 @@ final class GatewaySyncClient {
         ) {
             try? await task.send(.string(frame))
         }
-        guard let box = await awaitResult(id: id, timeout: 10),
+        guard let box = await awaitResult(id: id, timeout: 10), socket === task, !Task.isCancelled,
               let result = box.dict else {
             return .keepCursor(reason: "events-since-no-reply")
+        }
+        if let requests = result["open_requests"] as? [[String: Any]] {
+            restoreOpenRequests(requests.compactMap(GatewayOpenRequest.parse), for: sessionID,
+                                through: (result["latest_seq"] as? NSNumber)?.intValue)
         }
         let events = (result["events"] as? [[String: Any]] ?? [])
             .compactMap(GatewaySessionEvent.parse)
@@ -1084,27 +1088,44 @@ final class GatewaySyncClient {
 
     // MARK: - canonical RPC（二期发送/忙时/未知态/停止/附件）
 
+    private func restoreOpenRequests(_ requests: [GatewayOpenRequest], for sessionID: String, through seq: Int?) {
+        let session = attached[sessionID] ?? attached.values.first { $0.runtimeID == sessionID }
+        let stored = session?.storedID ?? sessionID
+        let matching = requests.filter { $0.sessionID == stored || $0.sessionID == session?.runtimeID }
+        onOpenRequests?(stored, matching, seq)
+    }
+
     enum RPCOutcome {
         case result([String: Any])
         case refused(CanonicalRPCRefusal)
         case unknown
     }
 
-    /// 通用 canonical RPC：明确拒绝与未知态分开——拒绝才
-    /// 证明未受理，超时/断线一律未知（同键重发/receipt 收口）。
+    private func matchesSession(_ result: [String: Any], storedID: String) -> Bool {
+        if let id = result["stored_session_id"] as? String, id != storedID { return false }
+        if let runtime = result["session_id"] as? String,
+           attached.values.contains(where: { $0.runtimeID == runtime && $0.storedID != storedID }) {
+            return false
+        }
+        return true
+    }
+
+    /// A refusal and an unconfirmed write have different retry semantics.
     func rpcOutcome(
         method: String, params: [String: Any], timeout: Double = 30
     ) async -> RPCOutcome {
+        guard !sendUnsupported else { return .unknown }
         if let rpcResponderOverride {
             return await rpcResponderOverride(method, params)
         }
-        guard let socket, isReady else { return .unknown }
+        guard let socket, isReady, sessionAuthority else { return .unknown }
         let id = claimID()
         guard let frame = GatewayHandshake.requestFrame(
             id: id, method: method, params: params) else { return .unknown }
         do { try await socket.send(.string(frame)) } catch { return .unknown }
-        guard let box = await awaitResult(id: id, timeout: timeout)
-        else { return .unknown }
+        guard self.socket === socket, isReady,
+              let box = await awaitResult(id: id, timeout: timeout),
+              self.socket === socket, isReady else { return .unknown }
         if let refusal = box.refusal { return .refused(refusal) }
         guard let dict = box.dict else { return .unknown }
         return .result(dict)
@@ -1141,12 +1162,16 @@ final class GatewaySyncClient {
         }
         guard isReady || rpcResponderOverride != nil
         else { return .unknown }
+        let owner = dialEpoch
+        let connection = socket
         let outcome = await rpcOutcome(
             method: "session.resume",
             params: ["session_id": storedSessionID,
                      "omit_messages": true])
+        guard owner == dialEpoch, socket === connection else { return .unknown }
         switch outcome {
         case .result(let r):
+            guard matchesSession(r, storedID: storedSessionID) else { return .unknown }
             let snapshot = CanonicalSessionSnapshot.parse(r)
             let session = AttachedSession(
                 storedID: storedSessionID,
@@ -1154,9 +1179,11 @@ final class GatewaySyncClient {
                 generation: snapshot.generation,
                 running: snapshot.running,
                 queueHeld: snapshot.queueHeld,
+                supportsQueueHold: r["queue_held"] is Bool,
                 pending: snapshot.pending,
                 lastSequence: snapshot.lastSequence)
             attached[storedSessionID] = session
+            onPromptSnapshot?(storedSessionID, snapshot)
             return .attached(session)
         case .refused(let refusal):
             return .refused(refusal)
@@ -1183,11 +1210,14 @@ final class GatewaySyncClient {
         storedSessionID: String
     ) async -> AttachedSession? {
         guard isReady || rpcResponderOverride != nil else { return nil }
+        let owner = dialEpoch
+        let connection = socket
         let outcome = await rpcOutcome(
             method: "session.resume",
             params: ["session_id": storedSessionID,
                      "omit_messages": true])
-        guard case .result(let r) = outcome else { return nil }
+        guard owner == dialEpoch, socket === connection, case .result(let r) = outcome,
+              matchesSession(r, storedID: storedSessionID) else { return nil }
         let snapshot = CanonicalSessionSnapshot.parse(r)
         let session = AttachedSession(
             storedID: storedSessionID,
@@ -1195,9 +1225,11 @@ final class GatewaySyncClient {
             generation: snapshot.generation,
             running: snapshot.running,
             queueHeld: snapshot.queueHeld,
+            supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence)
         attached[storedSessionID] = session
+        onPromptSnapshot?(storedSessionID, snapshot)
         return session
     }
 
@@ -1211,20 +1243,25 @@ final class GatewaySyncClient {
     /// session_read_only（2026-12-12 真机+探针实锤）——
     /// 可写会话只能由此口新建，不许再 import 落行冒充。
     func createCanonicalSession(
-        title: String?, model: String?, provider: String?
+        title: String?, model: String?, provider: String?, requestID: String
     ) async -> AttachedSession? {
         guard isReady || rpcResponderOverride != nil else { return nil }
-        var params: [String: Any] = ["source": "gui"]
+        guard !requestID.isEmpty else { return nil }
+        var params: [String: Any] = ["source": "gui", "request_id": requestID]
         if let title, !title.isEmpty { params["title"] = title }
         if let model, !model.isEmpty { params["model"] = model }
         if let provider, !provider.isEmpty {
             params["provider"] = provider
         }
+        let owner = dialEpoch
+        let connection = socket
         guard case .result(let r) = await rpcOutcome(
-            method: "session.create", params: params)
+            method: "session.create", params: params),
+              owner == dialEpoch, socket === connection
         else { return nil }
         let snapshot = CanonicalSessionSnapshot.parse(r)
-        guard let storedID = snapshot.storedID ?? snapshot.runtimeID
+        guard let storedID = snapshot.storedID ?? snapshot.runtimeID,
+              !storedID.isEmpty, matchesSession(r, storedID: storedID)
         else { return nil }
         let session = AttachedSession(
             storedID: storedID,
@@ -1232,10 +1269,23 @@ final class GatewaySyncClient {
             generation: snapshot.generation,
             running: snapshot.running,
             queueHeld: snapshot.queueHeld,
+            supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence)
         attached[storedID] = session
         return session
+    }
+
+    private func admission(
+        _ reply: [String: Any], for session: AttachedSession
+    ) -> CanonicalAdmission? {
+        if let ref = reply["ref"] as? [String: Any] {
+            guard let id = ref["session_id"] as? String,
+                  id == session.storedID || id == session.runtimeID else { return nil }
+        }
+        guard let admission = CanonicalAdmission.parse(reply),
+              let id = admission.admissionID, !id.isEmpty else { return nil }
+        return admission
     }
 
     enum SubmitOutcome {
@@ -1264,7 +1314,8 @@ final class GatewaySyncClient {
                 return .refused(CanonicalRPCRefusal(
                     code: "invalid_submission", message: "voice stopped"))
             }
-            guard let admission = CanonicalAdmission.parse(r)
+            guard let admission = admission(r, for: session),
+                  admission.submissionID == nil || admission.submissionID == submissionID
             else { return .unknown }
             if let generation = admission.generation {
                 attached[storedSessionID]?.generation = generation
@@ -1281,7 +1332,7 @@ final class GatewaySyncClient {
         }
     }
 
-    func receipt(storedSessionID: String, admissionID: String)
+    func receipt(storedSessionID: String, admissionID: String, timeout: Double = 15)
         async -> CanonicalAdmission? {
         guard let session = await attach(storedSessionID: storedSessionID)
         else { return nil }
@@ -1289,9 +1340,11 @@ final class GatewaySyncClient {
             .receipt, sessionID: session.runtimeID,
             admissionID: admissionID)
         params["include_result"] = true
-        guard let r = await rpcResult(.receipt, params: params)
+        guard let r = await rpcResult(.receipt, params: params, timeout: timeout),
+              let receipt = admission(r, for: session),
+              receipt.admissionID == admissionID
         else { return nil }
-        return CanonicalAdmission.parse(r)
+        return receipt
     }
 
     func resolveUnknown(storedSessionID: String, admissionID: String,
@@ -1300,74 +1353,91 @@ final class GatewaySyncClient {
               let gen = generation ?? session.generation,
               let r = await rpcResult(.resolveUnknown, params: CanonicalWire.params(
                 .resolveUnknown, sessionID: session.runtimeID,
-                admissionID: admissionID, generation: gen))
+                admissionID: admissionID, generation: gen)),
+              let receipt = admission(r, for: session), receipt.admissionID == admissionID
         else { return nil }
-        return CanonicalAdmission.parse(r)
+        return receipt
     }
 
-    /// session.steer 结果三分：已吸收（queued/
-    /// redirected）／证明未吸收（status=rejected、
-    /// RPC 明确拒绝、或根本没发出去）／未知（传输
-    /// 中断回执丢失，可能已吸收——不许冒充未注入
-    /// 诱导换路重发，调用方停泊对账）。
     enum SteerOutcome: Equatable {
         case absorbed
+        case pendingStep
+        case nextTurn
+        case voiceStopped
         case notAbsorbed
         case unknown
     }
 
-    func steer(storedSessionID: String, text: String,
-               generation: Int?) async -> SteerOutcome {
-        // 代次必须新鲜：attach 缓存的 generation 不随
-        // 事件更新，旧代次 steer 必吃 stale_generation
-        let fresh = await refreshSnapshot(
-            storedSessionID: storedSessionID)
-        var session = fresh
-        if session == nil {
-            session = await attach(storedSessionID: storedSessionID)
-        }
-        guard let session,
-              let gen = fresh?.generation ?? generation
-                ?? session.generation
+    /// session.redirect 仅在明确未投递时才允许切换到 session.steer。
+    /// 后者可在 agent 尚未创建时把文字绑定到同一代次的下一步。
+    func steer(
+        session: AttachedSession, text: String, target: RunLedgerEntry,
+        currentTarget: @MainActor () -> RunLedgerEntry?
+    ) async -> SteerOutcome {
+        guard let generation = session.generation, generation == target.executionGeneration,
+              session.redirectTarget(target.runID, run: target) != nil, !Task.isCancelled
         else { return .notAbsorbed }
-        switch await rpcOutcome(
-            method: CanonicalVerb.steer.rawValue,
-            params: CanonicalWire.params(
-                .steer, sessionID: session.runtimeID,
-                text: text, generation: gen),
-            timeout: 15
-        ) {
-        case .result(let r):
-            switch r["status"] as? String {
-            case "queued", "redirected":
-                return .absorbed
-            case "rejected":
-                return .notAbsorbed
-            default:
+        let epoch = dialEpoch
+        let connection = socket
+        for verb in [CanonicalVerb.redirect, .steer] {
+            if verb == .steer {
+                guard epoch == dialEpoch, socket === connection, !Task.isCancelled,
+                      let fresh = await refreshSnapshot(storedSessionID: session.storedID),
+                      epoch == dialEpoch, socket === connection, !Task.isCancelled,
+                      fresh.runtimeID == session.runtimeID, fresh.generation == generation,
+                      let current = fresh.redirectTarget(target.runID, run: currentTarget()),
+                      current.userEntryID == target.userEntryID,
+                      current.idempotencyKey == target.idempotencyKey
+                else { return .notAbsorbed }
+            }
+            let result = await rpcOutcome(
+                method: verb.rawValue,
+                params: CanonicalWire.params(
+                    verb, sessionID: session.runtimeID, text: text, generation: generation),
+                timeout: 20)
+            switch result {
+            case .result(let response):
+                if response["voice_stopped"] as? Bool == true { return .voiceStopped }
+                guard response["execution_generation"] as? Int == generation,
+                      response["text"] as? String == text else { return .unknown }
+                switch response["status"] as? String {
+                case "redirected": return .absorbed
+                case "queued": return verb == .steer ? .pendingStep : .nextTurn
+                case "rejected":
+                    // 普通 rejected 可能是 agent 收到后确认超时，不能换路再发。
+                    guard response["delivered"] as? Bool == false else { return .unknown }
+                    if verb == .redirect { continue }
+                    return .notAbsorbed
+                default: return .unknown
+                }
+            case .refused(let refusal):
+                return refusal.provesNotAccepted || ["unsupported_control", "execution_not_ready"].contains(refusal.code)
+                    ? .notAbsorbed : .unknown
+            case .unknown:
                 return .unknown
             }
-        case .refused:
-            return .notAbsorbed
-        case .unknown:
-            return .unknown
         }
+        return .notAbsorbed
     }
 
+    /// A refresh may already describe the next turn. Never borrow its generation.
     func interrupt(storedSessionID: String, generation: Int?,
-                   holdQueue: Bool = true) async -> Bool {
-        let fresh = await refreshSnapshot(
-            storedSessionID: storedSessionID)
-        var session = fresh
-        if session == nil {
-            session = await attach(storedSessionID: storedSessionID)
+                   admissionID: String?, holdQueue: Bool = true) async -> Bool {
+        guard let admissionID, !admissionID.isEmpty,
+              let fresh = await refreshSnapshot(storedSessionID: storedSessionID),
+              fresh.running, let gen = fresh.generation else { return false }
+        let target = fresh.pending.first { $0.admissionID == admissionID }
+        if let target {
+            guard target.status == .started, !target.steering,
+                  target.generation == nil || target.generation == gen else { return false }
+        } else if fresh.pending.contains(where: { $0.status == .started }) || generation == nil {
+            return false
         }
-        guard let session,
-              let gen = fresh?.generation ?? generation
-                ?? session.generation
-        else { return false }
-        return await rpcResult(.interrupt, params: CanonicalWire.params(
-            .interrupt, sessionID: session.runtimeID,
-            generation: gen, holdQueue: holdQueue)) != nil
+        guard generation == nil || generation == gen else { return false }
+        let result = await rpcResult(.interrupt, params: CanonicalWire.params(
+            .interrupt, sessionID: fresh.runtimeID, generation: gen,
+            holdQueue: fresh.supportsQueueHold && holdQueue ? true : nil))
+        return result != nil
     }
 
     /// 取消排队：只认终局 cancelled。真服对已开跑的
@@ -1380,30 +1450,62 @@ final class GatewaySyncClient {
                 .cancel, sessionID: session.runtimeID,
                 admissionID: admissionID))
         else { return false }
-        guard let admission = CanonicalAdmission.parse(r)
+        guard let admission = admission(r, for: session), admission.admissionID == admissionID
         else { return false }
         return admission.status == .cancelled
             || admission.outcome == "cancelled"
     }
 
     func resumeQueue(storedSessionID: String) async -> Bool {
-        guard let session = await attach(storedSessionID: storedSessionID)
-        else { return false }
-        return await rpcResult(.resumeQueue, params: CanonicalWire.params(
-            .resumeQueue, sessionID: session.runtimeID)) != nil
+        guard let session = await refreshSnapshot(storedSessionID: storedSessionID) else { return false }
+        // Another device or an accepted submit may already have released it.
+        guard session.supportsQueueHold else { return false }
+        guard session.queueHeld else { return true }
+        if let receipt = await rpcResult(.resumeQueue, params: CanonicalWire.params(
+            .resumeQueue, sessionID: session.runtimeID)),
+           receipt["queue_held"] as? Bool != true,
+           (receipt["session_id"] as? String ?? session.runtimeID) == session.runtimeID,
+           !["failed", "error", "rejected"].contains(receipt["status"] as? String ?? "") { return true }
+        guard let checked = await refreshSnapshot(storedSessionID: storedSessionID) else { return false }
+        return checked.supportsQueueHold && !checked.queueHeld
+    }
+
+    /// A canonical approval/clarification receipt must name the prompt.
+    private func promptOutcome(_ outcome: RPCOutcome, id: String) -> RPCOutcome {
+        guard case .result(let result) = outcome else { return outcome }
+        guard result["prompt_id"] as? String == id,
+              let status = result["status"] as? String, ["resolved", "already_resolved"].contains(status)
+        else { return .unknown }
+        return outcome
     }
 
     func approveOutcome(storedSessionID: String, generation: Int?,
-                        promptID: String, choice: String)
+                        promptID: String, choice: String, serverRequestID: String? = nil,
+                        isCurrent: @MainActor () -> Bool = { true })
         async -> RPCOutcome {
-        guard let session = await attach(storedSessionID: storedSessionID),
-              let gen = generation ?? session.generation
-        else { return .unknown }
+        let owner = dialEpoch
+        guard isCurrent(), let session = await attach(storedSessionID: storedSessionID),
+              owner == dialEpoch, isCurrent() else { return .unknown }
+        if let serverRequestID {
+            // A JSON-RPC reply has no receipt. Only the withdrawal / a fresh snapshot
+            // can establish that the request went away, never who chose what.
+            let reply: [String: Any] = [
+                "jsonrpc": "2.0", "id": serverRequestID, "result": ["choice": choice],
+            ]
+            guard let socket, isReady, let data = try? JSONSerialization.data(withJSONObject: reply)
+            else { return .unknown }
+            do { try await socket.send(.string(String(decoding: data, as: UTF8.self))) }
+            catch { return .unknown }
+            guard owner == dialEpoch, self.socket === socket else { return .unknown }
+            if isCurrent() { _ = await refreshSnapshot(storedSessionID: storedSessionID) }
+            return .unknown
+        }
+        guard let gen = generation ?? session.generation else { return .unknown }
         var params = CanonicalWire.params(
             .submit, sessionID: session.runtimeID, generation: gen)
         params["prompt_id"] = promptID
         params["choice"] = choice
-        return await rpcOutcome(method: "approval.respond", params: params)
+        return promptOutcome(await rpcOutcome(method: "approval.respond", params: params), id: promptID)
     }
 
     func approve(storedSessionID: String, generation: Int?,
@@ -1413,23 +1515,36 @@ final class GatewaySyncClient {
             promptID: promptID, choice: choice).isResult
     }
 
-    func clarifyRespond(storedSessionID: String, generation: Int?,
-                        promptID: String, answer: String) async -> Bool {
-        guard let session = await attach(storedSessionID: storedSessionID),
-              let gen = generation ?? session.generation
-        else { return false }
+    func clarifyOutcome(storedSessionID: String, generation: Int?,
+                        promptID: String, answer: String, serverRequestID: String? = nil,
+                        isCurrent: @MainActor () -> Bool = { true }) async -> RPCOutcome {
+        let owner = dialEpoch
+        guard isCurrent(), let session = await attach(storedSessionID: storedSessionID),
+              owner == dialEpoch, isCurrent() else { return .unknown }
+        if let serverRequestID {
+            let params: [String: Any] = [
+                "request_id": serverRequestID, "question_id": promptID,
+                "answer": answer.isEmpty ? NSNull() as Any : answer,
+            ]
+            let outcome = await rpcOutcome(method: "clarify.lock", params: params)
+            guard case .result(let result) = outcome else { return outcome }
+            guard let status = result["status"] as? String, ["ok", "expired"].contains(status) else { return .unknown }
+            return outcome
+        }
+        guard let gen = generation ?? session.generation else { return .unknown }
         var params = CanonicalWire.params(
             .submit, sessionID: session.runtimeID, generation: gen)
         params["prompt_id"] = promptID
         params["answer"] = answer
-        return await rpcOutcome(method: "clarify.respond",
-                                params: params).isResult
+        return promptOutcome(await rpcOutcome(method: "clarify.respond", params: params), id: promptID)
     }
 
-    /// 附件暂存三分：已暂存／明确拒绝（带拒绝码，
-    /// 调用方只认 session_read_only 换路）／未知
-    /// （传输中断、回文残缺、attach 未成——停泊同路
-    /// 重试，不许冒充只读换 API 首轮）
+    func clarifyRespond(storedSessionID: String, generation: Int?, promptID: String, answer: String) async -> Bool {
+        await clarifyOutcome(storedSessionID: storedSessionID, generation: generation,
+                             promptID: promptID, answer: answer).isResult
+    }
+
+    /// 附件暂存结果。未知即保留记录，禁止另开通道重发。
     enum AttachmentStageOutcome<Value> {
         case staged(Value)
         case refused(code: String)
@@ -1646,5 +1761,66 @@ private final class GatewayResumeOnceBox<Value: Sendable>: @unchecked Sendable {
         let taken = continuation
         continuation = nil
         return taken
+    }
+}
+
+/// One foreground reader owns one receipt check at a time. New activity
+/// defers the next check without creating a timer for every streamed token.
+@MainActor
+final class ForegroundReceiptWatch {
+    private let silence: Duration
+    private var nextCheck = ContinuousClock.now
+    private var wake: Task<Void, Never>?
+    private(set) var finished = false
+
+    init(silence: Duration = .seconds(3)) {
+        self.silence = silence
+    }
+
+    func noteActivity() {
+        nextCheck = .now.advanced(by: silence)
+    }
+
+    func requestCheck() {
+        nextCheck = .now
+        wake?.cancel()
+    }
+
+    func finish() {
+        finished = true
+        wake?.cancel()
+    }
+
+    /// Nil means the subscription ended or its owner changed. A time limit
+    /// only ends this watch, never the server-side turn.
+    func poll(
+        for budget: TimeInterval,
+        isCurrent: () -> Bool,
+        receipt: () async -> CanonicalAdmission?,
+        onActive: (CanonicalAdmission) -> Void
+    ) async -> CanonicalAdmission? {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(budget))
+        while !Task.isCancelled, !finished, isCurrent(), ContinuousClock.now < deadline {
+            if ContinuousClock.now < nextCheck {
+                let until = min(deadline, nextCheck)
+                let alarm = Task<Void, Never> {
+                    try? await Task.sleep(until: until, clock: .continuous)
+                }
+                wake = alarm
+                await withTaskCancellationHandler {
+                    await alarm.value
+                } onCancel: { alarm.cancel() }
+                wake = nil
+                continue
+            }
+            let admission = await receipt()
+            guard !Task.isCancelled, !finished, isCurrent() else { return nil }
+            // A missing reply or a nonterminal receipt must never spin.
+            nextCheck = .now.advanced(by: silence)
+            guard let admission else { continue }
+            if admission.status.isTerminal || admission.status == .unknown { return admission }
+            onActive(admission)
+        }
+        return nil
     }
 }

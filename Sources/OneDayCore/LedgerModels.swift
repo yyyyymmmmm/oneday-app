@@ -1,14 +1,6 @@
 import Foundation
 
-/// 工作台账读面契约模型（规格 work-ledger-design-
-/// 20261110.md §5，OneDay 插件读面）：
-/// GET /ledger（?since=seq 增量）／GET /ledger/summary
-/// ／GET /ledger/{id}，均挂 /api/oneday-bridge 下、
-/// 单钥口径不变。插件 ledger 面为字段真源；解码一律宽容：
-/// 可选字段缺失给缺省、未知枚举原文保留不炸表、
-/// 时间戳按桥侧 _ledger_norm_ts 同口径归一（毫秒
-/// 级数值 ÷1000）。本文件只放 DTO＋纯派生，网络
-/// 与状态在 App 层。
+/// 中枢活动的显示模型。应用层将本机执行证据和 Dashboard 插件记录映射为 LedgerItem。
 
 // MARK: - 时刻归一
 
@@ -231,22 +223,6 @@ public struct LedgerHistoryEntry: Equatable, Sendable {
     }
 }
 
-/// 语义步一行（服务端 2.25.0 契约，条目出口
-/// stepsHuman）：与条目原始步骤按序一一对应的模型
-/// 人话步——humanTitle 是步名（详情步名解析链的第
-/// 一优先），humanNote 是可选的步下副行（说清这步
-/// 做了什么）。服务端未生成时整段缺省，客户端步名
-/// 走回落链（步自带名→规则名），不许拿空标题顶位
-public struct LedgerHumanStep: Equatable, Sendable {
-    public let humanTitle: String
-    public let humanNote: String?
-
-    public init(humanTitle: String, humanNote: String?) {
-        self.humanTitle = humanTitle
-        self.humanNote = humanNote
-    }
-}
-
 // MARK: - 条目
 
 public struct LedgerItem: Equatable, Identifiable, Sendable {
@@ -284,16 +260,8 @@ public struct LedgerItem: Equatable, Identifiable, Sendable {
     public let correctedBy: String?
     /// 仅详情面带（列表面桥侧剥除）
     public let history: [LedgerHistoryEntry]
-    /// 收口总结段（服务端 2.25.0 契约）：与标题同一
-    /// 条生成线产出的整段人话总结（做了什么、结果
-    /// 如何），详情页首位渲染、有段时顶替现行一句
-    /// 话摘要。旧服务端无此字段恒 nil，视图回落现
-    /// 行 detailSummary 一句话口径，不许空白
+    /// Optional summary from the underlying receipt.
     public let detailSummary: String?
-    /// 语义步（服务端 2.25.0 契约）：与本条目原始
-    /// 步骤按序对应的模型人话步；未生成时为空数组，
-    /// 步名走回落链（见 LedgerBoard.threadStepRows）
-    public let stepsHuman: [LedgerHumanStep]
 
     /// 内部系统任务判定（§名下状态行改造 2026-11-26 定规）：
     /// 动态调研/内部系统流程等不进活动流水——按标题特征判别
@@ -331,8 +299,7 @@ public struct LedgerItem: Equatable, Identifiable, Sendable {
         failReason: LedgerFailReason?, evidenceLagging: Bool,
         lastSeq: Int, sessionId: String?, runId: String?,
         correctedBy: String?, history: [LedgerHistoryEntry],
-        detailSummary: String? = nil,
-        stepsHuman: [LedgerHumanStep] = []
+        detailSummary: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -356,7 +323,6 @@ public struct LedgerItem: Equatable, Identifiable, Sendable {
         self.correctedBy = correctedBy
         self.history = history
         self.detailSummary = detailSummary
-        self.stepsHuman = stepsHuman
     }
 
     /// 工具调用子计数（缺省 nil＝未结算，不显示）
@@ -369,10 +335,7 @@ public struct LedgerItem: Equatable, Identifiable, Sendable {
 
 // MARK: - 计数摘要
 
-/// GET /ledger 的 counts 与 GET /ledger/summary 共
-/// 用一形：前者是桥 summary() 原形（无 degraded），
-/// 后者多带 degraded／collector 段——同一结构宽容
-/// 解码，缺失按缺省收
+/// 活动计数摘要。
 public struct LedgerSummary: Equatable, Sendable {
     /// 正在进行（queued＋running，桥侧口径；待审批
     /// 不混入，见规格 §4.2）
@@ -417,8 +380,7 @@ public struct LedgerSummary: Equatable, Sendable {
     }
 }
 
-/// GET /ledger 回执（全量与 ?since 增量同形：增量时
-/// items 只含变更条目，snapshotSeq 为当前账序）
+/// 混合活动列表的存储快照。
 public struct LedgerListResponse: Equatable, Sendable {
     public let items: [LedgerItem]
     public let snapshotSeq: Int
@@ -439,375 +401,6 @@ public struct LedgerListResponse: Equatable, Sendable {
         self.collectorHeartbeatAt = collectorHeartbeatAt
         self.serverNow = serverNow
         self.counts = counts
-    }
-}
-
-// MARK: - 线程详情（GET /ledger/threads/{id}）
-
-/// 线程原始步一行（服务端 _ledger_thread_steps 的
-/// 异形字典宽容收口）：运行步＝{tool, preview, ok?}、
-/// 审批步＝{action, object, result}、变迁步＝
-/// {action: "from → to", at, by, note?}、截断尾行＝
-/// {summary}。字段全可选、缺哪个省哪个——步的呈现
-/// 派生（步名解析链/相位/步长）在 LedgerBoard，
-/// 本处只如实搬运端点给了什么
-public struct LedgerThreadStep: Equatable, Sendable {
-    public let tool: String?
-    public let preview: String?
-    /// 工具结果成败（结果未回/未记录时缺省 nil）
-    public let ok: Bool?
-    public let action: String?
-    public let object: String?
-    public let result: String?
-    /// epoch 秒（只有变迁步带；运行步端点无时刻）
-    public let at: Double?
-    public let by: String?
-    public let note: String?
-    /// 截断尾行文案（「共 N 步，仅显示前 50 步」）
-    public let summary: String?
-    /// 步自带人话名（防御位：步字典自带 humanTitle/
-    /// title/label 时，步名解析链排规则名之前）
-    public let ownTitle: String?
-    /// 失败标记（字符串原文或 {category} 字典，两形
-    /// 归一到一串分类词；无失败为 nil）
-    public let failReason: String?
-
-    public init(
-        tool: String?, preview: String?, ok: Bool?,
-        action: String?, object: String?, result: String?,
-        at: Double?, by: String?, note: String?,
-        summary: String?, ownTitle: String?,
-        failReason: String?
-    ) {
-        self.tool = tool
-        self.preview = preview
-        self.ok = ok
-        self.action = action
-        self.object = object
-        self.result = result
-        self.at = at
-        self.by = by
-        self.note = note
-        self.summary = summary
-        self.ownTitle = ownTitle
-        self.failReason = failReason
-    }
-}
-
-/// 线程分段（服务端 2.26.0 _ledger_thread_detail
-/// 的 segments 数组一项）：一个用户任务（根条目）
-/// 内部按成员条目切段——kind 为 turn（用户回合）
-/// 或 delegation（委派批次续接段），其余成员类别
-/// 原样带出。stepStart/stepCount 是本段在全量步
-/// 序列（截断前）中的偏移与长度，客户端据此把已
-/// 下发的 steps 切回段里（分组口径在 Ledger-
-/// Threading.stepGroups）
-public struct LedgerThreadSegment: Equatable, Sendable {
-    public let itemId: String?
-    public let kind: String
-    public let title: String
-    public let status: String?
-    public let startedAt: Double?
-    public let endedAt: Double?
-    public let stepStart: Int
-    public let stepCount: Int
-
-    public var isDelegation: Bool { kind == "delegation" }
-
-    public init(
-        itemId: String?, kind: String, title: String,
-        status: String?, startedAt: Double?,
-        endedAt: Double?, stepStart: Int, stepCount: Int
-    ) {
-        self.itemId = itemId
-        self.kind = kind
-        self.title = title
-        self.status = status
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.stepStart = stepStart
-        self.stepCount = stepCount
-    }
-}
-
-/// 分段分组（LedgerThreading.stepGroups 的产物）：
-/// 一段＋它在已下发 steps 中的下标集（下标与呈现
-/// 行 index 同序，视图按下标取行渲染）
-public struct LedgerThreadStepGroup: Equatable, Sendable {
-    public let segment: LedgerThreadSegment
-    public var stepIndices: [Int]
-
-    public init(
-        segment: LedgerThreadSegment, stepIndices: [Int]
-    ) {
-        self.segment = segment
-        self.stepIndices = stepIndices
-    }
-}
-
-/// 线程详情回执（服务端 _ledger_thread_detail 同
-/// 形）：线程本体字段＋steps（原始步，上限 50）＋
-/// stepsTotal＋items（成员条目详情）。2.25.0 契约
-/// 字段两处都宽容接：线程级 stepsHuman/detail-
-/// Summary 与成员条目自带同名字段（解析优先序在
-/// LedgerThreading）；旧服务端两处皆无，步名与摘
-/// 要全走回落链，页面不许因此空白或倒退。
-/// 2.26.0 增补：segments 分段数组＋rootItemId（根
-/// 条目 id）——旧服务端皆无，segments 缺失时详情
-/// 页回落整段平铺（274 口径），不许因此空白
-public struct LedgerThreadDetail: Equatable, Sendable {
-    public let threadId: String
-    public let prototype: String?
-    public let inProgress: Bool
-    /// 线程状态原文（代表条目的 status）
-    public let status: String?
-    public let startedAt: Double?
-    public let endedAt: Double?
-    public let steps: [LedgerThreadStep]
-    public let stepsTotal: Int
-    /// 线程级语义步（与 steps 按序对应；服务端若把
-    /// 语义步挂在成员条目上，本字段为空、由
-    /// LedgerThreading 按成员序拼接）
-    public let stepsHuman: [LedgerHumanStep]
-    /// 线程级总结段（成员条目自带同名字段时优先
-    /// 成员，见 LedgerThreading.detailSummary）
-    public let detailSummary: String?
-    public let items: [LedgerItem]
-    /// 分段数组（2.26.0；旧服务端为空，详情回落平铺）
-    public let segments: [LedgerThreadSegment]
-    /// 根条目 id（2.26.0 线程 dict 增补；旧服务端为 nil）
-    public let rootItemId: String?
-
-    public init(
-        threadId: String, prototype: String?,
-        inProgress: Bool, status: String?,
-        startedAt: Double?, endedAt: Double?,
-        steps: [LedgerThreadStep], stepsTotal: Int,
-        stepsHuman: [LedgerHumanStep],
-        detailSummary: String?, items: [LedgerItem],
-        segments: [LedgerThreadSegment] = [],
-        rootItemId: String? = nil
-    ) {
-        self.threadId = threadId
-        self.prototype = prototype
-        self.inProgress = inProgress
-        self.status = status
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.steps = steps
-        self.stepsTotal = stepsTotal
-        self.stepsHuman = stepsHuman
-        self.detailSummary = detailSummary
-        self.items = items
-        self.segments = segments
-        self.rootItemId = rootItemId
-    }
-}
-
-/// 线程身份与契约字段解析（与服务端 activity_feed
-/// 的 classify_item＋thread_key 逐条同规——服务端
-/// 按此把条目组进线程，客户端按此反算 threadId 去
-/// 拉详情；两边必须同规，改一处先对另一处）
-public enum LedgerThreading {
-    /// 条目所属线程的 threadId；服务端不组线程的条
-    /// 目（job/monitor/device/未知类别、无会话锚或
-    /// 网关无状态会话的运行/审批）返回 nil——这类条
-    /// 目详情页不发线程请求、步区走 history 回落
-    public static func threadID(for item: LedgerItem) -> String? {
-        switch item.kind {
-        case .run:
-            // classify：无会话锚或 run_ 网关会话不入流
-            guard let sessionId = item.sessionId,
-                  !sessionId.isEmpty,
-                  !sessionId.hasPrefix("run_")
-            else { return nil }
-            let runId: String
-            if item.id.hasPrefix("run:") {
-                runId = nonEmpty(item.runId)
-                    ?? String(item.id.dropFirst("run:".count))
-            } else {
-                runId = nonEmpty(item.runId) ?? item.id
-            }
-            return "thread:run:\(runId)"
-        case .approval:
-            // classify：审批同样以会话锚为准入（锚即
-            // thread_key 的 anchor 第一优先）
-            guard let sessionId = item.sessionId,
-                  !sessionId.isEmpty,
-                  !sessionId.hasPrefix("run_")
-            else { return nil }
-            return "thread:appr:\(sessionId)"
-        case .kanban:
-            let taskId = nonEmpty(item.link?.targetId)
-                ?? (item.id.hasPrefix("task:")
-                    ? String(item.id.dropFirst("task:".count))
-                    : item.id)
-            return "thread:kanban:\(taskId)"
-        default:
-            return nil
-        }
-    }
-
-    /// 语义步解析：线程级整段优先；缺省时按成员序
-    /// （回执 items 与 steps 的拼接序同为 itemIds
-    /// 序）拼接各成员自带 stepsHuman——两处都空回
-    /// 空数组，步名全走回落链
-    public static func humanSteps(
-        for detail: LedgerThreadDetail
-    ) -> [LedgerHumanStep] {
-        if !detail.stepsHuman.isEmpty {
-            return detail.stepsHuman
-        }
-        return detail.items.flatMap { $0.stepsHuman }
-    }
-
-    /// 分段分组（2.26.0）：把已下发的 steps 按
-    /// segments 的偏移切回各段——返回 nil＝形状不
-    /// 可信（无段／段偏移不连续／段覆盖与 stepsTotal
-    /// 对不上），调用方整段回落平铺（274 口径），不
-    /// 许半分段半平铺。步下标与 detail.steps 及呈现
-    /// 行（LedgerBoard.threadStepRows 的 index）同
-    /// 序；服务端截断时（stepsTotal＞50）段范围按截
-    /// 断前偏移给、超出已下发部分自然收空，截断尾
-    /// 行（summary 伪步）挂到末组尾随
-    public static func stepGroups(
-        for detail: LedgerThreadDetail
-    ) -> [LedgerThreadStepGroup]? {
-        let segments = detail.segments
-        guard !segments.isEmpty else { return nil }
-        var expected = 0
-        for segment in segments {
-            guard segment.stepStart == expected,
-                  segment.stepCount >= 0
-            else { return nil }
-            expected += segment.stepCount
-        }
-        guard expected == detail.stepsTotal else {
-            return nil
-        }
-        // 已下发的真步数：截断时 steps 尾多挂一行
-        // summary 伪步（下标＝截断位），真步只到截断位
-        let served = detail.steps.count
-        let hasTail = served > 0
-            && detail.steps[served - 1].summary != nil
-            && detail.stepsTotal > served - 1
-        let realServed = hasTail ? served - 1 : served
-        var groups: [LedgerThreadStepGroup] = []
-        for segment in segments {
-            let start = segment.stepStart
-            let end = min(start + segment.stepCount, realServed)
-            let indices = start < end
-                ? Array(start..<end) : []
-            groups.append(
-                LedgerThreadStepGroup(
-                    segment: segment, stepIndices: indices
-                )
-            )
-        }
-        if hasTail, !groups.isEmpty {
-            groups[groups.count - 1].stepIndices.append(
-                served - 1
-            )
-        }
-        return groups
-    }
-
-    /// 总结段解析：本条目成员自带优先，其次线程级
-    /// 同名字段；空白段视为无段（回 nil 走旧口径）
-    public static func detailSummary(
-        for detail: LedgerThreadDetail, itemID: String
-    ) -> String? {
-        if let member = detail.items.first(where: {
-            $0.id == itemID
-        }), let text = nonEmpty(member.detailSummary) {
-            return text
-        }
-        return nonEmpty(detail.detailSummary)
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let value,
-              !value.trimmingCharacters(
-                  in: .whitespacesAndNewlines
-              ).isEmpty
-        else { return nil }
-        return value
-    }
-}
-
-// MARK: - 上报请求体（POST /ledger/report）
-
-/// App 主通道上报体（规格 §2.1，桥 apply_app_report
-/// 口径）：runId 必填；开始／心跳（stillRunning）／
-/// 终态（terminal）三形态共用一形，桥按字段分流。
-/// failReason 的 category 只许桥侧六类原文，拿不准
-/// 时走 error 原文让桥分类，不在客户端硬归类
-public struct LedgerReportRequest: Encodable, Sendable {
-    public var runId: String
-    public var sessionId: String?
-    public var startedAt: Double?
-    public var titleSeed: String?
-    public var queued: Bool?
-    public var stillRunning: Bool?
-    /// completed／failed／cancelled（桥校验 TERMINAL）
-    public var terminal: String?
-    public var endedAt: Double?
-    public var failCategory: String?
-    public var failExcerpt: String?
-    public var error: String?
-
-    public init(
-        runId: String, sessionId: String? = nil,
-        startedAt: Double? = nil, titleSeed: String? = nil,
-        queued: Bool? = nil, stillRunning: Bool? = nil,
-        terminal: String? = nil, endedAt: Double? = nil,
-        failCategory: String? = nil, failExcerpt: String? = nil,
-        error: String? = nil
-    ) {
-        self.runId = runId
-        self.sessionId = sessionId
-        self.startedAt = startedAt
-        self.titleSeed = titleSeed
-        self.queued = queued
-        self.stillRunning = stillRunning
-        self.terminal = terminal
-        self.endedAt = endedAt
-        self.failCategory = failCategory
-        self.failExcerpt = failExcerpt
-        self.error = error
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case runId, sessionId, startedAt, titleSeed, queued
-        case stillRunning, terminal, endedAt, failReason, error
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(runId, forKey: .runId)
-        try container.encodeIfPresent(sessionId, forKey: .sessionId)
-        try container.encodeIfPresent(startedAt, forKey: .startedAt)
-        try container.encodeIfPresent(titleSeed, forKey: .titleSeed)
-        try container.encodeIfPresent(queued, forKey: .queued)
-        try container.encodeIfPresent(
-            stillRunning, forKey: .stillRunning
-        )
-        try container.encodeIfPresent(terminal, forKey: .terminal)
-        try container.encodeIfPresent(endedAt, forKey: .endedAt)
-        if let failCategory {
-            var reason = container.nestedContainer(
-                keyedBy: FailReasonKeys.self, forKey: .failReason
-            )
-            try reason.encode(failCategory, forKey: .category)
-            try reason.encodeIfPresent(
-                failExcerpt, forKey: .excerpt
-            )
-        }
-        try container.encodeIfPresent(error, forKey: .error)
-    }
-
-    private enum FailReasonKeys: String, CodingKey {
-        case category, excerpt
     }
 }
 
@@ -1000,123 +593,6 @@ extension LedgerItem: Decodable {
         detailSummary = ledgerString(
             container, ["detailSummary", "detail_summary"]
         )
-        stepsHuman = (try? container.decode(
-            [LedgerHumanStep].self,
-            forKey: LedgerAnyKey("stepsHuman")
-        )) ?? (try? container.decode(
-            [LedgerHumanStep].self,
-            forKey: LedgerAnyKey("steps_human")
-        )) ?? []
-    }
-}
-
-extension LedgerHumanStep: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        humanTitle = ledgerString(
-            container, ["humanTitle", "human_title"]
-        ) ?? ""
-        humanNote = ledgerString(
-            container, ["humanNote", "human_note"]
-        )
-    }
-}
-
-extension LedgerThreadStep: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        tool = ledgerString(container, ["tool"])
-        preview = ledgerString(container, ["preview"])
-        ok = ledgerBool(container, ["ok"])
-        action = ledgerString(container, ["action"])
-        object = ledgerString(container, ["object"])
-        result = ledgerString(container, ["result"])
-        at = ledgerEpoch(container, ["at"])
-        by = ledgerString(container, ["by"])
-        note = ledgerString(container, ["note"])
-        summary = ledgerString(container, ["summary"])
-        ownTitle = ledgerString(
-            container, ["humanTitle", "human_title", "title", "label"]
-        )
-        // failReason 两形：字符串原文直收；字典形取
-        // category（与条目 failReason 同口径）
-        if let text = ledgerString(container, ["failReason"]) {
-            failReason = text
-        } else if container.contains(LedgerAnyKey("failReason")),
-                  !(try container.decodeNil(
-                      forKey: LedgerAnyKey("failReason")
-                  )) {
-            failReason = try container.decode(
-                LedgerFailReason.self,
-                forKey: LedgerAnyKey("failReason")
-            ).category
-        } else {
-            failReason = nil
-        }
-    }
-}
-
-extension LedgerThreadDetail: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        threadId = ledgerString(
-            container, ["threadId", "thread_id"]
-        ) ?? ""
-        prototype = ledgerString(container, ["prototype"])
-        inProgress = ledgerBool(
-            container, ["inProgress", "in_progress"]
-        ) ?? false
-        status = ledgerString(container, ["status"])
-        startedAt = ledgerEpoch(
-            container, ["startedAt", "started_at"]
-        )
-        endedAt = ledgerEpoch(container, ["endedAt", "ended_at"])
-        steps = (try? container.decode(
-            [LedgerThreadStep].self, forKey: LedgerAnyKey("steps")
-        )) ?? []
-        stepsTotal = ledgerInt(
-            container, ["stepsTotal", "steps_total"]
-        ) ?? steps.count
-        stepsHuman = (try? container.decode(
-            [LedgerHumanStep].self,
-            forKey: LedgerAnyKey("stepsHuman")
-        )) ?? (try? container.decode(
-            [LedgerHumanStep].self,
-            forKey: LedgerAnyKey("steps_human")
-        )) ?? []
-        detailSummary = ledgerString(
-            container, ["detailSummary", "detail_summary"]
-        )
-        items = (try? container.decode(
-            [LedgerItem].self, forKey: LedgerAnyKey("items")
-        )) ?? []
-        segments = (try? container.decode(
-            [LedgerThreadSegment].self,
-            forKey: LedgerAnyKey("segments")
-        )) ?? []
-        rootItemId = ledgerString(
-            container, ["rootItemId", "root_item_id"]
-        )
-    }
-}
-
-extension LedgerThreadSegment: Decodable {
-    public init(from decoder: Decoder) throws {
-        let container = try ledgerContainer(decoder)
-        itemId = ledgerString(container, ["itemId", "item_id"])
-        kind = ledgerString(container, ["kind"]) ?? "turn"
-        title = ledgerString(container, ["title"]) ?? ""
-        status = ledgerString(container, ["status"])
-        startedAt = ledgerEpoch(
-            container, ["startedAt", "started_at"]
-        )
-        endedAt = ledgerEpoch(container, ["endedAt", "ended_at"])
-        stepStart = ledgerInt(
-            container, ["stepStart", "step_start"]
-        ) ?? 0
-        stepCount = ledgerInt(
-            container, ["stepCount", "step_count"]
-        ) ?? 0
     }
 }
 

@@ -99,12 +99,8 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
         fileSize.map(FileSizeText.compact)
     }
 
-    /// 本服票据地址形态（对位清单 §2.2⑤）：路径是
-    /// /api/files/download 或 /api/files/stream 且
-    /// 带 ticket 查询项。Host 不在此判——开发容器
-    /// 与现行服地址不同，App 只信任已配置的服务
-    /// 器；非此形态的地址不成下载卡、只退文字链接
-    /// 卡（点按走浏览器，不进后台下载器）。
+    /// 原生下载、媒体流或 OneDay 插件下载地址须带 ticket 查询项。
+    /// 主机与部署根路径由下载时的服务器配置决定。
     public var isFirstPartyTicketURL: Bool {
         guard let url = downloadURL else { return false }
         // 服务端 catalog 票据现行形态是相对地址
@@ -124,11 +120,7 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
             .queryItems?.contains { $0.name == "ticket" } == true
     }
 
-    /// 按当前服务器配置解析出的绝对下载地址：已是
-    /// 绝对地址原样；相对地址（服务端现行形态）走
-    /// config 的网关面拼装；无地址或拼不出返回 nil
-    /// ——呈现层据此不成下载卡、下载器据此置失败
-    /// 态，不把相对地址直接喂 URLSession。
+    /// 使用 Dashboard 根地址解析相对票据。没有可用地址时不发起下载。
     public func resolvedDownloadURL(using config: ServerConfig) -> URL? {
         downloadURL.flatMap { config.absoluteFileURL(from: $0) }
     }

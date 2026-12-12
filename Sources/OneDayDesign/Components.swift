@@ -26,8 +26,7 @@ public extension View {
 
 
     /// 分组容器：surface 底＋容器圆角，零描边零阴影（定版 §3.4）。
-    /// 行与分隔线由内容自行排入（行走 ContentRow/FieldRow/
-    /// KeyValueRow，分隔走 GroupDivider），容器本身不加内边距。
+    /// 行与分隔线由内容自行排入，容器本身不加内边距。
     /// 键值行只许走 KeyValueRow——LabeledContent 是 List/Form
     /// 的行件，裸入本容器会贴边溢出（台账 198 收敛 S5 定案）。
     func odGroup() -> some View {
@@ -120,37 +119,6 @@ public struct GroupDivider: View {
     }
 }
 
-/// 原生符号瓷砖，用于设备与服务入口。
-public struct AppSymbolTile: View {
-    private let symbol: String
-    private let glyphColor: Color
-    private let size: CGFloat
-
-    public init(symbol: String, glyphColor: Color, size: CGFloat = 40) {
-        self.symbol = symbol
-        self.glyphColor = glyphColor
-        self.size = size
-    }
-
-    public var body: some View {
-        ZStack {
-            RoundedRectangle(
-                cornerRadius: size * 0.26, style: .continuous
-            )
-            .fill(DesignTokens.pageBackground)
-            RoundedRectangle(
-                cornerRadius: size * 0.26, style: .continuous
-            )
-            .strokeBorder(DesignTokens.separator, lineWidth: 1)
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(glyphColor)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
 /// 设置入口的语义色图标块。图标不重复行文，VoiceOver 隐藏。
 public struct IconTile: View {
     private let symbol: String
@@ -217,7 +185,7 @@ public struct SettingsSectionHeader: View {
     public var body: some View {
         Text(title)
             .font(.sectionLabel)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
             .textCase(nil)
     }
 }
@@ -277,75 +245,9 @@ public struct DisclosureChevron: View {
     }
 }
 
-public struct ContentRow: View {
-    private let icon: String?
-    private let title: String
-    private let subtitle: String?
-    private let trailing: String?
-
-    public init(
-        icon: String? = nil,
-        title: String,
-        subtitle: String? = nil,
-        trailing: String? = nil
-    ) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.trailing = trailing
-    }
-
-    public var body: some View {
-        HStack(spacing: OneDayMetrics.spacingSM) {
-            if let icon {
-                Image(systemName: icon)
-                    // 行图标走 rowIcon 角色（0.3.7 改版：
-                    // regular 线条体，§22.5 图标变体令牌）
-                    .font(.system(size: OneDayMetrics.rowIconGlyph))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(width: OneDayMetrics.iconSlot, alignment: .leading)
-                    // 条 5（§14）：图标相对文字下移 0.125em
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                Text(title)
-                    // 0.23.0：走字阶角色 rowTitle（17
-                    // semibold）——0.3.3 注「行内唯一半
-                    // 粗位」与本行旧 .body regular 的实
-                    // 际落值自此对齐（审计 G2 角色表）
-                    .font(.rowTitle)
-                    .foregroundStyle(DesignTokens.primaryText)
-                if let subtitle {
-                    Text(subtitle)
-                        // 0.23.0：副题升角色 rowSubtitle
-                        // （15；旧 footnote 13 升档，审计
-                        // I1）＋inkSecondary（旧 inkMuted
-                        // 2.75:1 退出文字位，审计 G1）
-                        .font(.rowSubtitle)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            Spacer(minLength: OneDayMetrics.spacingS)
-            if let trailing {
-                Text(trailing)
-                    // 0.23.0：元信息走角色 metaMonospaced
-                    // （15 等宽；旧 footnote 13 升档）
-                    .font(.metaMonospaced)
-                    // 条 6（§14）：读数位等宽数字防抖
-                    .tabularDigits()
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
-        }
-        .padding(.horizontal, OneDayMetrics.spacingM)
-        .frame(minHeight: OneDayMetrics.rowHeight)
-        .contentShape(Rectangle())
-    }
-}
-
 /// 键值行（odGroup 专用，台账 198 收敛 S5）：手工
 /// 组卡内的只读键值对——标签左、值右（等宽、次
-/// 色），几何与 ContentRow 同语法（spacingM 内边
-/// 距、rowHeight 行高）。LabeledContent 的合法住所
+/// 色），使用 spacingM 内边距和 rowHeight 行高。LabeledContent 的合法住所
 /// 是 List/Form，裸放进 ScrollView 的 odGroup 卡会
 /// 脱离其他行的几何（无内边距无行高、贴边溢出，
 /// 用量/网关两页实拍定案）——组卡内的键值行自此
@@ -831,7 +733,7 @@ public struct CopyButton: View {
     }
 }
 
-// MARK: - 0.3.8 组件（白浮纸 / 身份锚点 / 统一行）
+// MARK: - 0.3.8 组件（白浮纸 / 身份锚点）
 // （自绘底栏 FloatingTabBar 已于 0.4.0 删除：底栏回原生
 // TabView，审计 §3.2）
 
@@ -989,89 +891,6 @@ public struct IdentityAnchor: View {
         .padding(.horizontal, OneDayMetrics.spacingSM)
         .padding(.vertical, 7)
         .odFloatPaper(in: Capsule())
-    }
-}
-
-/// 统一行（基线补遗增量令 2 的二级页行组件）：规格冻死
-/// 在 OneDayCore.ListRowSpec——图标列 28、标题 17
-/// regular、副题 13 灰、右侧元信息等宽 13；可选状态点
-/// 与箭头（右侧至多两件、由调用方克制）。各页只换图标
-/// 与文案，行型不许再自创
-public struct UnifiedRow: View {
-    private let icon: String?
-    private let title: String
-    private let subtitle: String?
-    private let trailing: String?
-    private let trailingColor: Color?
-    private let statusColor: Color?
-    private let showsChevron: Bool
-
-    public init(
-        icon: String? = nil,
-        title: String,
-        subtitle: String? = nil,
-        trailing: String? = nil,
-        trailingColor: Color? = nil,
-        statusColor: Color? = nil,
-        showsChevron: Bool = false
-    ) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.trailing = trailing
-        self.trailingColor = trailingColor
-        self.statusColor = statusColor
-        self.showsChevron = showsChevron
-    }
-
-    public var body: some View {
-        HStack(spacing: ListRowSpec.columnSpacing) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: OneDayMetrics.rowIconGlyph))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(
-                        width: ListRowSpec.iconSlotWidth,
-                        alignment: .leading
-                    )
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                Text(title)
-                    // 0.23.0：走字阶角色 rowTitle（与
-                    // ContentRow 同步，审计 G2/I1）
-                    .font(.rowTitle)
-                    .foregroundStyle(DesignTokens.primaryText)
-                    // 0.43.0（A11Y-D3）：AX 档放宽行数
-                    // ——共享行一处收口多面同享
-                    .a11yLineLimit(1, ax: 2)
-                if let subtitle {
-                    Text(subtitle)
-                        // 0.23.0：副题升角色 rowSubtitle
-                        // （15）＋inkSecondary（审计 G1/I1）
-                        .font(.rowSubtitle)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .a11yLineLimit(1, ax: 2)
-                }
-            }
-            Spacer(minLength: OneDayMetrics.spacingS)
-            if let trailing {
-                Text(trailing)
-                    // 0.23.0：元信息走角色 metaMonospaced（15）
-                    .font(.metaMonospaced)
-                    .tabularDigits()
-                    .foregroundStyle(trailingColor ?? DesignTokens.secondaryText)
-            }
-            if let statusColor {
-                StatusDot(color: statusColor)
-            }
-            if showsChevron {
-                DisclosureChevron(font: .system(size: FrameworkIcon.smallGlyphSize, weight: .regular))
-            }
-        }
-        .padding(.horizontal, OneDayMetrics.spacingM)
-        .frame(minHeight: ListRowSpec.minHeight)
-        .contentShape(Rectangle())
     }
 }
 

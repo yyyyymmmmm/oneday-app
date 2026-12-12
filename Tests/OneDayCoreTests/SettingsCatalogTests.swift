@@ -277,6 +277,11 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertFalse(hits.first?.showsInBrowse ?? true)
     }
 
+    func testPersonalChatPreferencesAndDeploymentAreDiscoverable() {
+        XCTAssertFalse(SettingsCatalog.search("回复完成通知").filter { $0.id == "notifications" }.isEmpty)
+        XCTAssertTrue(SettingsCatalog.search("部署包").contains { $0.id == "quickDeploy" })
+    }
+
     func testSearchByChineseTitle() {
         let hits = SettingsCatalog.search("记忆")
         XCTAssertEqual(hits.first?.id, "memory")

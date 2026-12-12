@@ -17,6 +17,7 @@ import SwiftUI
 /// ＋接入指引，不造样例数据
 struct PairingManagementView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @State private var store = PairingStore()
     @State private var revokeTarget: PairingApprovedEntry?
     @State private var showClearConfirm = false
@@ -81,16 +82,17 @@ struct PairingManagementView: View {
                         .font(.caption)
                         .foregroundStyle(
                             store.noteIsProblem
-                                ? DesignTokens.danger : DesignTokens.secondaryText
+                                ? DesignTokens.danger : DesignTokens.settingsHint
                         )
                 }
-                .listRowBackground(DesignTokens.rowBackground)
+                .listRowBackground(settingsRowSurface)
                 .listRowInsets(settingsRowInsets)
             }
 
             content
         }
         .settingsListLayout()
+        .tint(DesignTokens.accent)
         .navigationTitle("配对")
         .modifier(SettingsDetailTitle())
         .task {
@@ -147,7 +149,7 @@ struct PairingManagementView: View {
             Section {
                 SettingsInlineLoadingRow(message: "正在读取配对清单…")
             }
-            .listRowBackground(DesignTokens.rowBackground)
+            .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
         case .notLoggedIn:
             Section {
@@ -160,7 +162,7 @@ struct PairingManagementView: View {
                     Task { await store.load(operations: operations, serverBase: serverBase) }
                 }
             }
-            .listRowBackground(DesignTokens.rowBackground)
+            .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
         case .failed(let message):
             Section {
@@ -173,7 +175,7 @@ struct PairingManagementView: View {
                     Task { await store.load(operations: operations, serverBase: serverBase) }
                 }
             }
-            .listRowBackground(DesignTokens.rowBackground)
+            .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
         case .ready(let response):
             readyContent(response)
@@ -197,12 +199,12 @@ struct PairingManagementView: View {
         Section {
             DisclosureGroup("统计") {
                 SettingsKPIRow(items: [
-                    .init(title: "待批准", value: "\(response.pending.count)", valueColor: response.pending.isEmpty ? DesignTokens.primaryText : DesignTokens.warningText),
+                    .init(title: "待批准", value: "\(response.pending.count)", valueColor: response.pending.isEmpty ? DesignTokens.settingsText : DesignTokens.warningText),
                     .init(title: "已批准", value: "\(response.approved.count)", valueColor: DesignTokens.successText),
                 ])
             }
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(settingsRowInsets)
 
         if response.pending.isEmpty && response.approved.isEmpty {
@@ -213,14 +215,14 @@ struct PairingManagementView: View {
                     message: "在「消息渠道」接入 Telegram、WhatsApp 或飞书后，陌生用户首次私聊的申请会出现在这里。"
                 )
             }
-            .listRowBackground(DesignTokens.rowBackground)
+            .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
         } else {
             Section {
                 if response.pending.isEmpty {
                     Text("暂无待批申请。")
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
                 ForEach(response.pending) { entry in
                     pendingRow(entry)
@@ -228,7 +230,7 @@ struct PairingManagementView: View {
             } header: {
                 sectionHeader("待批准")
             }
-            .listRowBackground(DesignTokens.rowBackground)
+            .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
 
             if !response.approved.isEmpty {
@@ -239,7 +241,7 @@ struct PairingManagementView: View {
                 } header: {
                     sectionHeader("已批准")
                 }
-                .listRowBackground(DesignTokens.rowBackground)
+                .listRowBackground(settingsRowSurface)
                 .listRowInsets(settingsRowInsets)
             }
 
@@ -251,7 +253,7 @@ struct PairingManagementView: View {
                     .font(.rowSubtitle)
                     .disabled(store.isClearing)
                 }
-                .listRowBackground(DesignTokens.rowBackground)
+                .listRowBackground(settingsRowSurface)
                 .listRowInsets(settingsRowInsets)
             }
         }
@@ -269,10 +271,10 @@ struct PairingManagementView: View {
             ) {
                 Text(entry.userName.isEmpty ? entry.userID : entry.userName)
                     .font(.rowSubtitle)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                 Text(pendingMeta(entry))
                     .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
                 if !entry.canApprove {
                     Text("这条是旧版申请、没有编号，不能在这里批准。")
                         .font(.caption)
@@ -308,10 +310,10 @@ struct PairingManagementView: View {
             ) {
                 Text(entry.userName.isEmpty ? entry.userID : entry.userName)
                     .font(.rowSubtitle)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                 Text(approvedMeta(entry))
                     .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
             }
             Spacer()
             if store.actingIDs.contains(entry.id) {
@@ -405,7 +407,7 @@ struct PairingManagementView: View {
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.sectionLabel)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
             .textCase(nil)
     }
 

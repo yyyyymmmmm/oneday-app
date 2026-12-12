@@ -86,23 +86,17 @@ final class ConnectionSelfCheckStoreTests: XCTestCase {
         )
         await store.run(
             client: FailingHermesClient(), config: testConfig,
-            apiKey: "key-a"
+            validateSession: { throw HermesError.unreachable("离线") }
         )
 
         let report = try XCTUnwrap(store.report)
         XCTAssertFalse(store.isRunning)
-        // 连不上：可达行异常、密钥行异常（探了没通），
-        // 能力组整组未探——不许把没探到说成正常
+        // 两次实际检查均失败，不得把缺失的数据判成正常。
         XCTAssertEqual(row(report, "reachable").status, .warn)
         XCTAssertEqual(
             row(report, "reachable").reason, "连不上服务器"
         )
         XCTAssertEqual(row(report, "credential").status, .warn)
-        XCTAssertEqual(row(report, "feature-skills_api").status, .unprobed)
-        XCTAssertEqual(row(report, "check-state_db").status, .unprobed)
-        XCTAssertEqual(
-            row(report, "extReactions").reason, "暂无会话可探"
-        )
         XCTAssertGreaterThan(report.warnCount, 0)
         XCTAssertEqual(
             report.overallWord, "\(report.warnCount) 项异常"
@@ -114,30 +108,32 @@ final class ConnectionSelfCheckStoreTests: XCTestCase {
         XCTAssertNil(summaryStore.summary(for: "https://b.test"))
     }
 
-    func testRunWithoutAPIKeyMarksBearerFacesUnprobed() async throws {
+    func testRunBeforeLoginDoesNotProbeSession() async throws {
         let store = ConnectionSelfCheckStore(
             summaryStore: makeSummaryStore()
         )
         await store.run(
-            client: FailingHermesClient(), config: testConfig,
-            apiKey: nil
+            client: FailingHermesClient(), config: testConfig
         )
 
         let report = try XCTUnwrap(store.report)
-        // 无密钥：带鉴权面不发请求、显未配密钥未探；
-        // 免鉴权的可达面照常探（此处仍是连不上→异常）
         let credential = row(report, "credential")
         XCTAssertEqual(credential.status, .unprobed)
         XCTAssertEqual(
-            credential.reason, "还没登录，这一面没探"
+            credential.reason, "登录后可检查会话"
         )
-        // 清扫改钉（2026-11-30 归因亲验）：待批/授权两面
-        // 的私有路由（/v1/approvals、/v1/grants）已随纯原
-        // 生模式废除，store 恒喂 404、构建器判 .off（服务
-        // 器未开放）——与密钥在否无关，不再以「未探」呈现；
-        // 密钥面本身的未探口径不变（上三断言把守）
-        XCTAssertEqual(row(report, "extApprovals").status, .off)
-        XCTAssertEqual(row(report, "extGrants").status, .off)
         XCTAssertEqual(row(report, "reachable").status, .warn)
+    }
+
+    func testDashboardLoginWorksWithMessagingGatewayStopped() throws {
+        let status = try JSONDecoder().decode(
+            ServerStatus.self, from: Data(#"{"version":"1.0.2","gateway_running":false}"#.utf8)
+        )
+        let report = SelfCheckReportBuilder.dashboard(
+            status: .success(status), credential: .success(()), checkedAt: Date()
+        )
+        XCTAssertEqual(row(report, "reachable").status, .ok)
+        XCTAssertEqual(row(report, "credential").status, .ok)
+        XCTAssertEqual(report.warnCount, 0)
     }
 }

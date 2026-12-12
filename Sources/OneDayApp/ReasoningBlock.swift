@@ -20,42 +20,33 @@ struct LiveShimmerText: View {
     var lineLimit: Int = 1
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var textWidth: CGFloat = 0
+    @Environment(\.layoutDirection) private var direction
 
     /// 微光周期（秒，HQ shimmer 周期 2s）
     private static let cycle: Double = 2.0
 
     var body: some View {
-        Text(text)
+        Text(verbatim: text)
             .lineLimit(lineLimit)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { textWidth = proxy.size.width }
-                        .onChange(of: proxy.size.width) { _, newValue in
-                            textWidth = newValue
-                        }
-                }
-            }
             .overlay {
-                if textWidth > 0 && !reduceMotion {
-                    TimelineView(
-                        .periodic(from: .now, by: 1.0 / 30.0)
-                    ) { context in
-                        Text(text)
-                            .lineLimit(lineLimit)
-                            .foregroundStyle(bandColor)
-                            .mask {
+                if !reduceMotion {
+                    // 底文与光带文字均固定排版，只有遮罩随帧刷新。
+                    Text(verbatim: text)
+                        .lineLimit(lineLimit)
+                        .foregroundStyle(bandColor)
+                        .mask {
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                                 bandMask(at: context.date)
                             }
-                    }
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
     }
 
     /// 光带罩：3 倍文宽渐变层，按源码行程映射平移
     private func bandMask(at date: Date) -> some View {
-        let width = textWidth
         let raw = date.timeIntervalSinceReferenceDate
             .truncatingRemainder(dividingBy: Self.cycle) / Self.cycle
         let eased = Self.cubicBezierEase(raw)
@@ -68,6 +59,8 @@ struct LiveShimmerText: View {
             travel = (eased - 0.18) / 0.64
         }
         return GeometryReader { proxy in
+            let width = proxy.size.width
+            let offset = direction == .rightToLeft ? travel : 1 - travel
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0.3),
@@ -78,7 +71,7 @@ struct LiveShimmerText: View {
                 startPoint: .leading, endPoint: .trailing
             )
             .frame(width: width * 3, height: proxy.size.height)
-            .offset(x: -2 * width * (1 - travel))
+            .offset(x: -2 * width * offset)
         }
     }
 

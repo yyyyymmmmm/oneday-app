@@ -2,20 +2,37 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 设置页一级入口：云电脑与远程主机管理（大厂统一管理面）
-/// 支持三类接入：
-/// 1. 托管云电脑（Simular Box 等，API 密钥 + 可选自定义 MCP 地址）
-/// 2. 自建 VPS / NAT 主机（Linux & Windows，自定义端口，SSH 密钥/一键生成 Ed25519 公私钥 或 密码）
-/// 3. 内网穿透节点（纯内网 NAT 机/家用电脑，一次性配对命令反向回连）
-///
-/// 与「工具 → 终端后端」（Daytona/Modal/Docker shell）分开：
-/// 本页只管可接管／可 SSH 的主机；中枢电脑段跟本页选中的那台。
+/// 托管桌面与 SSH 主机共用同一份档案清单。仅用户主动选择时修改终端配置。
+struct ComputerSelectionConfirmation: ViewModifier {
+    let store: ConnectionsStore
+    @Binding var pendingID: String?
+    @Environment(AppState.self) private var appState
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("切换中枢电脑？", isPresented: Binding(
+            get: { pendingID != nil }, set: { if !$0 { pendingID = nil } }
+        ), titleVisibility: .visible, presenting: pendingID) { id in
+            Button("确认切换") { Task { await store.selectHost(id: id, appState: appState) } }
+            Button("取消", role: .cancel) {}
+        } message: { id in
+            let target = store.connections.first { $0.id == id }
+            let name = target?.name ?? "Hermes 宿主机"
+            if let target, HubActiveComputer.isSSH(target), let meta = target.meta {
+                Text("设为「\(name)」将修改整个 Hermes 档案的终端配置，其他会话也可能受影响。请核对 \(meta.username ?? "")@\(meta.host ?? "")，端口 \(meta.port ?? 22)。已有会话可能需要重新打开。")
+            } else {
+                Text("切换至「\(name)」。如果正在使用有天绑定的 SSH 主机，Hermes 将恢复本地终端。此更改影响整个档案。")
+            }
+        }
+    }
+}
+
 struct CloudComputerListView: View {
     @Environment(AppState.self) private var appState
     @State private var store = ConnectionsStore()
     @State private var showAddSheet = false
     @State private var activeTakeoverTarget: CloudComputerTarget?
-    @AppStorage(HubActiveComputer.storageKey) private var hubComputerID = ""
+    private var hubComputerID: String { store.selectedID }
+    @State private var pendingChoice: String?
 
     var body: some View {
         List {
@@ -24,11 +41,13 @@ struct CloudComputerListView: View {
                 tint: DesignTokens.accent,
                 title: "云电脑",
                 subtitle: "内置 Hermes 宿主机与外部远程主机。",
-                statusText: appState.config != nil
-                    ? "\(configuredCount + 1) 台就绪"
-                    : (configuredCount > 0 ? "\(configuredCount) 台就绪" : "未连接"),
-                statusTone: (appState.config != nil || configuredCount > 0) ? .healthy : .neutral
+                statusText: appState.phase == .connected ? "已配置 \(configuredCount) 台外部电脑" : "未连接",
+                statusTone: configuredCount > 0 ? .healthy : .neutral
             )
+            if let notice = store.warning ?? store.notice {
+                Text(notice).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+            }
+            if store.isWriting { ProgressView("正在保存电脑设置…") }
 
             Section {
                 NavigationLink {
@@ -56,16 +75,16 @@ struct CloudComputerListView: View {
                         }
                         Spacer()
                         SettingsStatusPill(
-                            text: appState.config != nil ? "已连接" : "未连接",
-                            tone: appState.config != nil ? .healthy : .neutral
+                            text: appState.phase == .connected ? "已连接" : "未连接",
+                            tone: appState.phase == .connected ? .healthy : .neutral
                         )
                     }
                     .frame(minHeight: OneDayMetrics.settingsRowHeight)
                 }
                 .springSwipeActions(trailing: [
-                    SpringSwipeAction("用于中枢", systemImage: "desktopcomputer", doneTitle: "已用于中枢") {
+                    SpringSwipeAction("用于中枢", systemImage: "desktopcomputer", doneTitle: "待确认") {
                         Haptics.selection()
-                        hubComputerID = HubActiveComputer.nativeHostID
+                        pendingChoice = HubActiveComputer.nativeHostID
                     },
                 ])
 
@@ -157,9 +176,13 @@ struct CloudComputerListView: View {
                             computerListRow(connection)
                         }
                         .springSwipeActions(trailing: [
-                            SpringSwipeAction("用于中枢", systemImage: "desktopcomputer", doneTitle: "已用于中枢") {
+                            SpringSwipeAction("用于中枢", systemImage: "desktopcomputer", doneTitle: "待确认") {
                                 Haptics.selection()
-                                hubComputerID = connection.id
+                                if connection.configured == true {
+                                    pendingChoice = connection.id
+                                } else {
+                                    store.notice = "请先在主机详情中完成配置。"
+                                }
                             },
                         ])
                     }
@@ -167,7 +190,7 @@ struct CloudComputerListView: View {
             } header: {
                 SettingsSectionHeader("已登记主机")
             } footer: {
-                Text("托管云电脑支持实时桌面接管；左滑「用于中枢」让中枢电脑段跟这台。终端沙箱（Daytona / Modal 等）在「工具」页。")
+                Text("左滑选择「用于中枢」。托管云电脑支持桌面接管。SSH 供当前档案的终端工具使用。")
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -208,9 +231,10 @@ struct CloudComputerListView: View {
         .refreshable {
             await store.load(appState: appState)
         }
-        .task {
+        .task(id: ConnectionsStore.account(appState)) {
             await store.load(appState: appState)
         }
+        .modifier(ComputerSelectionConfirmation(store: store, pendingID: $pendingChoice))
         .sheet(isPresented: $showAddSheet) {
             AddComputerView(store: store)
         }
@@ -229,10 +253,6 @@ struct CloudComputerListView: View {
     private func computerListRow(_ connection: ComputerConnection) -> some View {
         let status = ConnectionStatusWording.evaluate(connection)
         let isHub = connection.id == hubComputerID
-            || (hubComputerID.isEmpty
-                && HubActiveComputer.resolve(
-                    preferredID: "", from: store.cloudComputers
-                )?.id == connection.id)
         let iconName: String = {
             switch connection.provider {
             case "simular_box": return "desktopcomputer"
@@ -295,7 +315,8 @@ struct CloudComputerDetailView: View {
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(HubActiveComputer.storageKey) private var hubComputerID = ""
+    private var hubComputerID: String { store.selectedID }
+    @State private var pendingChoice: String?
     @State private var showCredentialForm = false
     @State private var pendingDisconnect = false
     @State private var pendingDelete = false
@@ -310,7 +331,7 @@ struct CloudComputerDetailView: View {
     }
 
     private var canDelete: Bool {
-        connectionID != "box"
+        connection?.provider != "simular_box"
     }
 
     var body: some View {
@@ -415,23 +436,27 @@ struct CloudComputerDetailView: View {
                     if hubComputerID != connectionID {
                         Button {
                             Haptics.selection()
-                            hubComputerID = connectionID
-                            Task { await store.activateSSHHostIfNeeded(id: connectionID, appState: appState) }
+                            pendingChoice = connectionID
                         } label: {
                             Label("设为中枢电脑", systemImage: "checkmark.circle")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(connection.configured != true || store.isWriting)
                     } else {
-                        Label("中枢电脑正在用这台", systemImage: "checkmark.circle.fill")
+                        Label("已选作中枢电脑", systemImage: "checkmark.circle.fill")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(DesignTokens.successText)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("切回 Hermes 宿主机") {
+                            pendingChoice = HubActiveComputer.nativeHostID
+                        }
+                        .disabled(store.isWriting)
                     }
                     Button {
                         Task { await store.verify(id: connectionID, appState: appState) }
                     } label: {
-                        Text("测试连接")
+                        Text(connection.provider == "simular_box" ? "测试连接" : "核对 SSH 配置")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -482,7 +507,7 @@ struct CloudComputerDetailView: View {
                 }
 
                 Section {
-                    LabeledContent("凭据", value: connection.configured == true ? "已配置" : "未配置")
+                    LabeledContent("凭据", value: connection.configured.map { $0 ? "已配置" : "未配置" } ?? "待核对")
                     Button {
                         store.resetCredentialPhase()
                         showCredentialForm = true
@@ -500,7 +525,7 @@ struct CloudComputerDetailView: View {
                 } header: {
                     SettingsSectionHeader("凭据与密钥")
                 } footer: {
-                    Text("云电脑凭据保存在此 Hermes 实例。打开桌面时，App 使用此实例绑定的凭据连接。")
+                    Text("密钥保存在当前 Hermes 档案。请勿在对话、记忆或工作区中粘贴密钥。")
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -517,7 +542,7 @@ struct CloudComputerDetailView: View {
                 } footer: {
                     Text(connection.provider == "simular_box"
                         ? "断开会清除本服务端保存的密钥；厂商侧密钥请到厂商控制台吊销。"
-                        : "断开或删除会立即清除服务端保存的登录凭据与私钥。")
+                        : "断开或删除会清除有天托管的 SSH 密钥。旧版保存的文件或密码请在 Hermes 中自行核对并清理。")
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -541,6 +566,7 @@ struct CloudComputerDetailView: View {
         }
         .settingsListLayout()
         .navigationTitle("主机详情")
+        .modifier(ComputerSelectionConfirmation(store: store, pendingID: $pendingChoice))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: connection?.id) {
             guard let connection else { return }
@@ -562,7 +588,7 @@ struct CloudComputerDetailView: View {
                                 showCredentialForm = false
                             }
                         } footer: {
-                            Text("云电脑凭据保存在此 Hermes 实例。打开桌面时，App 使用此实例绑定的凭据连接。")
+                            Text("密钥保存在当前 Hermes 档案。请勿在对话、记忆或工作区中粘贴密钥。")
                         }
                     }
                     .settingsFormLayout()
@@ -580,7 +606,7 @@ struct CloudComputerDetailView: View {
         .confirmAlert(
             isPresented: $pendingDisconnect,
             title: "断开这台主机？",
-            message: "智能体将不能再使用这台主机，直到重新填写凭据。",
+            message: "将解除当前档案的绑定并清除相应密钥。若已选用 SSH 主机，将恢复本地终端。",
             actionTitle: "断开"
         ) {
             Task { await store.disconnect(id: connectionID, appState: appState) }
@@ -588,7 +614,7 @@ struct CloudComputerDetailView: View {
         .confirmAlert(
             isPresented: $pendingDelete,
             title: "删除这台主机？",
-            message: "将永久删除该主机记录及其保存的密钥或密码。",
+            message: "将删除主机记录及有天托管的密钥。若已选用此电脑，整个档案将恢复本地终端。",
             actionTitle: "删除"
         ) {
             Task {
@@ -733,9 +759,8 @@ struct CredentialFormView: View {
     @State private var host = ""
     @State private var portText = "22"
     @State private var username = "root"
-    @State private var authType = "ssh_key"
     @State private var privateKey = ""
-    @State private var password = ""
+    @State private var confirmRegenerate = false
     // SSH Keygen
     @State private var keygenReceipt: SSHKeygenReceipt?
     @State private var generatingKey = false
@@ -753,7 +778,7 @@ struct CredentialFormView: View {
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.successText)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("已保存加密凭据（••••••••）")
+                        Text("已保存凭据（••••••••）")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(DesignTokens.primaryText)
                         Text("出于安全考虑不回显明文；下方填写新值并保存即可替换。")
@@ -767,23 +792,7 @@ struct CredentialFormView: View {
             }
 
             if connection.provider == "reverse_node" {
-                Picker("目标系统", selection: $osType) {
-                    Text("Linux / macOS").tag("linux")
-                    Text("Windows").tag("windows")
-                }
-                .pickerStyle(.segmented)
-                Button {
-                    Task { await resetReversePairing() }
-                } label: {
-                    HStack {
-                        Text("重新生成配对命令")
-                        Spacer()
-                        if store.credentialPhase.isBusy { ProgressView() }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.odPrimary)
-                .disabled(store.credentialPhase.isBusy)
+                Text("请通过 Tailscale 和 SSH 重新添加这台内网电脑。")
             } else if isVPS {
                 Picker("系统类型", selection: $osType) {
                     Text("Linux").tag("linux")
@@ -818,15 +827,17 @@ struct CredentialFormView: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
 
-                Picker("认证方式", selection: $authType) {
-                    Text("SSH 密钥（推荐）").tag("ssh_key")
-                    Text("密码").tag("password")
-                }
-                .pickerStyle(.segmented)
+                Text("Hermes 使用 SSH 密钥认证。保存配置后，请在目标电脑授权公钥，再设为中枢电脑。")
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.secondaryText)
 
-                if authType == "ssh_key" {
+                Group {
                     Button {
-                        Task { await generateKeypair() }
+                        if keygenReceipt != nil || connection.meta?.publicKey != nil {
+                            confirmRegenerate = true
+                        } else {
+                            Task { await generateKeypair() }
+                        }
                     } label: {
                         HStack {
                             Image(systemName: "key.fill")
@@ -836,21 +847,27 @@ struct CredentialFormView: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .disabled(generatingKey)
+                    .disabled(generatingKey || store.isWriting)
+                    .confirmationDialog("替换现有 SSH 密钥？", isPresented: $confirmRegenerate, titleVisibility: .visible) {
+                        Button("重新生成", role: .destructive) { Task { await generateKeypair() } }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("原密钥会立即失效，你需要在目标电脑重新安装公钥。")
+                    }
 
                     if let receipt = keygenReceipt {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("已生成私钥并安全保存在服务端。在你的 VPS/NAT 机执行以下命令写入公钥，再点下方保存测试：")
+                            Text(osType == "windows" ? "请将下面的公钥加入目标 Windows 用户的 OpenSSH 授权列表。" : "在目标电脑上使用登录账号执行下方命令以安装公钥。")
                                 .font(.caption)
                                 .foregroundStyle(DesignTokens.secondaryText)
-                            Text(receipt.installCommand)
+                            Text(osType == "windows" ? receipt.publicKey : receipt.installCommand)
                                 .font(DesignTokens.codeCaption2)
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(DesignTokens.fieldFill, in: RoundedRectangle(cornerRadius: 8))
                                 .textSelection(.enabled)
                             Button {
-                                UIPasteboard.general.string = receipt.installCommand
+                                UIPasteboard.general.string = osType == "windows" ? receipt.publicKey : receipt.installCommand
                                 Haptics.success()
                                 copiedKeyCmd = true
                                 Task {
@@ -858,39 +875,46 @@ struct CredentialFormView: View {
                                     copiedKeyCmd = false
                                 }
                             } label: {
-                                Label(copiedKeyCmd ? "已复制公钥写入命令" : "复制公钥写入命令", systemImage: copiedKeyCmd ? "checkmark" : "doc.on.doc")
+                                Label(copiedKeyCmd ? "已复制" : (osType == "windows" ? "复制公钥" : "复制公钥写入命令"), systemImage: copiedKeyCmd ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.medium))
                             }
                             .buttonStyle(.bordered)
                         }
                     }
 
-                    Text("或直接粘贴已有 SSH 私钥（可选，留空则使用上面生成的私钥）：")
+                    if keygenReceipt == nil, let saved = connection.meta?.publicKey {
+                        Text("已保管 SSH 密钥，可复制公钥到目标电脑。")
+                        Text(saved).font(DesignTokens.codeCaption).textSelection(.enabled)
+                    }
+                    Text("也可粘贴已有的无口令 SSH 私钥。仅在信任当前 Hermes 服务器和网络时使用。")
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
-                    TextEditor(text: $privateKey)
-                        .font(DesignTokens.codeCaption)
-                        .frame(minHeight: 84, maxHeight: 130)
-                        .padding(6)
-                        .background(DesignTokens.fieldFill, in: RoundedRectangle(cornerRadius: 8))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                } else {
-                    SecureField("登录密码", text: $password)
+                    HStack {
+                        PasteButton(payloadType: String.self) { values in
+                            privateKey = values.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        }
+                        if !privateKey.isEmpty {
+                            Text("已粘贴私钥")
+                            Button("清除") { privateKey = "" }.buttonStyle(.borderless)
+                        }
+                    }
+                    if let note = store.notice, !store.credentialPhase.isBusy {
+                        Text(note).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                    }
                 }
 
                 Button {
                     Task { await submit() }
                 } label: {
                     HStack {
-                        Text("保存并测试连接")
+                        Text("保存 SSH 配置")
                         Spacer()
                         if store.credentialPhase.isBusy { ProgressView() }
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.odPrimary)
-                .disabled(store.credentialPhase.isBusy || !inputReady)
+                .disabled(store.isWriting || generatingKey || store.credentialPhase.isBusy || !inputReady)
             } else {
                 HStack(spacing: OneDayMetrics.spacingS) {
                     if showApiKey {
@@ -928,7 +952,7 @@ struct CredentialFormView: View {
 
             switch store.credentialPhase {
             case .verified(let detail):
-                Text("已连上：\(detail)")
+                Text(detail)
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.successText)
             case .failed(let detail):
@@ -943,6 +967,7 @@ struct CredentialFormView: View {
         .task {
             prefillFromMeta()
         }
+        .onDisappear { privateKey = ""; apiKey = "" }
     }
 
     private func prefillFromMeta() {
@@ -951,7 +976,6 @@ struct CredentialFormView: View {
             if let p = meta.port { portText = "\(p)" }
             if let u = meta.username, !u.isEmpty { username = u }
             if let os = meta.osType, !os.isEmpty { osType = os }
-            if let auth = meta.authType, auth == "ssh_key" || auth == "password" { authType = auth }
         }
     }
 
@@ -964,52 +988,38 @@ struct CredentialFormView: View {
 
     private var inputReady: Bool {
         if isVPS {
-            guard WindowsLoginInput.isValidHost(host),
-                  parsedPort != nil,
-                  !username.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-            if authType == "ssh_key" {
-                return !privateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || keygenReceipt != nil
-                    || connection.meta?.publicKey != nil
-            }
-            return !password.isEmpty
+            guard let parsedPort, HubActiveComputer.validTarget(
+                host: host.trimmingCharacters(in: .whitespaces), port: parsedPort,
+                user: username.trimmingCharacters(in: .whitespaces)
+            ) else { return false }
+            return !privateKey.isEmpty || keygenReceipt != nil || connection.meta?.publicKey != nil
         }
         return apiKey.trimmingCharacters(in: .whitespacesAndNewlines).count >= 10
     }
 
     private func generateKeypair() async {
         generatingKey = true
+        store.resetCredentialPhase()
         defer { generatingKey = false }
         if let receipt = await store.generateSSHKeypair(id: connection.id, appState: appState) {
+            privateKey = ""
             keygenReceipt = receipt
             Haptics.success()
         }
     }
 
-    private func resetReversePairing() async {
-        await store.submitCredential(
-            id: connection.id,
-            body: ["osType": .string(osType)],
-            appState: appState
-        )
-        if case .verified = store.credentialPhase {
-            onVerified()
-        }
-    }
-
     private func submit() async {
-        let body: [String: JSONValue]
+        var body: [String: JSONValue]
         if isVPS {
-            let port = parsedPort ?? (osType == "windows" && authType == "password" ? 5985 : 22)
+            guard let parsedPort else { return }
             body = ConnectionPayloads.vpsHostCredential(
-                host: host.trimmingCharacters(in: .whitespaces),
-                port: port,
-                username: username.trimmingCharacters(in: .whitespaces),
-                osType: osType,
-                authType: authType,
-                privateKey: authType == "ssh_key" ? privateKey.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                password: authType == "password" ? password : nil
+                host: host.trimmingCharacters(in: .whitespaces), port: parsedPort,
+                username: username.trimmingCharacters(in: .whitespaces), osType: osType,
+                authType: "ssh_key", privateKey: privateKey
             )
+            if let expected = keygenReceipt?.publicKey ?? connection.meta?.publicKey {
+                body["expectedPublicKey"] = .string(expected)
+            }
         } else {
             body = ConnectionPayloads.simularCredential(
                 apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1053,11 +1063,11 @@ struct AddComputerView: View {
                         providerRow(
                             value: "vps_ssh",
                             title: "VPS / NAT 主机（Linux & Windows）",
-                            detail: "支持公网 IP、NAT 端口映射，支持 SSH 密钥（推荐）或密码"
+                            detail: "支持公网 IP、NAT 端口映射和 SSH 密钥认证"
                         )
                         providerRow(
                             value: "reverse_node",
-                            title: "内网主机（Tailscale / Cloudflare Tunnel → SSH）",
+                            title: "内网主机（Tailscale + SSH）",
                             detail: "纯原生推荐方案：内网电脑安装 Tailscale 获取固定 100.x IP，再走标准 SSH 接入"
                         )
                     } header: {
@@ -1153,7 +1163,7 @@ struct AddComputerView: View {
                         }
                     } else {
                         Section {
-                            Text("「\(created.name)」已建好，填写连接凭据并测试连通后即生效。")
+                            Text("「\(created.name)」已添加，请填写连接信息。SSH 配置保存后可设为中枢电脑。")
                                 .font(.callout)
                                 .foregroundStyle(DesignTokens.secondaryText)
                         }

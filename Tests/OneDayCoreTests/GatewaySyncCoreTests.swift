@@ -7,6 +7,23 @@ import XCTest
 /// 帧形对零期真实例实抓（phase0-ready.md）与
 /// 2026-12-11 NAS 直连复验一致。
 final class GatewaySyncCoreTests: XCTestCase {
+    func testHelloRestoresOnlySupportedRequestsWithTheirSessionAndOuterID() throws {
+        let hello = try XCTUnwrap(GatewayHelloResult.parse(result: [
+            "capabilities_result": [:], "open_requests": [
+                ["id": "srq-1", "method": "approval", "params": [
+                    "session_id": "s", "request_id": "tool", "choices": ["deny"],
+                ]],
+                ["id": "srq-2", "method": "secret", "params": ["session_id": "s"]],
+            ],
+        ]))
+        XCTAssertEqual(hello.openRequestIDs, ["srq-1", "srq-2"])
+        XCTAssertEqual(hello.openRequests?.count, 1)
+        let supported = try XCTUnwrap(hello.openRequests?.first)
+        XCTAssertEqual(supported.sessionID, "s")
+        guard case .approval(let approval) = supported.prompts.first else { return XCTFail() }
+        XCTAssertEqual(approval.requestID, "tool")
+        XCTAssertEqual(approval.serverRequestID, "srq-1")
+    }
 
     private func event(
         _ seq: Int, session: String = "s1", epoch: String = "e1"
@@ -266,6 +283,18 @@ final class GatewaySyncCoreTests: XCTestCase {
                 window: epochWindow,
                 watermark: GatewayWatermark(seq: 5, epoch: "e1")),
             .snapshotRequired(resetWatermark: 6, epoch: "e2"))
+    }
+
+    func testReplayRestartsLowSequenceAfterEpochChange() {
+        let window = GatewayReplayWindow(sessionID: "s1", events: [], latestSeq: 2, epoch: "new")
+        XCTAssertEqual(GatewayReplayEvaluator.evaluate(
+            window: window, watermark: GatewayWatermark(seq: 199, epoch: "old")),
+            .snapshotRequired(resetWatermark: 2, epoch: "new"))
+        XCTAssertEqual(GatewayReplayEvaluator.evaluate(
+            window: GatewayReplayWindow(sessionID: "s1", events: [], latestSeq: 2,
+                                        epoch: "old", truncated: true, snapshotRequired: true),
+            watermark: GatewayWatermark(seq: 199, epoch: "old")),
+            .snapshotRequired(resetWatermark: 199, epoch: "old"))
     }
 
     func testReplayErrors() {

@@ -27,3 +27,5 @@ xcuserdata/
 .derivedData27/
 .derivedDataDevice/
 build/
+__pycache__/
+*.pyc

@@ -23,6 +23,21 @@ final class ChatRowStateLedger {
     /// 展开覆盖：键→用户点按定下的展开值；无键＝跟
     /// 视图相位默认或收起（工具卡）
     private(set) var expansionOverrides: [String: Bool] = [:]
+
+    // Collection view cells can be rebuilt between a live preview and the settled row.
+    // Only expanded rows retain a reader. A new conversation gets fresh scroll ownership.
+    @ObservationIgnored private var processReaders = [String: ProcessInlineReadingState]()
+
+    func processReader(for key: String) -> ProcessInlineReadingState {
+        if let state = processReaders[key] { return state }
+        let state = ProcessInlineReadingState()
+        processReaders[key] = state
+        return state
+    }
+
+    func resetProcessReaders() {
+        processReaders.removeAll()
+    }
     /// 审批详情四态：记录 id→状态
     private(set) var approvalDetails: [String: ApprovalDetailState] = [:]
     /// 思考原文查看态（322）：过程行键→用户是否点开
@@ -42,6 +57,7 @@ final class ChatRowStateLedger {
     }
 
     func setExpansion(_ expanded: Bool, for key: String) {
+        if !expanded { processReaders.removeValue(forKey: key) }
         expansionOverrides[key] = expanded
     }
 
@@ -49,6 +65,7 @@ final class ChatRowStateLedger {
     /// 直播期用户点开的展开态不许一路带到落定；落
     /// 定默认收起，落定后用户亲手点开才重新记账
     func clearExpansion(for key: String) {
+        processReaders.removeValue(forKey: key)
         expansionOverrides.removeValue(forKey: key)
     }
 

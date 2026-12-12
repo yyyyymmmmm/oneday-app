@@ -14,12 +14,12 @@ struct MemoryEntriesPage: View {
             .searchable(text: $search, prompt: Text("搜索记忆"))
             .refreshable { await store.load(appState: appState) }
             .toolbar {
-                if store.loadState == .ready {
+                if store.loadState == .ready && store.pluginAvailable && store.profileName != nil {
                     Button {
                         store.clearProposeError()
                         creating = true
                     } label: {
-                        Label("新建记忆", systemImage: "plus")
+                        Label("新建插件记忆", systemImage: "plus")
                     }
                 }
             }

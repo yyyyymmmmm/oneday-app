@@ -46,7 +46,9 @@ struct BrowserFaceView: View {
             .padding(.vertical, OneDayMetrics.spacingM)
         }
         .background(DesignTokens.pageBackground)
-        .task {
+        .task(id: ConnectionsStore.account(appState)) {
+            viewerItem = nil
+            takeoverTarget = nil
             if managesLoop {
                 await store.runVisibleLoop(appState: appState)
             }

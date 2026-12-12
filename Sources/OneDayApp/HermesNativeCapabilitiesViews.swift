@@ -82,7 +82,7 @@ struct ProviderOAuthPortalView: View {
                 if loading { ProgressView() }
             } footer: {
                 if !account.connected && account.flowType != "external" {
-                    Text("在服务商页面确认账号和授权范围，完成后返回 OneDay。")
+                    Text("在服务商页面确认账号和授权范围，完成后返回有天。")
                 }
             }
             .settingsSectionRows(settingsRowSurface)

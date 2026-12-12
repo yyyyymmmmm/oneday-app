@@ -14,7 +14,7 @@ import XCTest
 final class ModelCatalogFreshnessC2Tests: XCTestCase {
 
     private let catalogKeys = [
-        "rawConfig", "models", "modelOptionsRaw", "modelAnalytics"
+        "rawConfig", "modelOptionsRaw", "modelAnalytics"
     ]
 
     private func makeState(
@@ -44,7 +44,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
     }
 
     private var oneRound: [String: Int] {
-        ["rawConfig": 1, "models": 1, "modelOptionsRaw": 1, "modelAnalytics": 1]
+        ["rawConfig": 1, "modelOptionsRaw": 1, "modelAnalytics": 1]
     }
 
     func testProviderModelsAppearBeforeAnyDefaultIsAssigned() async {
@@ -81,7 +81,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         XCTAssertNotNil(store.notice)
     }
 
-    /// 三入口同窗连发（冷口×3）＝只发一轮 4 口
+    /// 三入口同窗连发（冷口×3）＝只发一轮 Dashboard 请求
     func testRepeatedColdTriggersWithinTTLFetchOneRound() async {
         let recorder = CatalogCallRecorder()
         let state = makeState(recorder: recorder)
@@ -90,7 +90,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalog()
         assertCounts(recorder, oneRound)
         // 目录落值仍走原消费口径：候选＝options ∪ 用量
-        // ∪ 当前（别名集 gw-alias 只作排除）
+        // ∪ 当前（内置代理别名 只作排除）
         XCTAssertEqual(state.availableModels, ["m-a", "m-b"])
         XCTAssertEqual(state.defaultModel, "m-a")
     }
@@ -119,7 +119,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         )
         await state.refreshModelCatalog()
         assertCounts(recorder, [
-            "rawConfig": 2, "models": 2,
+            "rawConfig": 2,
             "modelOptionsRaw": 2, "modelAnalytics": 2
         ])
     }
@@ -134,13 +134,10 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
             ServerConfig(rawInput: "https://other.example.com")
         )
         try await state.connectDirect(config: other, apiKey: "k")
-        // connectDirect 自身验密钥打了一次 models
-        XCTAssertEqual(recorder.count("models"), 2)
         await state.refreshModelCatalog()
         XCTAssertEqual(recorder.count("rawConfig"), 2)
         XCTAssertEqual(recorder.count("modelOptionsRaw"), 2)
         XCTAssertEqual(recorder.count("modelAnalytics"), 2)
-        XCTAssertEqual(recorder.count("models"), 3)
         XCTAssertEqual(
             state.modelCatalogLoadedForConfig, other.baseString
         )
@@ -153,12 +150,12 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalog()
         await state.refreshModelCatalogForced()
         assertCounts(recorder, [
-            "rawConfig": 2, "models": 2,
+            "rawConfig": 2,
             "modelOptionsRaw": 2, "modelAnalytics": 2
         ])
         await state.refreshModelCatalog()
         assertCounts(recorder, [
-            "rawConfig": 2, "models": 2,
+            "rawConfig": 2,
             "modelOptionsRaw": 2, "modelAnalytics": 2
         ])
     }
@@ -177,7 +174,6 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         XCTAssertEqual(recorder.count("rawConfig"), 3)
         XCTAssertEqual(recorder.count("modelOptionsRaw"), 2)
         XCTAssertEqual(recorder.count("modelAnalytics"), 2)
-        XCTAssertEqual(recorder.count("models"), 2)
     }
 
     /// 两口全灭不落 stamp：每次触发都重试（失败恢复

@@ -47,3 +47,41 @@ extension ODEmptyState where Actions == EmptyView {
         ) { EmptyView() }
     }
 }
+
+/// The standard full-page connection or loading error with a retry action.
+public struct ODLoadUnavailableState: View {
+    public enum Reason {
+        case disconnected
+        case failed(title: LocalizedStringKey)
+    }
+
+    private let reason: Reason
+    private let message: String
+    private let retry: () -> Void
+
+    public init(_ reason: Reason, message: String, retry: @escaping () -> Void) {
+        self.reason = reason
+        self.message = message
+        self.retry = retry
+    }
+
+    public var body: some View {
+        let title: LocalizedStringKey
+        let icon: String
+        let actionTitle: LocalizedStringKey
+        switch reason {
+        case .disconnected:
+            (title, icon, actionTitle) = ("还没连上你的服务", "link.badge.plus", "重新检查")
+        case .failed(let failureTitle):
+            (title, icon, actionTitle) = (failureTitle, "exclamationmark.triangle", "重试")
+        }
+        return ContentUnavailableView {
+            Label(title, systemImage: icon)
+        } description: {
+            Text(message)
+        } actions: {
+            Button(actionTitle, action: retry)
+                .buttonStyle(.bordered)
+        }
+    }
+}

@@ -1,9 +1,9 @@
 ---
-name: Muse-Hue灯光
+name: Hue灯光
 description: 控制 Philips Hue 灯光的开关、亮度、颜色与场景，用户要开关调灯时用。
 ---
 
-# Muse-Hue灯光
+# Hue灯光
 
 ## 触发边界
 - 适用：Hue 灯、房间、区域、场景的查询与控制（开关、亮度、颜色、色温、动效、场景激活）。

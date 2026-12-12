@@ -1,7 +1,6 @@
 import OneDayCore
 import OneDayDesign
 import SwiftUI
-import SwiftData
 
 /// 枢纽页「活动」段＝工作台账（规格 work-ledger-
 /// design-20261110.md §5.6：会话拼装活动流退役、段
@@ -36,19 +35,6 @@ import SwiftData
 /// 标题 20 semibold＋副题人话摘要，右列只留一行
 /// HH:MM（「最后确认」撤出列表归详情面）。
 struct HubLedgerSection: View {
-    @Query(filter: #Predicate<ChatEntry> { $0.sendStateRaw == "queued" || $0.sendStateRaw == "uploading" })
-    private var queuedEntries: [ChatEntry]
-    @Query(filter: #Predicate<ChatEntry> { $0.sendStateRaw == "linking" || $0.sendStateRaw == "sending" })
-    private var sendingEntries: [ChatEntry]
-
-    private var localRequests: [ChatEntry] {
-        guard !store.usesServerHistory else { return [] }
-        var seen = Set(appState.runLedger.entries.map(\.userEntryID))
-        return (queuedEntries + sendingEntries)
-            .filter { $0.role == "user" && seen.insert($0.id.uuidString).inserted }
-            .sorted { $0.createdAt > $1.createdAt }
-    }
-
     /// 枢纽共享审批 store（规则区与台账详情的审批
     /// 补齐用，与聊天就地卡同源同数据）
     let hubStore: AgentHubStore
@@ -64,8 +50,7 @@ struct HubLedgerSection: View {
     /// Store 一口出；任务/监测数据面与全 App 各面同
     /// 一份（本段新建/动作在他面即时同见），不再私
     /// 建互不相通的副本（段内 .task 加载序列不变）。
-    /// 活动记录保留期限：客户端暂不裁剪，以服务端返
-    /// 回数据为准（见 docs/hub-activity-retention.md）
+    /// 活动记录来自当前账号本机回执和可选的 Dashboard 插件。
     private var store: LedgerStore {
         appState.sharedLedgerStore()
     }
@@ -105,7 +90,7 @@ struct HubLedgerSection: View {
 
     var body: some View {
         Group {
-            if !store.pendingTurns.isEmpty || !localRequests.isEmpty {
+            if !store.pendingTurns.isEmpty || !appState.sharedGoalsStore().awaitingReview.isEmpty {
                 readyContent
             } else {
                 switch store.loadState {
@@ -116,50 +101,69 @@ struct HubLedgerSection: View {
                 case .unavailable(let message):
                     ContentUnavailableView {
                         Label("活动记录暂不可用", systemImage: "list.bullet")
+                            .foregroundStyle(DesignTokens.pageText)
                     } description: {
                         Text(message ?? L10n.string("暂时无法读取 Hermes 会话，请稍后重试。"))
+                            .foregroundStyle(DesignTokens.pageHint)
                     } actions: {
                         Button("重新检查") {
                             Task { await store.load(appState: appState) }
                         }
                         .buttonStyle(.bordered)
+                        .tint(DesignTokens.accent)
+                        .foregroundStyle(DesignTokens.pageText)
                     }
                 case .failed(let message):
                     ContentUnavailableView {
                         Label("活动记录暂未同步", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(DesignTokens.pageText)
                     } description: {
                         Text(message)
+                            .foregroundStyle(DesignTokens.pageHint)
                     } actions: {
                         Button("重试") {
                             Task { await store.load(appState: appState) }
                         }
                         .buttonStyle(.bordered)
+                        .tint(DesignTokens.accent)
+                        .foregroundStyle(DesignTokens.pageText)
                     }
                 case .ready:
                     readyContent
                 }
             }
         }
+        .background(DesignTokens.pageBackground)
         .sheet(item: $selectedDetailItem) { item in
             NavigationStack {
                 destination(for: item, chrome: .bottomSheet)
             }
+            .tint(DesignTokens.accent)
+            .presentationBackground(DesignTokens.pageBackground)
             .fullscreenPopBridge()
             .presentationDetents([.large])
             .presentationDragIndicator(.hidden)
             .presentationCornerRadius(32)
         }
-        .task {
+        .task(id: appState.accountGeneration) {
+            // 名单与活动独立加载。监测来自同一份任务快照，不再重复取数。
+            async let schedules: Void = cronStore.loadIfNeeded()
             await store.load(appState: appState)
             await kanbanStore.loadIfNeeded(appState: appState)
-            await monitorsStore.loadIfNeeded(appState: appState)
-            // §434：预定任务折叠节同轮备数（原定时段
-            // .task 的两拉迁入，与 HubCronSection 原
-            // 口径一致）
-            await cronStore.refresh()
-            await cronStore.loadLastRunsIfNeeded()
+            await schedules
+            guard !Task.isCancelled else { return }
+            monitorsStore.installCronSnapshot(cronStore, appState: appState)
             consumeFocusFields()
             await store.runVisibleLoop(appState: appState)
+        }
+        .onChange(of: appState.router.hubApprovalFocusID) { _, id in
+            if id != nil { consumeFocusFields() }
+        }
+        .onChange(of: appState.router.monitorDeepLink?.changeID) { _, id in
+            if id != nil { consumeFocusFields() }
+        }
+        .task(id: cronExpanded ? cronStore.jobsRevision : nil) {
+            if cronExpanded { await cronStore.loadLastRunsIfNeeded() }
         }
     }
 
@@ -192,14 +196,6 @@ struct HubLedgerSection: View {
     @ViewBuilder
     private var readyContent: some View {
         VStack(spacing: 0) {
-            // §477：「正在进行」段头行（计数文案＋蓝色
-            // ⊕ 新建菜单）整行退役——进行中条目并入
-            // 今天段以状态副题呈现（见 ledgerRow），新
-            if store.usesLegacyHistory {
-                Text("此服务器使用旧版活动记录，历史来自本机与会话同步。")
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
             if let syncIssue = store.syncIssue {
                 banner(
                     icon: "arrow.clockwise",
@@ -218,30 +214,77 @@ struct HubLedgerSection: View {
         )
     }
 
+    /// 原生 List 的行背景独立于列表背景；空白和加载时都透出同一张主题页底。
+    private func statusRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .font(.footnote)
+            .foregroundStyle(DesignTokens.pageHint)
+            .tint(DesignTokens.pageHint)
+            .listRowSeparator(.hidden)
+            .listRowInsets(rowInsets)
+            .listRowBackground(Color.clear)
+    }
+
     private var ledgerList: some View {
         let snapshot = ledgerSnapshot
+        let pending = store.pendingTurns
+        let goals = appState.sharedGoalsStore()
+        let reviews = goals.awaitingReview
         return ScrollViewReader { proxy in
             List {
-                if !store.pendingTurns.isEmpty || !localRequests.isEmpty {
-                    Section("当前请求") {
-                        ForEach(localRequests) { entry in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(ServerSession.contentSummaryTitle(entry.content) ?? L10n.string("当前请求"))
-                                    .font(.rowTitleL).lineLimit(1)
-                                Text(entry.sendState == .uploading ? "上传中" : "等待发送")
-                                    .font(.rowSubtitle).foregroundStyle(DesignTokens.secondaryText)
+                if !reviews.isEmpty {
+                    Section {
+                        ForEach(reviews) { goal in
+                            NavigationLink {
+                                GoalDetailView(store: goals, goalID: goal.id)
+                            } label: {
+                                Label(goal.title, systemImage: "checklist")
+                                    .font(.rowTitleL)
+                                    .foregroundStyle(DesignTokens.pageText)
+                                    .lineLimit(2)
+                                    .frame(minHeight: OneDayMetrics.minTapTarget)
                             }
+                            .listRowBackground(Color.clear)
                             .listRowInsets(rowInsets)
                         }
-                        ForEach(store.pendingTurns, id: \.userEntryID) { entry in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(ServerSession.contentSummaryTitle(entry.userText ?? "") ?? L10n.string("当前请求"))
-                                    .font(.rowTitleL).lineLimit(1)
-                                Text(entry.runID == nil ? "正在确认提交" : "已受理，等待执行进度")
-                                    .font(.rowSubtitle).foregroundStyle(DesignTokens.secondaryText)
+                    } header: {
+                        Text("待验收")
+                            .foregroundStyle(DesignTokens.pageHint)
+                    }
+                }
+                if !pending.isEmpty {
+                    Section {
+                        ForEach(pending) { request in
+                            Button {
+                                onOpenSession(request.entry.sessionID)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(request.action.title)
+                                            .font(.rowTitleL)
+                                            .foregroundStyle(DesignTokens.pageText)
+                                        Text(ServerSession.contentSummaryTitle(request.entry.userText ?? "")
+                                             ?? L10n.string("打开对话处理"))
+                                            .font(.rowSubtitle)
+                                            .foregroundStyle(DesignTokens.pageHint)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.forward")
+                                        .foregroundStyle(DesignTokens.pageHint)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(minHeight: OneDayMetrics.minTapTarget)
+                                .padding(.vertical, OneDayMetrics.spacingSM)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("打开对话处理")
                             .listRowInsets(rowInsets)
+                            .listRowBackground(Color.clear)
                         }
+                    } header: {
+                        Text("待处理").foregroundStyle(DesignTokens.pageHint)
                     }
                 }
                 // §502 改版：预定任务为一级分类，与按天
@@ -253,88 +296,82 @@ struct HubLedgerSection: View {
                             ForEach(cronStore.hubGroups, id: \.kind) { group in
                                 ForEach(group.items) { item in
                                     NavigationLink {
-                                        CronJobDetailView(job: item.job) { Task { await cronStore.refresh() } }
+                                        CronJobDetailView(job: item.job)
                                     } label: {
                                         CronOverviewRow(item: item)
                                     }
                                     .listRowInsets(rowInsets)
+                                    .listRowBackground(Color.clear)
                                 }
                             }
                             NavigationLink {
                                 List(cronStore.hubGroups.flatMap(\.items)) { item in
-                                    NavigationLink { CronJobDetailView(job: item.job) { Task { await cronStore.refresh() } } }
+                                    NavigationLink { CronJobDetailView(job: item.job) }
                                         label: { CronOverviewRow(item: item) }
-                                }.navigationTitle("预定任务")
+                                        .listRowBackground(Color.clear)
+                                }
+                                .scrollContentBackground(.hidden)
+                                .background { ThemedPageBackground() }
+                                .tint(DesignTokens.accent)
+                                .navigationTitle("预定任务")
                             } label: {
-                                Text("查看所有预定任务").frame(maxWidth: .infinity)
+                                Text("查看所有预定任务")
+                                    .foregroundStyle(DesignTokens.accent)
+                                    .frame(maxWidth: .infinity)
                             }
+                            .listRowBackground(Color.clear)
                         } label: {
                             sectionTitle("\(cronTotalCount) 项预定任务")
+                                .accessibilityIdentifier("hub.cron.loaded")
                         }
                         .listRowSeparator(.hidden)
                         .listRowInsets(rowInsets)
                         .listRowBackground(Color.clear)
                     }
-                } else if cronStore.hasLoaded {
-                    Text("暂无预定任务")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(rowInsets)
-                } else {
-                    ProgressView()
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(rowInsets)
+                } else if !cronStore.loadFailed {
+                    if cronStore.hasLoaded {
+                        statusRow { Text("暂无预定任务") }
+                            .accessibilityIdentifier("hub.cron.loaded")
+                    } else {
+                        statusRow { ProgressView() }
+                            .accessibilityIdentifier("hub.cron.loading")
+                    }
+                }
+                if cronStore.loadFailed {
+                    statusRow {
+                        Button {
+                            Task { await cronStore.refresh() }
+                        } label: {
+                            HStack {
+                                Text(cronStore.hasLoaded ? "预定任务暂未更新" : "预定任务加载失败")
+                                Spacer()
+                                Text("重试")
+                            }
+                        }
+                        .disabled(cronStore.isLoading)
+                    }
                 }
                 // §502 改版：按天分段为一级分类，与预定
                 // 任务同级——每组自成 Section，不再包在
                 // 「活动记录」一节之下；今天默认展开、
                 // 其余默认折叠（初始化见 initializeCollapsedDays）
-                if snapshot.daySections.isEmpty && store.pendingTurns.isEmpty && localRequests.isEmpty {
+                if store.activityScope == .local, !snapshot.daySections.isEmpty, store.syncIssue == nil {
+                    statusRow { Text("仅显示本机记录的活动") }
+                        .accessibilityIdentifier("hub.activity.deviceScope")
+                }
+                if snapshot.daySections.isEmpty && pending.isEmpty {
                     switch store.loadState {
                     case .ready:
-                        if store.syncIssue == nil {
-                            Text("暂无近期活动。使用工具、请求确认或交付文件时，会在这里留下记录。")
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                                .listRowSeparator(.hidden)
-                                .listRowInsets(rowInsets)
+                        if let emptyMessage = store.emptyActivityMessage {
+                            statusRow { Text(emptyMessage) }
+                                .accessibilityIdentifier("hub.activity.empty")
                         }
                     case .loading:
-                        ProgressView()
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(rowInsets)
+                        statusRow { ProgressView() }
                     case .failed(let message):
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(rowInsets)
+                        statusRow { Text(message) }
                     case .unavailable(let message):
-                        Text(message ?? L10n.string("活动记录暂不可用"))
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(rowInsets)
-                    }
-                }
-                if store.usesServerHistory, !store.archivedItems.isEmpty {
-                    Section {
-                        ForEach(store.archivedItems) { archived in
-                            Button {
-                                Haptics.selection()
-                                selectedDetailItem = archived
-                            } label: {
-                                ledgerRow(LedgerSessionGroup(representative: archived, members: [archived]))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("hub.activity.archivedRow")
-                            .listRowInsets(rowInsets)
-                        }
-                    } header: {
-                        sectionTitle("旧版历史记录")
-                    } footer: {
-                        Text("这些是升级前保存的活动，继续保留并单独标记。")
+                        statusRow { Text(message ?? L10n.string("活动记录暂不可用")) }
                     }
                 }
                 ForEach(snapshot.daySections) { section in
@@ -358,7 +395,7 @@ struct HubLedgerSection: View {
                                     sessionGroup.members.contains {
                                         $0.id == focusItemID
                                     }
-                                        ? DesignTokens.cardSurface
+                                        ? DesignTokens.selectionSurface
                                         : Color.clear
                                 )
                             }
@@ -374,13 +411,21 @@ struct HubLedgerSection: View {
                     Button("载入更早的活动") {
                         Task { await store.loadMore(appState: appState) }
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
+            .tint(DesignTokens.accent)
+            .scrollContentBackground(.hidden)
+            .background(DesignTokens.pageBackground)
             .refreshable {
+                async let updateReviews: Void = goals.load(appState: appState)
                 await cronStore.refresh()
+                await updateReviews
                 await store.load(appState: appState)
-                await hubStore.loadApproval(force: true)
+                if hubStore.hasLocalApprovalSource {
+                    await hubStore.loadApproval(force: true)
+                }
             }
             // 通知落点聚焦滚动（§123/§217）：焦点置位
             // 时一次、条目落位（首拉/轮询合并）后再试
@@ -416,8 +461,12 @@ struct HubLedgerSection: View {
         } else if item.origin == "activity_files" {
             VStack(alignment: .leading, spacing: 12) {
                 Text(item.title).font(.headline)
-                if let names = item.summary { Text(names) }
-            }.padding().frame(maxWidth: .infinity, alignment: .leading)
+                if let names = item.summary { Text(names).foregroundStyle(DesignTokens.pageHint) }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .foregroundStyle(DesignTokens.pageText)
+            .background(DesignTokens.pageBackground)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { selectedDetailItem = nil } } }
         } else if item.link?.kind == "monitor",
            let monitorID = item.link?.targetId {
@@ -462,7 +511,7 @@ struct HubLedgerSection: View {
                 size: OneDayMetrics.hubTitleSize,
                 weight: .semibold
             ))
-            .foregroundStyle(DesignTokens.primaryText)
+            .foregroundStyle(DesignTokens.pageText)
             .lineLimit(1)
             .padding(.vertical, OneDayMetrics.spacingXS)
     }
@@ -527,14 +576,14 @@ struct HubLedgerSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(displayTitle)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.pageText)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 bodyLine(group)
                 Text(rowTime(item))
                     .font(.meta)
                     .monospacedDigit()
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -561,7 +610,7 @@ struct HubLedgerSection: View {
                     )
                 )
                 .font(.rowSubtitle)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -571,7 +620,7 @@ struct HubLedgerSection: View {
                 .font(.rowSubtitle)
                 .foregroundStyle(
                     item.status == .stale
-                        ? DesignTokens.danger : DesignTokens.secondaryText
+                        ? DesignTokens.danger : DesignTokens.pageHint
                 )
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -644,12 +693,12 @@ struct HubLedgerSection: View {
             Image(systemName: item.origin == "activity_search" ? "magnifyingglass" :
                     (item.origin == "activity_files" ? "doc.on.doc" : "person.2"))
                 .modifier(ActivityIconMotion(running: item.status == .running))
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(iconTint(item))
         } else if item.kind == .monitor {
             Image(systemName: "eye.fill")
                 .modifier(ActivityIconMotion(running: item.status == .running))
                 .font(DesignTokens.listRowTitle.weight(.semibold))
-                .foregroundStyle(DesignTokens.primaryText.opacity(0.78))
+                .foregroundStyle(iconTint(item))
         } else {
             switch item.status {
             case .running:
@@ -677,26 +726,26 @@ struct HubLedgerSection: View {
             case .stale:
                 Image(systemName: "wifi.slash")
                     .font(DesignTokens.bodyText.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
             case .queued:
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: glyph(item.kind))
                         .font(DesignTokens.bodyText.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryText.opacity(0.72))
+                        .foregroundStyle(DesignTokens.settingsText.opacity(0.72))
                     Circle()
-                        .fill(DesignTokens.tertiaryText)
+                        .fill(DesignTokens.settingsHint)
                         .frame(width: 8, height: 8)
                         .offset(x: 2, y: 2)
                 }
             case .cancelled:
                 Image(systemName: "minus.circle.fill")
                     .font(DesignTokens.sectionTitle.weight(.semibold))
-                    .foregroundStyle(DesignTokens.tertiaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
                     .symbolRenderingMode(.hierarchical)
             case .other:
                 Image(systemName: glyph(item.kind))
                     .font(DesignTokens.bodyText.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText.opacity(0.72))
+                    .foregroundStyle(DesignTokens.settingsText.opacity(0.72))
             }
         }
     }
@@ -723,34 +772,20 @@ struct HubLedgerSection: View {
         }
     }
 
-    private func diskTint(_ item: LedgerItem) -> Color {
+    private func iconTint(_ item: LedgerItem) -> Color {
         switch item.status {
-        case .running:
-            return DesignTokens.cardSurface
-        case .completed:
-            return DesignTokens.successText.opacity(0.12)
-        case .failed:
-            return DesignTokens.danger.opacity(0.12)
-        case .blockedApproval:
-            return DesignTokens.cardSurface
-        case .stale, .cancelled:
-            return DesignTokens.fieldFill
-        case .queued:
-            return tint(item.kind).opacity(0.85)
-        case .other:
-            return tint(item.kind)
+        case .completed: return DesignTokens.successText
+        case .failed: return DesignTokens.danger
+        default: return DesignTokens.settingsHint
         }
     }
 
-    private func tint(_ kind: LedgerKind) -> Color {
-        switch kind {
-        case .run: return DesignTokens.cardSurface
-        case .kanban: return DesignTokens.cardSurface
-        case .job: return DesignTokens.cardSurface
-        case .approval: return DesignTokens.cardSurface
-        case .device: return DesignTokens.cardSurface
-        case .monitor: return DesignTokens.cardSurface
-        case .other: return DesignTokens.cardSurface
+    private func diskTint(_ item: LedgerItem) -> Color {
+        switch item.status {
+        case .completed: return DesignTokens.successSurface
+        case .failed: return DesignTokens.dangerSurface
+        case .running, .blockedApproval, .stale, .cancelled, .queued, .other:
+            return DesignTokens.settingsSurface
         }
     }
 
@@ -781,15 +816,15 @@ struct HubLedgerSection: View {
                 if let detail {
                     Text(detail)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
             }
             Spacer()
         }
-        .foregroundStyle(DesignTokens.primaryText)
+        .foregroundStyle(DesignTokens.settingsText)
         .padding(.horizontal, OneDayMetrics.hubGutter)
         .padding(.vertical, OneDayMetrics.spacingS)
-        .background(DesignTokens.fieldFill)
+        .background(DesignTokens.settingsSurface)
     }
 }
 

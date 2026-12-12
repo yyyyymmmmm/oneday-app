@@ -184,31 +184,6 @@ final class SideChatLinkTests: XCTestCase {
         )
     }
 
-    // MARK: - 模型重锁
-
-    func testRelockOnlyForOwnLockThatDiverged() {
-        // 导入线程：锁非我方所设、永不代推
-        XCTAssertFalse(
-            SideChatLink.needsModelRelock(
-                linkedModel: nil, capsuleModel: "deepseek-flash"
-            )
-        )
-        // 我方落锁且与胶囊一致：不推
-        XCTAssertFalse(
-            SideChatLink.needsModelRelock(
-                linkedModel: "deepseek-flash",
-                capsuleModel: "deepseek-flash"
-            )
-        )
-        // 我方落锁、胶囊已改选：推一次
-        XCTAssertTrue(
-            SideChatLink.needsModelRelock(
-                linkedModel: "deepseek-flash",
-                capsuleModel: "deepseek-v4-pro"
-            )
-        )
-    }
-
     // MARK: - 验收组合：链接状态 → 标题解析（简报第四项三态）
 
     func testUnlinkedThreadTitleStaysDerived() {

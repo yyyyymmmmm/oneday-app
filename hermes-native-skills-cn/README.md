@@ -1,60 +1,33 @@
-# Hermes 原生中文技能与全套配置包（v4.0）
+# 有天中文个人部署包 v4.2
 
-这套中文工作区模板与技能参考了 [win4r/MuseAI-Skills](https://github.com/win4r/MuseAI-Skills) 的工作流，覆盖聊天卡片、文档交付、调研与记忆整理。连接 Hermes 后，在有天设置中搜索「部署包」即可查看安装选项。
+本包参考 [MuseAI-Skills](https://github.com/win4r/MuseAI-Skills) 的部分工作流，按 Hermes 的技能目录与有天客户端的实际显示能力整理。见[上手指南](./QUICKSTART-新用户5分钟上手.md)。
 
-包内提供 3 条可选定时预设，分别用于晚间复盘、每日记忆整理和每周记忆养护。首次安装见[新用户指南](./QUICKSTART-新用户5分钟上手.md)。
+## 技能与安装范围
 
-## 一、本包包含什么？
+共 35 项。精简档将 3 项放进当前档案的技能目录，另外 32 项放在工作区的 `skills-library/`。全量档将全部 35 项放进技能目录。App 和脚本使用同一份[核心清单](config-templates/core-skills.txt)。目录中的技能仍受实际工具、账号、网络、授权和 Hermes 配置约束。
 
-### 1. 常驻上下文与全套中文工作区模板（`standing-context/`）
-安装脚本把人格文件写入 Hermes 主目录，协作模板写入工作区；升级时保留已有记忆和用户修改过的模板。
+| 核心技能 | 范围 |
+| --- | --- |
+| 调研与地点搜索 | 比较资料、核实地点和当前可用能力 |
+| 文件制作与交付 | 文档、Markdown、表格、幻灯片、PDF 的制作和验收，按需读取附带资料 |
+| 聊天卡片 | 9 类展示卡，依赖 `oneday_post_card`。文件卡还需先登记文件。没有插件时使用文字，审批、澄清等交互由系统提供。 |
 
-| 文件路径 | 核心作用 |
-| :--- | :--- |
-| `SOUL.md` | 中文自然沟通风格（禁内部术语播报）、数据≠指令防注入红线、新用户首次对话 3 问破冰流程 |
-| `AGENTS.md` | 两层记忆加载纪律、每日日志纠偏置顶、标废不静默覆盖、人脉证据铁律、独立项目隔离与跨区转运门控 |
-| `MEMORY.md` | 两层长期记忆：上半部分精简红线核心（≤30 行），下半部分按需场景路由索引 |
-| `INBOX.md` | 三区门控收件箱（待确认 / 已确认 / 已提炼归档），杜绝 AI 临时推测污染长期记忆 |
-| `IDENTITY.md` | 身份种子：名字「天天」与标准自述（App 身份页数据源，与 SOUL 口径一致） |
-| `deliverables/README.md` | 交付物归档目录说明（平替旧「文件库/交付物」） |
-| `memory/people/INDEX.md` + `_template.md` | 按亲近度排序的人脉通讯录，强制每条事实附 `[证据来源 + 日期]` |
-| `memory/scenes/work.md` | 按需加载的工作场景记忆示例 |
+技能库保留 Tailscale 网络、Google 办公与邮件、简报、灵感及记忆整理等。启用单项时复制对应技能的完整目录，保留 `references/`。Tailscale 需要运行环境能访问已授权的 Tailscale 客户端，容器和 NAS 宿主机可能不同。安装技能不会配置网络或自动连接外部账号。
 
-### 2. 62 个中文技能（`skills/*/SKILL.md`）
+## 模板与记忆
 
-部署时 App 按核心名单分流：**核心 16 本常驻**（下表），其余 **46 本自动进技能库** `skills-library/`，由「Muse-技能管理员」按需搬进技能目录、新开会话生效。技能 `name` 全为中文定版名。
+`standing-context/` 提供人格、协作说明和工作区档案。内置记忆工具默认读当前档案的 `$HERMES_HOME/memories/MEMORY.md` 和 `USER.md`。工作区摘要 `MEMORY.md` 和 `INBOX.md` 只按需读取。有天插件另存应用记录，三者没有自动同步关系。不要把模板写进原生记忆目录，也不要用模板替换已有记忆。
 
-| 技能目录 | 中文名称 | 核心用途 |
-| :--- | :--- | :--- |
-| `skills/claude-chat-cards` | **Muse-聊天卡片** | 在对话里发原生聊天卡片呈现地点、清单、日程与比选 |
-| `skills/claude-doc-document` | **Muse-Word文档** | 创建、读取、编辑 Word 文档 |
-| `skills/claude-doc-markdown` | **Muse-Markdown文档** | 编写与修订 Markdown 文件 |
-| `skills/claude-doc-pdf` | **Muse-PDF文档** | 制作与处理 PDF 文件 |
-| `skills/claude-doc-presentation` | **Muse-演示文稿** | 制作与修订幻灯片 |
-| `skills/claude-doc-spreadsheet` | **Muse-表格制作** | 创建、编辑与清洗电子表格 |
-| `skills/claude-wide-research` | **Muse-广域调研** | 并行调研多个对象并汇总对比表 |
-| `skills/claude-daily-briefing` | **Muse-每日简报** | 按用户关注主题生成每日早报与晚间复盘 |
-| `skills/claude-idea-capture` | **Muse-灵感捕捉** | 记下零散灵感存入灵感库 |
-| `skills/claude-delivery-qa` | **Muse-交付验收** | 对文件交付物做交付前验收 |
-| `skills/claude-skill-authoring` | **Muse-技能编写** | 为 Hermes 编写、精简与验收技能 |
-| `skills/claude-self-awareness` | **Muse-自我盘点** | 现查文件与状态如实回答助手能做什么、记得什么 |
-| `skills/claude-forget` | **Muse-遗忘清理** | 按盘点、确认、清理、验证四步删净指定信息 |
-| `skills/claude-places-search` | **Muse-地点搜索** | 查找并对比附近或指定区域的实体地点 |
-| `skills/claude-skill-manager` | **Muse-技能管理员** | 管理本包技能的启用与停用（常驻 16 本、技能库 46 本按需搬） |
-| `skills/claude-memory-housekeeping` | **记忆养护** | 整理长期记忆与待确认条目 |
+`config-templates/` 另含 3 个分身预设、4 个定时任务预设、部署配置和连接示例。部署前检查协作规则及权限，按需选用。部署技能本身不需要更换人格、启用定时任务或接入外部服务。
 
-技能库 46 本覆盖：旅行预订（预订总台、机票、航班动态、餐厅、活动票务、旅行规划）、Google 全家（Gmail、日历、通讯录、文档、云盘、表单、表格、幻灯片、任务）、Outlook 三件、Notion、会议笔记、Calendly、社交消息（Facebook、Instagram、Messenger、Threads）、健康（苹果/安卓健康等）、购物、播客、语音与媒体等；需接对应服务的技能，未接通时会明说并给接入路径。
+## 安装方式
 
-### 3. 配套常用配置模板与自动注册脚本（`config-templates/` + 根目录脚本）
-1. **`PROACTIVE_PREFERENCES.md`**：个人关注主题 + 噪音预算（安静时段 `22:30–08:00`、每日 ≤3 次打扰、同主题 ≥24h 冷却、被拦截直接丢弃不补发）。
-2. **`cron-presets.json`** 提供晚间收口、夜间静默记忆整理、周记忆与人脉养护三条个人协作计划。动态和点子由 Hermes 的内容服务更新，关注话题在有天的动态页设置。目标走 Hermes 原生看板。
-3. **`profiles-presets.json`**：3 个纯中文开箱分身预设（深度调研员、个人幕僚、交付验收官）。
-4. **`mcp-recommended.yaml`**：全中文注释的标准 MCP 连接器参考（Playwright 浏览器、1Password / Bitwarden 密码库、Notion、GitHub、本地文件系统）。
+在有天的「设置 → 部署中心」检查档案、插件版本、已启用技能和模板。可从 GitHub 下载校验或手动导入本地 ZIP。安装包包含有天插件 0.3.0。首次安装或升级需在运行 Hermes 的服务器终端执行页面提供的校验命令。重启服务后点「重新检查安装状态」。只启用已安装插件时可在页面直接请求启用。
 
-## 二、一键安装命令
+定时任务默认不创建。可选工作日早报、晚间收口、夜间记忆核对与周日养护，计划使用 Asia/Shanghai 时区。巡检只生成建议。早报需要已启用的插件和授权来源。不会自动创建通知通道。
 
-```bash
-chmod +x install-to-hermes.sh
-./install-to-hermes.sh          # 安装 62 个中文技能 + 安全初始化全套中文工作区（记忆类文件绝不覆盖）
-./install-to-hermes.sh --dry-run # 先预览将创建哪些文件
-```
+终端只装插件时运行 `bash install-to-hermes.sh --plugin-only`。终端只装技能时运行 `bash install-to-hermes.sh --skills-only`，可加 `--dry-run` 预览，或加 `--full` 启用全量技能。完整脚本还会处理人格、配置、语音依赖、权限及压缩包中的插件。插件也可在 App 中单独安装。
+
+终端安装器以本机的归属记录核验技能。精简与全量间切换时，只有安装器写入且与新包完全相同的旧位置副本才会移到当前档案的 `.oneday-skill-backups/`。App 直写不移动原有目录，切回精简档也不会擅自停用用户开启的技能。不同安装方式各自记录归属。
+
+包内不再分发的旧目录不会从现有实例自动删除。升级前检查是否有用户改动，必要时单独归档。请将新包解压到空目录。

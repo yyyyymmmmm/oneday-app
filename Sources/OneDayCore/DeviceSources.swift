@@ -195,20 +195,20 @@ public enum DeviceSourceDirectory {
         DeviceSourceDescriptor(
             sourceID: .calendar,
             name: "日历",
-            blurb: "日程安排 · 现读现回，也可按确认新建/修改；开启同步后可整窗查询",
+            blurb: "查询日程，可单独授权创建和修改",
             tileSymbol: "calendar", tileColorHex: DeviceTileHex.calendar, batch: 1,
-            agentNote: "智能体可调用：查询最长 14 天窗口内的日程，或按你在对话里的确认新建/修改日程（删除不做）；开启数据同步后可查过去 30 天到未来 90 天的副本",
-            capabilityLine: "查 14 天内日程 · 按确认新建/修改",
-            footnote: "被调用时现读现回；你开启「数据同步」后，过去 30 天到未来 90 天的日程清单（不含备注）会存一份在你自己的服务器上供智能体查询，可随时关掉并删除。"
+            agentNote: "每次可查询最多 14 天的日程。创建和修改需要单独授权，不支持删除。",
+            capabilityLine: "每次可查询最多 14 天的日程",
+            footnote: "查询时会将相关日程发送给你的 Hermes 服务。关闭读取会一并关闭修改权限。"
         ),
         DeviceSourceDescriptor(
             sourceID: .reminders,
             name: "提醒事项",
-            blurb: "待办提醒 · 现读未完成项，可按确认新建与勾完成",
+            blurb: "读取未完成的提醒，可单独授权创建和完成",
             tileSymbol: "list.bullet", tileColorHex: DeviceTileHex.reminders, batch: 1,
-            agentNote: "智能体可调用：读取未完成提醒，或按你在对话里的确认新建提醒、勾完成（删除不做）",
-            capabilityLine: "读未完成项 · 按确认新建/勾完成",
-            footnote: "只回未完成项，不回已完成历史；你开启「数据同步」后，未完成清单会存一份在你自己的服务器上供智能体查询，可随时关掉并删除。"
+            agentNote: "读取未完成的提醒。创建和标记完成需要单独授权，不支持删除。",
+            capabilityLine: "查看未完成的提醒",
+            footnote: "查询时会将未完成的提醒和今天已完成的数量发给你的 Hermes 服务。"
         ),
         DeviceSourceDescriptor(
             sourceID: .location,
@@ -216,9 +216,9 @@ public enum DeviceSourceDirectory {
             blurb: "你现在在哪 · 现读当前位置，也可查附近地点与地址坐标",
             tileSymbol: "location.fill", tileColorHex: DeviceTileHex.location,
             batch: 1,
-            agentNote: "智能体可调用：现读你现在的位置（带精度读数），按关键词查附近的地点，或把地址与坐标互相换算。位置现读现回、不存副本，也没有后台定位——只有「使用时」这一档授权，App 不在前台时读不到",
+            agentNote: "有天在前台时可以获取位置、检索附近地点，以及转换地址与坐标。",
             capabilityLine: "现读位置 · 查附近地点",
-            footnote: "位置只在你开着 App 时现读，不做后台定位、不存位置副本；精度随定位信号变化，回执里如实标明。"
+            footnote: "不在后台定位。聊天中无法取得新定位时，最多可参考 15 分钟内的上次定位，并注明时间。"
         ),
     ]
 

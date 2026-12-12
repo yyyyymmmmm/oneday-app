@@ -227,20 +227,40 @@ actor BoxMCPClient {
 /// Cache a desktop session only for its authenticated Hermes instance.
 @MainActor
 enum BoxMCPClientFactory {
-    private static var cached: (owner: String, client: BoxMCPClient, expires: Date)?
+    struct Owner: Sendable, Equatable {
+        let account: String
+        let profile: String
+        let home: String
+    }
+
+    private static var cached: (owner: Owner, client: BoxMCPClient, expires: Date)?
     private static var generation = 0
 
+    static func owner(config: ServerConfig) async throws -> Owner {
+        let client = HermesClient()
+        async let current = client.activeProfile(config: config)
+        async let profiles = client.profiles(config: config)
+        guard let name = try await current.dashboardProfile else { throw BoxMCPError.noKey }
+        let matches = try await profiles.filter { $0.name == name }
+        guard matches.count == 1, let home = matches.first?.path, home.hasPrefix("/") else {
+            throw BoxMCPError.noKey
+        }
+        return Owner(account: config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? ""),
+                     profile: name, home: home)
+    }
+
     static func getClient(config: ServerConfig) async throws -> BoxMCPClient {
-        let owner = config.localAccountID(gatewayKey: KeychainStore.read(account: CredentialKey.apiKey) ?? "")
-        if let cached, cached.owner == owner, Date() < cached.expires { return cached.client }
         let start = generation
-        let key = try await ComputerConnectionsClient().fetchBoxKey(config: config)
+        let current = try await owner(config: config)
         guard start == generation else { throw CancellationError() }
+        if let cached, cached.owner == current, Date() < cached.expires { return cached.client }
+        let key = try await ComputerConnectionsClient().fetchBoxKey(config: config)
+        guard try await owner(config: config) == current, start == generation else { throw CancellationError() }
         guard !key.isEmpty, let url = URL(string: ComputerConnectionsClient.defaultSimularMCPURL) else {
             throw BoxMCPError.noKey
         }
         let client = BoxMCPClient(mcpURL: url, apiKey: key)
-        cached = (owner, client, Date().addingTimeInterval(60))
+        cached = (current, client, Date().addingTimeInterval(60))
         return client
     }
 

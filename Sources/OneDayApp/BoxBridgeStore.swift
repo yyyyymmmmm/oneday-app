@@ -33,6 +33,18 @@ final class BoxBridgeStore {
 
     private let client = BoxBridgeClient()
     private var statusInFlight = false
+    private var owner: String?
+
+    private func bindAccount(_ appState: AppState) {
+        let current = ConnectionsStore.account(appState)
+        guard owner != current else { return }
+        owner = current
+        hubState = .loading
+        screenshot = nil
+        liveStreamURL = nil
+        liveStreamError = nil
+        actNote = nil
+    }
 
     var status: BoxBridgeStatus? {
         if case .ready(let status) = hubState { return status }
@@ -43,6 +55,7 @@ final class BoxBridgeStore {
 
     /// 拉取带鉴权票据的实时桌面流地址；若厂商未返回票据则回落到可用 viewUrl
     func refreshLiveStreamURL(appState: AppState, fallbackRawURL: String? = nil) async {
+        bindAccount(appState)
         guard !liveStreamLoading else { return }
         if appState.isDemo {
             if let raw = fallbackRawURL, let u = URL(string: raw) {
@@ -50,17 +63,13 @@ final class BoxBridgeStore {
             }
             return
         }
-        guard let config = appState.config else {
-            if let raw = fallbackRawURL ?? status?.viewUrl, let u = URL(string: raw) {
-                liveStreamURL = u
-            }
-            return
-        }
+        guard let config = appState.config, let owner else { return }
         liveStreamLoading = true
         liveStreamError = nil
         defer { liveStreamLoading = false }
         do {
             let tokenResult = try await client.viewToken(config: config)
+            guard owner == ConnectionsStore.account(appState) else { return }
             if let url = tokenResult.url {
                 liveStreamURL = url
                 return
@@ -72,6 +81,7 @@ final class BoxBridgeStore {
         } catch {
             liveStreamError = L10n.string("实时流票据获取失败，已尝试使用默认地址。")
         }
+        guard owner == ConnectionsStore.account(appState) else { return }
         let fallback = [fallbackRawURL, status?.viewUrl]
             .compactMap { $0 }
             .first { !$0.isEmpty }
@@ -80,25 +90,16 @@ final class BoxBridgeStore {
         }
     }
 
-    /// 交还给 AI 前刷新最新桌面状态与截图，拼出结构化交还摘要让智能体知道用户做了什么
+    /// 页面标题、地址、截图可能含用户、重定向票据或表单内容。交还只发送用户意图。
     func prepareHandbackSummary(appState: AppState) async -> String {
-        await refreshStatus(appState: appState)
-        if status?.isRunning == true {
-            await refreshScreenshot(appState: appState)
-        }
-        if let page = status?.page ?? status?.lastKnownPage,
-           (!page.titleText.isEmpty || !page.url.isEmpty) {
-            let titlePart = page.titleText.isEmpty ? "当前页面" : page.titleText
-            let urlPart = page.url.isEmpty ? "" : " (\(page.url))"
-            return "我已完成云电脑接管操作，请继续。\n当前页面：\(titlePart)\(urlPart)"
-        }
-        return "我已完成云电脑接管操作，请继续。"
+        "我已完成托管云电脑上的操作，请先检查当前桌面，再继续之前的任务。"
     }
 
     // MARK: - 状态
 
 /// §416 新鲜度普查豁免：显式刷新口——状态/截图按需现拉（判定表见 DESIGN §416）
     func refreshStatus(appState: AppState) async {
+        bindAccount(appState)
         guard !statusInFlight else { return }
         guard appState.phase == .connected, let config = appState.config else {
             hubState = .failed
@@ -108,10 +109,16 @@ final class BoxBridgeStore {
             hubState = .ready(Self.demoStatus)
             return
         }
+        guard let owner else { return }
         statusInFlight = true
         defer { statusInFlight = false }
         do {
             let fetched = try await client.status(config: config)
+            guard owner == ConnectionsStore.account(appState) else { return }
+            if let previous = status?.boxId, previous != fetched.boxId {
+                liveStreamURL = nil
+                screenshot = nil
+            }
             hubState = .ready(fetched)
         } catch let error as BoxBridgeError {
             apply(error: error, appState: appState, target: .status)
@@ -125,7 +132,8 @@ final class BoxBridgeStore {
     /// 取一张最新截图：Box 睡眠时桥会先唤醒（耗时较
     /// 长），调用方负责在 UI 上给等待态
     func refreshScreenshot(appState: AppState) async {
-        guard !screenshotLoading, !acting else { return }
+        bindAccount(appState)
+        guard owner != nil, !screenshotLoading, !acting else { return }
         guard let config = appState.config else { return }
         if appState.isDemo { return }
         screenshotLoading = true
@@ -140,7 +148,10 @@ final class BoxBridgeStore {
         appState: AppState, config: ServerConfig
     ) async {
         do {
-            screenshot = try await client.screenshot(config: config)
+            guard let owner else { return }
+            let shot = try await client.screenshot(config: config)
+            guard owner == ConnectionsStore.account(appState) else { return }
+            screenshot = shot
         } catch let error as BoxBridgeError {
             screenshotFailed = true
             apply(error: error, appState: appState, target: .screenshot)
@@ -161,6 +172,7 @@ final class BoxBridgeStore {
             actNote = L10n.string("演示态不执行接管动作。")
             return
         }
+        guard let owner, owner == ConnectionsStore.account(appState) else { return }
         acting = true
         actNote = nil
         defer { acting = false }
@@ -168,6 +180,7 @@ final class BoxBridgeStore {
             let response = try await client.act(
                 config: config, request: request
             )
+            guard owner == ConnectionsStore.account(appState) else { return }
             if let shot = response.screenshot {
                 screenshot = shot
             } else if let config = appState.config {

@@ -1,105 +1,35 @@
-# OneDay 插件（治本一至三期）
+# 有天 · Hodie 的 Hermes 插件
 
-官方原装 Hermes（钉 tag）+ 本插件，不改官方源码。只用文档化 PluginContext
-（`register_tool`）与 dashboard 插件机制（`dashboard/manifest.json` +
-`dashboard/plugin_api.py`，宿主挂 `/api/plugins/oneday/`、鉴权门之后）；
-不 monkey-patch、不 import 宿主内部路径。存储优先官方 `plugin_db("oneday")`
-SQLite；宿主无此 API 时用插件自带 sqlite（`ONEDAY_PLUGIN_DATA_DIR`，缺省
-`~/.hermes/plugin-data/oneday/data.db`），能力串 `storage` 字段明示走哪条。
+版本为 0.3.0，保留插件 ID `oneday`、路由前缀 `/api/plugins/oneday/`、工具名前缀和原有存储位置。请在有天的「设置 → 部署中心」安装或升级。部署包已包含插件，无需另下插件包。
 
-## 安装（三路，任选其一）
+在宿主机离线安装时，解压完整部署包，在包根目录执行 `bash install-to-hermes.sh --plugin-only`。可先加 `--dry-run`。安装器按当前 `HERMES_HOME` 备份旧文件、保留未打包的数据，并调用 `hermes plugins enable oneday`。安装后按需重启 Dashboard 和网关，再由部署中心检查。插件不会自行创建或启用定时任务。
 
-可装标识定版：`yyyyymmmmm/oneday-app/plugin/oneday`
-（上游 `owner/repo/subdir` 简写，`plugins_cmd._resolve_git_url`
-解析为克隆 `yyyyymmmmm/oneday-app` 后取子目录 `plugin/oneday`；
-当前版本 0.2.0，兼容原装 Hermes `>=1.0.2`、App `>=1.0.19`）。
+## 核验范围
 
-1. **一条命令（已有原装 Hermes，推荐）**：在 Hermes 宿主上跑
+- 通过 Hermes Dashboard 的登录鉴权访问。只读的 `GET /status` 返回版本、设备协议版本、已声明工具和本进程可核实的注册结果。独立的插件宿主可能无法查看网关工具表，`tool_registry_verified=false` 表示无法确认全部工具。当前对话的实际可用性还取决于档案、平台及用户工具设置。
+- `GET /context` 给出功能清单、不可用原因与兼容信息。单项资源的 404 也可能表示记录已不存在。工具默认作用于 `desktop`、`api_server` 和 `cron`，不会向其他平台自动写入提示词。
+- 原生存储优先使用 `plugin_db("oneday")`。没有该接口时，使用当前档案的 `plugin-data/oneday/data.db`。指定 `ONEDAY_PLUGIN_DATA_DIR`、`ONEDAY_FILES_ROOT` 或 `ONEDAY_SESSIONS_DB` 时，每个档案应使用独立目录或文件。活动和用量来自只读统计，属于估算。
 
-   ```sh
-   hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
-   ```
+## 天天可用的能力
 
-   `--enable` 为上游官方开关（装完自动启用、跳过确认提示；
-   见上游 `hermes_cli/subcommands/plugins.py` install 解析器）。
-   装完重启 dashboard（及 gateway）使路由与工具生效，再以
-   `hermes plugins doctor oneday` 复核零警告。
-2. **App 内代装（不碰终端）**：OneDay App 首连后预检
-   `GET /api/plugins/oneday/context`，404 即未装；用户在 App 内
-   复核（版本/来源/重启影响）确认后，App 经官方
-   `plugins.manage` RPC 代装同一标识
-   （`action:"install", identifier:"yyyyymmmmm/oneday-app/plugin/oneday", enable:true`），
-   装完回读 context + 路由探活才报成功。代装走官方安全扫描，
-   扫描拒绝时 App 明示原因、不绕过。
-3. **手动放目录（离线/自托管 compose）**：把本目录放进宿主
-   `$HERMES_HOME/plugins/oneday`（或 compose 只读挂载到该路径，
-   见 `backend/README.md`），`hermes plugins doctor oneday` 须零
-   警告（工具/钩子须在 `plugin.yaml` 的
-   provides_tools/provides_hooks 声明），再
-   `hermes plugins enable oneday` 并重启 dashboard。
+| 场景 | 工具及限制 |
+| --- | --- |
+| 电脑 | `oneday_computers` 读取当前档案的电脑别名、类型、配置、能力和选择。选中或已配置不代表在线，也不会切换 SSH 或浏览器。操作前核对实际连接的目标。 |
+| 记忆 | `oneday_memory_list`、`oneday_memory_save`、`oneday_memory_delete` 仅管理有天插件条目。删除须指定条目 ID 并确认。原生记忆、工作区笔记各自保留。 |
+| 点子 | `oneday_idea_save` 记录用户明确要求保留的长期点子，`oneday_idea_propose` 生成保留 14 天的建议，`oneday_ideas_list` 查询。 |
+| 动态 | `oneday_feed_brief` 和 `oneday_feed_brief_update` 读取及确认后替换订阅。保存不发起生成。`oneday_feed_publish` 用于发布。讨论和执行操作返回 `prompt.submit` 提交所需数据，另由客户端提交和核实受理结果。 |
+| 文件与卡片 | `oneday_files_list` 查询资料库，`oneday_deliver_file` 登记工作区或资料库中的普通交付文件。建议先放到 `workspace/deliverables/`。用返回的 sha256 和文件名调用 `oneday_post_card`，在回复中原样放置返回的 `oneday-card` 围栏。 |
+| 推送 | `oneday_push_send` 只向一个明确的推送安装发送。登记、中继受理和手机收到是不同状态。个人签名构建不支持 APNs。 |
+| 手机 | `oneday_device_list` 核对设备和授权，`oneday_device_location`、`oneday_device_calendar`、`oneday_device_reminders`、`oneday_device_appearance` 发起授权范围内的请求，`oneday_device_status` 按请求 ID 核对结果。 |
 
-2026-12-12 已在 NAS 现行 v1.0.0 实例实装验收：context 实返
-11 features、产品面 25 项路由检查全通
-（push=relay_not_configured 明示）。
-`GET /api/plugins/oneday/context` 一次返回 `pluginVersion`、
-`identifier`（可装标识）、`minAppVersion` /
-`recommendedAppVersion`（兼容门：低于 min 须提示升级 App、
-低于 recommended 仅软提示）、`compatibleHermes`（已验证的
-原装 Hermes 范围）、`features`、`unavailable`
-（feature→原因码）、`operations`（operation→feature 绑定表）。
-任一 `/api/plugins/oneday/*` 返回 404 = 插件未装/未启用，App 须按
-`pluginRequired` 处理（给安装引导、不崩、不重试），不得当普通业务错误。
+## 设备协议与数据边界
 
-## 路由表（operation → feature）
+手机轮询 `GET /device/requests?status=waiting&installation=…&grants=…`，按安装标识登记授权。多个安装须明确目标。写操作需要独立的写授权、用户确认及稳定的 `idempotency_key`。日期带时区，日历查询最多 14 天。默认等候期为 5 分钟。轮询时收回授权会取消未认领的相关请求。
 
-| 路由 | operation | feature |
-|---|---|---|
-| GET /context | context.get | context |
-| GET /notifications、POST /notifications/receipts | notifications.* | inbox |
-| GET /analytics/usage、GET /analytics/models | analytics.* | analytics |
-| GET/PUT /identity/avatar | avatar.* | avatar |
-| GET /files/download、GET /files/catalog、POST /files/catalog/{id}/ticket、DELETE /files/catalog/{id} | files.* | files |
-| PUT/DELETE /push/devices/{installation}（发送走 agent 工具 oneday_push_send） | push.* | push |
-| GET /feed/status、GET /feed/units、GET /feed/brief | feed.* | feed |
-| GET/POST /ideas | ideas.* | ideas |
-| GET /activity/runs、GET /activity/runs/{id} | activity.* | activity |
-| GET/POST/DELETE /memory | memory.* | memory |
-| GET /device/requests、POST /device/requests/{id}/claim、POST /device/requests/{id}/result（建租约走 agent 设备工具） | device.* | device |
-| POST /sessions/{id}/chat/stream | sessions.firstTurn | sessions |
+通过 `POST /device/requests/{request_id}/claim` 提交 `installation` 和随机 `claim_id`，只有首次成功认领才可执行。通过对应的 `/result` 提交同一组标识和 `result`。首份回执生效，仅 `status=done` 且 `result.ok=true` 可判定成功。超时的写请求须先核对实际状态，避免重复执行。手机授权标识和推送标识独立。
 
-口径明说：analytics 读 stock `sessions` 表只读聚合
-（`basis:"estimate"`、session_started_at 归因，aux 用量可能漏计），
-不是核心精确账；sessions 库路径 `ONEDAY_SESSIONS_DB` 或
-`$HERMES_HOME/state.db`，缺失时明示 `sessions_db_missing`；files 根目录由 `ONEDAY_FILES_ROOT` 指定（缺省插件数据目录
-下 `files/`），部署时须指向要暴露的工作区；官方原生 `/api/files`
-（列举/上传/删除）不在补丁面、App 继续直连原生，本插件只承接原补丁面的
-文件库 catalog 与其下载票据。activity/runs 由 sessions/messages
-派生（无库时 hook 事件兜底，`basis:"approximate"`），不冒充精确账。卡片围栏由 agent 工具
-`oneday_post_card` 校验（kind 白名单，options/connect/html/
-vreq 拒绝），无 REST 校验路由；文本标记族已删，旧历史降级纯文本。memory 为
-插件 CRUD（target=memory|user，按 id 幂等），App 记忆面
-已切此面。device 为 wait-v1 租约：grant 在手机端、默认关，
-App 轮询 waiting 列表 claim 后执行回执，首回执胜。
+云电脑目录按当前档案查找 `workspace/oneday/computers.json` 与 `computer-selection.json`，仅目录缺失时回读同档案旧清单。SSH 身份与连接参数只经鉴权 Dashboard 的 `/computers/ssh-key`、`/computers/ssh-target` 处理，须匹配 `profile_home`。密钥存于受保护的 `vault/.ssh/` 下。模型工具无法读取密钥或身份记录。
 
-推送见 `backend/PUSH.md`（sealed 信封口径）。设备工具设计见
-`docs/device-tools-plugin-design.md`。
+## 本地检查
 
-测试：`python3 -m unittest discover -s plugin/oneday/tests -v`（纯标准库，
-不依赖宿主）。
-
-sessions.firstTurn：只读存量会话（canonical 吃 `session_read_only`）的
-API 边首轮代理。dashboard 不代理网关 `/api/sessions/{id}/chat/stream`
-（cookie 打过去 405，2026-12-12 NAS 实测），App 的 cookie/AT 也不是网关
-Bearer；本路由在 dashboard 鉴权门之后收 App 的 cookie，服务端持
-`$HERMES_HOME/.env` 的 `API_SERVER_KEY`（profile secret，容器 env 的
-同名值可能陈旧、实测 401）打 loopback 网关 api_server（`ONEDAY_GATEWAY_API_URL`
-/`API_SERVER_PORT` 可改址），SSE 原样透传。`submission_id` 幂等：完成
-后重试回放终文、在跑重试 409（duplicate_in_flight）；结果无法证明
-（上游断流/非 200/租约过期）驻留 unknown，同键重试恒 409
-（submission_unknown）只对账、永不重跑第二遍，泵迟到落终文后同键
-回放；claim 为 BEGIN IMMEDIATE 原子认领。App 断开不取消上游轮次。
-通知已读只认 receipts 账（hub:<id>），notifications 表无 read_at。
-feed brief 保存不触发任何生成（回执 generation.status=
-not_triggered），下一次 oneday-feed-daily 定时跑才读新 brief；
-ensure_named_job 注册失败打 ERROR 日志、不吞。
-首轮落 binding 后 App 回 canonical 同 id 继续，不新开会话。
+在源码根目录执行 `python3 -B -m unittest discover -s plugin/oneday/tests -v`。SSH 测试需要 POSIX 环境和 cryptography。安装器测试使用临时目录和模拟的 CLI，不改动真实 Hermes 档案。

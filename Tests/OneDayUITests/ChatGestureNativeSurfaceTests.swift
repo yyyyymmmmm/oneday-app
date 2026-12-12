@@ -33,43 +33,64 @@ final class ChatGestureNativeSurfaceTests: XCTestCase {
     // MARK: - 用例
 
     func testVisualLight() { captureAppearance("light") }
-    func testThinkingDrawerDetents() {
+    private func openSideReasoning() -> (XCUIApplication, XCUIElement, XCUIElement) {
         let app = launchDemoApp()
         openSeededThread(in: app, locateGestureMessage: false)
         let reject = app.buttons["驳回"].firstMatch
         for _ in 0..<2 where reject.waitForExistence(timeout: 2) { reject.tap() }
         let row = app.buttons["chat.turnSteps"].firstMatch
         let list = app.collectionViews.firstMatch
-        for _ in 0..<5 {
-            if row.exists && row.isHittable { break }
+        // 顶部悬浮工具栏下仍会被系统判定为可点。滚到按钮整体露出再点。
+        let clearTop = app.frame.minY + 185
+        for _ in 0..<7 {
+            if row.exists && row.isHittable && row.frame.minY >= clearTop { break }
             list.swipeDown()
         }
         XCTAssertTrue(row.isHittable)
-        row.tap()
-        let handle = app.descendants(matching: .any)["chat.turnSteps.handle"].firstMatch
-        XCTAssertTrue(handle.waitForExistence(timeout: 5))
-        XCTAssertEqual(handle.value as? String, "2 / 3")
+        XCTAssertGreaterThanOrEqual(row.frame.minY, clearTop)
         let thought = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "核对安装包版本", "核对安装包版本")
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "核对网关和 API", "核对网关和 API")
         ).firstMatch
+        let field = app.textViews["composerField"].firstMatch
+        XCTAssertFalse(thought.exists)
+        XCTAssertTrue(field.isHittable)
+        row.tap()
         XCTAssertTrue(thought.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(field.isHittable)
+        XCTAssertGreaterThanOrEqual(thought.frame.minY, row.frame.minY)
+        return (app, row, thought)
+    }
+
+    func testExpandedSideReasoningDoesNotFollowIntoMain() {
+        let (app, _, thought) = openSideReasoning()
+        let drawer = app.buttons["drawer.open"].firstMatch
+        drawer.tap()
+        let main = app.buttons["主线聊天"].firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout: 10))
+        main.tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: drawer)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        XCTAssertTrue(app.textViews["composerField"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(thought.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["chat.turnSteps"].firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "thinking-drawer-half"
+        shot.name = "main-after-expanded-side"
         shot.lifetime = .keepAlways
         add(shot)
-        let halfY = handle.frame.midY
-        let start = handle.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(.init(dx: 0, dy: -180)))
-        XCTAssertEqual(handle.value as? String, "3 / 3")
-        XCTAssertLessThan(handle.frame.midY, halfY - 40)
-        handle.tap()
-        XCTAssertEqual(handle.value as? String, "1 / 3")
-        XCTAssertGreaterThan(handle.frame.midY, halfY + 40)
-        let close = app.buttons["chat.turnSteps.close"]
-        XCTAssertTrue(close.isHittable)
-        close.tap()
-        XCTAssertTrue(handle.waitForNonExistence(timeout: 5))
+    }
+
+    func testThinkingExpandsAndCollapsesInline() {
+        let (app, row, thought) = openSideReasoning()
+        let field = app.textViews["composerField"].firstMatch
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "thinking-inline-expanded"
+        shot.lifetime = .keepAlways
+        add(shot)
+        row.tap()
+        XCTAssertTrue(thought.waitForNonExistence(timeout: 5))
         XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(field.isHittable)
     }
 
     func testReadingLongReply() {
@@ -133,7 +154,8 @@ final class ChatGestureNativeSurfaceTests: XCTestCase {
 
     func testComposerKeepsOneHittableActionAsDraftChanges() {
         let app = launchDemoApp()
-        openSeededThread(in: app)
+        // 输入区动作与列表阅读位置无关，保留上次阅读位置也应可操作。
+        openSeededThread(in: app, locateGestureMessage: false)
 
         let microphone = app.buttons["语音输入"]
         let send = app.buttons["发送"]
@@ -172,6 +194,44 @@ final class ChatGestureNativeSurfaceTests: XCTestCase {
         let delivered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", "已送达"), object: receipt)
         XCTAssertEqual(XCTWaiter.wait(for: [delivered], timeout: 6), .completed)
         XCTAssertTrue(receipt.waitForNonExistence(timeout: 6))
+    }
+
+    func testSlidingOffSendKeepsDraft() {
+        let app = launchDemoApp()
+        let field = app.textViews["composerField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 12))
+        field.tap()
+        app.typeText("Keep this draft")
+        let send = app.buttons["发送"].firstMatch
+        XCTAssertTrue(send.isHittable)
+        let start = send.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.2, thenDragTo: start.withOffset(.init(dx: -160, dy: -80)))
+        XCTAssertEqual(field.value as? String, "Keep this draft")
+        XCTAssertTrue(send.isHittable)
+    }
+
+    func testFileEnvelopeShowsCardsWithoutRawTicket() {
+        let app = launchDemoApp()
+        openSeededThread(in: app, locateGestureMessage: false)
+        let reject = app.buttons["驳回"].firstMatch
+        for _ in 0..<2 where reject.waitForExistence(timeout: 2) { reject.tap() }
+        let card = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "313-更新说明.pdf")
+        ).firstMatch
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<5 {
+            if card.exists && card.isHittable { break }
+            list.swipeUp()
+        }
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "ticket=demo-", "ticket=demo-")
+        ).firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "file-message"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     func testSendingKeepsSingleLineEditorAtKeyboardAnchor() {

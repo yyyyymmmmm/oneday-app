@@ -21,6 +21,19 @@ final class EntryScanMemoTests: XCTestCase {
         EntryScanMemo.resetMetrics()
     }
 
+    func testFileEnvelopeProducesTextAndUniqueCardsWithoutRawTicket() throws {
+        let remote = FilePart(fileID: "f1", fileName: "说明.pdf", fileSize: 900,
+            downloadURL: URL(string: "https://example.test/api/files/stream?ticket=sample"))
+        let catalog = FilePart(fileID: "c1", fileName: "记录.csv", isCatalogFile: true)
+        let encoded = try XCTUnwrap(MessageBlockCodec.encode([
+            .text("请查收"), .file(remote), .file(catalog), .file(remote)
+        ]))
+        let parsed = EntryScanMemo.scans(entryID: UUID(), content: encoded, remoteImagePaths: [])
+        XCTAssertEqual(parsed.text, "请查收")
+        XCTAssertEqual(parsed.envelopeFiles, [remote, catalog])
+        XCTAssertTrue(parsed.standalonePaths.isEmpty)
+    }
+
     func testScansEqualDirectComputation() {
         let entryID = UUID()
         let scans = EntryScanMemo.scans(

@@ -6,7 +6,7 @@ import SwiftUI
 /// - 单屏直达连接表单，零毛绒插画、零三幕叙事阻力；
 /// - 同一颗 `DynamicPresenceOrbView` 流体光球通过 `matchedGeometryEffect` 串联
 ///   登录（`.idle`）→ 真实四步校验（`.connecting`）→ 就绪（`.milestone`）；
-/// - 仅保留官方 Hermes 原生支持的密码登录与高级密钥直连，并内置免服务器「先体验一下」入口。
+/// 使用 Dashboard 账号登录，允许离线体验。
 struct ConnectView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -14,10 +14,6 @@ struct ConnectView: View {
 
     private enum Page {
         case login, connecting, success, firstRunSetup, help
-    }
-
-    private enum LoginMode: String, CaseIterable {
-        case password, key
     }
 
     private enum StepState {
@@ -39,12 +35,10 @@ struct ConnectView: View {
 
     @State private var page: Page = .login
     @State private var helpReturn: Page = .login
-    @State private var mode: LoginMode = .password
     @State private var serverText = ""
     @State private var username = ""
     @State private var password = ""
     @State private var passwordFocused = false
-    @State private var apiKey = ""
     @State private var formError: String?
     @State private var stepStates: [OnboardingStep: StepState] = [:]
     @State private var failure: OnboardingFailure?
@@ -59,13 +53,8 @@ struct ConnectView: View {
         guard !isConnecting,
               !serverText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return false }
-        switch mode {
-        case .password:
-            return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !password.isEmpty
-        case .key:
-            return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
     }
 
     var body: some View {
@@ -136,7 +125,6 @@ struct ConnectView: View {
                 serverText = "https://your-hermes.example.com"
                 username = "admin"
                 password = "demo-password"
-                apiKey = "demo-api-key"
             } else {
                 if serverText.isEmpty,
                    let savedBase = appState.config?.baseString
@@ -225,31 +213,11 @@ struct ConnectView: View {
                     .padding(.top, OneDayMetrics.spacingL)
             }
 
-            loginModeChips
+            passwordFields
                 .disabled(isConnecting)
                 .padding(.top, OneDayMetrics.spacingXL)
 
-            Group {
-                if mode == .password {
-                    passwordFields
-                } else {
-                    keyFields
-                }
-            }
-            .disabled(isConnecting)
-            .padding(.top, OneDayMetrics.spacingM)
-            .animation(
-                MotionTokens.resolved(
-                    MotionTokens.swap, reduceMotion: reduceMotion
-                ),
-                value: mode
-            )
-
-            noticeRow(
-                mode == .password
-                    ? "使用 Hermes Web 面板的账号与密码。验证通过后自动同步对话与管理权限。"
-                    : "开发者直连：直接使用网关 API 密钥。日常推荐使用「密码登录」。"
-            )
+            noticeRow("使用 Hermes Dashboard 的账号和密码登录。")
             .padding(.top, OneDayMetrics.spacingM)
 
             connectionButton
@@ -370,60 +338,8 @@ struct ConnectView: View {
         return text
     }
 
-    private var loginModeChips: some View {
-        HStack(spacing: 4) {
-            loginModeChip(.password, title: "密码登录")
-            loginModeChip(.key, title: "高级")
-        }
-        .padding(4)
-        .background(
-            DesignTokens.pageBackground.opacity(colorScheme == .dark ? 0.65 : 0.94),
-            in: Capsule(style: .continuous)
-        )
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(DesignTokens.primaryText.opacity(0.08), lineWidth: 0.75)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.string("登录方式"))
-    }
-
-    private func loginModeChip(_ value: LoginMode, title: String) -> some View {
-        let selected = mode == value
-        return Button {
-            guard mode != value else { return }
-            Haptics.selection()
-            formError = nil
-            failure = nil
-            withAnimation(
-                MotionTokens.resolved(
-                    MotionTokens.liquidSpring, reduceMotion: reduceMotion
-                )
-            ) {
-                mode = value
-            }
-        } label: {
-            Text(L10n.string(title))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected ? DesignTokens.highlightWhite : DesignTokens.secondaryText)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background {
-                    if selected {
-                        Capsule(style: .continuous)
-                            .fill(indigoAccent)
-                            .matchedGeometryEffect(id: "loginModePill", in: connectHeroNS)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .contentShape(Rectangle())
-        .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
-    }
-
     private var connectionButton: some View {
-        let title = mode == .password ? "验证并连接" : "测试并连接"
+        let title = "验证并连接"
         return Button(action: submit) {
             Text(L10n.string(title))
                 .font(.body.weight(.semibold))
@@ -462,20 +378,6 @@ struct ConnectView: View {
             ServerSecretFieldRow(
                 label: "密码", text: $password,
                 placeholder: "面板登录密码", onFocusChange: { passwordFocused = $0 }
-            )
-        }
-        .odSettingsGroup()
-    }
-
-    private var keyFields: some View {
-        VStack(spacing: 0) {
-            ServerAddressFieldRow(text: $serverText, errorMessage: formError)
-                .onChange(of: serverText) { formError = nil }
-            GroupDivider(inset: OneDayMetrics.spacingM)
-            ServerSecretFieldRow(
-                label: "API 密钥", text: $apiKey,
-                placeholder: "仅开发者直连",
-                demoObscured: DemoMode.current == .connectPage
             )
         }
         .odSettingsGroup()
@@ -615,7 +517,7 @@ struct ConnectView: View {
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.danger)
                     case .active:
-                        Text(mode == .password && step == .serviceInfo
+                        Text(step == .serviceInfo
                             ? "完成登录"
                             : "检查中")
                             .font(.footnote)
@@ -744,10 +646,7 @@ struct ConnectView: View {
         guard let config = ServerConfig(rawInput: serverText) else {
             return nil
         }
-        let key = mode == .key && !apiKey.isEmpty ? apiKey : nil
-        return ConnectionSelfCheckView.Target(
-            config: config, apiKey: key
-        )
+        return ConnectionSelfCheckView.Target(config: config, checkSession: false)
     }
 
     private func orb(systemImage: String, isDanger: Bool = false) -> some View {
@@ -883,20 +782,15 @@ struct ConnectView: View {
                 )
                 GroupDivider()
                 helpRow(
-                    systemImage: "person.crop.circle", title: "密码登录（推荐）",
-                    detail: "使用官方 Dashboard 账号密码。验证通过后对话与管理权限自动就绪，无需额外配置密钥。"
-                )
-                GroupDivider()
-                helpRow(
-                    systemImage: "key", title: "高级直连",
-                    detail: "仅开发者或自动化场景：直接填网关 API 密钥。日常推荐使用密码登录。"
+                    systemImage: "person.crop.circle", title: "密码登录",
+                    detail: "使用 Hermes Dashboard 的账号和密码登录。"
                 )
             }
             .helpIndigoCard()
 
             helpGroupTitle("还没有部署？")
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
-                Text("Hermes 是 Nous Research 开源的个人 AI 智能体，运行在你自己的服务器或 Mac 上。按官方文档启动 Gateway 与 Dashboard 后，即可回到这里直连。")
+                Text("Hermes 是 Nous Research 开源的个人 AI 智能体，运行在你自己的服务器或 Mac 上。启动 Dashboard 并开启密码登录后，即可回到这里连接。")
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Link(destination: URL(string: "https://github.com/NousResearch/hermes-agent")!) {
@@ -1034,22 +928,12 @@ struct ConnectView: View {
                 stepStates[step] = .active
             }
             do {
-                let info: ConnectionServiceInfo
-                switch mode {
-                case .password:
-                    info = try await appState.connectWithPassword(
-                        config: config,
-                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                        password: password,
-                        onStep: onStep
-                    )
-                case .key:
-                    info = try await appState.connectWithKey(
-                        config: config,
-                        apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                        onStep: onStep
-                    )
-                }
+                let info = try await appState.connectWithPassword(
+                    config: config,
+                    username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                    password: password,
+                    onStep: onStep
+                )
                 for step in OnboardingStep.allCases {
                     stepStates[step] = .done
                 }

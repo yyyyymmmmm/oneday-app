@@ -11,17 +11,16 @@ tuist install && tuist generate   # generates the workspace
 ```
 
 Open `OneDay.xcworkspace`, run the `OneDayApp` scheme on an iOS 26 simulator or device.
-Unit tests: `OneDayCoreTests` and `OneDayAppTests` targets. The full suite runs on a regular cadence; per-package shipping is merge + build (see `docs/MAINTENANCE.md`). Count test results from xcresult bundles, not log lines.
+The project includes `OneDayCoreTests`, `OneDayAppTests`, and `OneDayUITests`. Use the xcresult bundle to verify which tests ran. For release builds, follow the [maintenance guide](docs/MAINTENANCE.md) and the [device acceptance checklist](docs/lifecycle-acceptance-checklist.md).
 
-To try the app end-to-end you need a Hermes server (v0.23.5) reachable from the device.
-The API surface the client targets is documented in `docs/API-SURFACE.md`.
+To try the app end to end, connect to a reachable Hermes Dashboard using the [supported session capabilities](docs/version-compatibility-contract.md). The [backend guide](backend/README.md) links to the pinned example image, and the [API map](docs/API-SURFACE.md) lists the client contracts.
 
 ## Where things live
 
-- `Sources/OneDayCore` — pure logic (no UI): API models, SSE parsing, URL normalization, error taxonomy. Most unit tests target this module — it's the easiest place to start.
+- `Sources/OneDayCore` — pure logic (no UI): API models, Session Authority events and receipts, URL normalization, error taxonomy. Most unit tests target this module — it's the easiest place to start.
 - `Sources/OneDayDesign` — design tokens and shared components. UI values (spacing, type scale, colors) come from tokens, not literals.
 - `Sources/OneDayApp` — SwiftUI app: connect flow, chat, hub (feed/ideas/goals), files, settings.
-- `docs/` — API notes and design records. Long, but they explain *why* things are the way they are.
+- [`docs/`](docs/README.md) contains user guides, current engineering contracts, and design records.
 
 ## Picking something to work on
 

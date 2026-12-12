@@ -1,9 +1,9 @@
 ---
-name: Muse-Tailscale网络
-description: 查看Tailscale组网状态与设备在线情况，问设备通不通时用。
+name: Tailscale网络
+description: 检查 NAS、家庭服务器和其他自有设备的 Tailscale 连接，排查远程访问与设备互通问题。
 ---
 
-# Muse-Tailscale网络
+# Tailscale网络
 
 ## 触发边界
 - 适用：查组网状态与本机 tailnet 地址、列设备与在线状态、测某台设备通不通、说明出口节点/MagicDNS 的现状、经 tailnet 访问用户自己的其他机器。
@@ -13,6 +13,10 @@ description: 查看Tailscale组网状态与设备在线情况，问设备通不�
 - **本技能不带专用连接器**，走官方路线：用户在运行 Hermes 的机器上安装官方 Tailscale 客户端并登录自己的 tailnet（自建 Headscale 亦可），技能经终端调用官方 `tailscale` 命令。
 - 开始前先跑 `tailscale status` 验状态；**未安装或未登录必须明说**：「这台机器还没装/没登录 Tailscale，我现在看不到你的组网」，并给出官方安装与登录路径。不许凭记忆报设备在线状态。
 - 凭据红线：auth key、API 令牌绝不打印、绝不写进对话；需要登录时让用户本人完成官方登录流程。
+
+## NAS 与容器
+
+先确认 Hermes 在 NAS 宿主机还是容器里运行，Tailscale 安装在哪一层，以及用户期望从哪台设备访问哪项服务。容器看不到宿主机的命令或套接字时，只说明当前环境无法检查，不能推断 NAS 离线。需要时请用户在 NAS 的 Tailscale 管理界面查看状态。设备互通、应用端口可达、有天 已通过身份验证要分别确认。不要为了排查而自动开放公网端口、切换出口节点或修改访问策略。
 
 ## 执行流程
 1. **查状态**：`tailscale status` 看本机与各对端在线情况；`tailscale ip` 看本机 tailnet 地址；输出先核对再引用。

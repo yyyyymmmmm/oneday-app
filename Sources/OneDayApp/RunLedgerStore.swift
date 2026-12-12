@@ -13,6 +13,10 @@ final class RunLedgerStore {
     private(set) var entries: [RunLedgerEntry] = []
 
     private(set) var approvalSubmissions = Set<String>()
+    private(set) var clarifySubmissions = Set<String>()
+
+    func beginClarifySubmission(_ key: String) -> Bool { clarifySubmissions.insert(key).inserted }
+    func endClarifySubmission(_ key: String) { clarifySubmissions.remove(key) }
 
     func beginApprovalSubmission(_ key: String) -> Bool { approvalSubmissions.insert(key).inserted }
     func endApprovalSubmission(_ key: String) { approvalSubmissions.remove(key) }
@@ -53,21 +57,59 @@ final class RunLedgerStore {
         entries.first { $0.userEntryID == id.uuidString }
     }
 
+    /// Use current records rather than pre-await copies. A receipt may have removed a row.
+    func releaseQueue(threadID: UUID, sessionID: String) {
+        var updated = entries
+        var changed = false
+        for i in updated.indices where updated[i].threadID == threadID.uuidString
+            && updated[i].sessionID == sessionID && updated[i].queueHeld {
+            updated[i].queueHeld = false
+            changed = true
+        }
+        if changed { entries = updated; persist() }
+    }
+
     func upsert(_ snapshot: RunLedgerEntry) {
         var entry = snapshot
-        if let current = entries.first(where: { $0.userEntryID == entry.userEntryID && $0.runID == entry.runID }) {
+        if let current = entries.first(where: {
+            $0.userEntryID == entry.userEntryID && $0.sessionID == entry.sessionID && $0.runID == entry.runID
+        }) {
+            // An async receipt may have been requested before the checkpoint.
+            entry.partialCursor = current.partialCursor
             entry.pendingApprovals = current.pendingApprovals
-            if entry.pendingClarify == nil {
-                entry.pendingClarify = current.pendingClarify
-            }
+            entry.pendingClarify = current.pendingClarify
+            entry.remainingClarifications = current.remainingClarifications
+            entry.clarifyEventSeq = current.clarifyEventSeq
             entry.approvalEventSeq = current.approvalEventSeq
+            if let gen = entry.executionGeneration {
+                entry.pendingApprovals.removeAll { $0.prompt.executionGeneration.map { $0 != gen } == true }
+                entry.filterClarifications { $0.executionGeneration == nil || $0.executionGeneration == gen }
+            }
         }
         entries = RunLedger.upsert(entries, entry)
         persist()
     }
 
-    func setApproval(_ prompt: RunApprovalPrompt, runID: String, sequence: Int? = nil, now: Date = Date()) {
-        guard let index = entries.firstIndex(where: { $0.runID == runID }) else { return }
+    func recordCheckpoint(entry: RunLedgerEntry, rows: [UUID], sequence: Int, epoch: String) {
+        guard let index = entries.firstIndex(where: {
+            $0.threadID == entry.threadID && $0.userEntryID == entry.userEntryID
+                && $0.runID == entry.runID && $0.sessionID == entry.sessionID
+        }) else { return }
+        entries[index].recordCheckpoint(rows, sequence: sequence, epoch: epoch)
+        persist()
+    }
+
+    private func promptIndex(_ runID: String, sessionID: String?) -> Int? {
+        let matches = entries.indices.filter {
+            entries[$0].runID == runID && (sessionID == nil || entries[$0].sessionID == sessionID)
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func setApproval(_ prompt: RunApprovalPrompt, runID: String, sessionID: String? = nil,
+                     sequence: Int? = nil, now: Date = Date()) {
+        guard let index = promptIndex(runID, sessionID: sessionID) else { return }
+        if let gen = prompt.executionGeneration, let current = entries[index].executionGeneration, gen != current { return }
         if let sequence, let last = entries[index].approvalEventSeq, sequence <= last { return }
         var pending = entries[index].pendingApprovals
         if let existing = pending.firstIndex(where: { $0.prompt.requestID == prompt.requestID }) {
@@ -84,8 +126,8 @@ final class RunLedgerStore {
     }
 
     @discardableResult
-    func clearApproval(runID: String, requestID: String? = nil, sequence: Int? = nil) -> Bool {
-        guard let index = entries.firstIndex(where: { $0.runID == runID }) else { return false }
+    func clearApproval(runID: String, requestID: String? = nil, sessionID: String? = nil, sequence: Int? = nil) -> Bool {
+        guard let index = promptIndex(runID, sessionID: sessionID) else { return false }
         if let sequence {
             if let last = entries[index].approvalEventSeq, sequence <= last { return false }
             entries[index].approvalEventSeq = sequence
@@ -96,19 +138,67 @@ final class RunLedgerStore {
         return true
     }
 
-    func setClarify(_ prompt: RunClarifyPrompt, runID: String) {
-        guard let index = entries.firstIndex(where: { $0.runID == runID }),
-              entries[index].pendingClarify != prompt else { return }
-        entries[index].pendingClarify = prompt
+    func setClarify(_ prompt: RunClarifyPrompt, runID: String, sessionID: String? = nil, sequence: Int? = nil) {
+        guard let index = promptIndex(runID, sessionID: sessionID) else { return }
+        if let gen = prompt.executionGeneration, let current = entries[index].executionGeneration, gen != current { return }
+        if let sequence, let last = entries[index].clarifyEventSeq, sequence <= last { return }
+        var questions = entries[index].clarifications
+        if let found = questions.firstIndex(where: {
+            $0.requestID == prompt.requestID && $0.serverRequestID == prompt.serverRequestID
+        }) {
+            guard questions[found] != prompt || sequence != nil else { return }
+            questions[found] = prompt
+        } else {
+            questions.append(prompt)
+        }
+        entries[index].clarifications = questions
+        if let sequence { entries[index].clarifyEventSeq = sequence }
         persist()
     }
 
-    func clearClarify(runID: String, requestID: String? = nil) {
-        guard let index = entries.firstIndex(where: { $0.runID == runID }),
-              requestID == nil
-                || entries[index].pendingClarify?.requestID == requestID,
-              entries[index].pendingClarify != nil else { return }
-        entries[index].pendingClarify = nil
+    func clearClarify(runID: String, requestID: String? = nil, sessionID: String? = nil,
+                      serverRequestID: String? = nil, sequence: Int? = nil) {
+        guard let index = promptIndex(runID, sessionID: sessionID) else { return }
+        if let sequence, let last = entries[index].clarifyEventSeq, sequence <= last { return }
+        let before = entries[index].clarifications
+        let kept = before.filter { prompt in
+            if let serverRequestID, prompt.serverRequestID != serverRequestID { return true }
+            if serverRequestID == nil, requestID != nil, prompt.serverRequestID != nil { return true }
+            return requestID != nil && prompt.requestID != requestID
+        }
+        guard kept != before || sequence != nil else { return }
+        if let sequence { entries[index].clarifyEventSeq = sequence }
+        entries[index].clarifications = kept
+        persist()
+    }
+
+    /// Replace only the surfaces returned by this server. A snapshot may lag a live response.
+    func restorePrompts(for entry: RunLedgerEntry, canonical: [CanonicalPendingPrompt]?,
+                        bare: [CanonicalPendingPrompt]?, through sequence: Int?) {
+        guard let run = entry.runID, let index = promptIndex(run, sessionID: entry.sessionID),
+              entries[index].userEntryID == entry.userEntryID, canonical != nil || bare != nil else { return }
+        var updated = entries[index]
+        let restored = (canonical ?? []) + (bare ?? [])
+        func preserve(_ frameID: String?) -> Bool { frameID == nil ? canonical == nil : bare == nil }
+        if sequence == nil || (sequence ?? 0) >= (updated.approvalEventSeq ?? -1) {
+            var approvals = updated.pendingApprovals.filter { preserve($0.prompt.serverRequestID) }
+            for case .approval(let prompt) in restored where !approvals.contains(where: { $0.prompt.requestID == prompt.requestID }) {
+                let created = updated.pendingApprovals.first { $0.prompt.requestID == prompt.requestID }?.createdAt
+                approvals.append(PendingRunApproval(prompt: prompt, createdAt: created ?? Date()))
+            }
+            updated.pendingApprovals = approvals
+            if let sequence, canonical != nil { updated.approvalEventSeq = sequence }
+        }
+        if sequence == nil || (sequence ?? 0) >= (updated.clarifyEventSeq ?? -1) {
+            var questions = updated.clarifications.filter { preserve($0.serverRequestID) }
+            for case .clarify(let prompt) in restored where !questions.contains(prompt) {
+                questions.append(prompt)
+            }
+            updated.clarifications = questions
+            if let sequence, canonical != nil { updated.clarifyEventSeq = sequence }
+        }
+        guard updated != entries[index] else { return }
+        entries[index] = updated
         persist()
     }
 
@@ -140,5 +230,19 @@ final class RunLedgerStore {
             try? JSONEncoder().encode(entries),
             forKey: Key.entries
         )
+    }
+}
+
+extension RunLedgerEntry {
+    var clarifications: [RunClarifyPrompt] {
+        get { [pendingClarify].compactMap { $0 } + remainingClarifications }
+        set {
+            pendingClarify = newValue.first
+            remainingClarifications = Array(newValue.dropFirst())
+        }
+    }
+
+    mutating func filterClarifications(_ keep: (RunClarifyPrompt) -> Bool) {
+        clarifications = clarifications.filter(keep)
     }
 }

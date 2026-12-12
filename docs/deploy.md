@@ -8,43 +8,27 @@ Hodie does not host your agent. You (or your ops) deploy Hermes; the app talks t
 
 Official upstream: [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). Follow their install / Docker guide for your environment.
 
-### What Hodie expects
+### Dashboard and WebSocket access
 
-| Surface | Typical role | Auth |
-| :--- | :--- | :--- |
-| Dashboard (`/` , `/api/*`, `/auth/password-login`) | Status, config, channels, admin | Session cookie after password login |
-| API (`/v1/*`, `/health`) | Chat completions, models, capabilities | Password-session access token on compatible servers, or a gateway API key |
+Use the HTTPS address of your Hermes Dashboard. Route `/auth/` and `/api/` to the same Dashboard instance. Forward cookies, the WebSocket upgrade and the `Sec-WebSocket-Protocol` header on `/api/ws`. Keep ticket values and credentials out of logs. The [sample Compose setup](../backend/compose.yaml) binds the Dashboard and gateway services to loopback on the host.
 
-Same-origin reverse proxy (nginx etc.) with API under `/v1/` and Dashboard under `/` matches the client’s probe path. See [API-SURFACE.md](API-SURFACE.md).
+| Step | How to verify |
+|---|---|
+| Dashboard | Sign in with the same account in a browser. |
+| Ticket | The app calls `POST /api/auth/ws-ticket` in the authenticated session. |
+| WebSocket | The server sends `gateway.ready` with `session_authority` and `resumed_handshake` enabled. |
+| Ready | The client receives `capabilities_result` in the response to `client.hello`. |
+| Conversation | Send a short message and reopen the same chat to verify the reply. |
 
-### Smoke check before opening the app
-
-```sh
-curl -fsS https://YOUR_HOST/health
-# expect JSON with status ok / hermes platform fields
-```
-
-Confirm you can log into the Dashboard in a browser with the same credentials you will type in OneDay.
+The Dashboard handles chat, history and authentication. Optional standalone integrations such as toolsets may use separate services. Keep their credentials separate from Dashboard login. See the [interface map](API-SURFACE.md).
 
 ### Compatibility
 
 App / Hermes / plugin gates and capability flags: [version-compatibility-contract.md](version-compatibility-contract.md). Prefer capability negotiation over hard version pins.
 
-### Install the OneDay plugin (required for feed / ideas / inbox / memory)
+### Install the Hodie plugin
 
-Hodie runs on **stock Hermes (pinned release tag, currently v1.0.2) plus the OneDay plugin** — no Hermes patches, no custom image. Chat works without the plugin; the product surfaces above need it. Three ways to install, same identifier `yyyyymmmmm/oneday-app/plugin/oneday`:
-
-1. **One command** on the Hermes host, then restart dashboard/gateway:
-
-   ```sh
-   hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
-   hermes plugins doctor oneday   # expect zero warnings
-   ```
-
-2. **In-app**: connect Hodie first; when the plugin is missing the app offers to install it for you via the official `plugins.manage` RPC (same identifier, official security scan, restart notice shown before you confirm).
-3. **Manual / compose**: place `plugin/oneday/` at `$HERMES_HOME/plugins/oneday` and run `hermes plugins enable oneday`, then restart. With [`backend/compose.yaml`](../backend/compose.yaml) this is automatic: the plugin is mounted read-only and the `plugin-init` service enables it on every `up` — new deployments need zero manual steps.
-
-Verify: `GET /api/plugins/oneday/context` (authenticated) returns `pluginVersion`, `features`, and `unavailable`; a 404 means the plugin is not installed or not enabled. Details: [`plugin/oneday/README.md`](../plugin/oneday/README.md).
+Connect the app to stock Hermes first. Open **设置 → 部署中心**. The optional Hodie plugin adds the feed, ideas, file delivery, app memory and device operations. Basic chat works independently. Keep the plugin ID `oneday` and the server API prefix `/api/plugins/oneday` unchanged.
 
 ## 2. Build the iOS app
 
@@ -64,7 +48,11 @@ tuist generate
 # scheme: OneDayApp
 ```
 
-Unit tests include the target `OneDayCoreTests`.
+The workspace includes `OneDayCoreTests`, `OneDayAppTests` and `OneDayUITests`.
+
+### Personal Team builds
+
+Select your Personal Team for development signing in Xcode. Leave `ONEDAY_APNS_ENTITLEMENTS` and `ONEDAY_APNS_ENVIRONMENT` unset. Chat and foreground recovery use the Dashboard connection. This build does not provide APNs remote delivery. See [push setup](../backend/PUSH.md) for builds with the push entitlement.
 
 ### Release builds
 
@@ -80,64 +68,42 @@ CI reference in-repo: `.github/workflows/` and `codemagic.yaml` (native build ch
 
 ### First connect after install
 
-1. Choose **密码登录** and enter the server URL and dashboard credentials.
+1. Enter the Dashboard URL and credentials.
 2. Tap **验证并连接**. To explore the demo, choose **先体验一下（无需服务器）**.
 
 Details: [getting-started.md](getting-started.md).
 
-## 3. Quick Deploy kit (optional, Chinese bootstrap)
+## 3. Deployment Center
 
-- Bundled resource: `App/Resources/hermes-kit-cn-v4.0.zip`
-- In-app: **Settings → search for 部署包**
-- Source tree for authors: [`hermes-native-skills-cn/`](../hermes-native-skills-cn/)
+Use the [Hodie kit](../Distribution/Hodie/) or import the ZIP from a trusted source. The app retrieves the [release manifest](https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json) and the named ZIP in the same directory over HTTPS. It checks the byte count, SHA-256, versions and inventory before use. A checksum verifies integrity. Trust in the source depends on repository access controls and HTTPS.
 
-The kit installs Chinese skills, standing-context templates, cron presets, **and the OneDay plugin** (`plugin/oneday/` in the zip; `install-to-hermes.sh` copies it to `$HERMES_HOME/plugins/oneday` and enables it) onto **your** Hermes workspace. It does not replace Hermes itself.
+1. Check the current Hermes profile, plugin version and installed items. Choose the plugin, skills and templates individually. The public domain is optional. All schedules start unchecked.
+2. Review changes to existing settings and templates. The app preserves existing workspace memory and inbox files. It does not initialize the Hermes native memory store.
+3. For plugin installation or restricted skills directories, copy the command shown in the app into the system shell on the server. Check the selected home and package first. Restart Hermes after installing the plugin, then check the status again. A file upload alone leaves the step pending.
+4. For a manual installation, extract the verified ZIP into an empty directory, set `HERMES_HOME` to the running profile and use `bash install-to-hermes.sh --plugin-only`, `--skills-only` or `--skills-only --with-plugin`. Review the [installer guide](../hermes-native-skills-cn/README.md) before choosing the full setup.
 
-### Path A — in-app (recommended)
-
-1. Connect successfully to Hermes.
-2. Open **快速部署配置包**.
-3. Let the probe run (write permission on `skills/` and workspace).
-4. Install:
-   - **Direct write** when the session can write skills / templates via native APIs.
-   - **Honest fallback** when `skills/` is locked — the UI hands you a Soft Circle / terminal command instead of silently failing.
-
-### Path B — server terminal
-
-From a checkout of the kit (or unzipped zip on the host):
-
-```sh
-chmod +x install-to-hermes.sh
-./install-to-hermes.sh          # skills + workspace templates; preserves user-edited templates
-./install-to-hermes.sh --dry-run
-```
-
-Human walkthrough (Chinese): [QUICKSTART-新用户5分钟上手.md](../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md).
-
-### Path C — chat the zip to Hermes
-
-Upload the zip in chat and ask Hermes to unpack skills / standing-context / cron presets (same intent as the Quickstart one-liner). Prefer Path A when the probe can write.
+Build the ZIP and JSON together using `python3 Scripts/verify-kit-zip.py --build`. Run the same command without `--build` to compare the archive with the source. Commit both files in a single change. Do not ship server keys or local environment files.
 
 ## 4. Post-deploy verification
 
 | Check | Pass looks like |
 | :--- | :--- |
-| `/health` | 200 + ok |
+| Dashboard | Login, ticket and WebSocket handshake succeed |
 | App connect | Lands in chat without auth loop |
-| Streaming | Tokens appear; tool cards render |
+| Streaming | Text and tool progress stay in their own chat, including after switching conversations |
 | Approvals | Dangerous tools show approve / deny |
 | Files | Workspace listing loads |
 | Kit (if used) | Skills visible; optional cron jobs listed under 定时 |
-| Capabilities | New features appear only when `/v1/capabilities` says so |
+| Busy send | Corrections precede the remaining answer. Queued sends start a separate turn. |
 | OneDay plugin | `GET /api/plugins/oneday/context` returns features (404 = not installed/enabled) |
 
 ## 5. Incident rollback (short)
 
-1. **Feature flag** — turn off the bad capability on the server; clients refresh `/v1/capabilities`.
-2. **App** — reinstall previous archived IPA (bump build number); keep SwiftData additive-only.
-3. **Server patch** — restore previous Hermes deploy tarball / image; run your host `verify.sh`.
+1. **Chat** — check Dashboard authentication, the WebSocket handshake and the affected session's receipts. Preserve pending sends.
+2. **App** — test the previous signed build with a copy of the current data before rolling back.
+3. **Server** — restore the previous image, matching plugin version and compatible data backup.
 
-Full runbook: [release-rollback-runbook.md](release-rollback-runbook.md).
+See the [rollback runbook](release-rollback-runbook.md).
 
 ## Related
 

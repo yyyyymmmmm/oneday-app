@@ -148,15 +148,10 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
         let overlaysChat = try source("Sources/OneDayApp/ChatView+OverlaysAndModifiers.swift")
         let nativeList = try source("Sources/OneDayApp/ChatNativeList.swift")
         let chatView = mainChat + "\n" + sendChat + "\n" + overlaysChat + "\n" + nativeList
-        // 在飞判定改钉现行形态：行组装的直播输入以
-        // 同一对旗的括号表达式单源判定（旧 if 直写
-        // 形态已随行组装改版退役）
-        XCTAssertTrue(
-            chatView.contains(
-                "(sendTask != nil || activeRunThreadID != nil)"
-            ),
-            "占位在飞判定未按 sendTask∨activeRunThreadID 单源"
-        )
+        // 等待和思考行只读取属于当前会话的那一轮。
+        XCTAssertTrue(mainChat.contains("engine.ownsPresentation(threadID: currentThreadID)"))
+        XCTAssertTrue(mainChat.contains("if ownsLiveRows {\n            var liveRows = liveStreamingRows("))
+        XCTAssertTrue(mainChat.contains("if !liveRows.contains(where: { $0.key == row.key })"))
         let finish = try segment(
             chatView,
             from: "func finishRunPresentation",
@@ -170,21 +165,10 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
             finish.contains("activeRunThreadID = nil"),
             "落定收尾未清在飞线程旗（占位会残留）"
         )
-        // 行键改钉（2026-12-05 思考呈现二修）：占位
-        // 行已换代为智能体活动行、行键改 agent-
-        // activity，仍全仓单点构造；旧键 live-place-
-        // holder 只剩原生列表的旧行清扫引用一处
-        // 2026-12-05 原地展开：原生列表托管回报多一
-        // 处键比较引用（非构造），钉改数构造形态
-        // 一期分段重构后活动行键改 activity-<直播键>
-        // 单点构造（旧 agent-activity 只剩原生列表
-        // 比较引用）
         XCTAssertEqual(
-            chatView.components(
-                separatedBy: "let key = \"activity-\\(liveStreamRowKey())\""
-            ).count - 1,
+            mainChat.components(separatedBy: "let key = summary?.key ?? Self.thinkingRowKey(").count - 1,
             1,
-            "activity 行键须单点构造"
+            "活动占位和摘要复用稳定行键"
         )
         XCTAssertEqual(
             chatView.components(separatedBy: "\"live-placeholder\"")

@@ -3,52 +3,11 @@ import OneDayDesign
 import SwiftData
 import SwiftUI
 
-/// 通知面板（0.6.0 一期总览桥；0.36.7 人话三行结构；
-/// §166 按用户亲递原型 oneday-notifications.html 重
-/// 塑）：铃铛点开为底部大面板——头部（标题「通知」＋
-/// 全部已读＋关闭钮）＋副标题（未读数实算）＋筛选条
-/// （全部/未读两档带计数，轨道画法与连接器页分段同
-/// 源 SegmentedControlSpec）＋按日分组列表；点行即
-/// 标已读并推入详情页（大符号/结果标签/人话正文/
-/// 变更清单/固定提示/落点按钮/技术记录折叠页底）。
-///
-/// 原型三原则落法：①事件优先——行面只给人话摘要、
-/// 机器原文（rawDetail）下沉到详情页底「技术记录」
-/// 折叠（0.36.7 的行内「原始记录」展开随之收编退
-/// 役）；②**已读不褪色**——已读条目保持正常对比度，
-/// 未读只靠三信号区分：标题 semibold、元信息蓝点、
-/// 图标砖强调底；旧版「已读标题降 inkSecondary」就
-/// 此作废；③技术信息下沉——同①。
-///
-/// 不许回退的既有语义：
-/// - §241 回告留存（大厂九项①）：本页列表/计数改读
-///   历史面（桥现行∪本机存档，见 store.historyNoti-
-///   fications）——已读只消未读标记、记录不清，滑
-///   出桥 50 条窗口的旧回告仍在本页回看、点行进详
-///   情、落点可达；角标与聊天页回告卡仍读桥现行，
-///   不许拿历史面冒充未读口径；
-/// - §454 入账分级：三级条目（前台会话正常完成）
-///   在入账口已拦下，本页与存档都见不到；二级同
-///   类事件按 NotificationIntakePolicy.rows 折成
-///   计数行呈现，展开后逐条阅读；
-/// - 伴生 1.0.27「已决不提醒」：已决回执在桥侧已读
-///   出生，本页不重算、不复活未读；角标口径原样由
-///   桥快照出，本页零改动；
-/// - 已读通道走 store 既有 markRead/markAllRead（本机
-///   存档为真源；按历史面清未读，失败保持未读提示）；
-/// - 落点走 §123 NotificationDestination＋AppState
-///   .requestHubDestination 既有分发（枢纽由 ChatView
-///   在 sheet 关闭后接力打开）；锚点包的原对话落点
-///   （approvalAnchor/approvalThread）已于 §166 合
-///   裁接线——本页 destination(for:) 先查本机锚、
-///   落点按钮文案以 hasAnchorRoute 申报（见 Notifi-
-///   cationDetail.destinationLabel），不另建第二套
-///   跳转；
-/// - 人话翻译层 NotificationSummary 与按日分组
-///   NotificationGrouping 复用不重写；单一时间倒序
-///   不重排（标已读后条目不跳位）。
+/// 中枢内的消息记录。已读只更新阅读状态，历史记录仍可回看。
+/// 待处理事项由中枢展示，系统提醒偏好在设置中管理。
 struct NotificationsView: View {
     let store: OverviewBridgeStore
+    let onOpen: (NotificationDestination) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppState.self) private var appState
@@ -59,31 +18,8 @@ struct NotificationsView: View {
     @Environment(\.modelContext) private var modelContext
 
 
-    /// 通知分类筛选胶囊（Batch 5 #52）：纯本页呈现态，与全部/未读正交组合
-    private enum CategoryFilter: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case decision = "审批"
-        case monitor = "监测"
-        case task = "任务"
-
-        var id: String { rawValue }
-
-        func matches(_ item: OverviewNotification) -> Bool {
-            switch self {
-            case .all: return true
-            case .decision: return NotificationDetail.iconKind(for: item) == .decision
-            case .monitor: return NotificationDetail.iconKind(for: item) == .monitor
-            case .task: return NotificationDetail.iconKind(for: item) == .task
-            }
-        }
-    }
-
     /// 筛选档（全部/未读）：纯本页呈现态，不落盘
     @State private var filter: NotificationDetail.Filter = .all
-    @State private var categoryFilter: CategoryFilter = .all
-    /// 回复完成通知档（notify.reply.mode，缺省仅后台）
-    @State private var replyMode: ReplyNotificationMode =
-        ReplyNotificationPreferences.mode()
     /// 相对时间的新鲜度时钟：开页期间每 60 秒重算
     /// 一次，不许停留半小时还显旧「刚刚」（S7，沿旧版）
     @State private var now = Date()
@@ -94,26 +30,22 @@ struct NotificationsView: View {
     @State private var stagedRemoval: [String] = []
     @State private var removalScope = ""
 
-    /// 未读数与列表面（§241 留存）：读历史面（现行∪
-    /// 存档）——已读记录留存可回看，未读仍是现行口径；
-    /// 角标不走本面（桥快照单源，见 store 头注）
-    private var unreadCount: Int {
-        store.historyNotifications.filter { !$0.read }.count
+    private var messages: [OverviewNotification] {
+        let pendingDeletion = Set(stagedRemoval)
+        return store.historyNotifications.filter { !pendingDeletion.contains($0.id) }
     }
 
-    private var baseFilteredItems: [OverviewNotification] {
-        NotificationDetail.filtered(
-            store.historyNotifications, filter: filter)
+    private var unreadCount: Int {
+        messages.filter { !$0.read }.count
     }
 
     private var visibleItems: [OverviewNotification] {
-        guard categoryFilter != .all else { return baseFilteredItems }
-        return baseFilteredItems.filter { categoryFilter.matches($0) }
+        NotificationDetail.filtered(messages, filter: filter)
     }
 
     private var groups: [NotificationDayGroup] {
         NotificationGrouping.groups(
-            notifications: visibleItems.filter { !stagedRemoval.contains($0.id) }, now: now
+            notifications: visibleItems, now: now
         )
     }
 
@@ -121,65 +53,6 @@ struct NotificationsView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 header
-                replyModeRow
-                let approvals = appState.hubLiveToolApprovals.count
-                if approvals > 0 {
-                    Button("待你审批（\(approvals)）") {
-                        NotificationDestinationFlow.open(.approvalHome, appState: appState) { dismiss() }
-                    }
-                }
-                if let first = appState.sharedGoalsStore().awaitingReview.first {
-                    NavigationLink {
-                        List(appState.sharedGoalsStore().awaitingReview) { goal in
-                            NavigationLink(goal.title) {
-                                if appState.sharedGoalsStore().isKanbanBacked {
-                                    KanbanTaskDetailView(store: appState.sharedKanbanStore(), taskID: goal.id)
-                                } else {
-                                    GoalDetailView(store: appState.sharedGoalsStore(), goalID: goal.id)
-                                }
-                            }
-                        }
-                        .navigationTitle("待验收")
-                    } label: {
-                        HStack {
-                            Image(systemName: "checklist")
-                            VStack(alignment: .leading) {
-                                Text("待验收（\(appState.sharedGoalsStore().awaitingReview.count)）").font(.headline)
-                                Text(first.title).font(.subheadline).lineLimit(1)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                        }
-                        .foregroundStyle(DesignTokens.primaryText)
-                        .padding(.horizontal).frame(minHeight: 56)
-                    }
-                }
-                let completedTasks = appState.sharedGoalsStore().recentlyCompletedAssistantTasks
-                if !completedTasks.isEmpty {
-                    VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                        Text("AI 已交付")
-                            .font(.headline)
-                            .foregroundStyle(DesignTokens.primaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        ForEach(completedTasks) { goal in
-                            NavigationLink {
-                                KanbanTaskDetailView(store: appState.sharedKanbanStore(), taskID: goal.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(goal.title).font(.body.weight(.semibold))
-                                    Text(goal.latestEntry?.body ?? goal.note)
-                                        .font(.footnote)
-                                        .foregroundStyle(DesignTokens.secondaryText)
-                                        .lineLimit(2)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.vertical, OneDayMetrics.spacingXS)
-                        }
-                    }
-                    .padding(.horizontal, OneDayMetrics.pageGutter)
-                    .padding(.vertical, OneDayMetrics.spacingS)
-                }
                 content
                 if !stagedRemoval.isEmpty {
                     SpringSwipeUndoBar(title: "通知已删除") {
@@ -191,7 +64,7 @@ struct NotificationsView: View {
                 if store.receiptsNeedSync { Text("更改已保存在本机，等待同步").font(.footnote) }
             }
             .background(DesignTokens.pageBackground)
-            .navigationTitle("通知")
+            .navigationTitle("消息记录")
             .task(id: stagedRemoval) {
                 guard !stagedRemoval.isEmpty else { return }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -229,26 +102,13 @@ struct NotificationsView: View {
                             .font(DesignTokens.listRowDetail.weight(.semibold))
                     }
                     .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("hub.messages.close")
                 }
             }
             .task {
-                let goals = appState.sharedGoalsStore()
-                await goals.loadIfNeeded(appState: appState)
-                await goals.organizer.load(app: appState, board: goals.organizationBoard)
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(30))
-                    if Task.isCancelled { break }
-                    async let refreshGoals: Void = goals.load(appState: appState)
-                    async let refreshLayout: Void = goals.organizer.load(app: appState, board: goals.organizationBoard)
-                    _ = await (refreshGoals, refreshLayout)
+                if !store.notificationsLoaded || store.notificationsFailed {
+                    await store.loadNotifications(appState: appState)
                 }
-            }
-            .task {
-                await store.loadNotifications(
-                    appState: appState,
-                    userSessionIDs: ChatSessionScope
-                        .userSessionIDs(from: modelContext)
-                )
             }
             .onReceive(
                 Timer.publish(every: 60, on: .main, in: .common)
@@ -284,65 +144,20 @@ struct NotificationsView: View {
         }
     }
 
-    /// 回复完成通知三档（ChatGPT 同款口径）：run 落定
-    /// 且没在看这轮时推一条「天天」本地通知；真后台
-    /// 推送要等 APNs（见 ReplyCompletedNotifier 头注）。
-    private var replyModeRow: some View {
-        HStack {
-            Text("回复完成通知")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryText)
-            Spacer()
-            Picker("回复完成通知", selection: $replyMode) {
-                ForEach(ReplyNotificationMode.allCases, id: \.self) { mode in
-                    Text(mode.label()).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 210)
-        }
-        .padding(.horizontal, OneDayMetrics.pageGutter)
-        .padding(.vertical, OneDayMetrics.spacingS)
-        .onChange(of: replyMode) { _, newValue in
-            ReplyNotificationPreferences.setMode(newValue)
-        }
-    }
-
+    @ViewBuilder
     private var header: some View {
-        VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-            if store.notificationsLoaded, !store.notificationsFailed,
-               !store.historyNotifications.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        filterBar
-                        categoryFilterBar
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        filterBar
-                        categoryFilterBar
-                    }
-                }
-            }
+        if !messages.isEmpty {
+            filterBar
+                .padding(.horizontal, OneDayMetrics.pageGutter)
+                .padding(.top, OneDayMetrics.spacingXS)
+                .padding(.bottom, OneDayMetrics.spacingS)
         }
-        .padding(.horizontal, ListRowSpec.horizontalPadding)
-        .padding(.top, OneDayMetrics.spacingXS)
-        .padding(.bottom, OneDayMetrics.spacingS)
     }
 
-    /// 筛选条（2026-11-15 第 88 条收口）：自制分段
-    /// （SegmentedControlSpec 几何）迁系统 segmented
-    /// ——主线裁决「系统件优先为默认、自制为例外」，
-    /// 本面纯文字两段无例外理由。形态差如实记：总
-    /// 高 48→系统约 32；轨道自 surface 白＋发丝边改
-    /// 系统灰、选中垫自 selectionFill 改系统白拇指
-    /// （自带微影）；字阶自 .bodyText semibold 改系
-    /// 统分段字；计数自弱色独立段并入段题文字（全
-    /// 部＝总数、未读＝未读数，均实算）；切换触感
-    /// （selection）保留，药丸滑移由系统过渡替代
     private var filterBar: some View {
         Picker("筛选", selection: $filter) {
             Text(
-                "\(String(localized: "全部")) \(store.historyNotifications.count)"
+                "\(String(localized: "全部")) \(messages.count)"
             )
             .tag(NotificationDetail.Filter.all)
             Text("\(String(localized: "未读")) \(unreadCount)")
@@ -352,31 +167,13 @@ struct NotificationsView: View {
         .odSensoryFeedback(.selection, trigger: filter)
     }
 
-    private var categoryFilterBar: some View {
-        Menu {
-            Picker("类别", selection: $categoryFilter) {
-                ForEach(CategoryFilter.allCases) { category in
-                    Text(LocalizedStringKey(category.rawValue)).tag(category)
-                }
-            }
-        } label: {
-            Label(categoryFilter == .all ? L10n.string("类别") : L10n.string(categoryFilter.rawValue),
-                  systemImage: "line.3.horizontal.decrease")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryText)
-                .fixedSize()
-                .frame(minHeight: OneDayMetrics.minTapTarget)
-        }
-        .odSensoryFeedback(.selection, trigger: categoryFilter)
-    }
-
     // MARK: - 内容面（四态：骨架/失败/空/列表）
 
     @ViewBuilder
     private var content: some View {
-        if !store.notificationsLoaded {
+        if !store.notificationsLoaded && messages.isEmpty {
             skeleton
-        } else if store.notificationsFailed && store.historyNotifications.isEmpty {
+        } else if store.notificationsFailed && messages.isEmpty {
             ContentUnavailableView {
                 Label("暂时联系不上", systemImage: "bell.slash")
             } description: {
@@ -384,40 +181,25 @@ struct NotificationsView: View {
             } actions: {
                 Button("重新加载") {
                     Task {
-                        await store.loadNotifications(
-                            appState: appState,
-                            userSessionIDs: ChatSessionScope
-                                .userSessionIDs(from: modelContext)
-                        )
+                        await store.loadNotifications(appState: appState)
                     }
                 }
                 .buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if store.historyNotifications.isEmpty {
+        } else if messages.isEmpty {
             ContentUnavailableView(
-                "暂无通知",
-                systemImage: "bell",
-                description: Text("需要你处理的审批和重要进展会出现在这里")
+                "暂无消息",
+                systemImage: "tray",
+                description: Text("主动消息和反馈回复会保留在这里。")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleItems.isEmpty {
-            // 筛选结果为空（全部不空）：按当前筛选项给出清晰出口
             ContentUnavailableView {
-                Label(
-                    categoryFilter == .all ? "没有未读通知" : "暂无\(categoryFilter.rawValue)通知",
-                    systemImage: "bell"
-                )
-            } description: {
-                Text(
-                    categoryFilter == .all
-                        ? "重要的变化，你都已经看过了。"
-                        : "当前筛选条件下没有匹配的通知记录。"
-                )
+                Label("没有未读通知", systemImage: "tray")
             } actions: {
                 Button("查看全部通知") {
                     filter = .all
-                    categoryFilter = .all
                 }
                 .buttonStyle(.bordered)
             }
@@ -436,7 +218,7 @@ struct NotificationsView: View {
             ForEach(0..<4, id: \.self) { _ in
                 HStack(
                     alignment: .top,
-                    spacing: ListRowSpec.columnSpacing
+                    spacing: OneDayMetrics.spacingSM
                 ) {
                     RoundedRectangle(
                         cornerRadius: OneDayMetrics.radiusTile,
@@ -457,15 +239,14 @@ struct NotificationsView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, ListRowSpec.horizontalPadding)
+        .padding(.horizontal, OneDayMetrics.pageGutter)
         .padding(.top, OneDayMetrics.spacingM)
         .accessibilityLabel("正在加载")
     }
 
     private var notificationList: some View {
         List {
-            ForEach(Array(groups.enumerated()), id: \.element.id) {
-                index, group in
+            ForEach(groups) { group in
                 Section {
                     if editingNotifications {
                         ForEach(group.items) { item in
@@ -509,27 +290,8 @@ struct NotificationsView: View {
         .listSectionSpacing(OneDayMetrics.spacingM)
         .scrollContentBackground(.hidden)
         .refreshable {
-            await store.loadNotifications(
-                appState: appState,
-                userSessionIDs: ChatSessionScope
-                    .userSessionIDs(from: modelContext)
-            )
+            await store.loadNotifications(appState: appState)
         }
-    }
-
-    /// 组头（沿 §3.4）：DisplayDate.dateOnly 文案、
-    /// Footnote inkMuted、无底色无横线；首组上距 8、
-    /// 其余 24，下距 8。「全部已读」已按原型上移面
-    /// 板头部（原型落点），组头不再承载
-    private func groupHeader(
-        _ group: NotificationDayGroup, isFirst: Bool
-    ) -> some View {
-        Text(group.title)
-            .font(.footnote)
-            .foregroundStyle(DesignTokens.secondaryText)
-            .padding(.horizontal, ListRowSpec.horizontalPadding)
-            .padding(.top, isFirst ? OneDayMetrics.spacingS : OneDayMetrics.spacingL)
-            .padding(.bottom, OneDayMetrics.spacingS)
     }
 
     // MARK: - 列表行
@@ -552,16 +314,16 @@ struct NotificationsView: View {
             if row.isAggregate {
                 List(row.items) { entry in
                     NavigationLink(entry.title) {
-                        NotificationDetailView(store: store, item: entry, destination: destination(for: entry))
+                        NotificationDetailView(store: store, item: entry, destination: destination(for: entry), onOpen: onOpen)
                     }
-                }.navigationTitle("通知记录")
+                }.navigationTitle("消息记录")
             } else {
-                NotificationDetailView(store: store, item: item, destination: destination(for: item))
+                NotificationDetailView(store: store, item: item, destination: destination(for: item), onOpen: onOpen)
             }
         } label: {
             HStack(
                 alignment: .top,
-                spacing: ListRowSpec.columnSpacing
+                spacing: OneDayMetrics.spacingSM
             ) {
                 iconTile(item)
                 VStack(
@@ -604,9 +366,9 @@ struct NotificationsView: View {
         ])
         .listRowInsets(EdgeInsets(
             top: OneDayMetrics.spacingSM,
-            leading: ListRowSpec.horizontalPadding,
+            leading: OneDayMetrics.pageGutter,
             bottom: OneDayMetrics.spacingSM,
-            trailing: ListRowSpec.horizontalPadding
+            trailing: OneDayMetrics.pageGutter
         ))
         // 分隔整行贯通（宪法 §3）：引导归零、发丝线
         // 自左缘起（沿旧版落法）
@@ -732,9 +494,9 @@ private struct NotificationDetailView: View {
     let store: OverviewBridgeStore
     let item: OverviewNotification
     let destination: NotificationDestination
+    let onOpen: (NotificationDestination) -> Void
 
     @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @State private var technicalExpanded = false
@@ -815,7 +577,7 @@ private struct NotificationDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, ListRowSpec.horizontalPadding)
+            .padding(.horizontal, OneDayMetrics.pageGutter)
             .padding(.top, OneDayMetrics.spacingM)
             .padding(.bottom, OneDayMetrics.spacingXL)
         }
@@ -950,11 +712,7 @@ private struct NotificationDetailView: View {
     /// 审批＝文档、原对话＝链接、监测＝波形
     private func destinationButton(_ label: String) -> some View {
         Button {
-            // 经父视图入口关面板并分发（父视图持有
-            // dismiss 与 AppState，本页只回调）
-            NotificationDestinationFlow.open(
-                destination, appState: appState, dismiss: { dismiss() }
-            )
+            onOpen(destination)
         } label: {
             HStack(spacing: OneDayMetrics.spacingS) {
                 Image(systemName: destinationSymbol)
@@ -1031,24 +789,6 @@ private struct NotificationDetailView: View {
                     ))
             }
         }
-    }
-}
-
-/// 落点分发单一入口（§123 沿用）：通知详情的落点按
-/// 钮与父视图共用——字段先落 AppState、再关面板，
-/// 枢纽由 ChatView 在 sheet onDismiss 接力打开。详
-/// 情页独立成型后以自由函数承接同一逻辑，不许另起
-/// 第二套跳转
-private enum NotificationDestinationFlow {
-    @MainActor
-    static func open(
-        _ destination: NotificationDestination,
-        appState: AppState,
-        dismiss: () -> Void
-    ) {
-        guard appState.router.requestHubDestination(destination)
-        else { return }
-        dismiss()
     }
 }
 

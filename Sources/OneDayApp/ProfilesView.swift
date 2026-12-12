@@ -327,6 +327,7 @@ struct ProfilesView: View {
                 try await client.setActiveProfile(config: config, name: profile.name)
             }
             activeName = profile.name
+            appState.refreshAfterProfileSwitch()
             notice = "已切换到档案 \(profile.name)。"
         } catch {
             // 回执不明先回读当前档案名定性（审计
@@ -338,6 +339,7 @@ struct ProfilesView: View {
                 }
                 if let active, active == profile.name {
                     activeName = profile.name
+                    appState.refreshAfterProfileSwitch()
                     notice = "已切换到档案 \(profile.name)。"
                 } else if active != nil {
                     notice = (error as? HermesError)?.userMessage

@@ -1,9 +1,8 @@
 import Foundation
 import OneDayCore
 
-/// 读写当前 Hermes 实例的记忆：原生学习图谱读面
-/// + OneDay 插件记忆 CRUD（新增/插件条目改删）。
-/// 插件条目 id 带 plugin: 前缀与图谱节点分流。
+/// Hermes 原生记忆使用学习节点接口，有天插件笔记保存在插件数据库。
+/// ID 前缀仅作本地路由，界面、修改和删除均按真实来源区分。
 @MainActor
 @Observable
 final class MemoriesStore {
@@ -20,10 +19,11 @@ final class MemoriesStore {
     private(set) var details: [String: BridgeMemoryEntryDetail] = [:]
     private(set) var detailLoading: Set<String> = []
     private(set) var detailErrors: [String: String] = [:]
-    private(set) var memoryGateEnabled: Bool? = true
-    private(set) var proposals: [MemoryProposal] = []
-    private(set) var externalPending: [WriteGateRecord] = []
-    private(set) var pendingDigests: Set<String> = []
+    private(set) var pluginAvailable = false
+    private(set) var pluginNotice: String?
+    private(set) var nativeNotice: String?
+    private(set) var profileName: String?
+    private var owner: UUID?
     private(set) var proposing = false
     private(set) var proposeError: String?
     private(set) var notesOnDelete: String?
@@ -35,20 +35,45 @@ final class MemoriesStore {
         entries.first { $0.id == id }
     }
 
-    func hasPendingOperation(_ entry: BridgeMemoryEntry) -> Bool {
-        false
+    static func isPlugin(_ entry: BridgeMemoryEntry) -> Bool {
+        entry.id.hasPrefix(pluginIDPrefix)
     }
 
-    func groupedEntries(
-        query: String
-    ) -> [(target: MemoryTarget, entries: [BridgeMemoryEntry])] {
-        MemoryEntryPresentation.groups(
-            MemoryEntryPresentation.filtered(entries, query: query)
-        )
+    static func sourceLabel(for entry: BridgeMemoryEntry) -> String {
+        isPlugin(entry) ? L10n.string("有天插件") : L10n.string("Hermes 原生")
     }
 
-    var hasProposalRows: Bool {
-        !proposals.isEmpty || !externalPending.isEmpty
+    func writable(_ entry: BridgeMemoryEntry) -> Bool {
+        guard !proposing, profileName != nil, entry.target != .unknown,
+              self.entry(id: entry.id) == entry else { return false }
+        if Self.isPlugin(entry) {
+            let id = entry.id.dropFirst(Self.pluginIDPrefix.count)
+            return pluginAvailable && !id.isEmpty && id.allSatisfy {
+                $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+            }
+        }
+        return entry.id.hasPrefix("memory:memory:") || entry.id.hasPrefix("memory:profile:")
+    }
+
+    func groupedEntries(query: String) -> [(title: String, entries: [BridgeMemoryEntry])] {
+        let filtered = MemoryEntryPresentation.filtered(entries, query: query)
+        var groups: [(title: String, entries: [BridgeMemoryEntry])] = []
+        for plugin in [false, true] {
+            let matching = filtered.filter { Self.isPlugin($0) == plugin }
+            for group in MemoryEntryPresentation.groups(matching) {
+                guard let first = group.entries.first else { continue }
+                groups.append((Self.sourceLabel(for: first) + " · " + group.target.label, group.entries))
+            }
+        }
+        return groups
+    }
+
+    private func requireCurrentScope(_ app: AppState) async throws {
+        guard owner == app.accountGeneration, let name = profileName,
+              (try? await app.dashboardProfileName()) == name, profileName == name,
+              owner == app.accountGeneration, !Task.isCancelled else {
+            throw WriteGateError.failed(L10n.string("无法确认当前档案，请刷新记忆列表后重试。"))
+        }
     }
 
     // MARK: - 学习图谱
@@ -83,7 +108,7 @@ final class MemoriesStore {
         appState: AppState, now: Date,
         fetchEntries: (ServerConfig) async throws -> [BridgeMemoryEntry]
     ) async {
-        guard !freshness.isFresh(
+        guard owner != appState.accountGeneration || !freshness.isFresh(
             configKey: appState.config?.baseString, now: now
         ) else { return }
         await load(appState: appState, now: now, fetchEntries: fetchEntries)
@@ -93,35 +118,56 @@ final class MemoriesStore {
         appState: AppState, now: Date,
         fetchEntries: (ServerConfig) async throws -> [BridgeMemoryEntry]
     ) async {
+        let generation = appState.accountGeneration
+        if owner != generation {
+            owner = generation
+            loadInFlight = false
+            loadState = .loading
+            entries = []
+            details = [:]
+            detailErrors = [:]
+            detailLoading = []
+            profileName = nil
+            pluginAvailable = false
+            pluginNotice = nil
+            nativeNotice = nil
+            notesOnDelete = nil
+            proposeError = nil
+            lastUpdatedAt = nil
+        }
         guard !loadInFlight else { return }
         guard let config = appState.config else {
             loadState = .failed(L10n.string("尚未连接服务器。"))
             return
         }
         loadInFlight = true
-        defer { loadInFlight = false }
+        defer { if generation == owner { loadInFlight = false } }
         do {
             let fetched = try await fetchEntries(config)
+            guard owner == generation, appState.accountGeneration == generation else { return }
+            let unchanged = Set(fetched.filter { entry(id: $0.id) == $0 }.map(\.id))
             entries = fetched
-            let visible = Set(fetched.map(\.id))
-            details = details.filter { visible.contains($0.key) }
+            details = details.filter { unchanged.contains($0.key) }
             loadState = .ready
             lastRefreshFailed = false
             lastUpdatedAt = now
             freshness.stamp(configKey: config.baseString, now: now)
         } catch let error as WriteGateError {
+            guard owner == generation, appState.accountGeneration == generation else { return }
             if loadState == .ready {
                 lastRefreshFailed = true
                 return
             }
             loadState = Self.state(for: error)
         } catch let error as HermesError {
+            guard owner == generation, appState.accountGeneration == generation else { return }
             if loadState == .ready {
                 lastRefreshFailed = true
                 return
             }
             loadState = .failed(error.userMessage)
         } catch {
+            guard owner == generation, appState.accountGeneration == generation else { return }
             if loadState == .ready {
                 lastRefreshFailed = true
                 return
@@ -145,25 +191,48 @@ final class MemoriesStore {
     }
 
     private func fetchNativeEntries(appState: AppState) async throws -> [BridgeMemoryEntry] {
-        let graph = try await appState.performAdmin { client, config in
+        let generation = appState.accountGeneration
+        let profile = try? await appState.dashboardProfileName()
+        guard generation == appState.accountGeneration else { throw CancellationError() }
+        let graph = try? await appState.performAdmin { client, config in
             try await client.learningGraph(config: config)
         }
-        // Plugin memories merge into the same list;
-        // plugin absent (404) degrades to graph only.
-        let pluginEntries = (try? await appState.performAdmin {
-            client, config in
-            try await client.pluginMemories(config: config)
-        }) ?? []
+        guard generation == appState.accountGeneration else { throw CancellationError() }
+        var pluginEntries: [PluginMemoryEntry] = []
+        var pluginError: String?
+        do {
+            pluginEntries = try await appState.performAdmin { client, config in
+                try await client.pluginMemories(config: config)
+            }
+        } catch let error as HermesError where Self.isPluginMissing(error) {
+            pluginError = L10n.string("有天插件记忆接口不可用，可在「部署包」中检查安装状态。")
+        } catch {
+            pluginError = L10n.string("暂时无法读取有天插件记忆，请下拉重试。")
+        }
+        guard generation == appState.accountGeneration, !Task.isCancelled else { throw CancellationError() }
+        if profileName != profile {
+            details = [:]
+            detailErrors = [:]
+            entries = []
+        }
+        profileName = profile
+        pluginAvailable = pluginError == nil
+        nativeNotice = graph == nil ? L10n.string("暂时无法读取 Hermes 原生记忆，请下拉重试。") : nil
+        pluginNotice = pluginError
+        if graph == nil, let pluginError {
+            throw WriteGateError.failed(L10n.string("Hermes 原生记忆读取失败。") + pluginError)
+        }
         let pluginMapped = pluginEntries.map { entry in
             BridgeMemoryEntry(
                 id: Self.pluginIDPrefix + entry.id,
                 targetRaw: entry.target,
                 title: String(entry.content.prefix(60)),
                 summary: String(entry.content.prefix(120)),
-                updatedAt: entry.updatedAt, digest: ""
+                updatedAt: entry.updatedAt, digest: MemoryDigest.sha256Hex(entry.content)
             )
         }
-        return pluginMapped + graph.memoryNodes.map { node in
+        guard let graph else { return pluginMapped }
+        return pluginMapped + graph.memoryNodes.filter { $0.id.hasPrefix("memory:") }.map { node in
             let card = graph.card(for: node)
             let source = node.memorySource ?? card?.source
             let summary = String((card?.body ?? node.label).prefix(120))
@@ -176,21 +245,11 @@ final class MemoriesStore {
         }
     }
 
-    static func note(for status: MemoryProposalStatus) -> String? {
-        switch status {
-        case .pending: return L10n.string("正在写入工作区记忆文件…")
-        case .landed: return nil
-        case .approvedUnconfirmed: return L10n.string("已写入，请下拉刷新核对。")
-        case .rejected: return L10n.string("写入被拒绝，记忆保持原样。")
-        case .unresolved: return L10n.string("写入状态未确认。")
-        }
-    }
-
     static func state(for error: WriteGateError) -> LoadState {
         switch error {
         case .noKey: return .notConnected(L10n.string("尚未连接服务器。"))
         case .unauthorized: return .notConnected(L10n.string("服务器拒绝了这次登录。"))
-        case .bridgeMissing: return .sourceNotOpened(L10n.string("工作区暂无记忆文件。"))
+        case .bridgeMissing: return .sourceNotOpened(L10n.string("当前服务未提供该记忆接口。"))
         case .recordGone: return .failed(L10n.string("这条记忆已经不在了，请刷新后重试。"))
         case .conflict: return .failed(L10n.string("内容已经变化，请刷新后重试。"))
         case .failed(let message): return .failed(message)
@@ -201,7 +260,7 @@ final class MemoriesStore {
         switch error {
         case .noKey: return L10n.string("还没连上你的服务。")
         case .unauthorized: return L10n.string("服务器拒绝了这次登录。")
-        case .bridgeMissing: return L10n.string("工作区暂无记忆文件。")
+        case .bridgeMissing: return L10n.string("当前服务未提供该记忆接口。")
         case .recordGone: return L10n.string("这条记忆已经不在了。")
         case .conflict: return L10n.string("内容已经变化，请刷新后重试。")
         case .failed(let message): return message
@@ -211,8 +270,10 @@ final class MemoriesStore {
     // MARK: - 详情
 
     func loadDetail(appState: AppState, id: String) async {
-        guard let match = entry(id: id), detailLoading.insert(id).inserted else { return }
-        defer { detailLoading.remove(id) }
+        let generation = appState.accountGeneration
+        guard owner == generation, let match = entry(id: id), detailLoading.insert(id).inserted else { return }
+        let profile = profileName
+        defer { if generation == owner { detailLoading.remove(id) } }
         detailErrors[id] = nil
         do {
             if id.hasPrefix(Self.pluginIDPrefix) {
@@ -222,6 +283,7 @@ final class MemoriesStore {
                     client, config in
                     try await client.pluginMemories(config: config)
                 }
+                guard generation == owner, profile == profileName, entry(id: id) == match else { return }
                 guard let found = all.first(
                     where: { $0.id == pluginID })
                 else { throw WriteGateError.recordGone }
@@ -232,12 +294,12 @@ final class MemoriesStore {
                     digest: MemoryDigest.sha256Hex(found.content),
                     content: found.content
                 )
-                detailLoading.remove(id)
                 return
             }
             let node = try await appState.performAdmin { client, config in
                 try await client.learningNode(config: config, id: id)
             }
+            guard generation == owner, profile == profileName, entry(id: id) == match else { return }
             guard let content = node.content, node.id == nil || node.id == id else {
                 throw WriteGateError.recordGone
             }
@@ -246,6 +308,7 @@ final class MemoriesStore {
                 updatedAt: match.updatedAt, digest: MemoryDigest.sha256Hex(content), content: content
             )
         } catch {
+            guard generation == owner, profile == profileName else { return }
             details[id] = nil
             detailErrors[id] = (error as? HermesError)?.userMessage ?? L10n.string("读取记忆全文失败，请刷新后重试。")
         }
@@ -269,13 +332,18 @@ final class MemoriesStore {
         proposeError = nil
         defer { proposing = false }
         do {
+            guard pluginAvailable else { throw WriteGateError.bridgeMissing }
+            try await requireCurrentScope(appState)
             try await appState.performAdmin { client, config in
                 try await client.createPluginMemory(config: config, target: target, content: content, id: nil)
             }
             await load(appState: appState)
             return true
         } catch let error as HermesError where Self.isPluginMissing(error) {
-            proposeError = L10n.string("OneDay 插件未安装，无法新增记忆。")
+            proposeError = L10n.string("有天插件记忆接口不可用，无法新增记忆。")
+            return false
+        } catch let error as WriteGateError {
+            proposeError = Self.message(for: error)
             return false
         } catch {
             proposeError = (error as? HermesError)?.userMessage ?? L10n.string("写入记忆失败，请稍后再试。")
@@ -287,7 +355,7 @@ final class MemoriesStore {
         appState: AppState, entry: BridgeMemoryEntry,
         currentContent: String, newContent: String
     ) async -> Bool {
-        guard !proposing else { return false }
+        guard writable(entry) else { return false }
         if let problem = MemoryProposalValidation.problem(
             operation: .update, content: newContent,
             originalContent: currentContent
@@ -299,8 +367,10 @@ final class MemoriesStore {
         proposeError = nil
         defer { proposing = false }
         do {
+            try await requireCurrentScope(appState)
+            guard self.entry(id: entry.id) == entry else { throw WriteGateError.recordGone }
             try await appState.performAdmin { client, config in
-                if entry.id.hasPrefix(Self.pluginIDPrefix) {
+                if Self.isPlugin(entry) {
                     try await client.createPluginMemory(
                         config: config, target: entry.target,
                         content: newContent,
@@ -314,6 +384,9 @@ final class MemoriesStore {
             }
             await load(appState: appState)
             return true
+        } catch let error as WriteGateError {
+            proposeError = Self.message(for: error)
+            return false
         } catch {
             proposeError = (error as? HermesError)?.userMessage ?? L10n.string("更新记忆失败，请稍后再试。")
             return false
@@ -323,13 +396,15 @@ final class MemoriesStore {
     func proposeDelete(
         appState: AppState, entry: BridgeMemoryEntry
     ) async -> Bool {
-        guard !proposing else { return false }
+        guard writable(entry) else { return false }
         proposing = true
         proposeError = nil
         defer { proposing = false }
         do {
+            try await requireCurrentScope(appState)
+            guard self.entry(id: entry.id) == entry else { throw WriteGateError.recordGone }
             try await appState.performAdmin { client, config in
-                if entry.id.hasPrefix(Self.pluginIDPrefix) {
+                if Self.isPlugin(entry) {
                     try await client.deletePluginMemory(
                         config: config,
                         id: String(entry.id.dropFirst(
@@ -341,6 +416,9 @@ final class MemoriesStore {
             }
             await load(appState: appState)
             return true
+        } catch let error as WriteGateError {
+            notesOnDelete = Self.message(for: error)
+            return false
         } catch {
             notesOnDelete = (error as? HermesError)?.userMessage ?? L10n.string("删除记忆失败，请稍后再试。")
             return false

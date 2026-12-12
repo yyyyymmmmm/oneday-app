@@ -1,14 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 云电脑连接中枢（0.37.0 模型包·接入层同面）：数据
-/// 走伴生 connections 契约（ComputerConnectionsClient），
-/// 状态词表与面板同源（Core ConnectionStatusWording）。
-/// 凭据提交的成败与回滚都在服务端：front 验活不过会
-/// 自己撤回改动并在 detail 里说明，App 回显前先过
-/// §233 安全门（ServerErrorText）——过门原样、不过
-/// 门落通用人话、原文只进诊断留痕，不许给什么显什
-/// 么；验活状态转移走 Core CredentialFlowPhase 状态机。
+/// 当前账号、Hermes 档案与视图绑定。切换或刷新期间不把旧结果应用到新账号。
 @MainActor
 @Observable
 final class ConnectionsStore {
@@ -19,28 +12,96 @@ final class ConnectionsStore {
     private(set) var credentialPhase: CredentialFlowPhase = .idle
     var notice: String?
 
-    private let client = ComputerConnectionsClient()
+    private(set) var selectedID = HubActiveComputer.nativeHostID
+    private(set) var warning: String?
+    private(set) var isWriting = false
+    private var owner: String?
+    private var client: ComputerConnectionsClient?
+    private var requestID = UUID()
+    private static var writers: Set<String> = []
+    static let changed = Notification.Name("HodieComputerSelectionDidChange")
+
+    static func account(_ appState: AppState) -> String? {
+        guard appState.phase == .connected, !appState.isDemo else { return nil }
+        guard appState.config != nil else { return nil }
+        return appState.accountGeneration.uuidString
+    }
 
     var cloudComputers: [ComputerConnection] {
         connections.filter(\.isCloudComputer)
     }
 
-/// §416 新鲜度普查豁免：探测复合面一环（进页/下拉同序，含本地/设备探测），门不介入（判定表见 DESIGN §416）
     func load(appState: AppState) async {
-        guard !isLoading, let config = appState.config else { return }
+        let account = Self.account(appState)
+        if owner != account {
+            connections = []
+            latestPairings = [:]
+            credentialPhase = .idle
+            selectedID = HubActiveComputer.nativeHostID
+            notice = nil
+            warning = nil
+            client = nil
+            owner = account
+        }
+        let token = UUID()
+        requestID = token
+        guard let account, let config = appState.config else {
+            isLoading = false
+            loadError = "请先连接 Hermes。"
+            return
+        }
         isLoading = true
-        defer { isLoading = false }
+        defer { if token == requestID { isLoading = false } }
         do {
-            connections = try await client.connections(
-                config: config
-            ).map { sanitized($0) }
+            let value = try await ComputerConnectionsClient().snapshot(config: config)
+            guard token == requestID, account == Self.account(appState) else { return }
+            client = ComputerConnectionsClient(expected: value.scope)
+            connections = value.items.map { sanitized($0) }
+            selectedID = value.selectedID
+            warning = value.warning
             loadError = nil
-        } catch let error as OneDayBridgeError {
-            loadError = error == .noKey
-                ? L10n.string("还没有登录凭据，读不到电脑列表。")
-                : L10n.string("电脑列表没读出来，可能是网络或服务暂时没响应")
         } catch {
-            loadError = L10n.string("电脑列表没读出来，可能是网络或服务暂时没响应")
+            guard token == requestID, account == Self.account(appState) else { return }
+            loadError = "无法确认当前档案的电脑列表，请检查连接后刷新。"
+            client = nil
+            connections = []
+            selectedID = HubActiveComputer.nativeHostID
+        }
+    }
+
+    private func beginWrite(_ state: AppState) -> (ServerConfig, ComputerConnectionsClient, String)? {
+        guard let config = state.config, let owner, owner == Self.account(state), let client,
+              !isLoading, !isWriting, Self.writers.insert(owner).inserted else {
+            notice = "请等待电脑列表刷新后再试。"
+            return nil
+        }
+        isWriting = true
+        notice = nil
+        return (config, client, owner)
+    }
+
+    private func finishWrite(_ account: String) {
+        Self.writers.remove(account)
+        isWriting = false
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    func selectHost(id: String, appState: AppState) async {
+        guard let (config, client, account) = beginWrite(appState) else { return }
+        defer { finishWrite(account) }
+        do {
+            let item = connections.first { $0.id == id }
+            try await client.select(config: config, id: id, expectedItem: item)
+            guard account == Self.account(appState) else { return }
+            selectedID = id
+            warning = nil
+            notice = item.map(HubActiveComputer.isSSH) == true
+                ? "已切换终端配置。请在新会话中确认 SSH 登录。"
+                : "已切换中枢电脑。"
+        } catch {
+            guard account == Self.account(appState) else { return }
+            notice = (error as? OneDayBridgeError)?.userFacingText ?? "未能确认切换结果，正在刷新。"
+            await load(appState: appState)
         }
     }
 
@@ -51,11 +112,13 @@ final class ConnectionsStore {
     func createComputer(
         provider: String, name: String, osType: String? = nil, appState: AppState
     ) async -> ComputerConnection? {
-        guard let config = appState.config else { return nil }
+        guard let (config, client, account) = beginWrite(appState) else { return nil }
+        defer { finishWrite(account) }
         do {
             let result = try await client.createConnection(
                 config: config, provider: provider, name: name, osType: osType
             )
+            guard account == Self.account(appState) else { return nil }
             if let pairing = result.pairing {
                 // 服务端模板常带「\<你的服务器域名\>」——就地换成当前已连根地址
                 latestPairings[result.connection.id] = pairing.resolved(
@@ -81,13 +144,15 @@ final class ConnectionsStore {
 
     func resetCredentialPhase() {
         credentialPhase = .idle
+        notice = nil
     }
 
     /// 提交凭据（状态机驱动）
     func submitCredential(
         id: String, body: [String: JSONValue], appState: AppState
     ) async {
-        guard let config = appState.config else { return }
+        guard let (config, client, account) = beginWrite(appState) else { return }
+        defer { finishWrite(account) }
         credentialPhase = CredentialFlowPhase.next(
             from: credentialPhase, submitted: true
         )
@@ -95,6 +160,7 @@ final class ConnectionsStore {
             let result = try await client.submitCredential(
                 config: config, id: id, body: body
             )
+            guard account == Self.account(appState) else { return }
             if let pairing = result.pairing {
                 latestPairings[id] = pairing.resolved(
                     serverBase: config.baseString
@@ -112,6 +178,7 @@ final class ConnectionsStore {
                     )
                 )
             )
+            if result.ok { notice = safeDetail(result.detail, fallback: "已保存。") }
             if let updated = result.connection {
                 replace(updated)
             } else {
@@ -130,13 +197,15 @@ final class ConnectionsStore {
         }
     }
 
-    /// 生成服务端托管 Ed25519 SSH 密钥对
+    /// 本机生成，仅交由当前 Hermes 档案保管。
     func generateSSHKeypair(
         id: String, appState: AppState
     ) async -> SSHKeygenReceipt? {
-        guard let config = appState.config else { return nil }
+        guard let (config, client, account) = beginWrite(appState) else { return nil }
+        defer { finishWrite(account) }
         do {
             let receipt = try await client.generateSSHKeypair(config: config, id: id)
+            guard account == Self.account(appState) else { return nil }
             if let updated = receipt.connection {
                 replace(updated)
             }
@@ -150,34 +219,27 @@ final class ConnectionsStore {
         }
     }
 
-    /// 重新验活（详情页按钮）
     func verify(id: String, appState: AppState) async {
-        guard let config = appState.config else { return }
+        guard let config = appState.config, let owner, owner == Self.account(appState), let client else { return }
         do {
             let result = try await client.verify(config: config, id: id)
+            guard owner == Self.account(appState) else { return }
             if let updated = result.connection { replace(updated) }
-            if let detail = ServerErrorText.userSafe(result.detail) {
-                notice = result.ok
-                    ? L10n.format("连接正常：%@", detail)
-                    : L10n.format("没连上：%@", detail)
-            } else {
-                ChatDiagTrace.record(
-                    "连接验活 detail 未过安全门：\(result.detail)"
-                )
-                notice = result.ok
-                    ? L10n.string("连接正常。")
-                    : L10n.string("没连上，请稍后再试。")
-            }
+            notice = safeDetail(result.detail, fallback: "请检查主机配置。")
         } catch {
-            notice = L10n.string("测试连接没能完成，请稍后再试。")
+            guard owner == Self.account(appState) else { return }
+            notice = (error as? OneDayBridgeError)?.userFacingText ?? "无法完成检查，请稍后再试。"
         }
     }
 
     func disconnect(id: String, appState: AppState) async {
-        guard let config = appState.config else { return }
+        guard let (config, client, account) = beginWrite(appState) else { return }
+        defer { finishWrite(account) }
         do {
             let updated = try await client.disconnect(config: config, id: id)
+            guard account == Self.account(appState) else { return }
             if let updated { replace(updated) }
+            if selectedID == id { selectedID = HubActiveComputer.nativeHostID }
             notice = L10n.string("已断开。")
         } catch let error as OneDayBridgeError {
             notice = error.userFacingText
@@ -187,9 +249,12 @@ final class ConnectionsStore {
     }
 
     func deleteComputer(id: String, appState: AppState) async -> Bool {
-        guard let config = appState.config else { return false }
+        guard let (config, client, account) = beginWrite(appState) else { return false }
+        defer { finishWrite(account) }
         do {
             try await client.deleteConnection(config: config, id: id)
+            guard account == Self.account(appState) else { return false }
+            if selectedID == id { selectedID = HubActiveComputer.nativeHostID }
             connections.removeAll { $0.id == id }
             latestPairings.removeValue(forKey: id)
             notice = L10n.string("已删除。")
@@ -200,20 +265,6 @@ final class ConnectionsStore {
         } catch {
             notice = L10n.string("删除没能完成，请稍后再试。")
             return false
-        }
-    }
-
-    /// 切换指定 SSH 主机为 Hermes 原生终端后端（PUT /api/config）
-    func activateSSHHostIfNeeded(id: String, appState: AppState) async {
-        guard let config = appState.config,
-              let conn = connections.first(where: { $0.id == id }),
-              conn.provider == "vps_ssh" || conn.provider == "vps_agent",
-              conn.configured == true else { return }
-        do {
-            try await client.activateSSHHost(config: config, connection: conn)
-            notice = L10n.format("已将 Hermes 终端后端切换至「%@」。", conn.name)
-        } catch {
-            notice = L10n.string("设为中枢已保存，但同步 SSH 终端配置失败，请稍后重试。")
         }
     }
 
@@ -253,7 +304,7 @@ final class ConnectionsStore {
             verify.detail = safe
         } else {
             ChatDiagTrace.record(
-                "连接验活记录 detail 未过安全门：\(verify.detail)"
+                "云电脑验活记录包含不可展示的内容"
             )
             verify.detail = verify.ok
                 ? L10n.string("连接正常。")

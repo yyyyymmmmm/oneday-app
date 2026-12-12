@@ -26,7 +26,8 @@ struct HubBrowserSection: View {
     @State private var pane: Pane = .desktop
     @State private var boxStore = BoxBridgeStore()
     @State private var connectionsStore = ConnectionsStore()
-    @AppStorage(HubActiveComputer.storageKey) private var activeComputerID = HubActiveComputer.nativeHostID
+    @State private var pendingChoice: String?
+    private var activeComputerID: String { connectionsStore.selectedID }
 
     private var computers: [ComputerConnection] {
         connectionsStore.cloudComputers
@@ -39,7 +40,7 @@ struct HubBrowserSection: View {
     }
 
     private var isNativeHostSelected: Bool {
-        selectedComputer == nil
+        HubActiveComputer.isNativeHost(activeComputerID)
     }
 
     private var selectedSupportsDesktop: Bool {
@@ -49,12 +50,19 @@ struct HubBrowserSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !computers.isEmpty {
-                computerPicker
+            if !computers.isEmpty || !isNativeHostSelected {
+                computerPicker.disabled(connectionsStore.isWriting || connectionsStore.isLoading)
+            }
+            if let note = connectionsStore.loadError ?? connectionsStore.warning ?? connectionsStore.notice {
+                Text(note).font(.footnote).foregroundStyle(DesignTokens.pageHint).padding(.horizontal)
             }
             panePicker
             ZStack(alignment: .top) {
-                if isNativeHostSelected {
+                if connectionsStore.isWriting || connectionsStore.isLoading {
+                    ProgressView(connectionsStore.isWriting ? "正在切换电脑…" : "正在核对当前电脑…")
+                } else if connectionsStore.loadError != nil {
+                    Button("重新读取电脑列表") { Task { await refreshComputersAndCredentials() } }
+                } else if isNativeHostSelected {
                     switch pane {
                     case .desktop:
                         NativeDisplayAndEventsView()
@@ -63,6 +71,8 @@ struct HubBrowserSection: View {
                     case .terminal:
                         HostPTYTerminalView()
                     }
+                } else if selectedComputer?.configured != true {
+                    remoteHostCapabilityNote(title: "当前电脑不可用", detail: "请在设置中检查绑定状态。")
                 } else {
                     switch pane {
                     case .desktop:
@@ -81,14 +91,14 @@ struct HubBrowserSection: View {
                         } else {
                             remoteHostCapabilityNote(
                                 title: "这台主机暂不提供桌面文件浏览",
-                                detail: "远程 SSH 主机请切到「终端」使用实时 PTY 终端，或切回「Hermes 宿主机」浏览工作区文件。"
+                                detail: "可在新会话中让天天使用已配置的 SSH 终端工具，或切回宿主机浏览工作区文件。"
                             )
                         }
                     case .terminal:
                         if selectedSupportsDesktop {
                             BoxTerminalView()
                         } else {
-                            HostPTYTerminalView()
+                            remoteHostCapabilityNote(title: "SSH 供终端工具使用", detail: "中枢的交互终端属于 Hermes 宿主机。如需操作远程电脑，请在新会话中让天天核对终端目标后继续。")
                         }
                     }
                 }
@@ -97,10 +107,13 @@ struct HubBrowserSection: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id(selectedComputer?.id ?? HubActiveComputer.nativeHostID)
         }
-        .task {
+        .modifier(ComputerSelectionConfirmation(store: connectionsStore, pendingID: $pendingChoice))
+        .task(id: ConnectionsStore.account(appState)) {
+            boxStore = BoxBridgeStore()
             await refreshComputersAndCredentials()
         }
-        .onChange(of: activeComputerID) { _, _ in
+        .onReceive(NotificationCenter.default.publisher(for: ConnectionsStore.changed)) { event in
+            guard let source = event.object as? ConnectionsStore, source !== connectionsStore else { return }
             Task { await refreshComputersAndCredentials() }
         }
     }
@@ -115,21 +128,18 @@ struct HubBrowserSection: View {
                     let selected = computer.id == selectedComputer?.id
                     Button {
                         guard !selected else { return }
-                        Haptics.selection()
-                        withAnimation(
-                            MotionTokens.resolved(
-                                MotionTokens.selectionSpring,
-                                reduceMotion: reduceMotion
-                            )
-                        ) {
-                            activeComputerID = computer.id
+                        guard computer.configured == true else {
+                            connectionsStore.notice = "请先在设置中完成这台电脑的配置。"
+                            return
                         }
+                        Haptics.selection()
+                        pendingChoice = computer.id
                     } label: {
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(
                                     computer.isActive
-                                        ? DesignTokens.success : DesignTokens.tertiaryText
+                                        ? DesignTokens.success : (selected ? DesignTokens.settingsHint : DesignTokens.pageHint)
                                 )
                                 .frame(width: 7, height: 7)
                             Text(computer.name.isEmpty
@@ -141,22 +151,22 @@ struct HubBrowserSection: View {
                                 Image(systemName: "macwindow")
                                     .font(.caption2)
                                     .foregroundStyle(
-                                        selected ? DesignTokens.secondaryText : DesignTokens.tertiaryText
+                                        selected ? DesignTokens.settingsHint : DesignTokens.pageHint
                                     )
                             }
                         }
-                        .foregroundStyle(selected ? DesignTokens.primaryText : DesignTokens.secondaryText)
+                        .foregroundStyle(selected ? DesignTokens.settingsText : DesignTokens.pageHint)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background {
                             if selected {
-                                Capsule().fill(DesignTokens.cardSurface)
+                                Capsule().fill(DesignTokens.settingsSurface)
                             }
                         }
                         .overlay {
                             Capsule()
                                 .strokeBorder(
-                                    selected ? DesignTokens.separator : DesignTokens.separator.opacity(0.5),
+                                    selected ? DesignTokens.accent : DesignTokens.pageHint.opacity(0.35),
                                     lineWidth: 0.75
                                 )
                         }
@@ -174,42 +184,35 @@ struct HubBrowserSection: View {
 
     private var nativeHostChip: some View {
         let selected = isNativeHostSelected
-        let online = appState.config != nil
+        let online = appState.phase == .connected
         return Button {
             guard !selected else { return }
             Haptics.selection()
-            withAnimation(
-                MotionTokens.resolved(
-                    MotionTokens.selectionSpring,
-                    reduceMotion: reduceMotion
-                )
-            ) {
-                activeComputerID = HubActiveComputer.nativeHostID
-            }
+            pendingChoice = HubActiveComputer.nativeHostID
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(online ? DesignTokens.success : DesignTokens.tertiaryText)
+                    .fill(online ? DesignTokens.success : (selected ? DesignTokens.settingsHint : DesignTokens.pageHint))
                     .frame(width: 7, height: 7)
                 Text("Hermes 宿主机")
                     .font(.caption.weight(selected ? .semibold : .medium))
                     .lineLimit(1)
                 Image(systemName: "display")
                     .font(.caption2)
-                    .foregroundStyle(selected ? DesignTokens.secondaryText : DesignTokens.tertiaryText)
+                    .foregroundStyle(selected ? DesignTokens.settingsHint : DesignTokens.pageHint)
             }
-            .foregroundStyle(selected ? DesignTokens.primaryText : DesignTokens.secondaryText)
+            .foregroundStyle(selected ? DesignTokens.settingsText : DesignTokens.pageHint)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background {
                 if selected {
-                    Capsule().fill(DesignTokens.cardSurface)
+                    Capsule().fill(DesignTokens.settingsSurface)
                 }
             }
             .overlay {
                 Capsule()
                     .strokeBorder(
-                        selected ? DesignTokens.separator : DesignTokens.separator.opacity(0.5),
+                        selected ? DesignTokens.accent : DesignTokens.pageHint.opacity(0.35),
                         lineWidth: 0.75
                     )
             }
@@ -242,12 +245,12 @@ struct HubBrowserSection: View {
                         Text(item.rawValue)
                             .font(.caption.weight(selected ? .semibold : .medium))
                     }
-                    .foregroundStyle(selected ? DesignTokens.primaryText : DesignTokens.secondaryText)
+                    .foregroundStyle(selected ? DesignTokens.onAccent : DesignTokens.settingsHint)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background {
                         if selected {
-                            Capsule().fill(DesignTokens.cardSurface)
+                            Capsule().fill(DesignTokens.accent)
                         }
                     }
                     .contentShape(Rectangle())
@@ -258,7 +261,7 @@ struct HubBrowserSection: View {
             }
         }
         .padding(3)
-        .background(DesignTokens.fieldFill, in: Capsule())
+        .background(DesignTokens.settingsSurface, in: Capsule())
         .padding(.horizontal, OneDayMetrics.hubGutter)
         .padding(.bottom, OneDayMetrics.spacingS)
     }
@@ -266,7 +269,7 @@ struct HubBrowserSection: View {
     private var remoteHostDesktopPlaceholder: some View {
         remoteHostCapabilityNote(
             title: "这台是远程 SSH 主机，没有实时桌面",
-            detail: "可切回「Hermes 宿主机」查看原生桌面流，或切到「终端」使用实时 PTY。"
+            detail: "请在新会话中使用远程 SSH 终端工具，或切回宿主机查看桌面。"
         )
     }
 
@@ -275,25 +278,27 @@ struct HubBrowserSection: View {
             Spacer(minLength: 24)
             Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
                 .font(DesignTokens.largeTitleBase.weight(.light))
-                .foregroundStyle(DesignTokens.tertiaryText)
+                .foregroundStyle(DesignTokens.pageHint)
             Text(title)
                 .font(.headline)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .multilineTextAlignment(.center)
             Text(detail)
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, OneDayMetrics.pageGutter)
             Button {
                 Haptics.selection()
-                activeComputerID = HubActiveComputer.nativeHostID
+                pendingChoice = HubActiveComputer.nativeHostID
                 pane = .desktop
             } label: {
                 Text("切回「Hermes 宿主机」")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(DesignTokens.accent)
+            .foregroundStyle(DesignTokens.onAccent)
             .padding(.horizontal, OneDayMetrics.pageGutter)
             Spacer()
         }
@@ -310,10 +315,6 @@ struct HubBrowserSection: View {
         }
         if HubActiveComputer.supportsDesktopTakeover(resolved) {
             await boxStore.refreshStatus(appState: appState)
-        } else {
-            await connectionsStore.activateSSHHostIfNeeded(
-                id: resolved.id, appState: appState
-            )
         }
     }
 }

@@ -26,6 +26,7 @@ private func identityWriteErrorText(_ error: Error) -> String {
 /// 彻底移除毛绒衣橱概念，聚焦「光球配色 + 状态反馈预览 + 自定义照片」。
 struct AgentAvatarEditorView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
 
     @State private var photoItem: PhotosPickerItem?
@@ -95,6 +96,8 @@ struct AgentAvatarEditorView: View {
             }
         }
         .fullscreenPopBridge()
+        .tint(DesignTokens.accent)
+        .presentationBackground(DesignTokens.pageBackground)
     }
 
     private func syncPreviewFromStore() {
@@ -143,15 +146,15 @@ struct AgentAvatarEditorView: View {
                 VStack(spacing: 3) {
                     Text(currentPresetTitle)
                         .font(.headline)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .contentTransition(.opacity)
                         .animation(.easeInOut(duration: 0.2), value: currentPresetTitle)
                     Text(appState.agentDisplayName)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                     Text(previewIsCustom ? "已使用自定义照片" : currentPalette.motionCaption)
                         .font(.caption2)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -164,16 +167,13 @@ struct AgentAvatarEditorView: View {
 
     private var motionPreviewSection: some View {
         Section {
-            Picker("状态预览", selection: $previewMotion) {
-                Text("待命").tag(BotAvatarMotionState.idle)
-                Text("处理").tag(BotAvatarMotionState.working)
-                Text("生成").tag(BotAvatarMotionState.creating)
-                Text("等待").tag(BotAvatarMotionState.waiting)
-                Text("完成").tag(BotAvatarMotionState.milestone)
-            }
-            .pickerStyle(.segmented)
-            .listRowInsets(OneDayMetrics.settingsRowInsets)
-            .listRowBackground(DesignTokens.rowBackground)
+            HubChoiceBar(
+                label: "状态预览", selection: $previewMotion,
+                choices: [(.idle, "待命"), (.working, "处理"), (.creating, "生成"),
+                          (.waiting, "等待"), (.milestone, "完成")]
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         } header: {
             SettingsSectionHeader("状态动效预览")
         }
@@ -192,8 +192,7 @@ struct AgentAvatarEditorView: View {
         } header: {
             SettingsSectionHeader("选择动态头像")
         }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
+        .settingsSectionRows(settingsRowSurface)
     }
 
     // MARK: - 相册选图
@@ -209,7 +208,7 @@ struct AgentAvatarEditorView: View {
                     SettingsRowIcon(symbol: "photo.on.rectangle")
                     Text("从相册选择自定义头像")
                         .font(.rowTitleL)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.settingsText)
                     Spacer()
                     if store.currentAvatarSelection == .custom {
                         SettingsStatusPill(text: "使用中", tone: .healthy)
@@ -233,7 +232,7 @@ struct AgentAvatarEditorView: View {
                     ProgressView()
                     Text("正在保存…")
                         .font(.rowSubtitle)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
             }
             if let errorText {
@@ -244,10 +243,9 @@ struct AgentAvatarEditorView: View {
         } footer: {
             Text("头像设置会同步到你的服务器，所有端实时保持一致。")
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
         }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
+        .settingsSectionRows(settingsRowSurface)
     }
 
     @ViewBuilder
@@ -277,11 +275,11 @@ struct AgentAvatarEditorView: View {
                 }
                 Text(preset.displayName)
                     .font(.subheadline.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? DesignTokens.accent : DesignTokens.primaryText)
+                    .foregroundStyle(selected ? DesignTokens.accent : DesignTokens.settingsText)
                     .lineLimit(1)
                 Text(palette.motionCaption)
                     .font(.caption2)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.settingsHint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
@@ -289,7 +287,7 @@ struct AgentAvatarEditorView: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 4)
             .background(
-                selected ? DesignTokens.cardSurface : DesignTokens.tertiaryBackground,
+                selected ? DesignTokens.accent.opacity(0.10) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .contentShape(Rectangle())
@@ -369,6 +367,7 @@ struct AgentAvatarEditorView: View {
 /// 保存并明示原因，不静默截断用户输入。
 struct AgentNameEditorView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: String
@@ -396,6 +395,7 @@ struct AgentNameEditorView: View {
             Form {
                 Section {
                     TextField("名称", text: $draft)
+                        .foregroundStyle(DesignTokens.settingsText)
                         .autocorrectionDisabled()
                         .disabled(isSaving)
                 } footer: {
@@ -404,16 +404,19 @@ struct AgentNameEditorView: View {
                             .foregroundStyle(DesignTokens.danger)
                     } else {
                         Text("改名会直接改服务器上的身份名，所有地方看到的都会跟着变。")
+                            .foregroundStyle(DesignTokens.pageHint)
                     }
                 }
+                .listRowBackground(settingsRowSurface)
                 if isSaving {
                     Section {
                         HStack(spacing: OneDayMetrics.spacingSM) {
                             ProgressView()
                             Text("正在保存…")
-                                .foregroundStyle(DesignTokens.secondaryText)
+                                .foregroundStyle(DesignTokens.settingsHint)
                         }
                     }
+                    .listRowBackground(settingsRowSurface)
                 }
                 if let errorText {
                     Section {
@@ -421,6 +424,7 @@ struct AgentNameEditorView: View {
                             .font(.caption)
                             .foregroundStyle(DesignTokens.danger)
                     }
+                    .listRowBackground(settingsRowSurface)
                 }
             }
             .settingsFormLayout()
@@ -440,6 +444,8 @@ struct AgentNameEditorView: View {
             }
         }
         .fullscreenPopBridge()
+        .tint(DesignTokens.accent)
+        .presentationBackground(DesignTokens.pageBackground)
     }
 
     private func save() {

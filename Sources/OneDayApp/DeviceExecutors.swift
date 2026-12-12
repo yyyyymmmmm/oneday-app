@@ -90,7 +90,7 @@ final class DeviceToolDispatcher: @unchecked Sendable {
     let events = EventKitEngine()
     let location = LocationEngine()
 
-    private static let ledgerKey = "device.writeKeyLedger.v1"
+    private static var ledgerKey: String { "\(DevicePreferences.namespace).ledger" }
 
     private func loadLedger() -> [WriteKeyRecord] {
         guard let data = UserDefaults.standard.data(
@@ -135,6 +135,7 @@ final class DeviceToolDispatcher: @unchecked Sendable {
         return .object(result)
     }
 
+    @MainActor
     func execute(
         call: DeviceIncomingCall,
         permissions permissionsSnapshotFallback: [DeviceSourceID: DevicePermissionState],
@@ -162,7 +163,9 @@ final class DeviceToolDispatcher: @unchecked Sendable {
                 "\(DeviceSourceDirectory.descriptor(source).name)的系统权限当前是「\(state.label)」，无法执行"
             ))
         }
-        guard agentCallEnabled[source] ?? false else {
+        guard agentCallEnabled[source] == true,
+              DevicePreferences.agentCallEnabled(source),
+              !spec.isWrite || DevicePreferences.grantEnabled(source.rawValue + "_write") else {
             return (nil, .toolUnavailable(
                 "\(DeviceSourceDirectory.descriptor(source).name)的智能体调用已关闭"
             ))
@@ -183,7 +186,7 @@ final class DeviceToolDispatcher: @unchecked Sendable {
                     key: args.idempotencyKey, tool: call.tool
                 ) { try events.updateEvent(args) }
             case "reminders_list":
-                return (await events.listRemindersResult(), nil)
+                return (try await events.listRemindersResult(), nil)
             case "reminders_create":
                 let args = try ReminderCreateArgs.parse(call.arguments)
                 return try writeWithLedger(
@@ -235,6 +238,7 @@ final class DeviceToolDispatcher: @unchecked Sendable {
         let now = Date()
         let records = loadLedger()
         if let hit = WriteKeyLedger.lookup(records, key: key, now: now) {
+            guard hit.tool == tool else { throw DeviceToolError.invalidArguments("幂等键已被其他操作使用") }
             return (replayResult(tool: tool, objectID: hit.objectID), nil)
         }
         let (objectID, result) = try perform()
@@ -244,31 +248,7 @@ final class DeviceToolDispatcher: @unchecked Sendable {
         return (result, nil)
     }
 
-    /// 写工具统一路径的异步形（批二动作型工具用）：
-    /// 账本语义与同步形逐字一致——命中回放、未命中
-    /// 执行（引擎内含回读验证）后记账
-    private func writeWithLedgerAsync(
-        key: String, tool: String,
-        perform: () async throws
-            -> (objectID: String, result: JSONValue)
-    ) async throws -> (result: JSONValue?, error: DeviceToolError?) {
-        let now = Date()
-        let records = loadLedger()
-        if let hit = WriteKeyLedger.lookup(
-            records, key: key, now: now
-        ) {
-            return (
-                replayResult(tool: tool, objectID: hit.objectID),
-                nil
-            )
-        }
-        let (objectID, result) = try await perform()
-        saveLedger(WriteKeyLedger.recording(
-            records, key: key, tool: tool,
-            objectID: objectID, now: now
-        ))
-        return (result, nil)
-    }
+
 }
 
 /// 统一权限请求口（同步引擎用；按件分发，已决定直

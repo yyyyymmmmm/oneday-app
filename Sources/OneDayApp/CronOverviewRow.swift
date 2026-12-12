@@ -15,23 +15,23 @@ struct CronOverviewRow: View {
                     Text(item.job.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(
-                            item.job.enabled ? DesignTokens.primaryText : DesignTokens.secondaryText
+                            item.job.enabled ? DesignTokens.pageText : DesignTokens.pageHint
                         )
                         .lineLimit(1)
                     if !item.job.enabled {
                         Text("已暂停")
                             .font(.caption)
-                            .foregroundStyle(DesignTokens.secondaryText)
+                            .foregroundStyle(DesignTokens.pageHint)
                     }
                 }
                 ForEach(planLines, id: \.self) { line in
                     Text(line)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .lineLimit(1)
                 }
                 ForEach(timeLines, id: \.self) { line in
-                    Text(line).font(.subheadline).monospacedDigit().foregroundStyle(DesignTokens.secondaryText)
+                    Text(line).font(.subheadline).monospacedDigit().foregroundStyle(DesignTokens.pageHint)
                 }
             }
             Spacer(minLength: OneDayMetrics.spacingS)
@@ -81,18 +81,17 @@ struct CronOverviewRow: View {
         }
     }
 
-    /// 日历方片＋右下琥珀时钟角标（L5，用户定案④打
-    /// 包；角标色 #E6B036 依基线补遗，暗色给同系深值）
+    /// 时钟是任务标识，使用主题强调色及其配套的前景色。
     private func calendarTile(withBadge: Bool) -> some View {
         ZStack(alignment: .bottomTrailing) {
             ZStack {
                 RoundedRectangle(cornerRadius: OneDayMetrics.radiusThumb)
                     .fill(DesignTokens.pageBackground)
                 RoundedRectangle(cornerRadius: OneDayMetrics.radiusThumb)
-                    .stroke(DesignTokens.separator, lineWidth: 0.5)
+                    .stroke(DesignTokens.pageHint.opacity(0.3), lineWidth: 0.5)
                 Image(systemName: "calendar")
                     .font(.system(size: FrameworkIcon.tabGlyphSize))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.pageText)
             }
             .frame(width: 44, height: 44)
 
@@ -102,7 +101,7 @@ struct CronOverviewRow: View {
                 // 8→10 放大一档（图形角标非文字，放大
                 // 后仍属装饰级尺寸，已在台账注明）
                 ZStack {
-                    Circle().fill(DesignTokens.warning)
+                    Circle().fill(DesignTokens.accent)
                     Image(systemName: "clock.fill")
                         .font(.system(size: FrameworkIcon.badgeGlyphSize, weight: .bold))
                         .foregroundStyle(DesignTokens.onAccent)

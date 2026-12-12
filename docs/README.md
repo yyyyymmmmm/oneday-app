@@ -16,7 +16,7 @@ English is the default for the repository front door ([`README.md`](../README.md
 | Doc | What it covers |
 | :--- | :--- |
 | [getting-started.md](getting-started.md) | Prerequisites, first connect, first chat, optional CN kit |
-| [deploy.md](deploy.md) | Hermes server, build the iOS app, Quick Deploy kit, dual-path install |
+| [deploy.md](deploy.md) | Hermes server, build the iOS app, Quick Deploy kit, installation options |
 | [PRIVACY-POLICY.md](PRIVACY-POLICY.md) | Privacy policy (Chinese) |
 | [USER-AGREEMENT.md](USER-AGREEMENT.md) | User agreement (Chinese) |
 | [brand/yiriban.md](brand/yiriban.md) | 一日伴 character IP spec |
@@ -27,7 +27,9 @@ English is the default for the repository front door ([`README.md`](../README.md
 | Doc | What it covers |
 | :--- | :--- |
 | [API-SURFACE.md](API-SURFACE.md) | Hermes API surface this client targets |
-| [spec/](spec/01-ws-connection-handshake.md) | Contract specs: WS handshake / incremental sync / segmentation / plugin capabilities |
+| [Chat turn contract](chat-turn-contract.md) | Message identity, redirects, queue, cancellation and receipts |
+| [Handshake](spec/01-ws-connection-handshake.md) · [Sync](spec/02-incremental-sync.md) · [Rendering](spec/03-segmentation.md) · [Plugin](spec/04-plugin-capabilities.md) | Wire protocol and UI behavior |
+| [Device tools](device-tools-plugin-design.md) · [Push](../backend/PUSH.md) | Permission checks, device requests and signing limits |
 | [version-compatibility-contract.md](version-compatibility-contract.md) | App / Hermes / plugin version gates |
 | [hub-activity-retention.md](hub-activity-retention.md) | Hub activity retention rules |
 
@@ -35,32 +37,23 @@ English is the default for the repository front door ([`README.md`](../README.md
 
 | Doc | What it covers |
 | :--- | :--- |
-| [release-rollback-runbook.md](release-rollback-runbook.md) | Feature flags, IPA rollback, server image-tag rollback |
+| [release-rollback-runbook.md](release-rollback-runbook.md) | Recovery, IPA rollback and server image-tag rollback |
 | [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md) | Release acceptance checklist |
 | [MAINTENANCE.md](MAINTENANCE.md) | Release cadence, real-device acceptance, build traps, branch discipline |
 
-## Kit (bundled with the app)
+## Hodie deployment kit
 
 | Doc | What it covers |
 | :--- | :--- |
 | [../hermes-native-skills-cn/README.md](../hermes-native-skills-cn/README.md) | Chinese native skills / workspace pack |
 | [../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md](../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) | 5-minute kit bootstrap (Chinese) |
 
-App ships a packaged zip as `App/Resources/hermes-kit-cn-v4.0.zip` (mother files in `hermes-native-skills-cn/`, 16 core skills and 46 optional skills). In-app path: **Settings → search for 部署包**.
+Open **设置 → 部署中心** to download and verify the [Hodie deployment kit](../Distribution/Hodie/). See the [deployment guide](deploy.md).
 
 ## Design principles (current)
 
-UI methodology canon: [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md)
-(content first, near-colorless, hierarchy from space, unified icon
-language, motion as breathing; 2026-12-12). Conflicts with older
-design records resolve in its favor.
+[Current design and implementation](../DESIGN.md) links to the shared tokens and components. [Design principles](DESIGN-PRINCIPLES.md) guide UI reviews.
 
 ## Design records (archive)
 
-Numbered design decisions live in `DESIGN-V4.md` and are cited from code
-comments by section — treat it as a frozen archive ledger, not scratch;
-its retired naming (companion/patches/markers) is historical record only,
-current form is stock Hermes + OneDay plugin (backend/README.md). `reference/` holds the brand
-mark (`oneday-mark.svg`) and sidebar research. One-off measurement reports
-and superseded milestone notes were removed in the 2026-12-05 cleanup;
-git history retains them.
+[Design history](DESIGN-V4.md) retains the numbered sections cited by source comments. [Sidebar research](reference/sidebar-research.md) records the original grouping and navigation decisions.

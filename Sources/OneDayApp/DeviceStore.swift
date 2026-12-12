@@ -1,39 +1,47 @@
 import Foundation
 import OneDayCore
 
-/// 「允许智能体调用」开关与设备标识（UserDefaults）：
-/// 开关默认关——装上新版不会在用户没点头前就把数据
-/// 递给智能体（双层开关的 App 内层，设计档 §3.3）。
-/// 设备标识是本机生成的随机 UUID，只用于桥侧会话
-/// 区分，不含任何个人信息。
+/// 系统允许读取本身不代表用户同意分享给某个账号。旧版全局开关
+/// 可能由权限刷新自动写入，不能作为新账号的授权凭据。
 enum DevicePreferences {
-    private static let deviceIDKey = "device.session.deviceId"
+    static var namespace: String {
+        "device.v2.\(ServerStorageScope.shared.activeHash)"
+    }
 
-    /// 用户是否曾在 App 内显式拨动过该数据源的开关
+    static func grantEnabled(_ name: String) -> Bool {
+        UserDefaults.standard.bool(forKey: "\(namespace).grant.\(name)")
+    }
+
+    static func setGrant(_ name: String, _ on: Bool) {
+        let prefix = "\(namespace).grant."
+        if on, name.hasSuffix("_write"),
+           !grantEnabled(String(name.dropLast("_write".count))) { return }
+        UserDefaults.standard.set(on, forKey: prefix + name)
+        if !on, !name.hasSuffix("_write") {
+            UserDefaults.standard.removeObject(forKey: prefix + name + "_write")
+        }
+    }
+
     static func hasExplicitAgentCallPreference(_ source: DeviceSourceID) -> Bool {
-        UserDefaults.standard.object(
-            forKey: "device.agentCall.\(source.rawValue)"
-        ) != nil
+        UserDefaults.standard.object(forKey: "\(namespace).grant.\(source.rawValue)") != nil
     }
 
     static func agentCallEnabled(_ source: DeviceSourceID) -> Bool {
-        UserDefaults.standard.bool(
-            forKey: "device.agentCall.\(source.rawValue)"
-        )
+        grantEnabled(source.rawValue)
     }
 
     static func setAgentCallEnabled(_ source: DeviceSourceID, _ on: Bool) {
-        UserDefaults.standard.set(
-            on, forKey: "device.agentCall.\(source.rawValue)"
-        )
+        setGrant(source.rawValue, on)
     }
 
     static var deviceID: String {
-        if let existing = UserDefaults.standard.string(forKey: deviceIDKey) {
+        let key = "\(namespace).installation"
+        if let existing = UserDefaults.standard.string(forKey: key),
+           UUID(uuidString: existing) != nil {
             return existing
         }
-        let created = UUID().uuidString
-        UserDefaults.standard.set(created, forKey: deviceIDKey)
+        let created = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(created, forKey: key)
         return created
     }
 }
@@ -42,7 +50,7 @@ enum DevicePreferences {
 /// 工具名/时刻/成败/错误码，与桥审计同纪律——参数
 /// 与结果内容永不落盘。
 enum DeviceCallLogStore {
-    private static let key = "device.callLog.v1"
+    private static var key: String { "\(DevicePreferences.namespace).callLog" }
 
     static func entries() -> [DeviceSourceID: DeviceCallLogEntry] {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -184,39 +192,31 @@ final class DeviceSessionController {
 
     // MARK: - 权限与开关（详情页/总览页驱动）
 
-    /// 重读系统权限；变了且会话在线就重注册（桥侧权
-    /// 限快照跟着更新，下一次注册即生效——设计档口径）。
-    /// 0.36.18 收敛：记录型五件的「允许调用」不再有
-    /// 独立开关——每次重读时一律对齐真实权限（授权
-    /// 即可调用、权限关即不可调用），0.36.16 的同步
-    /// 开关镜像与启动对齐都收进这一处；健康/家庭不
-    /// 在此列（批二未接线、恒关）
+    private var permissionNamespace = DevicePreferences.namespace
+
     func refreshPermissions() {
         let fresh = DevicePermissions.currentStates()
-        var changed = fresh != permissions
-        permissions = fresh
-        for dataset in DeviceSyncDataset.allCases {
-            let want = DeviceSyncControl.agentCanQuery(
-                permission: fresh[dataset.sourceID] ?? .notDetermined
-            )
-            if agentCallEnabled[dataset.sourceID] != want {
-                agentCallEnabled[dataset.sourceID] = want
-                DevicePreferences.setAgentCallEnabled(
-                    dataset.sourceID, want
-                )
-                changed = true
-            }
-        }
-        // 定位权限对齐：只要用户在系统里已授权定位，且未在 App 内显式关闭过开关，
-        // 自动同步开启允许调用，消除「系统已给定位权限但 AI 仍不知道位置」的双重静默拦截。
-        if (fresh[.location]?.isUsable ?? false),
-           !DevicePreferences.hasExplicitAgentCallPreference(.location),
-           agentCallEnabled[.location] != true {
-            agentCallEnabled[.location] = true
-            DevicePreferences.setAgentCallEnabled(.location, true)
-            changed = true
+        let grants = Dictionary(uniqueKeysWithValues: DeviceSourceID.allCases.map {
+            ($0, DevicePreferences.agentCallEnabled($0))
+        })
+        let changed = permissions != fresh || grants != agentCallEnabled
+        if permissions != fresh { permissions = fresh }
+        if agentCallEnabled != grants { agentCallEnabled = grants }
+        if permissionNamespace != DevicePreferences.namespace {
+            permissionNamespace = DevicePreferences.namespace
+            lastCallEntries = DeviceCallLogStore.entries()
         }
         if changed, machine.isOnline { beginRegister() }
+    }
+
+    func recordLease(tool: String, errorCode: String?) {
+        guard let source = DeviceToolRegistry.spec(tool)?.source else { return }
+        let entry = DeviceCallLogEntry(
+            tool: tool, source: source, at: Date().timeIntervalSince1970,
+            succeeded: errorCode == nil, errorCode: errorCode
+        )
+        DeviceCallLogStore.record(entry)
+        lastCallEntries[source] = entry
     }
 
     /// 申请某件的系统权限（用到才问：详情页开关拨
@@ -358,16 +358,7 @@ final class DeviceSessionController {
                     )
                     let (result, error, errorFields) =
                         await self.routePolledCall(call)
-                    if let source = DeviceToolRegistry.spec(call.tool)?.source {
-                        let entry = DeviceCallLogEntry(
-                            tool: call.tool, source: source,
-                            at: Date().timeIntervalSince1970,
-                            succeeded: error == nil,
-                            errorCode: error?.code
-                        )
-                        DeviceCallLogStore.record(entry)
-                        self.lastCallEntries[source] = entry
-                    }
+                    self.recordLease(tool: call.tool, errorCode: error?.code)
                     do {
                         try await self.client.respond(
                             config: config, sessionId: sessionId,

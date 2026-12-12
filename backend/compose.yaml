@@ -19,7 +19,7 @@ x-hermes: &hermes
     - ../plugin/oneday:/opt/data/plugins/oneday:ro
     - ../hermes-native-skills-cn/standing-context/SOUL.md:/opt/hermes/docker/SOUL.md:ro
     - ../hermes-native-skills-cn/skills/claude-chat-cards:/opt/hermes/skills/oneday/claude-chat-cards:ro
-    - ../hermes-native-skills-cn/skills/claude-doc-markdown:/opt/hermes/skills/oneday/claude-doc-markdown:ro
+    - ../hermes-native-skills-cn/skills/claude-delivery-qa:/opt/hermes/skills/oneday/claude-delivery-qa:ro
     - ../hermes-native-skills-cn/skills/claude-idea-capture:/opt/hermes/skills/oneday/claude-idea-capture:ro
 
 x-auth-env: &auth-env

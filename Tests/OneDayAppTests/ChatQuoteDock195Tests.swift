@@ -168,17 +168,12 @@ final class ChatQuoteDock195Tests: XCTestCase {
         return out
     }
 
-    /// 舱内玻璃卡帧（卡层 glassEffect 的平台玻璃
-    /// 视图，宽 >300；与组装探针同找法）
+    /// 取卡层单独发布的边界，不依赖系统玻璃的私有 UIView 类名。
     private func cardFrame() -> CGRect? {
-        guard let host = findRootVC()?.composerHost
+        guard let vc = findRootVC(), let frame = vc.testComposerCardFrame, frame.height > 0
         else { return nil }
-        return findViews(host.view) { view in
-            String(describing: type(of: view))
-                .contains("UIPlatformGlassInteractionView")
-                && view.convert(view.bounds, to: window)
-                    .width > 300
-        }.first.map { $0.convert($0.bounds, to: window) }
+        // ComposerCardFrameKey 上报的是 .global，和窗口中的文本框同坐标系。
+        return frame
     }
 
     /// 舱内输入文本视图帧（「输入框」本体）
@@ -225,6 +220,9 @@ final class ChatQuoteDock195Tests: XCTestCase {
            main != threadID {
             ids.append(main)
         }
+        if let shown = findRootVC()?.displayedThreadID, !ids.contains(shown) {
+            ids.append(shown)
+        }
         return ids
     }
 
@@ -266,7 +264,7 @@ final class ChatQuoteDock195Tests: XCTestCase {
         let baseCard = cardFrame()
         let baseText = textViewFrame()
         guard let base, let baseCard, let baseText else {
-            XCTFail("\(state)：基线帧未齐")
+            XCTFail("\(state)：基线帧未齐 host=\(fmt(base)) card=\(fmt(baseCard)) text=\(fmt(baseText))")
             return nil
         }
         setQuote(true)

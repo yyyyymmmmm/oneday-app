@@ -20,7 +20,15 @@ struct ActivityRunRecord: Codable, Equatable, Sendable {
     }
 
     var item: LedgerItem {
-        let state = LedgerStatus(rawValue: status == "waiting_for_approval" ? "blocked_approval" : status)
+        // The plugin groups whole sessions under plugin:<session>. Its
+        // running/completed value comes from sessions.ended_at, not tool state.
+        let isSessionSummary = sessionID.map { runID == "plugin:" + $0 } == true
+        let state: LedgerStatus
+        if isSessionSummary, status == "running" || status == "completed" {
+            state = .other("已记录")
+        } else {
+            state = LedgerStatus(rawValue: status == "waiting_for_approval" ? "blocked_approval" : status)
+        }
         let title: String
         switch category {
         case "file": title = L10n.string("文件交付")
@@ -80,8 +88,7 @@ struct ActivityRunDetail: Codable, Sendable {
 }
 
 extension HermesClient {
-    // 插件活动面（近似账，basis=approximate）：Dashboard 鉴权，
-    // 不再走补丁面 /v1/activity/runs 网关 Bearer。
+    // The optional Dashboard plugin reports activity, not chat delivery receipts.
     func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
         var query = [URLQueryItem(name: "limit", value: "100")]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -103,10 +110,10 @@ extension HermesClient {
 
 extension HermesClientProtocol {
     func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
-        throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("活动记录"), status: 501)
     }
     func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail {
-        throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
+        throw HermesError.unexpectedStatus(endpoint: L10n.string("活动记录"), status: 501)
     }
 }
 

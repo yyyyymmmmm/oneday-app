@@ -41,7 +41,7 @@ Hodie（有天）就是为这句话造的。我们不信「有天」该是一个
 | 正式名 | 一日伴（英文展示：Day Companion） |
 | 造型 | 暖米白毛毡 Q 版全身；墨色眼；胸口小日轮（每套服装必显） |
 | 变体规则 | **同一角色**换服饰/姿态（日常/工作/专注/出行/休息），不换物种 |
-| App 资产 | `YiribanDefault` / `Work` / `Focus` / `Travel` / `Sleep` |
+| App 资产 | `YiribanDefault`、`YiribanSleep` 和 `YiribanFocus` |
 | 规格与角色表 | [`docs/brand/yiriban.md`](docs/brand/yiriban.md) · [`docs/brand/yiriban/`](docs/brand/yiriban/) |
 
 ## 其他品牌资产

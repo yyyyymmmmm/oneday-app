@@ -12,6 +12,7 @@ struct MonitorDetailView: View {
     var onClose: (() -> Void)?
 
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
     /// 通知落点深链（§123 H2）：编程式推入的变化 id
@@ -23,13 +24,15 @@ struct MonitorDetailView: View {
             if let monitor = store.monitor(id: monitorID) {
                 content(monitor)
             } else {
-                ContentUnavailableView(
-                    "监测已不在",
-                    systemImage: "eye.slash",
-                    description: Text("这条监测已经不在列表里了。")
-                )
+                ContentUnavailableView {
+                    Label("监测已不在", systemImage: "eye.slash").foregroundStyle(DesignTokens.pageText)
+                } description: {
+                    Text("这条监测已经不在列表里了。").foregroundStyle(DesignTokens.pageHint)
+                }
             }
         }
+        .tint(DesignTokens.accent)
+        .background(DesignTokens.pageBackground)
         .navigationTitle(store.monitor(id: monitorID)?.name ?? "监测")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -106,25 +109,31 @@ struct MonitorDetailView: View {
                     VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
                         Text("失败原因")
                             .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
+                            .foregroundStyle(DesignTokens.settingsHint)
                         Text(reason)
                             .font(.subheadline)
                             .foregroundStyle(DesignTokens.danger)
                     }
                 }
             }
+            .listRowBackground(settingsRowSurface)
             controlsSection(monitor)
-            Section("变化记录") {
+            Section {
                 changesContent(monitor)
+            } header: {
+                Text("变化记录").foregroundStyle(DesignTokens.pageHint)
             }
+            .listRowBackground(settingsRowSurface)
             Section {
                 Button("删除监测", role: .destructive) {
                     confirmingDelete = true
                 }
                 .disabled(store.actingIDs.contains(monitorID))
             }
+            .listRowBackground(settingsRowSurface)
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
     }
 
     /// 控制区（0.12.1）：立即检查＋暂停/恢复，与行内
@@ -182,6 +191,7 @@ struct MonitorDetailView: View {
                     .foregroundStyle(DesignTokens.danger)
             }
         }
+        .listRowBackground(settingsRowSurface)
     }
 
     @ViewBuilder
@@ -201,6 +211,7 @@ struct MonitorDetailView: View {
             if changes.isEmpty {
                 ContentUnavailableView {
                     Label("还没有检出过变化。", systemImage: "eye")
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
             } else {
                 ForEach(changes) { change in
@@ -247,7 +258,7 @@ struct MonitorDetailView: View {
                         .frame(width: 10, height: 10)
                         .overlay {
                             Circle().stroke(
-                                DesignTokens.pageBackground, lineWidth: 1.5
+                                DesignTokens.settingsSurface, lineWidth: 1.5
                             )
                         }
                         .offset(x: 3, y: -3)
@@ -257,7 +268,7 @@ struct MonitorDetailView: View {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
                 Text(change.summary)
                     .font(.subheadline)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                     .lineLimit(2)
                 Text(
                     AdminFormat.day(
@@ -265,7 +276,7 @@ struct MonitorDetailView: View {
                     )
                 )
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.settingsHint)
             }
             Spacer(minLength: OneDayMetrics.spacingS)
             Text(
@@ -275,7 +286,7 @@ struct MonitorDetailView: View {
             )
             .font(.metaMonospaced)
             .monospacedDigit()
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.settingsHint)
             .lineLimit(1)
         }
     }
@@ -284,10 +295,10 @@ struct MonitorDetailView: View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
             Text(label)
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.settingsHint)
             Text(value)
                 .font(.subheadline)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.settingsText)
                 .textSelection(.enabled)
         }
     }
@@ -303,6 +314,7 @@ struct MonitorChangeDetailView: View {
     let changeID: String
 
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     /// 原文展开态（§123 N3）：变化前/后各自独立开合，
     /// 默认收起只显预览
     @State private var beforeExpanded = false
@@ -321,7 +333,7 @@ struct MonitorChangeDetailView: View {
                         VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
                             Text(rows.summary)
                                 .font(.body)
-                                .foregroundStyle(DesignTokens.primaryText)
+                                .foregroundStyle(DesignTokens.settingsText)
                             Text(
                                 Date(timeIntervalSince1970: change.detectedAt)
                                     .formatted(
@@ -330,46 +342,57 @@ struct MonitorChangeDetailView: View {
                                     )
                             )
                             .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
+                            .foregroundStyle(DesignTokens.settingsHint)
                         }
                     }
+                    .listRowBackground(settingsRowSurface)
                     if let before = rows.before {
-                        Section("变化前") {
+                        Section {
                             originalBlock(
                                 full: before,
                                 preview: rows.beforePreview ?? before,
                                 truncated: rows.beforeTruncated,
                                 expanded: $beforeExpanded
                             )
+                        } header: {
+                            Text("变化前").foregroundStyle(DesignTokens.pageHint)
                         }
+                        .listRowBackground(settingsRowSurface)
                     }
                     if let after = rows.after {
-                        Section("变化后") {
+                        Section {
                             originalBlock(
                                 full: after,
                                 preview: rows.afterPreview ?? after,
                                 truncated: rows.afterTruncated,
                                 expanded: $afterExpanded
                             )
+                        } header: {
+                            Text("变化后").foregroundStyle(DesignTokens.pageHint)
                         }
+                        .listRowBackground(settingsRowSurface)
                     }
                     if !rows.hasOriginalText {
                         Section {
                             Text("这次变化没有保存变化前后的原文，只有上面的摘要。")
                                 .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
+                                .foregroundStyle(DesignTokens.settingsHint)
                         }
+                        .listRowBackground(settingsRowSurface)
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             } else {
-                ContentUnavailableView(
-                    "记录已不在",
-                    systemImage: "doc.text.magnifyingglass",
-                    description: Text("这条变化记录已经不在列表里了。")
-                )
+                ContentUnavailableView {
+                    Label("记录已不在", systemImage: "doc.text.magnifyingglass").foregroundStyle(DesignTokens.pageText)
+                } description: {
+                    Text("这条变化记录已经不在列表里了。").foregroundStyle(DesignTokens.pageHint)
+                }
             }
         }
+        .tint(DesignTokens.accent)
+        .background(DesignTokens.pageBackground)
         .navigationTitle("变化详情")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -393,7 +416,7 @@ struct MonitorChangeDetailView: View {
         if truncated {
             Text(expanded.wrappedValue ? full : preview)
                 .font(.subheadline)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.settingsText)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
@@ -409,7 +432,7 @@ struct MonitorChangeDetailView: View {
         } else {
             Text(full)
                 .font(.subheadline)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.settingsText)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

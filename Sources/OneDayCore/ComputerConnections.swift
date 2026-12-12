@@ -2,8 +2,8 @@ import Foundation
 
 /// 云电脑连接记录：显示资料存实例工作区
 /// oneday/computers.json，绑定状态读上游原生 MCP
-/// 注册表（Box 走 simular-box 目录插件）。凭据只经
-/// 实例 .env 提交，任何读面永不回传已存凭据的值，
+/// 注册表（Box 走 simular-box 目录插件）。SSH 凭据由 Dashboard 写入当前档案的
+/// vault 或 .ssh，Box 凭据由 Hermes 实例的 .env 托管。读取时不返回凭据值，
 /// 本模型只出 configured 布尔与验活记录。
 public struct ComputerConnection: Codable, Equatable, Identifiable, Sendable {
     public var id: String

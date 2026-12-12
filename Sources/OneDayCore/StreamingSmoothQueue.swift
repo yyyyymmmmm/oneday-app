@@ -1,44 +1,9 @@
 import Foundation
 
-/// 流式单一匀速平滑队列（2026-12-04 阶段一换代：去
-/// 固定限速，改滞后预算制）。
-///
-/// 旧制的问题：rate ＝ min(600, 50 ＋ 0.6×积压)——生成
-/// 慢于 50 字/秒时积压归零、尖端实时；生成快于 50
-/// 字/秒时积压收敛到 (g−50)/0.6，千字回复积压可达
-/// 数百字，屏幕永远慢半拍；服务端一次倾倒大段时要
-/// 按 600 字/秒爬完，观感就是「回复很慢」。
-///
-/// 新制只答一个问题：屏幕上的字比已收到的字**晚多
-/// 久**。队列记住积压里最早那一字的到达时刻 T0，
-/// 允许的滞后 L ＝ targetLagSeconds（0.3 秒）就是那
-/// 一字的显示截止。任一时刻的速率取
-///
-///   rate ＝ max(smoothRatePerSecond,
-///               backlog / (T0 ＋ L − now))
-///
-/// 积压小、且尚未逼近截止 → 平滑档 60 字/秒的匀速
-/// 逐字；积压大 → 分母变小、速率自动抬升，把积压
-/// 按剩余窗口均摊排空（B(t) 随剩余时间线性收敛，
-/// 恰在截止时刻归零，不是永远追不上的指数衰减）。
-/// 连续生成 g 字/秒时稳态积压 ≈ 0.15×g、滞后 ≈ L/2；
-/// 服务端一次倾倒 N 字时 N 字恰在 L 内显完；回复结
-/// 束（不再来新字）时最后一字必在到达后 L 内显完。
-///
-/// 封段 drain 另立截止（beginDrain 后 L 内排空），排
-/// 空前调用方不许晋级（App 侧 pendingSeal 等本口
-/// hasUnpublished 转假）。
-///
-/// 步进口径：预算制——每拍 budget += rate × dt（dt 钳
-/// [0, 0.1] 秒防挂起恢复后暴冲），按词界消费（CJK 一
-/// 字、空白一串、拉丁一词含尾随空白各为一单元，永
-/// 不切开拉丁词；超长单元按字消费）。积压为零时预
-/// 算清零，不许闲置囤积后暴吐。
-///
-/// 不变量（§494 平移，全部保留）：已显恒为目标前
-/// 缀；快照序列单调；flush 后与目标逐字相等；非前
-/// 缀目标整队自重置后按首拍重发。队列只调速不调
-/// 内容：不丢字、不改序、不改字。
+/// The queue owns presentation only. A new turn or a server correction
+/// replaces its target. All other publications grow by complete Characters.
+/// A burst shares a lag budget. A successful completion has a separate,
+/// non-renewable deadline. Neither clock is tied to a device's frame rate.
 public struct StreamingSmoothQueue: Equatable {
     /// 平滑档速率（字/秒）：积压不逼近截止时的匀
     /// 速，≈ 每 32ms 两字，肉眼为逐字
@@ -83,6 +48,14 @@ public struct StreamingSmoothQueue: Equatable {
     public private(set) var isDraining = false
     /// 最新累积全文（当前打开段）
     private var targetText = ""
+    // Avoid walking a long Swift String from its start for every output word.
+    // The cursor belongs to targetText and is rebuilt when that String changes.
+    private var cursor: String.Index = "".startIndex
+    private var targetCount = 0
+    private var publishedCount = 0
+
+    public var unpublishedCount: Int { max(0, targetCount - publishedCount) }
+
     /// 上一拍时刻（注入时刻系）
     private var lastTickAt: TimeInterval?
     /// 未消费的出队预算（字，可带小数结转）
@@ -112,7 +85,7 @@ public struct StreamingSmoothQueue: Equatable {
 
     /// 是否还有未显积压
     public var hasUnpublished: Bool {
-        publishedText != targetText
+        unpublishedCount > 0
     }
 
     /// 本轮是否已发布过任何快照
@@ -123,14 +96,27 @@ public struct StreamingSmoothQueue: Equatable {
     public mutating func offer(
         _ fullText: String, now: TimeInterval
     ) -> String? {
-        if fullText != targetText {
-            if fullText.hasPrefix(publishedText) {
-                targetText = fullText
+        if !fullText.utf8.elementsEqual(targetText.utf8) {
+            let hadTarget = !targetText.isEmpty
+            targetText = fullText
+            targetCount = fullText.count
+            let byteCount = publishedText.utf8.count
+            if fullText.utf8.starts(with: publishedText.utf8),
+               let boundary = fullText.utf8.index(fullText.utf8.startIndex, offsetBy: byteCount)
+                    .samePosition(in: fullText) {
+                cursor = boundary
+            } else if fullText.utf8.starts(with: publishedText.utf8), publishedCount > 0 {
+                // A combining mark, skin tone or ZWJ can extend the last
+                // published grapheme. Repair that glyph without replaying
+                // the entire response or slicing through a grapheme.
+                cursor = fullText.index(fullText.startIndex, offsetBy: publishedCount)
+                let corrected = commit(through: cursor, count: publishedCount)
+                if hasUnpublished, oldestUnpublishedAt == nil { oldestUnpublishedAt = now }
+                return corrected
             } else {
-                // 非前缀（重试/纠偏/换段）：整队自重置，
-                // 从空重发——旧已显一字不留在屏上
-                targetText = fullText
                 publishedText = ""
+                publishedCount = 0
+                cursor = fullText.startIndex
                 lastTickAt = nil
                 publishCount = 0
                 budget = 0
@@ -139,11 +125,10 @@ public struct StreamingSmoothQueue: Equatable {
                 pauseUntil = nil
                 oldestUnpublishedAt = nil
             }
-            // 积压从零起算：这一字就是滞后预算的起点
-            if publishedText.count < targetText.count,
-               oldestUnpublishedAt == nil {
+            if hasUnpublished && oldestUnpublishedAt == nil {
                 oldestUnpublishedAt = now
             }
+            if hadTarget && fullText.isEmpty { return "" }
         }
         return advance(now: now)
     }
@@ -156,31 +141,24 @@ public struct StreamingSmoothQueue: Equatable {
         advance(now: now)
     }
 
-    /// 封段收尾：进 drain 模式——截止时刻按首拍
-    /// now ＋ drainTargetSeconds 落地，余量在窗口内
-    /// 均摊显尽；排空前调用方不许晋级
-    public mutating func beginDrain() {
-        guard hasUnpublished else { return }
+    /// A duplicate completion must not extend the original deadline.
+    public mutating func beginDrain(now: TimeInterval? = nil) {
+        guard hasUnpublished, !isDraining else { return }
         pauseUntil = nil
         isDraining = true
-        drainDeadline = nil
+        drainDeadline = (now ?? lastTickAt).map { $0 + Self.drainTargetSeconds }
     }
 
-    /// 终态/落定全量对齐（仅终态拍、断流落盘拍
-    /// 与封段硬截止兜底用；活跃流不许走本口）
+    /// Stop, switch, resync and the hard completion deadline bypass pacing.
     @discardableResult
     public mutating func flush() -> String? {
         pauseUntil = nil
         oldestUnpublishedAt = nil
         drainDeadline = nil
-        guard publishedText != targetText else {
-            return nil
-        }
-        publishedText = targetText
         isDraining = false
         budget = 0
-        publishCount += 1
-        return publishedText
+        guard hasUnpublished else { return nil }
+        return commit(through: targetText.endIndex, count: targetCount)
     }
 
     /// 新一轮流开始时归零
@@ -222,7 +200,7 @@ public struct StreamingSmoothQueue: Equatable {
     private mutating func advance(
         now: TimeInterval
     ) -> String? {
-        let backlog = targetText.count - publishedText.count
+        let backlog = unpublishedCount
         guard backlog > 0 else {
             // 饿死态：预算清零、时刻锚更新、滞后起
             // 点清空——下一段新文本从到达时刻重新起
@@ -236,6 +214,9 @@ public struct StreamingSmoothQueue: Equatable {
         }
         if isDraining, drainDeadline == nil {
             drainDeadline = now + Self.drainTargetSeconds
+        }
+        if let deadline = drainDeadline, now >= deadline {
+            return flush()
         }
         var elapsedFrom = lastTickAt
         if let deadline = pauseUntil {
@@ -252,64 +233,47 @@ public struct StreamingSmoothQueue: Equatable {
             // 首拍：只释放第一个词单元，立刻有字、
             // 不整段甩出（§494 旧钉规矩平移）
             lastTickAt = now
-            let unitEnd = Self.nextUnitEnd(
-                in: targetText, from: 0
-            )
-            let end = min(
-                unitEnd, Self.firstReleaseCap, targetText.count
-            )
-            guard end > 0 else { return nil }
-            notePunctuation(
-                in: targetText.prefix(end),
-                backlog: backlog, now: now
-            )
-            return commit(String(targetText.prefix(end)))
+            let unit = Self.unit(in: targetText, from: cursor)
+            let count = min(unit.count, Self.firstReleaseCap)
+            let end = targetText.index(cursor, offsetBy: count)
+            notePunctuation(in: targetText[cursor..<end], backlog: backlog, now: now)
+            return commit(through: end, count: count)
         }
-        let dt = min(
-            max(now - last, 0), Self.maxTickInterval
-        )
+        let dt = min(max(now - last, 0), Self.maxTickInterval)
         lastTickAt = now
         let rate = publishRate(backlog: backlog, now: now)
-        budget = min(
-            budget + rate * dt,
-            Self.budgetCarryCap + rate * dt
-        )
-        let start = publishedText.count
-        var end = start
+        budget = min(budget, Self.budgetCarryCap) + rate * dt
+        guard budget >= 1 else { return nil }
+
+        var end = cursor
+        var count = publishedCount
         var remaining = budget
-        while end < targetText.count {
-            let unitEnd = Self.nextUnitEnd(
-                in: targetText, from: end
-            )
-            let unitLength = unitEnd - end
-            if unitLength <= 0 { break }
-            if unitLength <= Self.maxAtomicUnit {
-                guard Double(unitLength) <= remaining
-                else { break }
-                let unitStart = end
-                end = unitEnd
-                remaining -= Double(unitLength)
-                if backlog <= Self.pauseBacklogLimit && !isDraining {
-                    notePunctuation(
-                        in: targetText
-                            .dropFirst(unitStart)
-                            .prefix(unitLength),
-                        backlog: backlog, now: now
-                    )
-                    if pauseUntil != nil { remaining = 0; break }
-                }
-            } else {
-                // 超长单元按字消费：预算够多少走多少
-                let take = min(unitLength, Int(remaining))
-                guard take > 0 else { break }
-                end += take
+        while end < targetText.endIndex && remaining >= 1 {
+            let unit = Self.unit(in: targetText, from: end)
+            if unit.count > Self.maxAtomicUnit {
+                let take = min(Int(remaining), unit.count)
+                targetText.formIndex(&end, offsetBy: take)
+                count += take
                 remaining -= Double(take)
-                break
+                continue
+            }
+            // A long English word, identifier or Markdown link shouldn't
+            // hold the line still for half a second. Keep the word whole,
+            // charging at most 8 letters of reading time per unit.
+            let cost = Double(min(unit.count, 8))
+            guard remaining >= cost else { break }
+            let start = end
+            end = unit.end
+            count += unit.count
+            remaining -= cost
+            if backlog <= Self.pauseBacklogLimit && !isDraining {
+                notePunctuation(in: targetText[start..<end], backlog: backlog, now: now)
+                if pauseUntil != nil { remaining = 0; break }
             }
         }
-        guard end > start else { return nil }
+        guard end != cursor else { return nil }
         budget = remaining
-        return commit(String(targetText.prefix(end)))
+        return commit(through: end, count: count)
     }
 
     private mutating func notePunctuation(
@@ -323,66 +287,65 @@ public struct StreamingSmoothQueue: Equatable {
         pauseUntil = now + duration
     }
 
-    private mutating func commit(
-        _ snapshot: String
-    ) -> String {
-        publishedText = snapshot
+    private mutating func commit(through end: String.Index, count: Int) -> String {
+        cursor = end
+        publishedCount = count
+        publishedText = end == targetText.endIndex ? targetText : String(targetText[..<end])
         publishCount += 1
-        if publishedText == targetText {
+        if !hasUnpublished {
             isDraining = false
             drainDeadline = nil
             oldestUnpublishedAt = nil
             budget = 0
         }
-        return snapshot
+        return publishedText
     }
 
-    // MARK: - 分词（平移自退役 StreamWordReveal：
-    // CJK 一字一单元、空白一串一单元、拉丁一词
-    // 含尾随空白各为一单元）
-
-    /// 从 `from`（Character 偏移）起下一个单元的
-    /// 结尾偏移
-    static func nextUnitEnd(
-        in text: String, from offset: Int
-    ) -> Int {
-        guard offset < text.count else { return text.count }
-        var idx = text.index(
-            text.startIndex, offsetBy: offset
-        )
-        // 先吞前导空白为一单元（与 OpenBot `\s+` 段同形）
-        if idx < text.endIndex, text[idx].isWhitespace {
-            while idx < text.endIndex, text[idx].isWhitespace {
-                idx = text.index(after: idx)
+    /// Bound lookahead even for a single 100 KB URL or base64 line.
+    private static func unit(in text: String, from start: String.Index) -> (end: String.Index, count: Int) {
+        var end = start
+        var length = 0
+        func take() {
+            text.formIndex(after: &end)
+            length += 1
+        }
+        func takeSpace() {
+            while length <= maxAtomicUnit, end < text.endIndex, text[end].isWhitespace { take() }
+        }
+        let first = text[start]
+        if first.isWhitespace {
+            takeSpace()
+        } else if isCJK(first) {
+            take()
+        } else {
+            while length <= maxAtomicUnit, end < text.endIndex,
+                  !text[end].isWhitespace, !isCJK(text[end]) { take() }
+            let marker = length <= 6 && "#>-*+".contains(first)
+                && text[start..<end].allSatisfy { $0 == first }
+            let afterMarker = end
+            takeSpace()
+            // A standalone heading/list marker flashes as a literal glyph
+            // for a frame. Include the first word of the same line.
+            if marker && end > afterMarker && length <= 8 && end < text.endIndex
+                && !text[afterMarker..<end].contains(where: { $0.isNewline }) {
+                if isCJK(text[end]) { take() }
+                else {
+                    while length <= maxAtomicUnit, end < text.endIndex,
+                          !text[end].isWhitespace, !isCJK(text[end]) { take() }
+                    takeSpace()
+                }
             }
-            return text.distance(
-                from: text.startIndex, to: idx
-            )
         }
-        let first = text[idx]
-        idx = text.index(after: idx)
-        if isCJK(first) || "，。！？；：".contains(first) {
-            return text.distance(
-                from: text.startIndex, to: idx
-            )
-        }
-        while idx < text.endIndex {
-            let ch = text[idx]
-            if ch.isWhitespace || isCJK(ch) || "，。！？；：".contains(ch) { break }
-            idx = text.index(after: idx)
-        }
-        // 拉丁词后随空白并进本单元
-        while idx < text.endIndex, text[idx].isWhitespace {
-            idx = text.index(after: idx)
-        }
-        return text.distance(from: text.startIndex, to: idx)
+        return (end, length)
     }
 
     private static func isCJK(_ ch: Character) -> Bool {
-        guard let scalar = ch.unicodeScalars.first else {
-            return false
+        guard let value = ch.unicodeScalars.first?.value else { return false }
+        switch value {
+        case 0x3000...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF,
+             0xF900...0xFAFF, 0xFF01...0xFF65, 0x20000...0x323AF:
+            return true
+        default: return false
         }
-        return scalar.value >= 0x4E00
-            && scalar.value <= 0x9FFF
     }
 }

@@ -1,78 +1,45 @@
-# Hermes 接口面对接清单（官方原装 v1.0.2 + OneDay 插件）
+# OneDay 与 Hermes 接口清单
 
-> 口径定版（2026-12-11 治本施工图一期第 10 条）：官方原装钉 release tag
-> **v1.0.2**（`750c82d8c6ea`）+ 一个 OneDay 插件，**不动官方源码**。
-> 自创产品面一律收进插件命名空间 `/api/plugins/oneday/…`（Dashboard
-> 鉴权门之后）；聊天迁 canonical authority 方言。实例已于 2026-12-12 升官方
-> 镜像 v1.0.2 并复验（health/context/路由/ready 帧），插件同批在位。旧版 OpenAPI 快照已整删，不再作为接口依据；
-> 上游契约以 parity 台账 + 审计脚本对目标 tag 的实跑清单为准。
+聊天依赖 Hermes Dashboard 的登录会话和 Session Authority。主聊、旁聊、新会话与重连恢复使用同一协议。OneDay 插件提供附加功能。部署方式见[后端说明](../backend/README.md)。
 
-## 鉴权与通道
+## 连接与聊天
 
-| 面 | 通道 | 鉴权 | 状态 |
-|---|---|---|---|
-| 管理/产品面 | Dashboard REST `/api/…` | Dashboard 会话（basic provider 上游原生） | 现行 |
-| 聊天/同步 | WS `/api/ws`（canonical authority） | 同 Dashboard 鉴权门 | 二期已迁：prompt.submit/admission/忙时三选/停-取消-续跑/结构化附件，真服验收全项实证 |
-| 插件产品面 | `/api/plugins/oneday/…` | 同 Dashboard 鉴权门 | 已实装 NAS 实例（v1.0.2 复验），context/activity/analytics 实通；push 待 relay 配置 |
-| 看板 | 上游 kanban 插件 `/api/plugins/kanban/…` + WS `/events` | 同上 | 去轮询已落地，不做自家插件 |
-
-判 authority 只认 WS ready 帧（`session_authority:true`、
-`resumed_handshake:true`，零期在 v1.0.0 真实例实抓）；`/api/status`
-的 gateway 状态是误导信号，不作判定依据。
-
-## OneDay 插件面（`/api/plugins/oneday/…`）
-
-每条 operation 绑一个 feature 能力串，请求前预检；插件未装/能力
-缺失时 App 隐藏入口不崩，404 映射为 pluginRequired 提示装/升级
-插件（体例见 [spec/04-plugin-capabilities.md](spec/04-plugin-capabilities.md)）。
-存储用官方 plugin-data SQLite（`plugin_db()`），不改核心表。
-
-| 能力 | 路径（命名空间下） | 所属期 | 状态 |
-|---|---|---|---|
-| 能力串 context | `GET context` 返回 pluginVersion+features+unavailable 原因码表 | 一期 | NAS 实返：11 features，push=relay_not_configured |
-| inbox 回执 | `notifications` 插件路由 | 一期 | NAS 实通 |
-| analytics | `analytics/usage`、`analytics/models` | 一期 | 插件读 sessions 只读聚合（NAS 实返真实数），estimate 口径标注、aux 可能漏计 |
-| 头像 | `avatar` 插件路由+plugin_db 存储 | 一期 | NAS 实通（无状态时 404） |
-| 文件库下载 | `files/download`、`files/catalog`（列举走官方原生 `/api/files`）；入站走结构化附件 | 一期 | NAS 实通 |
-| 推送登记+发送端 | `push/devices/{id}` 登记/注销，发送走 agent 工具 `oneday_push_send`；APNs 钥匙在自营 relay | 一期 | 路由实通，sender_available=false（relay 未配置） |
-| 动态 feed | `feed/status`、`feed/units`、`feed/brief` | 二期 | NAS 实通 |
-| 点子 ideas | `ideas` 插件 SQLite+REST+agent 工具 | 二期 | NAS 实通 |
-| 活动账（降级版） | `activity/runs[/{id}]` sessions/messages 派生，basis=approximate | 二期 | NAS 实通真实记录；App 活动页已切插件面 |
-| 月用量（降级版） | analytics 估算口径 | 二期 | sessions 聚合 month_to_date，session_started_at 归因标注 |
-| 记忆 CRUD | `memory` list/create/delete（target=memory\|user，按 id 幂等） | 三期 | NAS 实通；App 已切插件 CRUD，图谱/节点详情仍走上游 learning 原生 |
-| 设备工具 | `device/requests` wait-v1 租约（list/claim/result，建租约走四件 agent 工具，首回执胜） | 三期 | NAS 实通；App grant/connect card+租约轮询已接线，真机续跑待真机验 |
-
-插件纪律：只用文档化 PluginContext，不 monkey-patch 核心、
-不 import 内部路径；插件是同进程全权 Python，信任靠官方安全
-扫描 + 用户同意，安全扫描拦截不许绕过。
-
-## 官方原生面（不自创、不包一层）
-
-会话、技能、档案、配置、定时（cron jobs/blueprints）、看板
-（kanban）、learning 记忆、模型目录等一律走上游原生 REST/WS；
-忙时 steer/stop/resolve-unknown、文件入站 `file.attach`、
-basic 登录均为上游原生，不再有自家等价实现。逐项覆盖与判定
-见 parity 台账（仓外 `parity/upstream-parity.md`），本文件不复制
-上游全量路由表——全量清单由审计脚本对目标 tag 机器生成。
-
-## 旧补丁面退役表（标注退役期，不许新代码引用）
-
-| 旧面 | 去向 | 退役期 |
+| 用途 | 入口 | 确认依据 |
 |---|---|---|
-| 11 个补丁整体（改官方本体） | 产品面进插件、平台面删改原生、僵尸整删 | 一至四期分批，四期补丁集整删 |
-| password_session 网关放行 | WS 走 Dashboard 鉴权门 + basic 原生 | 二期 |
-| busy 三选 / dead-epoch | steer/stop/resolve-unknown 原生，发送恒 queue intent | 二期 |
-| 自家 webui 本体与视觉层 | 官方 Webapp 为 Web 入口 | 二期 |
-| 文件入站 transfer tier、票据 TTL 改核心部 | WS `file.attach` 原生 | 二期 |
-| env reveal（含收窄逻辑） | App 静默取 API_SERVER_KEY 整删；余用户主动 reveal 走上游原生 | 已退役（2026-12-12） |
-| `POST /v1/runs` 投递及 runs 事件/状态/steer（已退役） | WS canonical `prompt.submit` + `submission_id` 幂等；事件/控制走 canonical verbs | 二期已删 App 投递/事件/状态/控制面；服务端旧面四期清仓 |
-| `/api/feed`、点子补丁面 | 插件命名空间（见上表） | 二期 |
-| 文本标记族（卡片/交付/凭据/媒体标记） | 声明式围栏块 `oneday-card` + clarify/connection.request 分流 | 三期已删（2026-12-12）：围栏呈现层接通后整族删除，旧历史降级纯文本 |
-| Box 自家实现 | 上游插件目录 `simular-box` 原生（目录安装+MCP_BOX_API_KEY） | 已退役（2026-12-12，旧路由 NAS 实查 404） |
+| 登录与续期 | `POST /auth/password-login`、`POST /auth/native/refresh` | Dashboard 的登录会话 |
+| WebSocket 取票 | `POST /api/auth/ws-ticket` | 每次连接使用一次性票据 |
+| 会话握手 | `/api/ws` → `gateway.ready` → `client.hello` | 首帧启用 `session_authority` 与 `resumed_handshake`，hello 回执包含 `capabilities_result` |
+| 新建和恢复 | `session.create`、`session.resume` | 区分持久会话标识与当前连接的运行时标识 |
+| 发送和确认 | `prompt.submit`、`prompt.receipt`、`prompt.resolve_unknown` | 普通发送复用 `submission_id`，按 `admission_id` 查询结果 |
+| 引导当前回复 | `session.redirect`、`session.steer` | 普通文字默认尝试引导。仅在前者明确返回 `rejected` 且 `delivered=false`，并再次确认同一执行代次后，才可调用后者 |
+| 排队 | `prompt.submit` | 选择排队且会话仍忙时携带 `queued=true`。引导返回 `queued` 时须按方法区分归属，见下文 |
+| 停止和队列 | `session.interrupt`、`prompt.cancel`、`prompt.resume_queue` | 运行中核对执行代次，排队撤回等待取消回执 |
+| 图片 | `image.attach_bytes` | 将图片的 `path`、`mime` 放进 `prompt.submit.attachments`。没有图片时省略此字段 |
+| 非图片文件 | `POST /api/files/upload` → `file.attach` | 用上传结果中的服务端路径暂存文件，将返回的 `ref_text` 加入 `api_text`。暂存失败时保留整条消息 |
+| 平台配对 | `GET /api/pairing` | 在审核页单独加载，与会话内的工具审批分开 |
+| 审批及澄清 | `approval.respond`、`clarify.respond` 或原 JSON-RPC 请求的回复 | 核对会话、执行代次和请求标识 |
+| 回放与历史 | `session.events.since`、`GET /api/sessions`、`GET /api/sessions/{id}/messages` | 按会话补帧，缺失或截断时重新核对历史 |
 
-## 契约 spec 索引
+`session.redirect` 返回 `queued` 表示另起一轮，`session.steer` 返回 `queued` 则表示在当前轮下一步生效。两种情况都不能再投一次相同的内容。结果不明时先按会话、受理标识和执行代次核实，不自动补发。
 
-- [spec/01-ws-connection-handshake.md](spec/01-ws-connection-handshake.md) — WS 连接与握手
-- [spec/02-incremental-sync.md](spec/02-incremental-sync.md) — 增量同步
-- [spec/03-segmentation.md](spec/03-segmentation.md) — 分段
-- [spec/04-plugin-capabilities.md](spec/04-plugin-capabilities.md) — 插件能力串
+可写会话由服务端创建。收到 `session_read_only` 时保留历史，提示用户选择可写会话。服务端拒绝发送和仍在确认中的请求分别处理。
+
+[握手](spec/01-ws-connection-handshake.md) · [增量同步](spec/02-incremental-sync.md) · [提交与回执](chat-turn-contract.md) · [分段与思考](spec/03-segmentation.md)
+
+## 产品功能
+
+以下路径以 `/api/plugins/oneday/` 为前缀。完整方法表见[插件说明](../plugin/oneday/README.md)，可用性判断见[插件能力](spec/04-plugin-capabilities.md)。
+
+| 功能 | 路径 | 说明 |
+|---|---|---|
+| 能力 | `context` | 版本、可用功能、不可用原因及操作表 |
+| 收件箱 | `notifications`、`notifications/receipts` | 已读和移除状态独立于聊天回执 |
+| 用量 | `analytics/usage`、`analytics/models` | 从会话数据估算，按会话开始时间归因 |
+| 头像与文件库 | `identity/avatar`、`files/catalog`、`files/catalog/{id}/ticket`、`files/download` | 目录文件按文件标识申请票据。工作区路径文件使用 Dashboard 的 `/api/files/download`。本地已有副本可继续查看 |
+| 动态和点子 | `feed/*`、`ideas/*` | 讨论和执行返回提交信息，App 通过会话协议发起聊天 |
+| 中枢活动 | `activity/runs`、`activity/runs/{id}` | 会话聚合记录，详见[活动来源](hub-activity-retention.md) |
+| 记忆 | `memory` | 支持 `memory` 和 `user` 两种目标 |
+| 手机工具 | `device/requests` 及 `claim`、`result` | [授权与有效期](device-tools-plugin-design.md) |
+| 远程推送 | `push/devices/{installation}` | 仅适用于具备 APNs 权限的签名，见[推送说明](../backend/PUSH.md) |
+
+技能、配置、模型、定时任务和看板使用各自的 Hermes 接口。工具集和房间成员管理等独立服务按需配置，不参与聊天握手。

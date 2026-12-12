@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""一期 WS 同步逻辑层可跑验证（本机无 Xcode 时的镜像检查）。
+"""在无 Xcode 环境核对 Dashboard WebSocket 协议样例。
 
-镜像 Sources/OneDayCore/GatewaySyncCore.swift 的纯判定
-（重连梯/补帧三场景/sessions.changed 去重/恢复夹逼/
-staged 宽限），用与 Swift 单测
-Tests/OneDayCoreTests/GatewaySyncCoreTests.swift 相同的
-fixture 断言。注意：这是逻辑镜像，不是 Swift 执行；
-Swift 单测待 Mac 合流统一构建时跑定向集验收。
+镜像 GatewaySyncClient 和 GatewaySyncCore 的握手、重连、补帧、
+sessions.changed 去重与恢复判定。Swift 实现由 GatewaySyncCoreTests 等验证。
 """
 import json
 import sys
@@ -31,12 +27,12 @@ def evaluate(window, watermark):
         return ("dropCursor",) if window["error"] == "not_found" \
             else ("keepCursor", window["error"])
     held_seq, held_epoch = watermark or (0, "")
-    if window.get("truncated") or window.get("snapshot_required") or (
-        held_epoch and window.get("epoch") and held_epoch != window["epoch"]
-    ):
+    epoch = window.get("replay_epoch", window.get("epoch", ""))
+    changed_epoch = held_epoch and epoch and held_epoch != epoch
+    if window.get("truncated") or window.get("snapshot_required") or changed_epoch:
+        latest = window.get("latest_seq", 0)
         return ("snapshotRequired",
-                max(window.get("latest_seq", 0), held_seq),
-                window.get("epoch", ""))
+                latest if changed_epoch else max(latest, held_seq), epoch)
     seen, fresh = set(), []
     for e in sorted(window.get("events", []), key=lambda x: x["seq"]):
         if e["seq"] > held_seq and e["seq"] not in seen:
@@ -57,6 +53,20 @@ def ev(seq):
     return {"type": "message.delta", "session_id": "s1",
             "seq": seq, "replay_epoch": "e1"}
 
+
+# gateway.ready 允许发 client.hello，收到能力确认后才开放提交。
+def can_submit(ready, hello_result):
+    return (ready.get("session_authority") is True
+            and ready.get("resumed_handshake") is True
+            and isinstance(hello_result.get("capabilities_result"), dict))
+
+
+ready = {"session_authority": True, "resumed_handshake": True}
+hello = {"capabilities_result": {"server_requests": []}}
+check("ready-only", can_submit(ready, {}), False)
+check("no-authority", can_submit({"resumed_handshake": True}, hello), False)
+check("no-handshake", can_submit({"session_authority": True}, hello), False)
+check("hello-confirmed", can_submit(ready, hello), True)
 
 # 重连梯
 check("ladder-0", ceiling(0), 0.3)
@@ -84,6 +94,12 @@ check("replay-epoch-change",
       evaluate({"events": [ev(6)], "latest_seq": 6, "epoch": "e2"},
                (5, "e1")),
       ("snapshotRequired", 6, "e2"))
+check("replay-epoch-restart",
+      evaluate({"latest_seq": 2, "replay_epoch": "new"}, (199, "old")),
+      ("snapshotRequired", 2, "new"))
+check("replay-same-epoch-truncated",
+      evaluate({"latest_seq": 2, "replay_epoch": "old", "truncated": True},
+               (199, "old")), ("snapshotRequired", 199, "old"))
 check("replay-not-found",
       evaluate({"error": "not_found"}, None), ("dropCursor",))
 # 真实例形态：旧会话 watermark=0 回 truncated+snapshot_required
@@ -133,22 +149,6 @@ for _ in range(3):
     attempts += 1
     stage = "failed" if attempts >= 3 else "replaySince"
 check("recovery-bounded", stage, "failed")
-
-# staged 25s 宽限
-def staged(entries, ready, now):
-    if ready:
-        return ("drain", [e[0] for e in entries])
-    if now - min(e[2] for e in entries) >= 25:
-        return ("return", [e[0] for e in entries],
-                "\n\n".join(e[1] for e in entries))
-    return ("wait",)
-
-
-entries = [("a", "第一条", 970), ("b", "第二条", 990)]
-check("staged-drain", staged(entries, True, 1000), ("drain", ["a", "b"]))
-check("staged-return", staged(entries, False, 1000),
-      ("return", ["a", "b"], "第一条\n\n第二条"))
-check("staged-wait", staged([("c", "新", 1000)], False, 1000), ("wait",))
 
 print(f"\n{len(FAILURES)} failures")
 sys.exit(1 if FAILURES else 0)

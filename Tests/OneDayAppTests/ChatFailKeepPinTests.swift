@@ -9,8 +9,8 @@ import XCTest
 /// 红感叹号定版脱节的路——
 /// 路一（落盘前弹回→落位待发）：send() 落位分支
 /// 本体在发送钮后（见下「可达面」注），钉其消费
-/// 者半边两段：账本在位时发件箱不许抢发待发条目
-/// （账本门）、账本落定后 drain 按落盘序原位派发
+/// 者半边两段：旧账本在位时首投仍应原位派发，
+/// 账本落定后 drain 也按落盘序原位派发
 /// （派发后同 id 同序位、链接段落败转失败态）；
 /// 路二（重发复制删原条→原位重发）：挂载 drain
 /// 自动派发即走 resendFailedEntry 生产同路——派
@@ -232,19 +232,10 @@ final class ChatFailKeepPinTests: XCTestCase {
         return (thread, pending.id)
     }
 
-    // MARK: - 路一·账本门：账本在位时待发不被抢发
+    // MARK: - 旧账本不得卡住后续消息
 
-    /// 上一轮账本未落定（runID 未回补、锚在已落定
-    /// 首问——提交后未落定的合法形态）：对账以同
-    /// key 重演循环（600s 截止），账本恒在位；此间
-    /// drain 不许动已落位的待发条目——无自动尝试
-    /// 记账、待发身份与序位一字不动
-    /// §451 注记：提交已与账本解耦，「账本门」口
-    /// 径作废（新条目照常提交、服务端 FIFO 排
-    /// 班，见 ChatQueueSendPinTests 钉二改写）；
-    /// 本钉两断言在新机制下仅剩存储面意义（首投
-    /// 不记自动尝试＋未受理失败保待发标记），不
-    /// 再证明「未被派发」——派发与否以钉二为准
+    /// 回归旧版本“账本滞留时待发条目卡住”。在链接拒绝的夹具中，
+    /// 首次尝试应原位失败，既不丢稿也不产生自动重试记录。
     func testPendingEntryHeldWhileLedgerStale() async throws {
         let container = try makeContainer()
         let (thread, pendingID) = try seedPendingScene(
@@ -267,14 +258,11 @@ final class ChatFailKeepPinTests: XCTestCase {
         ))
         ledgerThreadIDs = [thread.id]
         await mountRoot(container: container, appState: appState)
-        await spinRunLoop(seconds: 2.5)
-
-        // 存储面改判（0.51.0 收尾轮）：首投失败经失败落点写
-        // kind-only 记录系发送失败机制包语义 3 应然（失败落
-        // 点必写成因进重试账；成因分类归 SendFailureTests
-        // 管辖，本钉不钉 kind 值）；记录对象存在不作断言，
-        // 只钉残余口径——首投不记自动尝试。判读见
-        // release-0510-stale-ledger-triage-20261125.md。
+        let landed = await pollUntil(seconds: 15) {
+            (try? readEntries(in: container, threadID: thread.id))?
+                .first { $0.id == pendingID }?.sendFailed == true
+        }
+        XCTAssertTrue(landed, "旧账本阻塞了后续消息的首次投递")
         let staleRecord = appState.turnState.record(for: pendingID)
         XCTAssertEqual(
             staleRecord?.attempts ?? 0, 0,
@@ -289,10 +277,10 @@ final class ChatFailKeepPinTests: XCTestCase {
         )
         XCTAssertEqual(entries.count, 3)
         XCTAssertEqual(entries[2].id, pendingID)
-        XCTAssertTrue(
-            entries[2].isPendingSend,
-            "账本滞留期待发条目身份被改动"
-        )
+        XCTAssertEqual(entries[2].sendState, .failed)
+        XCTAssertEqual(entries[2].content, "钉测一滞留期落位问句")
+        XCTAssertFalse(entries[2].isPendingSend)
+        XCTAssertNil(appState.runLedger.entry(forUserEntryID: pendingID))
     }
 
     // MARK: - 路一·派发：账本落定后按序原位真发
@@ -461,6 +449,22 @@ final class ChatFailKeepPinTests: XCTestCase {
 
     // MARK: - 路三：未发送编辑原位写回
 
+    func testOldHistoryCopiesCollapseOnlyWithinTheirOwnTurn() {
+        let first = ChatEntry(role: "user", content: "一")
+        let second = ChatEntry(role: "user", content: "二")
+        func tool(_ result: String?) -> ChatEntry {
+            ChatEntry(role: "tool", content: "", toolCard: ToolCard(
+                id: "call", toolName: "terminal", category: .terminal,
+                title: "读取", summary: "", result: result, resultFailed: false, arguments: nil))
+        }
+        let partial = tool(nil)
+        let finished = tool("ok")
+        finished.turnOwnerID = first.id
+        let next = tool("ok")
+        let rows = ChatView.orderedTimelineEntries([first, partial, second, next, finished])
+        XCTAssertEqual(rows.map(\.id), [first.id, finished.id, second.id, next.id])
+    }
+
     func testAnswerIdentitySurvivesSteerRecoveryAndNextQuestion() throws {
         let container = try makeContainer()
         _ = try seedThread(in: container, entries: [("user", "question"), ("assistant", "A cannot work offline"), ("user", "check B"), ("user", "next question"), ("assistant", "choose B"), ("assistant", "next answer")])
@@ -470,30 +474,70 @@ final class ChatFailKeepPinTests: XCTestCase {
         for index in [1, 2, 4] { rows[index].turnOwnerID = rows[0].id }
         rows[2].steerTargetRunID = "r"
         rows[5].turnOwnerID = rows[3].id
-        let ordered = ChatTimelineOrder.grouped(rows, id: { $0.id }, owner: { $0.turnOwnerID }, startsTurn: { $0.startsChatTurn }, followsAnswer: { $0.role == "user" && !$0.startsChatTurn })
-        XCTAssertEqual(ordered.map(\.id), [0, 1, 4, 2, 3, 5].map { rows[$0].id })
+        rows[2].turnPartRole = "steer"
         for roles in [["partialText", "partialAnswer"], ["narration", "answer"]] {
             rows[1].turnPartRole = roles[0]; rows[4].turnPartRole = roles[1]
+            let expected = [0, 1, 2, 4, 3, 5].map { rows[$0].id }
+            XCTAssertEqual(ChatView.orderedTimelineEntries(rows).map(\.id), expected)
+            let restored = [0, 1, 4, 3, 2, 5].map { rows[$0] }
+            XCTAssertEqual(ChatView.orderedTimelineEntries(restored).map(\.id), expected)
             XCTAssertEqual(rows[4].answerRowKey, StreamingRowIdentity.streamRowKey(userEntryID: rows[0].id.uuidString))
         }
     }
 
-    func testHistoryKeepsNarrationAndAnswerInSeparateCells() async throws {
+    private func mountedHistoryAnswerCells(withTool: Bool) async throws -> [String] {
         let container = try makeContainer()
-        let thread = try seedThread(in: container, entries: [("user", "离线选哪个？"), ("assistant", "方案甲不能离线。"), ("assistant", "所以选择方案乙。")])
+        let thread = try seedThread(in: container, entries: [
+            ("user", "离线选哪个？"),
+            ("assistant", "方案甲不能离线。"),
+            ("assistant", "所以选择方案乙。"),
+        ])
+        if withTool {
+            let context = ModelContext(container)
+            let stored = try XCTUnwrap(try context.fetch(FetchDescriptor<ChatThread>()).first)
+            let firstText = stored.sortedEntries[1]
+            let tool = ChatEntry(
+                role: "tool", content: "", thread: stored,
+                toolCard: ToolCard(
+                    id: "offline-check", toolName: "terminal", category: .terminal,
+                    title: "运行命令", summary: "检查离线支持", result: "done",
+                    resultFailed: false, arguments: nil
+                )
+            )
+            tool.createdAt = firstText.createdAt.addingTimeInterval(5)
+            context.insert(tool)
+            try context.save()
+        }
         let appState = try await makeConnectedAppState(mainThreadID: thread.id)
         await mountRoot(container: container, appState: appState)
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
         func answerCells() -> [String] {
-            descendants(window).compactMap { $0 as? UICollectionViewCell }.map { cell in
+            let cells = descendants(window).compactMap { $0 as? UICollectionViewCell }
+            return cells.sorted {
+                $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
+            }.map { cell in
                 descendants(cell).compactMap { ($0 as? UITextView)?.attributedText?.string ?? ($0 as? UILabel)?.text }.joined(separator: " ")
             }.filter { $0.contains("方案甲不能离线") || $0.contains("所以选择方案乙") }
         }
-        let rendered = await pollUntil(seconds: 5) { answerCells().count == 2 }
-        XCTAssertTrue(rendered, "Both segments must have their own cells: \(answerCells())")
-        XCTAssertFalse(answerCells().contains {
-            $0.contains("方案甲不能离线") && $0.contains("所以选择方案乙")
-        })
+        _ = await pollUntil(seconds: 5) {
+            let text = answerCells().joined()
+            return text.contains("方案甲不能离线。") && text.contains("所以选择方案乙。")
+        }
+        return answerCells()
+    }
+
+    func testHistoryMergesAdjacentTextOnceInOrder() async throws {
+        let cells = try await mountedHistoryAnswerCells(withTool: false)
+        XCTAssertEqual(cells.count, 1, "\(cells)")
+        let text = try XCTUnwrap(cells.first)
+        let paragraphs = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        XCTAssertEqual(paragraphs, ["方案甲不能离线。", "所以选择方案乙。"])
+    }
+
+    func testHistoryVisibleToolSeparatesNarrationAndAnswer() async throws {
+        let cells = try await mountedHistoryAnswerCells(withTool: true)
+        XCTAssertEqual(cells.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) },
+                       ["方案甲不能离线。", "所以选择方案乙。"])
     }
 
     func testApplyUnsentEditRewritesContentInPlace() throws {

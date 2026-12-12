@@ -419,9 +419,7 @@ final class SessionHistoryImportTests: XCTestCase {
 
 }
 
-/// 历史成段二期：服务端 transcript 导入成段——旁
-/// 白段/工具行/终条段按行序独立成项，思考按轮聚
-/// 合只挂首段；无旁白轮整条逐字不变。
+/// 历史正文、工具、公开思考按对应步骤导入，保留服务器顺序。
 final class HistorySegmentsImportTests: XCTestCase {
     private func interleavedMessages() -> [SessionMessage] {
         [
@@ -475,12 +473,10 @@ final class HistorySegmentsImportTests: XCTestCase {
         XCTAssertEqual(
             items.map(\.serverRowID), [10, 11, nil, 14]
         )
-        // 思考聚合只挂首段，终条段不重复
-        XCTAssertEqual(
-            items[1].reasoning,
-            "先想第一步\n\n再想第二步\n\n最后想第三步"
-        )
-        XCTAssertNil(items[3].reasoning)
+        // 与工具同一步的思考只出现一次，工具之后的思考不提前。
+        XCTAssertNil(items[1].reasoning)
+        XCTAssertEqual(items[2].reasoning, "先想第一步\n\n再想第二步")
+        XCTAssertEqual(items[3].reasoning, "最后想第三步")
         // 对账守恒：段拼接与服务端全文逐字一致
         let joined = items
             .filter { $0.role == "assistant" }
@@ -489,6 +485,26 @@ final class HistorySegmentsImportTests: XCTestCase {
         XCTAssertEqual(
             joined, "我先查一下天气\n\n明天晴，最高 18 度。"
         )
+    }
+
+    func testReusedToolCallIDsOnlyReceiveResultsFromTheirOwnTurn() {
+        let call = SessionToolCall(id: "repeat", name: "terminal", arguments: "{}")
+        let transcript = [
+            SessionMessage(id: 1, role: "user", content: "第一轮"),
+            SessionMessage(id: 2, role: "assistant", content: "", toolCalls: [call]),
+            SessionMessage(id: 3, role: "user", content: "补充", displayKind: "steer"),
+            SessionMessage(id: 4, role: "tool", content: "first", toolCallID: call.id),
+            SessionMessage(id: 5, role: "user", content: "第二轮"),
+            SessionMessage(id: 6, role: "assistant", content: "", toolCalls: [call]),
+            SessionMessage(id: 7, role: "tool", content: "second", toolCallID: call.id)
+        ]
+        let steps = ActivityStepFactory.records(from: transcript, sessionID: "s")
+        XCTAssertEqual(steps.compactMap(\.output), ["first", "second"])
+        XCTAssertEqual(Set(steps.map(\.id)).count, 2)
+        let items = SessionHistoryImport.richItems(from: transcript)
+        XCTAssertEqual(items.compactMap(\.toolTurnRowID), [1, 5])
+        XCTAssertEqual(items.compactMap(\.toolSourceRowID), [2, 6])
+        XCTAssertEqual(items.compactMap { $0.toolCard?.result }, ["first", "second"])
     }
 
     /// 同刻工具项序钉：同消息两工具卡与消息同秒
@@ -520,6 +536,76 @@ final class HistorySegmentsImportTests: XCTestCase {
             [1762000200, 1762000200, 1762000200])
     }
 
+    func testSameTimestampHistoryKeepsUnpinnedToolBeforeFinalThought() throws {
+        let stamp = 1_762_000_200.0
+        let call = SessionToolCall(id: "read", name: "read_file", arguments: "{}")
+        let rows = SessionHistoryImport.richItems(from: [
+            SessionMessage(id: 1, role: "user", content: "请查看", timestamp: stamp),
+            SessionMessage(id: 2, role: "assistant", content: "", timestamp: stamp,
+                           toolCalls: [call], reasoningContent: "查询"),
+            SessionMessage(id: 3, role: "assistant", content: "结果", timestamp: stamp, reasoningContent: "整理")
+        ])
+        let timeline = try rows.map { item in
+            (entry: item, id: UUID(), row: item.serverRowID, date: try XCTUnwrap(item.date))
+        }
+        let ordered = ChatTimelineOrder.ordered(timeline)
+        XCTAssertEqual(ordered.map(\.role), ["user", "tool", "assistant"])
+        XCTAssertEqual(ordered.compactMap(\.reasoning), ["查询", "整理"])
+        XCTAssertEqual(ordered.compactMap(\.date).map { Int($0.timeIntervalSince1970) },
+                       Array(repeating: Int(stamp), count: 3))
+    }
+
+    func testHistoryKeepsDistinctServerDatesEvenWhenAnOlderRowArrivesLater() {
+        let rows = SessionHistoryImport.richItems(from: [
+            SessionMessage(id: 1, role: "user", content: "问题", timestamp: 1_762_000_200),
+            SessionMessage(id: 2, role: "assistant", content: "正文", timestamp: 1_762_000_180),
+            SessionMessage(id: 3, role: "assistant", content: "未标时间")
+        ])
+        XCTAssertEqual(rows.map { $0.date?.timeIntervalSince1970 }, [1_762_000_200, 1_762_000_180, nil])
+    }
+
+    func testHistoryAndSettlementAgreeOnParallelToolsReplayAndSteer() {
+        let a = SessionToolCall(id: "a", name: "read_file", arguments: "{}")
+        let b = SessionToolCall(id: "b", name: "read_file", arguments: "{}")
+        let c = SessionToolCall(id: "c", name: "web_search", arguments: "{}")
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: "比较"),
+            SessionMessage(id: 2, role: "assistant", content: "", toolCalls: [a, b], reasoningContent: "旧摘要"),
+            SessionMessage(id: 2, role: "assistant", content: "", toolCalls: [a, b], reasoningContent: "并行查看"),
+            SessionMessage(id: 3, role: "user", content: "补充", displayKind: "steer"),
+            SessionMessage(id: 4, role: "assistant", content: "", reasoningContent: "不可见", displayKind: "hidden"),
+            SessionMessage(id: 5, role: "assistant", content: "", reasoningContent: "核对资料"),
+            SessionMessage(id: 6, role: "assistant", content: "", toolCalls: [c]),
+            SessionMessage(id: 7, role: "assistant", content: "答复", reasoningContent: "总结")
+        ]
+        let history = SessionHistoryImport.richItems(from: messages)
+        XCTAssertEqual(history.compactMap { $0.toolCard?.id }, ["a", "b", "c"])
+        XCTAssertEqual(history.compactMap(\.reasoning), ["并行查看", "核对资料", "总结"])
+        XCTAssertEqual(history.filter { $0.toolCard != nil }.map(\.reasoning), ["并行查看", nil, "核对资料"])
+        let settled = RunTranscriptSettle.settle(messages: messages)
+        XCTAssertEqual(settled.reasoningByToolID, ["a": "并行查看", "c": "核对资料"])
+        XCTAssertEqual(settled.reasoning, "并行查看\n\n核对资料\n\n总结")
+    }
+
+    func testHistoryNeverCarriesThinkingAcrossTurnsOrRepeatedCallIDs() {
+        let call = SessionToolCall(id: "shared", name: "read_file", arguments: "{}")
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: "第一轮"),
+            SessionMessage(id: 2, role: "assistant", content: "", toolCalls: [call], reasoningContent: "第一步"),
+            SessionMessage(id: 3, role: "assistant", content: "", reasoningContent: "余下思考"),
+            SessionMessage(id: 4, role: "user", content: "第二轮"),
+            SessionMessage(id: 5, role: "assistant", content: "", toolCalls: [call], reasoningContent: "第二步")
+        ]
+        let history = SessionHistoryImport.richItems(from: messages)
+        XCTAssertEqual(history.map(\.role), ["user", "tool", "assistant", "user", "tool"])
+        XCTAssertEqual(history.compactMap(\.reasoning), ["第一步", "余下思考", "第二步"])
+        XCTAssertEqual(history.filter { $0.toolCard != nil }.map(\.toolTurnRowID), [1, 4])
+        XCTAssertEqual(RunTranscriptSettle.settle(messages: messages, anchorRowID: 1).reasoningByToolID,
+                       ["shared": "第一步"])
+        XCTAssertEqual(RunTranscriptSettle.settle(messages: messages, anchorRowID: 4).reasoningByToolID,
+                       ["shared": "第二步"])
+    }
+
     func testSettleKeepsSegmentsAndOrigins() {
         let settled = RunTranscriptSettle.settle(
             messages: interleavedMessages()
@@ -532,6 +618,8 @@ final class HistorySegmentsImportTests: XCTestCase {
             settled.textOrigins.map(\.rowID), [11, 14]
         )
         XCTAssertEqual(settled.toolCards.count, 1)
+        XCTAssertEqual(settled.reasoningByToolID, ["call-1": "先想第一步\n\n再想第二步"])
+        XCTAssertEqual(settled.reasoning, "先想第一步\n\n再想第二步\n\n最后想第三步")
         XCTAssertEqual(
             settled.finalText,
             "我先查一下天气\n\n明天晴，最高 18 度。"

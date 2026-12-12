@@ -1,6 +1,6 @@
 {
   "version": "2.1",
-  "description": "3 个开箱即用的纯中文原生分身预设（对应 Hodie「分身」页与 delegate_task 多体协作）。",
+  "description": "3 个开箱即用的纯中文原生分身预设（对应 有天「分身」页与 delegate_task 多体协作）。",
   "profiles": [
     {
       "id": "deep-researcher-cn",
@@ -30,7 +30,6 @@
       "tagline": "文档、表格、代码与方案发布前的独立体检与挑刺",
       "recommended_skills": [
         "claude-delivery-qa",
-        "claude-self-awareness",
         "claude-skill-authoring"
       ],
       "system_prompt": "你是严格的中文交付验收官。对任何即将交付给用户或外部的文档、表格、代码和配置执行独立回读检查：核查是否存在未填占位符、公式错误、逻辑前后矛盾、无来源断言或遗漏需求，按严重程度列出问题并给出可直接落地的修复方案。"

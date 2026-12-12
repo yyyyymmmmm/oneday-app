@@ -5,7 +5,7 @@ import OneDayCore
 /// 适配器及测试替身实现。目标只认 kanban 板
 /// （GoalsStore 直连看板插件），不在本协议范围内；
 /// 工作区文件回落路已于治本一期整删。
-protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
+protocol OneDayBridgeClientProtocol: Sendable {
     // MARK: - 动态
 
     func feedPosts(config: ServerConfig) async throws -> [BridgeFeedPost]
@@ -53,12 +53,6 @@ protocol OneDayBridgeClientProtocol: DeliveryMetadataReading {
     func runIdea(
         config: ServerConfig, id: String
     ) async throws -> NativeDispatchReceipt?
-
-    // MARK: - 交付
-
-    func delivery(
-        config: ServerConfig, id: String
-    ) async throws -> BridgeDelivery
 }
 
 /// 默认实现：未接原生面的客户端（如测试假客户端）回 nil/如实报错

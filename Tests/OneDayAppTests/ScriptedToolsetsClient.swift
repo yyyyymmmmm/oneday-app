@@ -109,10 +109,6 @@ final class ToolsetsScript: @unchecked Sendable {
 /// 增删方法时照 gen_scripted.py 同式重跑对齐（编译器以协议
 /// 一致性报错兜底）。
 struct ScriptedToolsetsClient: HermesClientProtocol {
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
     /// 工具集脚本盒（引用型，跨值拷贝存活）
     var toolsetsScript = ToolsetsScript()
     var temporaryWorkspace: URL?
@@ -141,19 +137,7 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func models(config: ServerConfig, apiKey: String) async throws -> [String] {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func capabilities(config: ServerConfig, apiKey: String) async throws -> CapabilitiesResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse {
         throw HermesError.unreachable("离线桩")
     }
 
@@ -309,16 +293,6 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
     func importServerSession(
         config: ServerConfig, requestID: String,
         expectedRevision: Int, sessionBody: [String: JSONValue]
-    ) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
     ) async throws {
         throw HermesError.unreachable("离线桩")
     }
@@ -592,10 +566,6 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
-        nil
-    }
-
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")
     }
@@ -671,11 +641,11 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         }
     }
 
-    func setReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
+    func setReaction(config: ServerConfig, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 
-    func clearReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
+    func clearReaction(config: ServerConfig, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 

@@ -255,6 +255,19 @@ extension HermesClient {
         try await getJSON(config: config, path: "/api/cron/jobs", endpoint: L10n.string("定时任务接口"))
     }
 
+    func createDeploymentJob(config: ServerConfig, preset: QuickDeployCronPreset) async throws -> CronJob {
+        var body: [String: JSONValue] = [
+            "name": .string(preset.name), "prompt": .string(preset.prompt),
+            "schedule": .string(preset.schedule), "deliver": .string("local")
+        ]
+        if let zone = preset.timezone, !zone.isEmpty {
+            guard TimeZone(identifier: zone) != nil else { throw QuickDeployKitError.invalidKitStructure }
+            body["timezone"] = .string(zone)
+        }
+        return try await sendJSONDecoding(config: config, path: "/api/cron/jobs", method: "POST",
+            endpoint: L10n.string("定时任务创建"), body: body)
+    }
+
     func createCronJob(
         config: ServerConfig, name: String?, prompt: String, schedule: String, deliver: String?
     ) async throws -> CronJob {
@@ -433,26 +446,6 @@ extension HermesClient {
 
 
 
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
-        // 网关面 Bearer 直建：POST /api/sessions 是网关（档案属主）
-        // 自家写口，不经 Dashboard 的独占维护门——import 吃
-        // 503 owner_unavailable 时的回退路（2026-12-02 原装
-        // Hermes 实测确诊）。body 与建会话同形：带 model 走
-        // 旁聊形 {id, model, require_model_lock:true}（不带
-        // title，标题自生）；无 model 走主线形 {id, title}。
-        let body: [String: JSONValue]
-        if let model {
-            body = SideChatLink.linkedCreateSessionBody(id: id, model: model)
-        } else {
-            body = SideChatLink.createSessionBody(id: id, title: title)
-        }
-        try await sendJSON(
-            config: config, path: "/api/sessions", method: "POST",
-            endpoint: L10n.string("网关建会话"), body: body, bearer: apiKey,
-            gatewaySurface: true
-        )
-    }
-
     func importServerSession(
         config: ServerConfig, requestID: String,
         expectedRevision: Int, sessionBody: [String: JSONValue]
@@ -469,28 +462,6 @@ extension HermesClient {
                 expectedRevision: expectedRevision,
                 sessions: [sessionBody]
             )
-        )
-    }
-
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws {
-        try await updateServerSessionModel(
-            config: config, apiKey: nil, id: id, model: model
-        )
-    }
-
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
-    ) async throws {
-        // Hermes：POST /api/sessions/{id}/model 在网关面（Bearer）；
-        // 公网 nginx 未转时会失败——调用方（Provisioner）已软失败。
-        try await sendJSON(
-            config: config,
-            path: "/api/sessions/\(id)/model",
-            method: "POST",
-            endpoint: L10n.string("会话模型切换"),
-            body: ["model": .string(model)],
-            bearer: apiKey,
-            gatewaySurface: true
         )
     }
 

@@ -6,7 +6,7 @@ import SwiftUI
 struct ConnectionSelfCheckView: View {
     struct Target: Equatable {
         let config: ServerConfig
-        let apiKey: String?
+        let checkSession: Bool
     }
 
     var target: Target? = nil
@@ -18,7 +18,7 @@ struct ConnectionSelfCheckView: View {
     private var resolvedTarget: Target? {
         if let target { return target }
         guard let config = appState.config else { return nil }
-        return Target(config: config, apiKey: appState.apiKey)
+        return Target(config: config, checkSession: appState.hasDashboardAuth)
     }
 
     var body: some View {
@@ -172,10 +172,13 @@ struct ConnectionSelfCheckView: View {
     }
 
     private func runNow(target: Target) async {
-        await store.run(
-            client: appState.client, config: target.config,
-            apiKey: target.apiKey
-        )
+        if target.checkSession, target.config == appState.config {
+            await store.run(client: appState.client, config: target.config) {
+                try await appState.validateDashboardSession()
+            }
+        } else {
+            await store.run(client: appState.client, config: target.config)
+        }
     }
 
     private func rowView(_ row: SelfCheckRow) -> some View {
@@ -245,7 +248,7 @@ struct ConnectionSelfCheckView: View {
 enum SelfCheckReportText {
     static func make(_ report: SelfCheckReport) -> String {
         var lines = [
-            "Hodie 连接自检报告",
+            L10n.string("有天连接自检报告"),
             "结论：\(report.overallWord)",
             "",
         ]

@@ -31,13 +31,11 @@ public enum OnboardingFailureKind: String, Sendable, Equatable {
     case unreachable
     /// 凭据被拒：账号或密码不对（密码登录）
     case credentialRejected
-    /// 密钥被拒：API 密钥无效（密钥登录）
+    /// 服务端拒绝当前凭据。
     case apiKeyRejected
     /// 登录被限频：短时间内尝试太多次（HTTP 429）
     case rateLimited
-    /// 密码验证已过，但服务器没能建立 Dashboard 会话
-    /// （登录回执无会话 cookie）——诚实降级点，不许假装
-    /// 连上；对用户明说并给出路（改用密钥登录）。
+    /// 密码验证后未能建立 Dashboard 会话。
     case keyUnavailable
     /// 其余失败（如实呈现，不编造原因）
     case other
@@ -105,7 +103,7 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
         case .credentialRejected:
             return L10n.string("账号或密码不对", locale: locale)
         case .apiKeyRejected:
-            return L10n.string("密钥无效", locale: locale)
+            return L10n.string("登录凭据无效", locale: locale)
         case .rateLimited:
             return L10n.string("尝试太多次了", locale: locale)
         case .keyUnavailable:
@@ -135,7 +133,7 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
             )
         case .apiKeyRejected:
             return L10n.string(
-                "这把 API 密钥没通过验证。请确认复制完整、开头结尾没有多余空格，或换一把有效的密钥。",
+                "请用 Hermes Dashboard 的账号和密码重新登录。",
                 locale: locale
             )
         case .rateLimited:
@@ -145,7 +143,7 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
             )
         case .keyUnavailable:
             return L10n.string(
-                "密码已验证通过，但服务器没能建立登录会话。常见原因是这台 Hermes 没开启面板密码登录。你可以返回改用「密钥登录」，或在服务器开启面板登录后重试。",
+                "服务器未能建立登录会话。请确认 Hermes Dashboard 已开启密码登录，然后重试。",
                 locale: locale
             )
         case .other:
@@ -157,16 +155,13 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
     }
 }
 
-/// 连接成功面的服务信息（全部取本次连接实测值；取不
-/// 到的项为 nil、呈现层整项不显示、不编造——如密钥登
-/// 录没有面板会话、读不到模型目录数，就不显示模型数）。
+/// 连接时实际取得的信息。未返回的项目不展示。
 public struct ConnectionServiceInfo: Sendable, Equatable {
     /// 服务器 host（如 your-hermes.example.com）
     public let host: String
-    /// Hermes 版本（/health 或 /api/status 实测）
+    /// Hermes 版本来自 Dashboard 的 /api/status。
     public let hermesVersion: String?
-    /// 可用模型数（/api/model/options 实测；仅密码登录
-    /// 链有面板会话可读，密钥链为 nil）
+    /// 目录不可用时不显示模型数。
     public let modelCount: Int?
     /// 健康检查往返延迟（毫秒，本次实测）
     public let latencyMs: Int?

@@ -61,6 +61,97 @@ final class TurnGroupingPackageTests: XCTestCase {
         )
     }
 
+    func testConvergeCarriesThoughtTimingAndOwnerToServerCopy() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let thread = ChatThread(title: "同轮回补")
+        context.insert(thread)
+        let local = addEntry(role: "assistant", content: "结果", seconds: 1.1,
+                             in: thread, context: context)
+        let owner = UUID()
+        local.turnOwnerID = owner
+        local.turnPartRole = "answer"
+        local.reasoning = "公开摘要"
+        local.reasoningSeconds = 4
+        let remote = addEntry(role: "assistant", content: "结果", seconds: 1.2, serverRowID: 21,
+                              in: thread, context: context)
+        try context.save()
+        XCTAssertEqual(SessionHistoryInserter.convergeStockDuplicates(
+            entries: thread.entries, context: context), 1)
+        try context.save()
+        XCTAssertEqual(remote.reasoning, "公开摘要")
+        XCTAssertEqual(remote.reasoningSeconds, 4)
+        XCTAssertEqual(remote.turnOwnerID, owner)
+        XCTAssertEqual(remote.turnPartRole, "answer")
+        XCTAssertEqual(SessionHistoryInserter.convergeStockDuplicates(
+            entries: thread.entries, context: context), 0)
+    }
+
+    func testConvergeProtectsDifferentOwnersAndConflictingThoughts() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let thread = ChatThread(title: "跨轮保护")
+        context.insert(thread)
+        let first = addEntry(role: "assistant", content: "相同", seconds: 1.1,
+                             in: thread, context: context)
+        let second = addEntry(role: "assistant", content: "相同", seconds: 1.2,
+                              in: thread, context: context)
+        let third = addEntry(role: "assistant", content: "相同后缀", seconds: 2,
+                             in: thread, context: context)
+        first.turnOwnerID = UUID()
+        second.turnOwnerID = UUID()
+        third.turnOwnerID = second.turnOwnerID
+        first.reasoning = "上一轮"
+        second.reasoning = "本轮"
+        third.reasoning = "本轮另一阶段"
+        try context.save()
+        XCTAssertEqual(SessionHistoryInserter.convergeStockDuplicates(
+            entries: thread.entries, context: context), 0)
+        try context.save()
+        XCTAssertEqual(thread.entries.count, 3)
+        XCTAssertEqual(second.reasoning, "本轮")
+        XCTAssertEqual(third.reasoning, "本轮另一阶段")
+    }
+
+    func testConvergeNeverAttachesLateThoughtToNextOwnerlessReply() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let thread = ChatThread(title: "迟到回补")
+        context.insert(thread)
+        let old = addEntry(role: "user", content: "一", seconds: 1, in: thread, context: context)
+        addEntry(role: "user", content: "二", seconds: 2, in: thread, context: context)
+        let late = addEntry(role: "assistant", content: "完成", seconds: 3.1, in: thread, context: context)
+        late.turnOwnerID = old.id
+        late.reasoning = "上一轮摘要"
+        let current = addEntry(role: "assistant", content: "完成", seconds: 3.2,
+                               serverRowID: 42, in: thread, context: context)
+        try context.save()
+        XCTAssertEqual(SessionHistoryInserter.convergeStockDuplicates(
+            entries: thread.entries, context: context), 0)
+        try context.save()
+        XCTAssertNil(current.reasoning)
+        XCTAssertNil(current.turnOwnerID)
+    }
+
+    func testConvergePreservesMeasuredTimeAcrossSnapshotChain() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let thread = ChatThread(title: "累计快照")
+        context.insert(thread)
+        let partial = addEntry(role: "assistant", content: "一", seconds: 1,
+                               in: thread, context: context)
+        partial.reasoning = "摘要"
+        partial.reasoningSeconds = 7
+        let full = addEntry(role: "assistant", content: "一二", seconds: 2,
+                            in: thread, context: context)
+        try context.save()
+        XCTAssertEqual(SessionHistoryInserter.convergeStockDuplicates(
+            entries: thread.entries, context: context), 1)
+        try context.save()
+        XCTAssertEqual(full.reasoning, "摘要")
+        XCTAssertEqual(full.reasoningSeconds, 7)
+    }
+
     // MARK: - 存量收敛第③步
 
     /// 截图事故存量形态：同轮两条未钉桩累积快照

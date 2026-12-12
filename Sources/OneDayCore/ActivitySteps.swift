@@ -577,21 +577,28 @@ public enum ActivityStepFactory {
         sessionID: String, parentSessionID: String? = nil,
         locale: Locale = AppLocale.uiLocale
     ) -> [ActivityStepRecord] {
-        var rowsByCallID: [String: SessionMessage] = [:]
-        for message in messages where message.role == "tool" {
-            if let callID = message.toolCallID {
-                rowsByCallID[callID] = message
-            }
-        }
+        let results = ToolTurnResults(messages)
         var records: [ActivityStepRecord] = []
         var seen = Set<String>()
-        for message in messages where message.role == "assistant" && !message.toolCalls.isEmpty {
+        var recordIDs = Set<String>()
+        var turn = 0
+        for message in messages {
+            if ToolTurnResults.startsTurn(message) {
+                turn += 1
+                seen.removeAll(keepingCapacity: true)
+            }
+            guard message.role == "assistant" else { continue }
             for (index, call) in message.toolCalls.enumerated() {
-                let row = rowsByCallID[call.id]
+                let row = results[turn, call.id]
                 let card = ToolCardBuilder.card(
                     for: call, index: index, in: message, row: row
                 )
                 guard seen.insert(card.id).inserted else { continue }
+                var recordID = card.id
+                if !recordIDs.insert(recordID).inserted {
+                    recordID = "\(message.id)-\(index)-\(card.id)"
+                    while !recordIDs.insert(recordID).inserted { recordID += "-" }
+                }
                 records.append(record(
                     from: card, sessionID: sessionID,
                     parentSessionID: parentSessionID,
@@ -599,7 +606,7 @@ public enum ActivityStepFactory {
                         .timeIntervalSince1970,
                     endedAt: row?.date?.timeIntervalSince1970,
                     rawResult: row?.content,
-                    locale: locale
+                    recordID: recordID, locale: locale
                 ))
             }
         }
@@ -611,6 +618,7 @@ public enum ActivityStepFactory {
         parentSessionID: String? = nil,
         startedAt: Double? = nil, endedAt: Double? = nil,
         rawResult: String? = nil,
+        recordID: String? = nil,
         locale: Locale = AppLocale.uiLocale
     ) -> ActivityStepRecord {
         let status: ActivityStepStatus
@@ -634,7 +642,7 @@ public enum ActivityStepFactory {
             locale: locale
         )
         return ActivityStepRecord(
-            id: card.id, sessionID: sessionID,
+            id: recordID ?? card.id, sessionID: sessionID,
             parentSessionID: parentSessionID,
             toolName: card.toolName,
             title: activityTitle(of: card),

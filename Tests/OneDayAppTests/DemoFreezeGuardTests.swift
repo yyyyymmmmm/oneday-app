@@ -46,8 +46,8 @@ final class DemoFreezeGuardTests: XCTestCase {
         await assertDemoLimit { try await client.deleteServerSession(config: config, id: "x") }
         // 配对一期（台账 153/160）：认领两口同属清单外
         // 台账 187：反应两口同属清单外
-        await assertDemoLimit { try await client.setReaction(config: config, apiKey: "x", sessionID: "s", rowID: 1, emoji: "👍") }
-        await assertDemoLimit { try await client.clearReaction(config: config, apiKey: "x", sessionID: "s", rowID: 1) }
+        await assertDemoLimit { try await client.setReaction(config: config, sessionID: "s", rowID: 1, emoji: "👍") }
+        await assertDemoLimit { try await client.clearReaction(config: config, sessionID: "s", rowID: 1) }
         // 台账 34（DESIGN §358）：工具集治理八口同属清单外
         await assertDemoLimit { try await client.toolsets(config: config, apiKey: "x") }
         await assertDemoLimit { try await client.setToolsetEnabled(config: config, apiKey: "x", name: "web", enabled: true) }
@@ -65,7 +65,7 @@ final class DemoFreezeGuardTests: XCTestCase {
     func testFrozenSeedSurfaceStillAlive() async throws {
         let health = try await client.health(config: config)
         XCTAssertTrue(health.isOK)
-        let models = try await client.models(config: config, apiKey: "demo-api-key")
+        let models = try await client.modelOptions(config: config)
         XCTAssertFalse(models.isEmpty)
     }
 

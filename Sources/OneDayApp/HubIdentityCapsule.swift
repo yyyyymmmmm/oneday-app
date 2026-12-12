@@ -18,6 +18,7 @@ struct HubIdentityCapsule: View {
     /// 重建，聊天顶簇与内容页头共用本口。默认 0＝未接
     /// 线的测试/预览装配，行为同旧
     var avatarRevision: Int = 0
+    var pendingActionCount: Int = 0
     /// §名下状态行改造：当前活动短语（工具执行中优先）
     var liveActivityPhrase: String? = nil
     /// 思考阶段起始时间（思考超过 2s 时展示轻量等宽耗时）
@@ -128,10 +129,30 @@ struct HubIdentityCapsule: View {
         }
     }
 
+    private var showsAvatar: Bool { avatar != nil || characterPresetID != nil }
+
+    /// 角标不参与页头量测。大数字收紧显示，旁白仍播报完整件数。
+    @ViewBuilder
+    private var pendingBadge: some View {
+        if pendingActionCount > 0 {
+            Text(verbatim: pendingActionCount > 99 ? "99+" : String(pendingActionCount))
+                .font(.caption2.bold().monospacedDigit())
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .foregroundStyle(DesignTokens.onAccent)
+                .padding(.horizontal, OneDayMetrics.spacingXS)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(DesignTokens.dangerFill, in: Capsule())
+                .overlay { Capsule().stroke(DesignTokens.pageBackground, lineWidth: 1.5) }
+                .fixedSize()
+                .alignmentGuide(.trailing) { $0[.leading] + 8 }
+                .accessibilityHidden(true)
+        }
+    }
+
     private var capsuleButton: some View {
         // 头像底缘覆盖玻璃胶囊顶边 5 pt，名字在重叠区下方。
         VStack(spacing: -5) {
-            if avatar != nil || characterPresetID != nil {
+            if showsAvatar {
                 Button {
                     onOpenHub()
                 } label: {
@@ -155,6 +176,7 @@ struct HubIdentityCapsule: View {
                         }
                     }, active: true)
                     .contentShape(Circle())
+                    .overlay(alignment: .topTrailing) { pendingBadge }
                 }
                 .buttonStyle(.odPressable)
                 .zIndex(1)
@@ -181,15 +203,18 @@ struct HubIdentityCapsule: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, effectiveActivityText != nil ? 7 : 6)
                 .frame(minWidth: 56)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous)), active: avatar == nil && characterPresetID == nil)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous)), active: !showsAvatar)
                 .contentShape(Capsule())
-
+                .overlay(alignment: .topTrailing) {
+                    if !showsAvatar { pendingBadge }
+                }
             }
             .buttonStyle(.odPressable)
-            .accessibilityLabel(
-                effectiveActivityText.map { "\(displayName)，\($0)，打开枢纽" }
-                    ?? "\(displayName)，打开枢纽"
-            )
+            .accessibilityLabel([displayName, effectiveActivityText, L10n.string("打开枢纽")]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue(pendingActionCount > 0
+                ? L10n.format("待处理 %@ 件", String(pendingActionCount))
+                : "")
             .accessibilityIdentifier("topbar.identityCapsule")
         }
         .contextMenu {
@@ -229,6 +254,11 @@ struct HubIdentityCapsule: View {
                         .truncationMode(.tail)
                         .contentTransition(.numericText())
                 }
+            } else if activityText == "处理中" {
+                ProcessingStatusLabel(title: L10n.string(activityText))
+                    .font(.system(size: statusPointSize))
+                    .foregroundStyle(activityForeground)
+                    .lineLimit(1)
             } else {
                 Text(L10n.string(activityText))
                     .font(.system(size: statusPointSize))

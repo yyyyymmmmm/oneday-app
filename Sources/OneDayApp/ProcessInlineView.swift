@@ -1,6 +1,12 @@
+import Combine
 import OneDayCore
 import OneDayDesign
 import SwiftUI
+
+/// The reader sits directly on the chat background, including custom page colors.
+private func processText(_ contrast: ColorSchemeContrast) -> Color {
+    contrast == .increased ? DesignTokens.pageText : DesignTokens.pageHint
+}
 
 /// 过程折叠 chevron（2026-12-06）：单一「›」随展开
 /// 旋转 90° 朝下，与 iOS 原生 DisclosureGroup／ChatGPT
@@ -8,13 +14,14 @@ import SwiftUI
 /// 符号间硬切，展开收起时箭头瞬跳、不跟行高动画
 struct ProcessDisclosureChevron: View {
     let expanded: Bool
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Image(systemName: "chevron.right")
             .font(.caption.weight(.semibold))
-            .foregroundStyle(DesignTokens.tertiaryText)
-            .rotationEffect(.degrees(expanded ? 90 : 0))
-            .animation(MotionTokens.disclosure, value: expanded)
+            .foregroundStyle(processText(contrast))
+            .rotationEffect(.degrees(expanded ? 90 : direction == .rightToLeft ? 180 : 0))
             .accessibilityHidden(true)
     }
 }
@@ -79,7 +86,7 @@ struct ProcessInlineStep: Identifiable {
             at: Date(
                 timeIntervalSinceReferenceDate: step.at
             ),
-            symbol: step.kind == .progress
+            symbol: step.kind == .progress && step.toolName != nil
                 ? Self.symbol(forToolName: step.toolName) : nil,
             failed: step.failed
         )
@@ -107,368 +114,743 @@ struct ProcessInlineStep: Identifiable {
     }
 }
 
-/// 原地展开区：左竖引用线＋灰字分段（先生 2026-12-05
-/// 给图定版，DeepSeek 式）。摘要就绪时节数组替思考
-/// 原文，工具步仍同列在后；其余状态不显原文（占位
-/// 或空文案由调用方定，322）。
+/// 公开思考内容和工具共用一个原位阅读区。高度随文字、字号和可用空间变化。
 struct ProcessInlineContentView: View {
     let steps: [ProcessInlineStep]
     let emptyText: String
-    /// 直播态才自动跟随最新行（落定展开态内容静
-    /// 止、打开即从头看，不跟随）
     var followLive: Bool = false
+    var initialViewportHeight: CGFloat = 0
 
-    /// 思考块可见高上限（2026-12-06 照参考 App 逐
-    /// 帧实测：内容区约 150pt，超了块内滚动、不顶页）
-    static let maxVisibleHeight: CGFloat = 150
-    /// 底部淡出带高（参考帧末行淡出约一行）
-    private static let fadeHeight: CGFloat = 20
-    /// 贴底判定容差
-    private static let bottomTolerance: CGFloat = 8
-    /// 跟随滚动缓动（参考帧新行平滑跟进）
-    private static let followAnimation =
-        Animation.easeOut(duration: 0.25)
-
-    private static let scrollSpace = "thinking-content-scroll"
-    private static let bottomID = "thinking-content-bottom"
-
-    /// 块内滚动偏好键：底锚在滚动坐标系里的 maxY
-    /// 与可见高，两数定贴底/可滚动。
-    private struct ThinkingScrollBottomKey: PreferenceKey {
-        static var defaultValue: CGFloat { 0 }
-        static func reduce(
-            value: inout CGFloat, nextValue: () -> CGFloat
-        ) {
-            value = nextValue()
-        }
-    }
-
-    private struct ThinkingScrollHeightKey: PreferenceKey {
-        static var defaultValue: CGFloat { 0 }
-        static func reduce(
-            value: inout CGFloat, nextValue: () -> CGFloat
-        ) {
-            value = nextValue()
-        }
-    }
-
-    /// 手动上滑即停跟随、滑回底部即恢复（先生
-    /// 2026-12-06 补点；行托管换 rootView 不换根，
-    /// @State 随行键留存，行复用不串）
-    @State private var followEnabled = true
-    /// HQ 步截断：>12 步默认只显最后 10，点按全显
-    @State private var showAllSteps = false
-    /// H4：减弱动效开启时跟随滚动无动画直达底部。
+    @Environment(\.processInlineReader) private var storedReader
+    @Environment(\.pulsingProcessToolID) private var pulsingToolID
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isAtBottom = true
-    @State private var isScrollable = false
-    @State private var scrollPhase: ScrollPhase = .idle
-    @State private var scrollHeight: CGFloat = 0
-    @State private var bottomMaxY: CGFloat = 0
-
-    /// 内容代次：步数＋各步字数，思考原文流内
-    /// 增长即抬，跟随据此触发。
-    private var contentSignature: Int {
-        var total = steps.count * 997
-        for step in steps {
-            total += step.text.count
-                + (step.detail?.count ?? 0)
-        }
-        return total
-    }
-    /// H3：流式期隐藏思考原文。true 时思考步只出
-    /// 占位行（保留行位与步序、不露原文）；工具步
-    /// 照常（旁白段已不进过程区）。落定行默认
-    /// false——用户主动点开且摘要缺失时才显原文。
-    var hideThoughtText: Bool = false
-
-    /// 可见步：全步同列——思考步在直播态由步块渲
-    /// 染成占位行，不再整段过滤（整轮常驻口径：
-    /// 行位不许随相位消失）
-    private var visibleSteps: [ProcessInlineStep] {
-        steps
-    }
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var localReader = ProcessInlineReadingState()
+    @State private var availableHeight: CGFloat = 0
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                contentStack
-                Color.clear
-                    .frame(height: 0)
-                    .id(Self.bottomID)
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: ThinkingScrollBottomKey.self,
-                                value: geo.frame(
-                                    in: .named(Self.scrollSpace)
-                                ).maxY
-                            )
-                        }
-                    )
-            }
-            .coordinateSpace(name: Self.scrollSpace)
-            .frame(maxHeight: Self.maxVisibleHeight)
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: ThinkingScrollHeightKey.self,
-                        value: geo.size.height
-                    )
-                }
-            )
-            .mask { fadeMask }
-            .onPreferenceChange(
-                ThinkingScrollBottomKey.self
-            ) { maxY in
-                bottomMaxY = maxY
-                updateScrollState()
-            }
-            .onPreferenceChange(
-                ThinkingScrollHeightKey.self
-            ) { height in
-                scrollHeight = height
-                updateScrollState()
-            }
-            .onScrollPhaseChange { _, phase in
-                scrollPhase = phase
-                if phase == .idle {
-                    followEnabled = isAtBottom
-                }
-            }
-            .onChange(of: contentSignature) {
-                followLatest(using: proxy)
-            }
-            .onAppear {
-                followLatest(using: proxy, animated: false)
-            }
-        }
-        // 2026-12-12 先生令：展开区不要卡片/边框，
-        // 层级靠间距（DESIGN-PRINCIPLES §3）
-        .padding(.leading, OneDayMetrics.bubblePaddingH + OneDayMetrics.spacingSM)
+        let line = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith:
+            UITraitCollection(preferredContentSizeCategory: typeSize.contentSizeCategory)).lineHeight
+        ProcessInlineViewport(
+            document: ProcessInlineDocument(steps: steps, emptyText: emptyText, typeSize: typeSize, scheme: scheme,
+                                             pulsingToolID: reduceMotion ? nil : pulsingToolID),
+            reader: storedReader ?? localReader, live: followLive,
+            reduceMotion: reduceMotion, voiceOver: voiceOver, softenEdges: contrast != .increased && !voiceOver,
+            limit: ProcessInlineMetrics.limit(viewport: availableHeight > 0 ? availableHeight : initialViewportHeight, lineHeight: line),
+            availableHeight: $availableHeight
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-    }
-
-    /// 展开区本体（文案、折叠形态一律不动，只加
-    /// 块内滚动）：原 Group 内容原样下移至此。
-    private var contentStack: some View {
-        Group {
-            if visibleSteps.isEmpty {
-                Text(emptyText)
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.secondaryText)
-            } else {
-                // HQ 展开卡：thought 全文在上、步在下；
-                // 步 >12 只显最后 10 + 显示全部/收起。
-                // 直播占位态保原序（行位不跳）。
-                let thoughts = hideThoughtText
-                    ? [] : visibleSteps.filter { $0.kind == .thought }
-                let rest = hideThoughtText
-                    ? visibleSteps
-                    : visibleSteps.filter { $0.kind != .thought }
-                let shown = Array(rest.suffix(
-                    ReasoningPresentation.visibleStepCount(
-                        total: rest.count, showAll: showAllSteps
-                    )
-                ))
-                VStack(
-                    alignment: .leading,
-                    spacing: OneDayMetrics.spacingM
-                ) {
-                    ForEach(thoughts + shown) { step in
-                        ProcessInlineStepBlock(
-                            step: step,
-                            thoughtAsPlaceholder: hideThoughtText
-                        )
-                    }
-                    if let toggle = ReasoningPresentation
-                        .showAllTitle(
-                            total: rest.count,
-                            showAll: showAllSteps
-                        ) {
-                        Button(toggle) {
-                            showAllSteps.toggle()
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier(
-                            "chat.turnSteps.showAll"
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    /// 底部淡出罩：仅内容可滚动时淡出末行（参考帧
-    /// 末行淡出约一行高），内容短时不遮字。
-    private var fadeMask: some View {
-        Group {
-            if isScrollable, scrollHeight > 0 {
-                let start = max(
-                    0, 1 - Self.fadeHeight / scrollHeight
-                )
-                LinearGradient(
-                    stops: [
-                        .init(color: DesignTokens.scrimBlack, location: 0),
-                        .init(color: DesignTokens.scrimBlack, location: start),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-            } else {
-                Rectangle()
-            }
-        }
-    }
-
-    /// 滚动位置结算：贴底与否＋是否可滚动；只有
-    /// 用户手在滑（interacting/decelerating）时
-    /// 才动跟随开关，程序跟随滚动不反写。
-    private func updateScrollState() {
-        let atBottom = bottomMaxY - scrollHeight
-            <= Self.bottomTolerance
-        isAtBottom = atBottom
-        isScrollable = bottomMaxY
-            > scrollHeight + Self.bottomTolerance
-        if scrollPhase == .interacting
-            || scrollPhase == .decelerating {
-            followEnabled = atBottom
-        }
-    }
-
-    /// 跟随到最新行：直播态＋跟随开时才动；手动
-    /// 上滑已停跟随的不打扰，滑回底部再恢复。
-    private func followLatest(
-        using proxy: ScrollViewProxy, animated: Bool = true
-    ) {
-        guard followLive, followEnabled else { return }
-        // H4：减弱动效开启时无动画直达底部，不走 0.25s easeOut。
-        if animated, !reduceMotion {
-            withAnimation(Self.followAnimation) {
-                proxy.scrollTo(Self.bottomID, anchor: .bottom)
-            }
-        } else {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
-        }
     }
 }
 
-/// 过程一步的灰字块：思考段分段呈现，工具步紧凑
-/// 灰行（小图标＋标题＋细节）。失败只以文字呈现，
-/// 不标红（既有口径）。
+enum ProcessInlineMetrics {
+    /// A small landscape or keyboard-constrained list needs room for chat.
+    /// Larger type gets a larger share, still leaving the outer list usable.
+    nonisolated static let latestGutter: CGFloat = 50
+    nonisolated static func limit(viewport: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        let line = max(12, ceil(lineHeight))
+        guard viewport.isFinite, viewport > 0 else { return line * 10 }
+        let fraction = min(0.58, 0.36 + max(0, line - 18) * 0.009)
+        let desired = max(3 * line, viewport * fraction)
+        return floor(max(44, min(12 * line, viewport * 0.65, desired)))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var processInlineReader: ProcessInlineReadingState? = nil
+}
+
+/// Owned by the row ledger. Hosting cells may be replaced while the user
+/// reads earlier steps. Keep only a position, never any of the step text.
+@MainActor
+final class ProcessInlineReadingState {
+    private(set) var follows = false
+    private(set) var offset: CGFloat = 0
+    private var live: Bool?
+    private var settledAtEnd = false
+    private var anchor: (id: String, inset: CGFloat)?
+
+    func configure(live: Bool) {
+        guard self.live != live else { return }
+        let settling = self.live == true && !live
+        self.live = live
+        // The settled document can have a different length and step IDs.
+        // Retain the reader's edge or anchor until they move or collapse it.
+        settledAtEnd = settling && follows
+        follows = live
+        if settling { return }
+        offset = 0
+        anchor = nil
+    }
+
+    func pause(at y: CGFloat, origins: [String: CGFloat]) {
+        follows = false
+        settledAtEnd = false
+        offset = max(0, y)
+        let top = origins.filter { $0.value <= offset + 0.5 }.max { $0.value < $1.value }
+        anchor = top.map { ($0.key, offset - $0.value) }
+    }
+
+    func resume() {
+        follows = live == true
+        anchor = nil
+    }
+
+    func restoredOffset(origins: [String: CGFloat], maximum: CGFloat) -> CGFloat {
+        if settledAtEnd { return maximum }
+        let restored = anchor.flatMap { entry in origins[entry.id].map { $0 + entry.inset } }
+        return min(maximum, max(0, restored ?? offset))
+    }
+}
+
+private struct ProcessInlineDocument: Equatable {
+    let steps: [ProcessInlineStep]
+    let emptyText: String
+    let typeSize: DynamicTypeSize
+    let scheme: ColorScheme
+    let pulsingToolID: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.typeSize == rhs.typeSize && lhs.scheme == rhs.scheme && lhs.emptyText == rhs.emptyText
+            && lhs.pulsingToolID == rhs.pulsingToolID
+            && lhs.steps.elementsEqual(rhs.steps) { a, b in
+                a.id == b.id && a.kind == b.kind && a.text == b.text && a.detail == b.detail
+                    && a.symbol == b.symbol && a.failed == b.failed
+            }
+    }
+
+    private struct Origins: PreferenceKey {
+        static var defaultValue: [String: CGFloat] { [:] }
+        static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+        }
+    }
+
+    @MainActor func content(onOrigins: @escaping ([String: CGFloat]) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
+            if steps.isEmpty {
+                Text(emptyText).font(.subheadline).foregroundStyle(DesignTokens.pageHint)
+            }
+            ForEach(steps) { step in
+                ProcessInlineStepBlock(step: step, thoughtAsPlaceholder: step.kind == .thought && step.text.isEmpty)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: Origins.self,
+                                value: [step.id: geometry.frame(in: .named("inlineSteps")).minY])
+                        }
+                    }
+            }
+        }
+        .coordinateSpace(name: "inlineSteps")
+        .onPreferenceChange(Origins.self, perform: onOrigins)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        // Put the indent inside the document so a drag in the left margin
+        // scrolls the same text as a drag on a paragraph.
+        .padding(.leading, OneDayMetrics.bubblePaddingH + OneDayMetrics.spacingSM)
+        .textSelection(.enabled)
+        .environment(\.dynamicTypeSize, typeSize)
+        .environment(\.colorScheme, scheme)
+        .environment(\.pulsingProcessToolID, pulsingToolID)
+    }
+}
+
+private struct ProcessInlineViewport: UIViewControllerRepresentable {
+    let document: ProcessInlineDocument
+    let reader: ProcessInlineReadingState
+    let live: Bool
+    let reduceMotion: Bool
+    let voiceOver: Bool
+    let softenEdges: Bool
+    let limit: CGFloat
+    @Binding var availableHeight: CGFloat
+
+    func makeUIViewController(context: Context) -> ProcessInlineScrollController {
+        let controller = ProcessInlineScrollController()
+        updateUIViewController(controller, context: context)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: ProcessInlineScrollController, context: Context) {
+        controller.onAvailableHeight = { [binding = $availableHeight] height in
+            if abs(binding.wrappedValue - height) > 0.5 { binding.wrappedValue = height }
+        }
+        controller.softenEdges = softenEdges
+        controller.update(document: document, reader: reader, live: live,
+                          reduceMotion: reduceMotion, voiceOver: voiceOver)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController controller: ProcessInlineScrollController,
+                      context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: min(limit, controller.measuredHeight(width: width)))
+    }
+
+    static func dismantleUIViewController(_ controller: ProcessInlineScrollController, coordinator: ()) {
+        controller.detach()
+    }
+}
+
+/// The list owns a new outward drag at a document boundary. UIKit keeps
+/// the chosen owner until the finger lifts.
+final class ProcessReadingScrollView: UIScrollView {
+    func canPan(_ velocity: CGPoint) -> Bool {
+        let end = contentSize.height - bounds.height
+        guard isScrollEnabled, end > 0.5 else { return false }
+        if velocity == .zero { return contentOffset.y > 0.5 && contentOffset.y < end - 0.5 }
+        guard abs(velocity.y) > abs(velocity.x) else { return false }
+        return velocity.y > 0 ? contentOffset.y > 0.5 : contentOffset.y < end - 0.5
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer {
+            var movement = panGestureRecognizer.velocity(in: self)
+            let translation = panGestureRecognizer.translation(in: self)
+            if abs(movement.y) < 5, abs(translation.y) > abs(translation.x) { movement = translation }
+            guard canPan(movement) else { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+
+/// A single native scroll surface. The inner hosting controller measures the
+/// same stack it displays. Its document is never shortened to a step suffix.
+final class ProcessInlineScrollController: UIViewController, UIScrollViewDelegate {
+    let scroll = ProcessReadingScrollView()
+    private let host = UIHostingController(rootView: AnyView(EmptyView()))
+    private let latest = UIButton(type: .system)
+    private let positionMark = UIView()
+    private let edgeMask = CAGradientLayer()
+    var softenEdges = true
+    private var document: ProcessInlineDocument?
+    private var reader = ProcessInlineReadingState()
+    private var live = false
+    private var reduceMotion = false
+    private var voiceOver = false
+    private var positioned = false
+    private var interacting = false
+    private var layingOut = false
+    private var origins: [String: CGFloat] = [:]
+    private var fitted: CGSize?
+    private var outerObservations: [NSKeyValueObservation] = []
+    private weak var outer: UICollectionView?
+    private weak var readingOwner: ChatRootViewController?
+    private var reportedHeight: CGFloat = 0
+    var onAvailableHeight: ((CGFloat) -> Void)?
+    private var link: CADisplayLink?
+    private var maximum: CGFloat { max(0, scroll.contentSize.height - scroll.bounds.height) }
+    private var nearBottom: Bool {
+        // A few points of overflow must remain readable even on a very slow drag.
+        maximum - scroll.contentOffset.y <= min(8, maximum * 0.12)
+    }
+    private var touching: Bool { interacting || scroll.isDragging || scroll.isDecelerating }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        scroll.accessibilityIdentifier = "chat.turnSteps.viewport"
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.alwaysBounceVertical = false
+        scroll.isDirectionalLockEnabled = true
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.scrollsToTop = false
+        scroll.delegate = self
+        view.addSubview(scroll)
+        addChild(host)
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        scroll.addSubview(host.view)
+        host.didMove(toParent: self)
+        latest.setImage(UIImage(systemName: "arrow.down"), for: .normal)
+        latest.tintColor = DesignTokens.UI.settingsText
+        latest.backgroundColor = DesignTokens.UI.settingsSurface
+        latest.layer.cornerRadius = 22
+        latest.accessibilityIdentifier = "chat.turnSteps.latest"
+        latest.accessibilityLabel = L10n.string("回到最新")
+        latest.addTarget(self, action: #selector(jumpToLatest), for: .touchUpInside)
+        latest.isHidden = true
+        view.addSubview(latest)
+        positionMark.accessibilityIdentifier = "chat.turnSteps.position"
+        positionMark.isUserInteractionEnabled = false
+        positionMark.isAccessibilityElement = false
+        positionMark.backgroundColor = DesignTokens.UI.pageHint
+        positionMark.layer.cornerRadius = 1.5
+        positionMark.isHidden = true
+        view.addSubview(positionMark)
+    }
+
+    fileprivate func update(document: ProcessInlineDocument, reader: ProcessInlineReadingState,
+                            live: Bool, reduceMotion: Bool, voiceOver: Bool) {
+        loadViewIfNeeded()
+        let newReader = self.reader !== reader
+        if newReader || self.live != live {
+            stopFollowing()
+            if newReader {
+                origins = [:]
+                interacting = false
+            }
+            self.reader = reader
+            self.live = live
+            reader.configure(live: live)
+            positioned = false
+        }
+        self.reduceMotion = reduceMotion
+        if voiceOver && reader.follows {
+            // A reused controller can already be running VoiceOver when a
+            // new turn opens. Never inherit the previous document's offset.
+            reader.pause(at: newReader ? 0 : scroll.contentOffset.y, origins: newReader ? [:] : origins)
+        }
+        self.voiceOver = voiceOver
+        if self.document != document {
+            self.document = document
+            fitted = nil
+            host.rootView = AnyView(document.content { [weak self] origins in
+                guard let self, origins != self.origins else { return }
+                self.origins = origins
+                if !self.reader.follows { self.view.setNeedsLayout() }
+            })
+        }
+        view.setNeedsLayout()
+    }
+
+    /// Use the same text column for a live, settled or reopened document.
+    /// Showing the button never rewraps a line or covers a selected word.
+    private func documentWidth(in width: CGFloat) -> CGFloat {
+        max(1, width - ProcessInlineMetrics.latestGutter)
+    }
+
+    func measuredHeight(width availableWidth: CGFloat) -> CGFloat {
+        let width = documentWidth(in: availableWidth)
+        if let fitted, fitted.width == width { return fitted.height }
+        let natural = host.sizeThatFits(in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+        let height = max(1, ceil(natural.height))
+        fitted = CGSize(width: width, height: height)
+        return height
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard view.bounds.width > 0, view.bounds.height > 0 else { return }
+        measureAvailableSpace()
+        layingOut = true
+        scroll.frame = view.bounds
+        let height = measuredHeight(width: view.bounds.width)
+        let size = CGSize(width: view.bounds.width, height: height)
+        host.view.frame = CGRect(x: 0, y: 0, width: documentWidth(in: size.width), height: height)
+        if scroll.contentSize != size { scroll.contentSize = size }
+        let overflows = maximum > 0.5
+        if scroll.isScrollEnabled != overflows {
+            scroll.isScrollEnabled = overflows
+            // UIKit may cancel a drag without a deceleration callback when
+            // resize, settling or keyboard dismissal makes the document fit.
+            if !overflows { interacting = false }
+        }
+        latest.frame = CGRect(x: max(0, view.bounds.width - 46), y: max(0, view.bounds.height - 46),
+                              width: 44, height: 44)
+        layingOut = false
+        updateEdges()
+        guard !touching else { return }
+        if reader.follows {
+            follow(animated: positioned)
+        } else {
+            stopFollowing()
+            move(to: reader.restoredOffset(origins: origins, maximum: maximum))
+        }
+        positioned = true
+        updateLatest()
+    }
+
+    /// The collection view's insets include the composer and keyboard. Ignore
+    /// ordinary outer scroll offsets, which change on every drag frame.
+    private func measureAvailableSpace() {
+        guard let window = view.window else { return }
+        var ancestor = view.superview
+        while let parent = ancestor, !(parent is UICollectionView) { ancestor = parent.superview }
+        let list = ancestor as? UICollectionView
+        if outer !== list {
+            outer = list
+            outerObservations = []
+            if let list {
+                outerObservations = [
+                    list.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
+                        guard change.oldValue?.size != change.newValue?.size else { return }
+                        DispatchQueue.main.async { self?.viewIfLoaded?.setNeedsLayout() }
+                    },
+                    list.observe(\.contentInset) { [weak self] _, _ in
+                        DispatchQueue.main.async { self?.viewIfLoaded?.setNeedsLayout() }
+                    }
+                ]
+            }
+        }
+        let inset = list?.adjustedContentInset ?? window.safeAreaInsets
+        let height = floor((list?.bounds.height ?? window.bounds.height) - inset.top - inset.bottom)
+        guard height > 0, height != reportedHeight else { return }
+        reportedHeight = height
+        DispatchQueue.main.async { [weak self] in
+            guard let self, height == self.reportedHeight, self.viewIfLoaded?.window != nil else { return }
+            self.onAvailableHeight?(height)
+        }
+    }
+
+    private func move(to y: CGFloat) {
+        guard abs(scroll.contentOffset.y - y) > 0.25 else { return }
+        scroll.contentOffset.y = y
+    }
+
+    /// Fade only an edge with more text beyond it. The last line at the
+    /// bottom, short steps and the separate jump control stay fully opaque.
+    private func updateEdges() {
+        let height = scroll.bounds.height
+        // Unlike a transient scroll indicator, the quiet mark distinguishes
+        // a full document from a window into a longer one before first touch.
+        positionMark.isHidden = maximum <= 0.5 || height < 20
+        if !positionMark.isHidden {
+            let track = height - 6
+            let length = min(track * 0.88, max(16, track * height / scroll.contentSize.height))
+            let fraction = min(1, max(0, scroll.contentOffset.y / maximum))
+            positionMark.alpha = softenEdges ? 0.48 : 1
+            positionMark.frame = CGRect(x: max(0, scroll.bounds.width - 4), y: 3 + (track - length) * fraction,
+                                        width: 3, height: length)
+        }
+        guard softenEdges, maximum > 0.5, height >= 68 else {
+            scroll.layer.mask = nil
+            return
+        }
+        let fade = min(12, height * 0.12)
+        let top = min(fade, max(0, scroll.contentOffset.y)) / height
+        let bottom = min(fade, max(0, maximum - scroll.contentOffset.y)) / height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if scroll.layer.mask !== edgeMask {
+            let ink = UIColor.black.cgColor
+            let clear = UIColor.clear.cgColor
+            edgeMask.colors = [clear, ink, ink, clear]
+            scroll.layer.mask = edgeMask
+        }
+        edgeMask.frame = scroll.bounds
+        edgeMask.locations = [0, NSNumber(value: Double(top)), NSNumber(value: Double(1 - bottom)), 1]
+        CATransaction.commit()
+    }
+
+    private func updateLatest() {
+        latest.isHidden = !live || reader.follows || nearBottom || interacting
+        let holding = live && !reader.follows && (touching || !nearBottom)
+        let owner = holding ? outer?.delegate as? ChatRootViewController : nil
+        if owner !== readingOwner {
+            readingOwner?.setProcessReading(false, in: scroll)
+            readingOwner = owner
+            owner?.setProcessReading(true, in: scroll)
+        }
+    }
+
+    private func follow(animated: Bool) {
+        guard reader.follows, !touching else { return }
+        if !scroll.isTracking && (!animated || reduceMotion || voiceOver || abs(maximum - scroll.contentOffset.y) < 1) {
+            stopFollowing()
+            move(to: maximum)
+        } else if link == nil {
+            let target = DisplayTarget()
+            target.owner = self
+            let clock = CADisplayLink(target: target, selector: #selector(DisplayTarget.tick(_:)))
+            clock.add(to: .main, forMode: .common)
+            link = clock
+        }
+    }
+
+    @MainActor private final class DisplayTarget: NSObject {
+        weak var owner: ProcessInlineScrollController?
+        @objc func tick(_ clock: CADisplayLink) {
+            guard let owner else { clock.invalidate(); return }
+            owner.advance(clock)
+        }
+    }
+
+    private func advance(_ clock: CADisplayLink) {
+        guard reader.follows, !touching, view.window != nil else { stopFollowing(); return }
+        guard !scroll.isTracking else { return }
+        let remaining = maximum - scroll.contentOffset.y
+        if abs(remaining) < 1 || reduceMotion || voiceOver {
+            move(to: maximum)
+            stopFollowing()
+            return
+        }
+        let dt = min(0.05, max(1.0 / 120, clock.targetTimestamp - clock.timestamp))
+        move(to: scroll.contentOffset.y + remaining * CGFloat(1 - exp(-dt / 0.04)))
+    }
+
+    private func stopFollowing() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func jumpToLatest() {
+        if voiceOver {
+            // A deliberate jump is one navigation command. Subsequent
+            // announcements must not move the paragraph VoiceOver is reading.
+            stopFollowing()
+            move(to: maximum)
+            reader.pause(at: maximum, origins: origins)
+        } else {
+            reader.resume()
+            follow(animated: true)
+        }
+        updateLatest()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        interacting = true
+        stopFollowing()
+        reader.pause(at: scrollView.contentOffset.y, origins: origins)
+        updateLatest()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !layingOut else { return }
+        updateEdges()
+        guard touching || (voiceOver && !reader.follows) else { return }
+        reader.pause(at: scrollView.contentOffset.y, origins: origins)
+        updateLatest()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { finishDrag() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishDrag() }
+
+    private func finishDrag() {
+        interacting = false
+        if live && nearBottom && !voiceOver {
+            jumpToLatest()
+        } else {
+            reader.pause(at: scroll.contentOffset.y, origins: origins)
+            updateLatest()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        view.setNeedsLayout()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopFollowing()
+    }
+
+    func detach() {
+        readingOwner?.setProcessReading(false, in: scroll)
+        readingOwner = nil
+        stopFollowing()
+        outerObservations.removeAll()
+        onAvailableHeight = nil
+        scroll.delegate = nil
+    }
+}
+
+/// 只有打开中的真实工具会收到脉冲。历史记录和静态摘要不继承活动状态。
+private extension EnvironmentValues {
+    @Entry var pulsingProcessToolID: String? = nil
+}
+
+/// 摘要按段排版。正文里的短进度语没有工具图标，失败保留文字说明。
 struct ProcessInlineStepBlock: View {
     let step: ProcessInlineStep
-    /// 直播占位形态：思考步只出一行占位（保行位、
-    /// 不露原文）；落定/原文形态为 false
     var thoughtAsPlaceholder: Bool = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.pulsingProcessToolID) private var pulsingToolID
+    @ScaledMetric(relativeTo: .caption2) private var symbolWidth: CGFloat = 12
 
-    static func paragraphs(_ text: String) -> [String] {
+    nonisolated static let bulletWidth: CGFloat = 6
+    nonisolated static let bulletSpacing: CGFloat = 6
+
+    nonisolated static func paragraphs(_ text: String) -> [String] {
         text.components(separatedBy: "\n\n")
-            .map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
 
     var body: some View {
-        switch step.kind {
-        case .thought:
-            if thoughtAsPlaceholder {
-                // 直播占位行：圆点＋「思考中」一行——
-                // 行位与步序在，原文不露（H3 口径）
-                HStack(
-                    alignment: .firstTextBaseline,
-                    spacing: Self.bulletSpacing
-                ) {
+        Group {
+            switch step.kind {
+            case .thought:
+                HStack(alignment: .firstTextBaseline, spacing: Self.bulletSpacing) {
                     Text(verbatim: "•")
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
                         .frame(width: Self.bulletWidth)
                         .accessibilityHidden(true)
-                    Text(L10n.string("思考中"))
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            } else {
-                // 思考段前置圆点（DeepSeek 同式），段内多段落共用一点
-                HStack(
-                    alignment: .firstTextBaseline,
-                    spacing: Self.bulletSpacing
-                ) {
-                    Text(verbatim: "•")
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .frame(width: Self.bulletWidth)
-                        .accessibilityHidden(true)
-                    paragraphsView
-                }
-            }
-        case .progress:
-            HStack(
-                alignment: .top,
-                spacing: OneDayMetrics.spacingS
-            ) {
-                Image(systemName: step.symbol ?? "puzzlepiece.extension")
-                    .font(.caption2)
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                    .frame(width: 12)
-                    .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(step.text)
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let detail = step.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.subheadline)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .lineSpacing(2)
-                            .fixedSize(
-                                horizontal: false, vertical: true
-                            )
+                    if thoughtAsPlaceholder {
+                        Text(L10n.string("思考中"))
+                    } else {
+                        VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
+                            ForEach(Array(Self.paragraphs(step.text).enumerated()), id: \.offset) { _, paragraph in
+                                Text(verbatim: paragraph)
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("chat.thought.text")
+                            }
+                        }
                     }
                 }
-                Spacer(minLength: 0)
+            case .progress:
+                HStack(alignment: .firstTextBaseline, spacing: OneDayMetrics.spacingS) {
+                    if let symbol = step.symbol {
+                        Image(systemName: step.failed ? "exclamationmark.circle" : symbol)
+                            .font(.caption2)
+                            .frame(width: symbolWidth)
+                            .symbolEffect(.pulse, options: .nonRepeating.speed(0.8),
+                                          isActive: !step.failed && pulsingToolID == step.id)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: step.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = step.detail, !detail.isEmpty {
+                            Text(verbatim: detail)
+                                .font(.footnote)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
             }
         }
-    }
-
-    /// 圆点列宽与间距（行高合成同口径扣宽）
-    static let bulletWidth: CGFloat = 6
-    static let bulletSpacing: CGFloat = 6
-
-    private var paragraphsView: some View {
-            VStack(
-                alignment: .leading,
-                spacing: OneDayMetrics.spacingS
-            ) {
-                ForEach(
-                    Array(Self.paragraphs(step.text).enumerated()),
-                    id: \.offset
-                ) { _, paragraph in
-                    Text(paragraph)
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.subheadline)
+        .foregroundStyle(processText(contrast))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
+/// Only the dots redraw. Reserving three dots keeps the title and disclosure
+/// stationary, including at accessibility text sizes.
+struct ProcessingStatusLabel: View {
+    let title: String
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-/// 直播等待行（2026-12-12 照 HQ 抄核心面）：
-/// 回复下方「<agent> 正在思考…／正在<工具短语>…」，
-/// 计时前 10s 不显、≥10s「· M:SS」，≥60s 无
-/// running 步换 still 文案；正文开流整行消失
-/// （行构建门控＋此处 replying 空渲染双保险，
-/// 「回复中」态已删）。三点胶囊/glyph 按先生既令
-/// 不抄（删常转图标、静止静止），文案 shimmer 2s。
-/// 点击行内展开过程详情（既有形态保留）。
+    static func dots(at time: TimeInterval) -> String {
+        switch Int(floor(time / 0.375)) & 3 {
+        case 0: return "."
+        case 2: return "..."
+        default: return ".."
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(verbatim: title)
+            Text(verbatim: "...").hidden().overlay(alignment: .leading) {
+                if scenePhase == .active && !reduceMotion && !voiceOver && !savingPower {
+                    TimelineView(.periodic(from: .now, by: 0.375)) { tick in
+                        Text(verbatim: Self.dots(at: tick.date.timeIntervalSinceReferenceDate))
+                            .contentTransition(.identity)
+                    }
+                } else {
+                    Text(verbatim: "...")
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: title))
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+}
+
+/// 直播与历史使用相同的触控区域和排版。窄屏或较大的动态字号下，
+/// 时长和失败统计可独占下一行，避免挤掉动作名称。
+struct ProcessDisclosureHeader: View {
+    let title: String
+    let meta: String?
+    let expanded: Bool
+    let onToggle: (() -> Void)?
+    var failed: Bool = false
+    var shimmer: Color? = nil
+    var processing = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var accessibleTitle: Text {
+        Text(verbatim: [title, meta].compactMap { $0 }.joined(separator: "，"))
+    }
+
+    var body: some View {
+        if let onToggle {
+            Button {
+                Haptics.selection()
+                if reduceMotion || voiceOver || ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    onToggle()
+                } else {
+                    withAnimation(MotionTokens.disclosure) { onToggle() }
+                }
+            } label: { label }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibleTitle)
+            .accessibilityValue(L10n.string(expanded ? "已展开" : "已收起"))
+            .accessibilityHint(L10n.string(expanded ? "点按收起思考过程" : "点按展开思考过程"))
+        } else {
+            label.accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibleTitle)
+        }
+    }
+
+    private var label: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: OneDayMetrics.spacingXS) {
+                words(lines: 1)
+                if let meta { metadata("· \(meta)") }
+                if onToggle != nil { ProcessDisclosureChevron(expanded: expanded) }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            HStack(alignment: .firstTextBaseline, spacing: OneDayMetrics.spacingXS) {
+                VStack(alignment: .leading, spacing: 2) {
+                    words(lines: typeSize.isAccessibilitySize ? 4 : 2)
+                    if let meta { metadata(meta) }
+                }
+                if onToggle != nil { ProcessDisclosureChevron(expanded: expanded) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+        .foregroundStyle(processText(contrast))
+        .padding(.leading, OneDayMetrics.bubblePaddingH)
+        .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func words(lines: Int) -> some View {
+        if processing {
+            ProcessingStatusLabel(title: title).lineLimit(lines)
+        } else if let shimmer {
+            LiveShimmerText(text: title, bandColor: shimmer, lineLimit: lines)
+        } else {
+            Text(verbatim: title).lineLimit(lines)
+        }
+    }
+
+    private func metadata(_ value: String) -> some View {
+        Text(verbatim: value)
+            .font(.footnote)
+            .monospacedDigit()
+            .foregroundStyle(failed ? DesignTokens.dangerText
+                : processText(contrast))
+            .contentTransition(.identity)
+    }
+}
+
+/// 只让正在进行的公开步骤有动效。正文开始后若已有公开摘要，
+/// 同一行保留折叠入口，停止计时和微光。
 struct ChatLiveActivityFooter: View {
     let store: ChatLiveTurnStore
     let agentName: String
@@ -477,132 +859,119 @@ struct ChatLiveActivityFooter: View {
     let expanded: Bool
     let steps: [ProcessInlineStep]
     let onToggle: (() -> Void)?
-    /// 等待起点（HQ since：本轮首见）；nil 时以
-    /// 本行首现时刻计。elapsedOverride 供渲染测钉态。
     var startedAt: Date? = nil
     var elapsedOverride: TimeInterval? = nil
+    var showToolProgress: Bool = true
+    var processing = false
+    var initialViewportHeight: CGFloat = 0
 
     @State private var appearedAt = Date()
+    @State private var savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.scenePhase) private var scenePhase
 
-    private var toolPhrase: String? {
-        guard case .tool(let id) = store.activity() else {
+    enum Activity: Equatable {
+        case hidden, idle, thinking
+        case tool(id: String, phrase: String)
+
+        var running: Bool {
+            switch self {
+            case .hidden, .idle: return false
+            case .thinking, .tool: return true
+            }
+        }
+
+        var toolID: String? {
+            if case .tool(let id, _) = self { return id }
             return nil
         }
-        let tool = store.structureParts.first { $0.id == id }
-        return ToolCardClassifier.capsuleStatusPhrase(
-            forToolName: tool?.toolName ?? "",
-            preview: tool?.toolSummary ?? ""
-        )
+
+        var toolPhrase: String? {
+            if case .tool(_, let phrase) = self { return phrase }
+            return nil
+        }
     }
 
-    private var isReplying: Bool {
-        if case .replying = store.activity() { return true }
-        return store.hasOpenPublishedText
+    var canExpand: Bool {
+        onToggle != nil && steps.contains { step in
+            step.text.contains { !$0.isWhitespace } || step.detail?.isEmpty == false
+        }
+    }
+
+    var activity: Activity {
+        guard showsActivity else { return .idle }
+        // 不观察逐字正文或私有思考增量。
+        _ = store.structureGeneration
+        _ = store.summaryGeneration
+        if store.turnParts.isSettled { return canExpand ? .idle : .hidden }
+        if showToolProgress, let tool = store.structureParts.last(where: {
+            $0.kind == .tool && $0.isOpen && !ChatRowBuilder.isSilentTool($0.toolName)
+        }) {
+            return .tool(id: tool.id, phrase: ToolCardClassifier.capsuleStatusPhrase(
+                forToolName: tool.toolName ?? "", preview: tool.toolSummary ?? ""
+            ))
+        }
+        if store.hasOpenPublishedText { return canExpand ? .idle : .hidden }
+        return store.structureParts.contains { $0.kind == .thinking && $0.isOpen }
+            ? .thinking : .idle
+    }
+
+    private var allowsMotion: Bool {
+        scenePhase == .active && !reduceMotion && !voiceOver
+            && !savingPower && contrast != .increased && elapsedOverride == nil
     }
 
     var body: some View {
-        if showsActivity, isReplying {
-            EmptyView()
-        } else {
-            TimelineView(
-                .periodic(from: .now, by: 1)
-            ) { context in
-                content(now: context.date)
-            }
-        }
-    }
-
-    private func content(now: Date) -> some View {
-        let elapsed = elapsedOverride
-            ?? now.timeIntervalSince(startedAt ?? appearedAt)
-        let words = showsActivity
-            ? ReasoningPresentation.waitingWords(
-                agentName: agentName,
-                toolPhrase: toolPhrase,
-                hasSteps: steps.contains { $0.kind == .progress },
-                elapsed: elapsed
-            )
-            : phaseLabel
-        let timer = showsActivity
-            ? ReasoningPresentation.waitingTimer(elapsed: elapsed)
-            : nil
-        return VStack(
-            alignment: .leading,
-            spacing: expanded ? OneDayMetrics.spacingXS : 0
-        ) {
-            header(words: words, timer: timer)
-            if expanded {
-                ProcessInlineContentView(
-                    steps: steps,
-                    emptyText: L10n.string("思考中"),
-                    followLive: true,
-                    hideThoughtText: true
-                )
-                .transition(
-                    .opacity.combined(with: .move(edge: .top))
-                )
-            }
-        }
-        .animation(MotionTokens.disclosure, value: expanded)
-        .accessibilityIdentifier("chat.liveActivity")
-        .accessibilityLabel(
-            timer.map { "\(words) \($0)" } ?? words
-        )
-    }
-
-    private func header(words: String, timer: String?) -> some View {
-        Group {
-            if let onToggle {
-                Button {
-                    Haptics.selection()
-                    onToggle()
-                } label: { row(words: words, timer: timer) }
-                .buttonStyle(.plain)
-                .accessibilityValue(
-                    L10n.string(expanded ? "已展开" : "已收起")
-                )
-                .accessibilityHint(
-                    L10n.string(
-                        expanded
-                            ? "点按收起思考过程"
-                            : "点按展开思考过程"
-                    )
-                )
-            } else {
-                row(words: words, timer: timer)
-            }
-        }
-    }
-
-    private func row(words: String, timer: String?) -> some View {
-        HStack(spacing: OneDayMetrics.spacingXS) {
-            Group {
-                if showsActivity {
-                    LiveShimmerText(
-                        text: words,
-                        bandColor: DesignTokens.tertiaryText
-                    )
+        let phase = activity
+        let open = expanded && canExpand
+        if phase != .hidden {
+            VStack(alignment: .leading, spacing: open ? OneDayMetrics.spacingXS : 0) {
+                // 计时只刷新标题，不重建可滚动的摘要。
+                if phase.running, scenePhase == .active, elapsedOverride == nil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        header(phase, now: context.date)
+                    }
                 } else {
-                    Text(words)
+                    header(phase, now: Date())
+                }
+                if open {
+                    ProcessInlineContentView(
+                        steps: steps, emptyText: L10n.string("思考中"),
+                        followLive: !store.turnParts.isSettled, initialViewportHeight: initialViewportHeight
+                    )
+                    .environment(\.pulsingProcessToolID, allowsMotion ? phase.toolID : nil)
+                    .transition(.opacity)
                 }
             }
-            .font(.subheadline)
-            .foregroundStyle(DesignTokens.secondaryText)
-            .lineLimit(1)
-            if let timer {
-                Text(timer)
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                    .monospacedDigit()
-                    .lineLimit(1)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.liveActivity")
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             }
-            if onToggle != nil {
-                ProcessDisclosureChevron(expanded: expanded)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active { savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.leading, OneDayMetrics.bubblePaddingH)
-        .frame(minHeight: OneDayMetrics.minTapTarget)
-        .contentShape(Rectangle())
+    }
+
+    private func header(_ phase: Activity, now: Date) -> some View {
+        let elapsed = elapsedOverride ?? now.timeIntervalSince(startedAt ?? appearedAt)
+        let title = phase.running ? ReasoningPresentation.waitingWords(
+            agentName: agentName, toolPhrase: phase.toolPhrase,
+            hasSteps: steps.contains { $0.kind == .progress }, elapsed: elapsed
+        ) : phaseLabel
+        let timer = phase.running ? ReasoningPresentation.waitingTimer(elapsed: elapsed) : nil
+        let band = phase.toolID == nil ? DesignTokens.pageText : DesignTokens.accent
+        return ProcessDisclosureHeader(
+            title: title,
+            meta: timer.map { $0.hasPrefix("· ") ? String($0.dropFirst(2)) : $0 },
+            expanded: expanded && canExpand,
+            onToggle: canExpand ? onToggle : nil,
+            shimmer: phase.running && allowsMotion ? band : nil,
+            processing: processing && phase == .idle && !store.turnParts.isSettled && !store.hasOpenPublishedText
+        )
+        .accessibilityIdentifier(canExpand ? "chat.liveThinkingDisclosure" : "chat.liveActivityLabel")
     }
 }

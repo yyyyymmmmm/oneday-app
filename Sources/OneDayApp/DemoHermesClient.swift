@@ -73,14 +73,7 @@ struct DemoHermesClient: HermesClientProtocol {
         """)
     }
 
-    func models(config: ServerConfig, apiKey: String) async throws -> [String] {
-        ["hermes-agent"]
-    }
-
-    func capabilities(config: ServerConfig, apiKey: String) async throws -> CapabilitiesResponse { throw HermesError.demoLimitReached }
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse { throw HermesError.demoLimitReached }
-    func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse { throw HermesError.demoLimitReached }
-
     /// 演示上游候选（与网关别名 hermes-agent 分开：选择器里
     /// 只该出现这一组，含一个别名 deepseek-chat 供标注演示）
     func modelOptions(config: ServerConfig) async throws -> [String] {
@@ -183,7 +176,6 @@ struct DemoHermesClient: HermesClientProtocol {
         MainModelAssignment(owner: .gateway, model: "deepseek-flash")
     }
 
-    func forkServerSession(config: ServerConfig, apiKey: String, id: String, title: String?) async throws -> ServerSession { throw HermesError.demoLimitReached }
     func uploadCrashReports(config: ServerConfig, apiKey: String, reports: [CrashReportRecord]) async throws -> CrashReportsUploadReceipt { throw HermesError.demoLimitReached }
     func listServerCrashReports(config: ServerConfig, apiKey: String, limit: Int) async throws -> [ServerCrashReportItem] { throw HermesError.demoLimitReached }
     func memoryLayers(config: ServerConfig, apiKey: String) async throws -> [MemoryLayerSummary] { throw HermesError.demoLimitReached }
@@ -420,8 +412,6 @@ struct DemoHermesClient: HermesClientProtocol {
         return page.sessions.first { $0.id == id } ?? page.sessions[0]
     }
 
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws { throw HermesError.demoLimitReached }
-
     /// 演示建会话（0.21.0 旧注作废）：0.27.0 起无头
     /// 回退整类删除、链接失败整轮不发——演示若继续
     /// 抛错，旁聊在演示里将发不出任何消息；演示本
@@ -434,11 +424,6 @@ struct DemoHermesClient: HermesClientProtocol {
     func importServerSession(
         config: ServerConfig, requestID: String,
         expectedRevision: Int, sessionBody: [String: JSONValue]
-    ) async throws { throw HermesError.demoLimitReached }
-
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws { throw HermesError.demoLimitReached }
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
     ) async throws { throw HermesError.demoLimitReached }
 
     func sessionMessages(config: ServerConfig, id: String) async throws -> [SessionMessage] {
@@ -736,7 +721,6 @@ struct DemoHermesClient: HermesClientProtocol {
     func speak(config: ServerConfig, text: String) async throws -> SpeakResponse { throw HermesError.demoLimitReached }
 
     func registerPushToken(config: ServerConfig, body: PushTokenRegistrationBody) async throws -> PushTokenRegisteredResponse { throw HermesError.demoLimitReached }
-    func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? { nil }
     func pairingList(config: ServerConfig) async throws -> PairingListResponse { throw HermesError.demoLimitReached }
     func pairingApprove(config: ServerConfig, platform: String, requestID: String) async throws -> PairingApproveReceipt { throw HermesError.demoLimitReached }
     func pairingRevoke(config: ServerConfig, platform: String, userID: String) async throws { throw HermesError.demoLimitReached }
@@ -749,8 +733,8 @@ struct DemoHermesClient: HermesClientProtocol {
     func selectToolsetModel(config: ServerConfig, name: String, model: String) async throws { throw HermesError.demoLimitReached }
     func terminalBackends(config: ServerConfig) async throws -> TerminalBackends { throw HermesError.demoLimitReached }
     func selectTerminalBackend(config: ServerConfig, backend: String) async throws { throw HermesError.demoLimitReached }
-    func setReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate { throw HermesError.demoLimitReached }
-    func clearReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int) async throws -> ReactionUpdate { throw HermesError.demoLimitReached }
+    func setReaction(config: ServerConfig, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate { throw HermesError.demoLimitReached }
+    func clearReaction(config: ServerConfig, sessionID: String, rowID: Int) async throws -> ReactionUpdate { throw HermesError.demoLimitReached }
 
     func elevenLabsVoices(config: ServerConfig) async throws -> ElevenLabsVoicesResponse { throw HermesError.demoLimitReached }
 

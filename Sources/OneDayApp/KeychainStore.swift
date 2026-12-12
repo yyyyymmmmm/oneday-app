@@ -8,13 +8,11 @@ import KeychainAccess
 /// 凭据键名：连接页写入、AppState 读取，键名集中在此一处。
 enum CredentialKey {
     static let baseURL = "server.baseURL"
-    /// 登录账号：密码登录成功时写入，重连/重登时回显；
-    /// 密钥登录不涉账号、不写本键；断开连接随三件套一并清除
+    /// 登录成功时保存的面板账号。
     static let username = "auth.username"
     static let password = "auth.password"
     static let apiKey = "api.key"
-    /// Hermes 本体密码会话 AT/RT（JSON）；新服模式
-    /// 下替代 api.key，断开连接一并清除。
+    /// Dashboard 访问令牌与刷新令牌。
     static let passwordSession = "auth.passwordSession"
     static let all = [baseURL, username, password, apiKey, passwordSession]
 }
@@ -34,9 +32,7 @@ enum IdentityKey {
     static let mainServerSeeded = "identity.mainServerSeeded"
 }
 
-/// Keychain 封装（#20 真切流至 KeychainAccess 4.2.2，保持原 Service/Account 键名无感继承老登录态）。
-/// 服务器地址、面板账号密码、API 密钥只许存这里，不进
-/// UserDefaults / SwiftData / 文件（沿礼记凭据纪律）。
+/// 密码和登录令牌使用系统钥匙串保管。地址与账号另有本地回填记录。
 enum KeychainStore {
     private static let service = "site.didichou.oneday"
 

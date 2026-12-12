@@ -166,12 +166,4 @@ struct ScriptedBridgeClient: OneDayBridgeClientProtocol {
         script.generationInfoCount += 1
         throw stub
     }
-
-    // MARK: - 交付
-
-    func delivery(
-        config: ServerConfig, id: String
-    ) async throws -> BridgeDelivery {
-        throw stub
-    }
 }

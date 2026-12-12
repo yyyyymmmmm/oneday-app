@@ -3,18 +3,15 @@ import CryptoKit
 import OneDayCore
 import SwiftUI
 
-/// 三步探活的步骤口径：连接页与设置页「重新测试连接」共用。
+/// 连通性和 Dashboard 会话分别检测。
 enum ProbeStep: Int, CaseIterable {
     case health
     case login
-    case apiKey
 
     var label: String {
         switch self {
         case .health: return L10n.string("健康检查")
-        case .login: return L10n.string("登录面板")
-        // 实现上验 Bearer；对用户统一叫「验证登录」——密码权威下不说密钥
-        case .apiKey: return L10n.string("验证登录")
+        case .login: return L10n.string("验证登录")
         }
     }
 }
@@ -59,14 +56,11 @@ final class AppState {
     /// 对话网关鉴权异常常驻提示（控制面通、但对话面 401 且自动换票失败时置位，
     /// 由 ChatView 顶部常驻修复条呈现，绝不 5 秒自消掩盖故障）
     var gatewayAuthIssueMessage: String?
-    /// 会话期对话密钥（Observable 真源）。Keychain 变更不会触发 SwiftUI 刷新，
-    /// 只读钥匙串会导致「刚验证成功、点测试又显示缺钥」的假状态。
+    /// 当前 Bearer 凭据的内存镜像。聊天由 Dashboard 会话签发 WebSocket 票据。
     private(set) var sessionAPIKey: String?
     /// 会话期面板密码（与 sessionAPIKey 同口径，供静默换票；不进日志）
     private(set) var sessionPassword: String?
-    /// 新本体密码会话（密码管全部）：AT 直授权网关，
-    /// sessionAPIKey 镜像 AT 供全 App Bearer 口径不变；
-    /// 无密码会话时恒 nil（密钥登录走自备钥匙）。
+    /// Dashboard 密码会话的访问令牌与刷新令牌。仅返回 Cookie 的部署可为空。
     private(set) var passwordSession: PasswordSessionTokens?
     /// 刚验证成功后的宽限期：禁止后台 401 误触发软登出清空刚写入的凭据
     private var credentialsGraceUntil: Date?
@@ -112,12 +106,11 @@ final class AppState {
         noteGatewaySyncChanged()
     }
 
-    func consumePendingSnapshotSessionIDs() -> Set<String> {
-        defer { pendingSnapshotSessionIDs = [] }
-        return pendingSnapshotSessionIDs
+    func finishSnapshot(sessionID: String, ticket: UUID) {
+        if gatewaySync.snapshotPersisted(sessionID, ticket: ticket) {
+            pendingSnapshotSessionIDs.remove(sessionID)
+        }
     }
-    /// 上次对话网关就绪探测时刻（防高频重复探活）
-    private var lastGatewayReadinessCheckAt: Date?
 
     private enum SilentReloginOutcome {
         case succeeded
@@ -177,10 +170,11 @@ final class AppState {
     func mergeApprovalHistory(_ records: [ExecApprovalRecord], persist: Bool = true) {
         var merged = Dictionary(hubRecentToolDecisions.map { ($0.runRequestKey, $0) }, uniquingKeysWith: { first, _ in first })
         for record in records where !record.isPending {
-            let pending = runLedger.entries.first { $0.runID == record.runID }?.pendingApprovals.first { $0.prompt.requestID == record.id }
+            let pending = runLedger.entries.first { $0.runID == record.runID && $0.sessionID == record.sessionID }?
+                .pendingApprovals.first { $0.prompt.requestID == record.id }
             if persist, let run = record.runID, let pending,
                record.decidedAt.map({ $0 >= pending.createdAt.timeIntervalSince1970 }) ?? true {
-                runLedger.clearApproval(runID: run, requestID: record.id)
+                runLedger.clearApproval(runID: run, requestID: record.id, sessionID: record.sessionID)
             }
             if !persist, merged[record.runRequestKey] != nil { continue }
             merged[record.runRequestKey] = record
@@ -204,7 +198,8 @@ final class AppState {
             $0.requestID == requestID && $0.runID == runID
         }
         if let runID {
-            let accepted = runLedger.clearApproval(runID: runID, requestID: requestID, sequence: sequence)
+            let accepted = runLedger.clearApproval(runID: runID, requestID: requestID,
+                                                    sessionID: existing?.sessionID, sequence: sequence)
             if sequence != nil && !accepted { return }
         }
         guard let existing else { return }
@@ -232,48 +227,17 @@ final class AppState {
     func refreshAgentStatus() async {
         agentStatusPhrase = nil
     }
-    /// AI 自反应能力结论（DESIGN §432）：外观页
-    /// 「AI 反应」开关行的显隐单读此值——判定单源
-    /// 在 Core CapabilityNegotiation，本处只持有最
-    /// 近一次回读结论（按服务器落盘，换服务器不
-    /// 串）；未探得恒 unknown＝行不出（僵尸禁令）
-    private(set) var selfReactionsAvailability:
-        CapabilityAvailability = .unknown
-
-    private static func storedSelfReactionsAvailability(
-        for base: String?
-    ) -> CapabilityAvailability {
-        AppPreferences.selfReactionsAvailability(for: base)
+    /// 产品能力只承认当前账号的 Dashboard 明示信息；未声明时保持未知。
+    private var dashboardCapabilities: CapabilitiesResponse?
+    var selfReactionsAvailability: CapabilityAvailability {
+        CapabilityNegotiation.selfReactionsAvailability(dashboardCapabilities)
     }
 
-    private static func storeSelfReactionsAvailability(
-        _ verdict: CapabilityAvailability, for base: String
-    ) {
-        AppPreferences.setSelfReactionsAvailability(verdict, for: base)
-    }
-
-    /// AI 自反应能力回读（§432）：外观页出现时
-    /// 调——已判 available 不重探（省一记 GET），
-    /// 其余态（未探/曾判无）每次重探：服务端后升
-    /// 级（部署包 1.8.0 应用）时用户重进外观即自
-    /// 愈见行。失败静默保旧结论（呈现降级不报
-    /// 错，§394 口径）；演示模式假客户端抛错同理
-    /// 恒保 unknown、行不出
     func refreshSelfReactionsAvailability() async {
-        guard selfReactionsAvailability != .available,
-              let config,
-              let caps = try? await performGateway({ client, cfg, apiKey in
-                  try await client.capabilities(config: cfg, apiKey: apiKey)
-              })
-        else { return }
-        let verdict =
-            CapabilityNegotiation.selfReactionsAvailability(caps)
-        selfReactionsAvailability = verdict
-        Self.storeSelfReactionsAvailability(
-            verdict, for: config.baseString
-        )
+        await refreshModelCatalog()
     }
-    /// 对话模型 id：探活第三步从 /v1/models 取第一个，缺失时回退实测值
+
+    /// 服务器未指定具体模型时使用内置代理别名。
     private(set) var modelID: String = "hermes-agent"
     // MARK: - §153 本会话模型（顶栏包 B1/B2/B4）
 
@@ -514,15 +478,14 @@ final class AppState {
             self?.noteGatewaySnapshotNeeded(
                 sessionID: sessionID)
         }
-        gatewaySync.onServerRequest = { [weak self] method, sessionID, params in
-            self?.recordCanonicalServerRequest(
-                method: method, storedSessionID: sessionID, params: params)
-        }
+        installPromptHandlers()
         // onReady 接线（旧口径无人赋值、恢复信号断）：
         // publish 即递增 epoch，ChatView 踢泵续发
         // 停泊条目，不等任何固定钟。
         gatewaySync.onReady = { [weak self] in
+            self?.gatewayAuthIssueMessage = nil
             self?.gatewayReadyEpoch += 1
+            self?.resumePendingPromptSessions()
         }
         gatewaySync.start(
             config: config,
@@ -539,14 +502,25 @@ final class AppState {
     /// performAdmin 走 refresh 重试一次（会话验证
     /// 收进票据步，抄 HQ，无 bootstrap 探钥链）。
     func mintGatewayTicketSingleFlight() async throws -> String {
-        if let existing = gatewayTicketTask {
-            return try await existing.value
-        }
         let generation = accountGeneration
+        if let existing = gatewayTicketTask {
+            let ticket = try await existing.value
+            guard generation == accountGeneration else { throw CancellationError() }
+            return ticket
+        }
         let task = Task<String, Error> { @MainActor in
+            try Task.checkCancellation()
+            guard generation == self.accountGeneration else { throw CancellationError() }
             self.restoreSessionCookiesFromKeychain()
-            return try await self.performAdmin { client, cfg in
-                try await client.issueWebSocketTicket(config: cfg)
+            do {
+                return try await self.performAdmin { client, cfg in
+                    try await client.issueWebSocketTicket(config: cfg)
+                }
+            } catch {
+                if generation == self.accountGeneration {
+                    self.noteDashboardAuthFailureIfNeeded(error)
+                }
+                throw error
             }
         }
         gatewayTicketTask = task
@@ -555,7 +529,9 @@ final class AppState {
                 gatewayTicketTask = nil
             }
         }
-        return try await task.value
+        let ticket = try await task.value
+        guard generation == accountGeneration else { throw CancellationError() }
+        return ticket
     }
 
     /// cookie 回装：Keychain AT/RT → 传输层 jar。
@@ -585,43 +561,155 @@ final class AppState {
         KeychainStore.savePasswordSession(jarTokens)
     }
 
-    /// Approval/clarify prompts are durable ledger state, not
-    /// foreground-view state: a background thread must still show
-    /// and answer them after navigation or relaunch.
-    func recordCanonicalServerRequest(
-        method: String, storedSessionID: String,
-        params: [String: Any]
-    ) {
-        let candidates = runLedger.entries
-            .filter { $0.sessionID == storedSessionID && $0.runID != nil }
-            .sorted { $0.submittedAt < $1.submittedAt }
-        guard let entry = candidates.first(where: { !$0.queueHeld })
-                ?? candidates.first,
-              let admissionID = entry.runID else { return }
-        let generation = (params["execution_generation"] as? NSNumber)?.intValue
-            ?? entry.executionGeneration
-            ?? gatewaySync.attachedSession(
-                storedSessionID: storedSessionID)?.generation
-        if method == "approval",
-           let requestID = params["request_id"] as? String {
-            runLedger.setApproval(RunApprovalPrompt(
-                requestID: requestID,
-                command: params["command"] as? String ?? "",
-                description: params["description"] as? String
-                    ?? L10n.string("需要你确认执行此操作"),
-                choices: params["choices"] as? [String]
-                    ?? ["once", "session", "deny"],
-                executionGeneration: generation), runID: admissionID)
-            liveActivityPhrase = "需要批准"
-        } else if method == "clarify",
-                  let first = (params["questions"] as? [[String: Any]])?.first,
-                  let qid = first["qid"] as? String {
-            runLedger.setClarify(RunClarifyPrompt(
-                requestID: qid,
-                question: first["question"] as? String ?? "",
-                options: first["choices"] as? [String] ?? [],
-                executionGeneration: generation), runID: admissionID)
-            liveActivityPhrase = "等待选择"
+    /// The replay ring carries no new event when another client has already
+    /// answered. Reattach pending cards first, one session at a time.
+    private func resumePendingPromptSessions() {
+        let owner = accountGeneration
+        let epoch = gatewayReadyEpoch
+        let sessions = Set(runLedger.entries.filter {
+            $0.runID != nil && (!$0.pendingApprovals.isEmpty || $0.pendingClarify != nil)
+        }.map(\.sessionID))
+        guard !sessions.isEmpty else { return }
+        Task { [weak self] in
+            for session in sessions {
+                guard let self, self.accountGeneration == owner,
+                      self.gatewayReadyEpoch == epoch, self.gatewaySync.isReady else { return }
+                _ = await self.gatewaySync.attach(storedSessionID: session)
+            }
+        }
+    }
+
+    // Prompts belong to the admitted turn, even if no chat view is mounted.
+    func installPromptHandlers() {
+        let owner = accountGeneration
+        gatewaySync.onServerRequest = { [weak self] sessionID, request in
+            guard let self, self.accountGeneration == owner else { return }
+            self.recordCanonicalServerRequest(request, storedSessionID: sessionID)
+        }
+        gatewaySync.onPromptEvent = { [weak self] event in
+            guard let self, self.accountGeneration == owner else { return }
+            self.recordPromptEvent(event)
+        }
+        gatewaySync.onPromptSnapshot = { [weak self] stored, snapshot in
+            guard let self, self.accountGeneration == owner else { return }
+            self.restorePromptSnapshot(stored, snapshot: snapshot)
+        }
+        gatewaySync.onOpenRequests = { [weak self] stored, requests, seq in
+            guard let self, self.accountGeneration == owner else { return }
+            self.restoreOpenRequests(stored, requests: requests, through: seq)
+        }
+    }
+
+    /// A receipt, event or snapshot must uniquely identify the turn. Never
+    /// assign a question to the oldest run just because it's still in the ledger.
+    private func promptEntry(_ stored: String, admission: String?, generation: Int?,
+                             pending: [CanonicalPendingAdmission]? = nil) -> RunLedgerEntry? {
+        let started = (pending ?? gatewaySync.attachedSession(storedSessionID: stored)?.pending ?? [])
+            .filter { $0.status == .started && !$0.steering }
+        let target = admission ?? (started.count == 1 ? started.first?.admissionID : nil)
+        let candidates = runLedger.entries.filter { entry in
+            guard entry.sessionID == stored, let run = entry.runID, !run.isEmpty,
+                  !entry.stopRequested, !entry.queueHeld, target == nil || target == run else { return false }
+            if let generation, let gen = entry.executionGeneration, generation != gen { return false }
+            return true
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    private func putPrompt(_ prompt: CanonicalPendingPrompt, in entry: RunLedgerEntry, sequence: Int? = nil) {
+        guard let run = entry.runID else { return }
+        switch prompt {
+        case .approval(let value):
+            guard !hubRecentToolDecisions.contains(where: {
+                $0.sessionID == entry.sessionID && $0.runID == run && $0.id == value.requestID
+            }) else { return }
+            runLedger.setApproval(value, runID: run, sessionID: entry.sessionID, sequence: sequence)
+        case .clarify(let value):
+            runLedger.setClarify(value, runID: run, sessionID: entry.sessionID, sequence: sequence)
+        }
+    }
+
+    func recordCanonicalServerRequest(_ request: GatewayOpenRequest, storedSessionID: String) {
+        guard request.sessionID == storedSessionID || request.sessionID == gatewaySync.attachedSession(
+                storedSessionID: storedSessionID)?.runtimeID,
+              let entry = promptEntry(storedSessionID, admission: request.admissionID,
+                                      generation: request.prompts.first?.generation) else { return }
+        for prompt in request.prompts { putPrompt(prompt, in: entry) }
+    }
+
+    func recordPromptEvent(_ event: CanonicalLiveEvent) {
+        guard let envelope = event.envelope else { return }
+        let session = event.sessionID
+        switch envelope.event {
+        case .approvalRequest, .clarifyRequest:
+            guard let entry = promptEntry(session, admission: event.admissionID, generation: event.generation)
+            else { return }
+            if case .approvalRequest(let prompt) = envelope.event {
+                putPrompt(.approval(prompt), in: entry, sequence: event.seq)
+            } else if case .clarifyRequest(let prompt) = envelope.event {
+                putPrompt(.clarify(prompt), in: entry, sequence: event.seq)
+            }
+        case .approvalResponded, .clarifyResponded:
+            guard let id = event.settledPromptID else { return }
+            let bare = event.cancelledRequestMethod != nil
+            let eligible = runLedger.entries.filter { entry in
+                guard entry.sessionID == session, entry.runID != nil,
+                      event.admissionID == nil || entry.runID == event.admissionID,
+                      entry.executionGeneration == nil || event.generation == nil ||
+                        event.generation == entry.executionGeneration else { return false }
+                if case .approvalResponded = envelope.event {
+                    return entry.pendingApprovals.contains {
+                        bare ? $0.prompt.serverRequestID == id :
+                            ($0.prompt.serverRequestID == nil && $0.prompt.requestID == id)
+                    }
+                }
+                return entry.clarifications.contains {
+                    bare ? $0.serverRequestID == id : ($0.serverRequestID == nil && $0.requestID == id)
+                }
+            }
+            guard eligible.count == 1, let entry = eligible.first, let run = entry.runID else { return }
+            if case .approvalResponded(_, let choice) = envelope.event {
+                guard let prompt = entry.pendingApprovals.first(where: {
+                    bare ? $0.prompt.serverRequestID == id : $0.prompt.requestID == id
+                })?.prompt else { return }
+                let record = hubLiveToolApprovals.first {
+                    $0.runID == run && $0.sessionID == session && $0.id == prompt.requestID
+                }
+                clearHubLiveToolApproval(requestID: prompt.requestID, runID: run, sequence: event.seq,
+                    decidedChoice: choice.flatMap { prompt.choices.contains($0) ? $0 : nil },
+                    confirmedRecord: record)
+            } else {
+                runLedger.clearClarify(runID: run, requestID: bare ? nil : id,
+                    sessionID: session, serverRequestID: bare ? id : nil, sequence: event.seq)
+            }
+        default: break
+        }
+    }
+
+    func restorePromptSnapshot(_ stored: String, snapshot: CanonicalSessionSnapshot) {
+        guard snapshot.storedID == nil || snapshot.storedID == stored else { return }
+        if let prompts = snapshot.prompts,
+           let entry = promptEntry(stored, admission: nil, generation: snapshot.generation, pending: snapshot.pending) {
+            runLedger.restorePrompts(for: entry, canonical: prompts, bare: nil, through: snapshot.lastSequence)
+        }
+        if let requests = snapshot.openRequests {
+            restoreOpenRequests(stored, requests: requests, through: snapshot.lastSequence,
+                                generation: snapshot.generation, pending: snapshot.pending)
+        }
+    }
+
+    private func restoreOpenRequests(_ stored: String, requests: [GatewayOpenRequest], through seq: Int?,
+                                     generation: Int? = nil, pending: [CanonicalPendingAdmission]? = nil) {
+        let runtime = gatewaySync.attachedSession(storedSessionID: stored)?.runtimeID
+        var byTurn: [String: [CanonicalPendingPrompt]] = [:]
+        for request in requests where request.sessionID == stored || request.sessionID == runtime {
+            guard let entry = promptEntry(stored, admission: request.admissionID,
+                  generation: request.prompts.first?.generation ?? generation, pending: pending) else { return }
+            byTurn[entry.userEntryID, default: []] += request.prompts
+        }
+        for entry in runLedger.entries where entry.sessionID == stored && entry.runID != nil {
+            if let generation, let gen = entry.executionGeneration, gen != generation { continue }
+            runLedger.restorePrompts(for: entry, canonical: nil, bare: byTurn[entry.userEntryID] ?? [], through: seq)
         }
     }
 
@@ -752,7 +840,7 @@ final class AppState {
         let generation = accountGeneration
         runningThreadIDs.insert(threadID)
         backgroundRunWatchers[threadID] = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.accountGeneration == generation else { return }
             defer {
                 if !Task.isCancelled && self.accountGeneration == generation {
                     self.backgroundRunWatchers[threadID] = nil
@@ -760,9 +848,16 @@ final class AppState {
             }
             guard let entry = self.runLedger.entries(
                 forThreadID: threadID
-            ).first(where: { $0.runID == admissionID }) else {
+            ).first(where: { $0.runID == admissionID && $0.sessionID == storedSessionID }) else {
                 self.runningThreadIDs.remove(threadID)
                 return
+            }
+            @MainActor func stillWatching() -> Bool {
+                !Task.isCancelled && self.accountGeneration == generation && self.config == config
+                    && self.runLedger.entries(forThreadID: threadID).contains {
+                        $0.runID == admissionID && $0.sessionID == storedSessionID
+                            && $0.userEntryID == entry.userEntryID
+                    }
             }
             let ledger = self.sharedLedgerStore()
             ledger.openArchive(config)
@@ -771,32 +866,36 @@ final class AppState {
             }?.lastProgressSequence ?? -1
             while !Task.isCancelled,
                   self.accountGeneration == generation {
-                guard self.runLedger.entries(forThreadID: threadID)
-                    .contains(where: { $0.runID == admissionID })
-                else {
+                guard stillWatching() else {
                     // 账已被别处落定摘除：转圈随之收口
                     self.runningThreadIDs.remove(threadID)
                     return
                 }
                 self.startGatewaySyncIfNeeded()
-                _ = await self.gatewaySync.waitReady(seconds: 8)
-                _ = await self.gatewaySync.attach(
-                    storedSessionID: storedSessionID)
+                guard await self.gatewaySync.waitReady(seconds: 8), stillWatching(),
+                      await self.gatewaySync.attach(storedSessionID: storedSessionID) != nil else {
+                    guard stillWatching() else { return }
+                    try? await Task.sleep(for: .seconds(3))
+                    continue
+                }
+                guard stillWatching() else { return }
                 // receipt 兜底：终态帧丢了也以服务端
                 // 账本命运收口（只判终态、不判死未知态）
                 if let receipt = await self.gatewaySync.receipt(
                     storedSessionID: storedSessionID,
                     admissionID: admissionID
                 ), receipt.status.isTerminal {
+                    guard stillWatching() else { return }
                     let kind = receipt.terminalKind(
                         stopRequested: entry.stopRequested
                     )
                     self.finishBackgroundRun(
                         threadID: threadID,
-                        failed: kind == .failed || kind == .cancelled
+                        failed: kind == .failed || kind == .interrupted || kind == .cancelled
                     )
                     return
                 }
+                guard stillWatching() else { return }
                 let outcome = await self.followBackgroundRunEvents(
                     threadID: threadID,
                     admissionID: admissionID,
@@ -846,7 +945,7 @@ final class AppState {
                 guard !Task.isCancelled,
                       self.accountGeneration == generation,
                       self.runLedger.entries(forThreadID: threadID)
-                          .contains(where: { $0.runID == admissionID })
+                          .contains(where: { $0.runID == admissionID && $0.sessionID == storedSessionID && $0.userEntryID == entry.userEntryID })
                 else { return (false, cursor) }
                 guard CanonicalEventGuard.admits(
                     event, admissionID: admissionID,
@@ -854,24 +953,31 @@ final class AppState {
                 if let seq = event.seq {
                     cursor = max(cursor, seq)
                 }
+                if event.type == "session.info", event.running == false {
+                    // Recheck this admission. Idle alone cannot settle a queued or unrelated turn.
+                    if let receipt = await self.gatewaySync.receipt(
+                        storedSessionID: storedSessionID, admissionID: admissionID
+                    ), receipt.status.isTerminal, !Task.isCancelled,
+                       self.accountGeneration == generation,
+                       self.runLedger.entries(forThreadID: threadID).contains(where: { $0.runID == admissionID && $0.sessionID == storedSessionID && $0.userEntryID == entry.userEntryID }) {
+                        let kind = receipt.terminalKind(stopRequested: entry.stopRequested)
+                        self.finishBackgroundRun(threadID: threadID,
+                                                 failed: kind == .failed || kind == .interrupted || kind == .cancelled)
+                        return (true, cursor)
+                    }
+                    return (false, cursor)
+                }
                 if let envelope = event.envelope {
                     ledger.recordProgress(
                         envelope, entry: entry, config: config)
                     if case .terminal(let kind, _) = envelope.event {
                         self.finishBackgroundRun(
                             threadID: threadID,
-                            failed: kind == .failed
+                            failed: kind == .failed || kind == .interrupted
                                 || kind == .cancelled
                         )
                         return (true, cursor)
                     }
-                } else if event.type == "session.info",
-                          event.running == false,
-                          event.admissionID == admissionID {
-                    self.finishBackgroundRun(
-                        threadID: threadID, failed: false
-                    )
-                    return (true, cursor)
                 }
             }
             return (false, cursor)
@@ -904,12 +1010,12 @@ final class AppState {
     /// 可切换模型目录（0.2.4 根治）：候选只许来自上游——
     /// /api/model/options 正规端点优先，为空回落「用量 ∪
     /// 当前值」，且硬排除网关别名（见 ModelCatalog）。0.2.2
-    /// 把网关 /v1/models 的别名并进候选是 bug，已撤销
+    /// 把内置代理别名并进候选是 bug，已撤销
     var availableModels: [String] = []
     /// 具名服务商模型总数（§119 未配模型判定用，随
     /// 目录刷新从 config 派生；nil＝还没读到配置）
     var providerModelTotal: Int?
-    /// 网关别名集（/v1/models 返回的 id，如 hermes-agent）：
+    /// 网关别名集（如 hermes-agent）：
     /// 是客户端调网关时填的模型名、不是上游模型；只许在
     /// 连接信息里只读出现，永不进默认模型候选
     var gatewayAliases: Set<String> = []
@@ -960,7 +1066,7 @@ final class AppState {
     let deviceLeasePoller = DeviceLeasePoller()
 
     /// 本人裁决集（0.36.5，审批联动 C 部）：本人在
-    /// App 内批准/驳回过的 write-gate 记录 id——其裁
+    /// App 内批准/驳回过的审批记录 id——其裁
     /// 决回执通知一到即自动消账（Core ApprovalReso-
     /// lution 判定、OverviewBridgeStore 执行）。落
     /// UserDefaults 是为跨重启仍认账（回执可能晚于
@@ -1193,7 +1299,7 @@ final class AppState {
             config = ServerConfig(rawInput: "https://your-hermes.example.com")
             // 演示口径：模型名与总览「当前配置」同为 deepseek-chat，
             // 三处展示（顶栏副题/抽屉服务器行/设置）一致；假客户端
-            // 不校验模型名，生产路径的 modelID 仍以 /v1/models 为准
+            // 不校验模型名，生产路径的 modelID 取 Dashboard 模型目录
             modelID = "deepseek-chat"
             defaultModel = "deepseek-chat"
             availableModels = ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro"]
@@ -1217,12 +1323,6 @@ final class AppState {
             // 方法须在全部存储属性初始化之后（二轮 CI
             // 实证：前置调用报 self 未完全初始化）
             loadSessionModelChoices()
-            // §432：AI 自反应能力结论按当前服务器回
-            // 读落盘值播种（未连接/无记录恒 unknown）
-            selfReactionsAvailability =
-                Self.storedSelfReactionsAvailability(
-                    for: config?.baseString
-                )
         }
         let signalBox = WeakAppStateBox(self)
         OneDayNetworkTransport.shared.onNetworkDiagnostic = { line in
@@ -1232,13 +1332,6 @@ final class AppState {
             hermesClient.onTransportSuccess = {
                 Task { @MainActor in
                     signalBox.value?.noteHermesBusinessSuccess()
-                }
-            }
-            hermesClient.onGatewayAuthRejected = { endpoint in
-                Task { @MainActor in
-                    guard let appState = signalBox.value,
-                          appState.phase == .connected else { return }
-                    await appState.handleGatewayAuthRejected(endpoint: endpoint)
                 }
             }
         }
@@ -1252,11 +1345,7 @@ final class AppState {
 
     // MARK: - 启动恢复
 
-    /// 已连接的判定（0.6.0 直登口径）：地址＋API 密钥
-    /// （Bearer）齐全即成立；面板账号/密码是 0.5.x 四件
-    /// 套存量凭据，有则一并恢复（管理面自动重登要用），
-    /// 缺失不挡直登成立——直登连接的管理面 401 时没有
-    /// 静默重登兜底、按会话过期报错（performAdmin 口径）。
+    /// 仅凭独立 API 服务的密钥无法签发聊天票据。保留原地址，等待面板登录。
     private func restore() {
         // Keychain 读不到 ≠ 没存过（抄 HQ unavailable
         // 档）：不进登录页，回前台重读；登录页呈现
@@ -1281,11 +1370,8 @@ final class AppState {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedPassword = KeychainStore.read(account: CredentialKey.password)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // 大厂口径：有地址 +（对话钥 或 面板密码）即可进主界面；
-        // 缺钥时由 bootstrap 用 cookie / 密码自动补齐，绝不为缺钥踢回欢迎页。
         let storedSession = KeychainStore.readPasswordSession()
-        guard !storedKey.isEmpty || !storedPassword.isEmpty
-            || storedSession != nil else {
+        guard !storedPassword.isEmpty || storedSession != nil else {
             phase = .needsConnection
             return
         }
@@ -1353,10 +1439,7 @@ final class AppState {
         }
     }
 
-    /// 当前 Bearer 钥（S3 口径）：密钥模式＝长期网关
-    /// 钥，密码模式＝AT 镜像，两者同槽不同物。只许
-    /// 当场打网关面；落盘/回填密钥框前先判
-    /// hasPasswordSession，AT 绝不冒充长期钥。
+    /// 当前 Bearer 凭据可能是短期访问令牌，不应作为长期密钥保存。
     var apiKey: String? {
         // 演示假值：只会被递给 DemoHermesClient，不出设备
         if isDemo { return "demo-api-key" }
@@ -1397,47 +1480,6 @@ final class AppState {
         }
     }
 
-    /// 密码登录 / 换票成功后的统一落盘：内存 + Keychain 双写，并打开误清宽限期。
-    func persistGatewayCredentials(
-        apiKey key: String,
-        password: String? = nil,
-        username: String? = nil,
-        baseURL: String? = nil
-    ) {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else { return }
-        if let previous = passwordSession ?? (isDemo ? nil : KeychainStore.readPasswordSession()),
-           previous.accessToken != trimmedKey {
-            passwordSession = nil
-            if !isDemo { KeychainStore.deletePasswordSession() }
-        }
-        sessionAPIKey = trimmedKey
-        if let password {
-            let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedPassword.isEmpty {
-                sessionPassword = trimmedPassword
-            }
-        }
-        credentialsGraceUntil = Date().addingTimeInterval(180)
-        if !isDemo {
-            if let baseURL, !baseURL.isEmpty {
-                KeychainStore.save(baseURL, account: CredentialKey.baseURL)
-            }
-            if let username {
-                let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedUser.isEmpty {
-                    KeychainStore.save(trimmedUser, account: CredentialKey.username)
-                    rememberDashboardUsername(trimmedUser)
-                }
-            }
-            if let sessionPassword, !sessionPassword.isEmpty {
-                KeychainStore.save(sessionPassword, account: CredentialKey.password)
-            }
-            KeychainStore.save(trimmedKey, account: CredentialKey.apiKey)
-        }
-        if !isDemo { MultiGatewayStore.shared.ensureCurrentRecorded(config: config, apiKey: trimmedKey) }
-    }
-
     private var password: String? {
         if isDemo { return "demo-password" }
         if let sessionPassword, !sessionPassword.isEmpty { return sessionPassword }
@@ -1457,9 +1499,7 @@ final class AppState {
         return false
     }
 
-    /// 当前是否持有密码会话（AT/RT）：此时 apiKey 计算
-    /// 属性回的是 AT 镜像，不是长期网关钥——凡要落盘
-    /// 或回填「API 密钥」处都须先过本判定（S3/S5）。
+    /// 判断是否保存了 Dashboard 访问与刷新令牌。
     var hasPasswordSession: Bool {
         guard !isDemo else { return false }
         return passwordSession != nil
@@ -1476,97 +1516,26 @@ final class AppState {
         return hasSavedPassword
     }
 
-    private var username: String? {
-        if isDemo { return "" }
-        return KeychainStore.read(account: CredentialKey.username)
-    }
-
-    // MARK: - 三步探活并连接
-
-    /// 依次执行三步探活，onStep 在每步开始时回调（连接页画进度）。
-    /// 全部通过才落 Keychain 并置 connected；任一步失败抛
-    /// HermesError，凭据不落盘（不存坏凭据）。
-    func connect(
-        config: ServerConfig,
-        password: String,
-        apiKey: String,
-        onStep: @escaping (ProbeStep) -> Void = { _ in }
-    ) async throws {
-        onStep(.health)
-        let health = try await client.health(config: config)
-        guard ServiceHealth.from(health: health) == .up else {
-            throw HermesError.healthCheckFailed(status: 200)
-        }
-        onStep(.login)
+    #if DEBUG
+    /// 仅供离线测试搭建账号切换和发送队列场景，不接受真实网络客户端。
+    func connect(config: ServerConfig, password: String, apiKey: String) async throws {
+        guard !(client is HermesClient) else { throw HermesError.sessionExpired }
         try await client.login(config: config, username: config.username ?? "", password: password)
-        onStep(.apiKey)
-        let ids = try await client.models(config: config, apiKey: apiKey)
-        if let first = ids.first {
-            modelID = first
-        }
-        // 演示模式不落 Keychain：假凭据写进去会污染真实连接
-        if !isDemo {
-            KeychainStore.save(config.baseString, account: CredentialKey.baseURL)
-            KeychainStore.save(password, account: CredentialKey.password)
-            KeychainStore.save(apiKey, account: CredentialKey.apiKey)
-            // Hermes basic 认证需要 username；保留已有账号，勿清掉
-            if let user = config.username?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !user.isEmpty {
-                KeychainStore.save(user, account: CredentialKey.username)
-                rememberDashboardUsername(user)
-            } else {
-                KeychainStore.delete(account: CredentialKey.username)
-            }
-        }
+        try await connectDirect(config: config, apiKey: apiKey)
         sessionPassword = password
-        sessionAPIKey = apiKey
-        prepareForConnectedServer(config, key: apiKey)
-        self.config = config
-        phase = .connected
-        noteCredentialsRecovered()
     }
 
-    /// 直登（0.6.0，用户拍板学 OpenMuse 欢迎页）：欢迎页
-    /// 只输服务器地址＋密钥（Hermes Bearer），两步校验
-    /// （健康检查→验证密钥）全过才落 Keychain 并置
-    /// connected。若切换到了新服务器地址，清掉旧四件套里的
-    /// 账号/密码；若是同一服务器仅更新密钥，保留既有密码以
-    /// 继续支持管理面静默重登与单密码自动换票。
-    func connectDirect(
-        config: ServerConfig,
-        apiKey: String,
-        onStep: @escaping (ProbeStep) -> Void = { _ in }
-    ) async throws {
-        onStep(.health)
-        let health = try await client.health(config: config)
-        guard ServiceHealth.from(health: health) == .up else {
-            throw HermesError.healthCheckFailed(status: 200)
-        }
-        onStep(.apiKey)
-        let ids = try await client.models(config: config, apiKey: apiKey)
-        if let first = ids.first {
-            modelID = first
-        }
-        let isSameServer = lastConnectedBaseURL.map {
-            Self.normalizedServerKey($0) == Self.normalizedServerKey(config.baseString)
-        } ?? false
-        var config = config
-        let reuseDashboard = isSameServer && self.apiKey == apiKey && (config.username == nil || config.username == username)
-        config.username = reuseDashboard ? username : nil
-        if !reuseDashboard {
-            if !isDemo { client.clearCookies(config: config) }
-            sessionPassword = nil
-            if !isDemo {
-                KeychainStore.delete(account: CredentialKey.username)
-                KeychainStore.delete(account: CredentialKey.password)
-            }
-        }
+    func connectDirect(config: ServerConfig, apiKey: String) async throws {
+        guard !(client is HermesClient) else { throw HermesError.sessionExpired }
+        _ = try await client.health(config: config)
         prepareForConnectedServer(config, key: apiKey)
         self.config = config
-        persistGatewayCredentials(apiKey: apiKey, baseURL: config.baseString)
+        sessionAPIKey = apiKey
+        sessionPassword = "fixture"
         phase = .connected
         noteCredentialsRecovered()
     }
+    #endif
 
     // MARK: - 引导四步连接（欢迎/登录/连接中/成功面）
 
@@ -1596,27 +1565,19 @@ final class AppState {
                 )
             step = .serviceInfo
             onStep(step)
-            // 密码登录只认 Dashboard 会话（上游 basic provider 原生）：
-            // 聊天走 WS 票据、产品面走插件/dashboard 鉴权，整链不再
-            // 静默 reveal API_SERVER_KEY（0008/0009 退役口径）。
-            // AT 镜像进 sessionAPIKey 供 performGateway 打
-            // 网关 Bearer 面（/v1/*），401 走换票重试；服务
-            // 端是否接受 AT 作 /v1 Bearer 未实测验证（S3），
-            // 不许把 AT 当长期网关钥落盘或回填密钥框。
-            guard isDemo || sessionTokens != nil else {
-                throw OnboardingFailure(
-                    step: .serviceInfo, kind: .keyUnavailable
-                )
+            // 密码登录只认 Dashboard 会话；模型目录不可读不阻止聊天。
+            if !isDemo, sessionTokens == nil {
+                // 兼容仅返回会话 Cookie 的 Dashboard，必须由同一服务确认已登录。
+                try await client.validateDashboardSession(config: config)
             }
-            let status = try? await client.status(config: config)
             let options = try? await client.modelOptions(config: config)
-            if let first = options?.first { modelID = first }
             var connectedConfig = config
             connectedConfig.username = username
             prepareForConnectedServer(
-                connectedConfig, key: sessionTokens?.accessToken ?? "demo-api-key"
+                connectedConfig, key: ""
             )
             self.config = connectedConfig
+            modelID = options?.first ?? "hermes-agent"
             sessionPassword = password
             if !isDemo {
                 KeychainStore.save(
@@ -1635,69 +1596,17 @@ final class AppState {
                 adoptPasswordSession(
                     sessionTokens, deleteStoredAPIKey: true
                 )
+            } else if !isDemo {
+                passwordSession = nil
+                sessionAPIKey = nil
+                KeychainStore.deletePasswordSession()
+                KeychainStore.delete(account: CredentialKey.apiKey)
             }
             noteCredentialsRecovered()
             return ConnectionServiceInfo(
                 host: connectedConfig.host,
-                hermesVersion: status?.version ?? health.version,
+                hermesVersion: health.version,
                 modelCount: options?.count,
-                latencyMs: latencyMs
-            )
-        } catch {
-            throw OnboardingFailure.classify(step: step, error: error)
-        }
-    }
-
-    /// 引导·密钥登录（后门保留，用户只持一把登录密钥）：
-    /// 健康检查（兼量延迟）→ /v1/models 验钥 → 读服务
-    /// 信息。无面板会话，模型目录数取不到就不显示
-    /// （ConnectionServiceInfo 口径）；落盘与
-    /// connectDirect 同口径（清旧账号/密码防静默重登
-    /// 拿错凭据）。同样不置 phase，成功面后再激活。
-    func connectWithKey(
-        config: ServerConfig,
-        apiKey: String,
-        onStep: @escaping (OnboardingStep) -> Void = { _ in }
-    ) async throws -> ConnectionServiceInfo {
-        var step: OnboardingStep = .serverReachable
-        do {
-            onStep(step)
-            let started = Date()
-            let health = try await client.health(config: config)
-            guard ServiceHealth.from(health: health) == .up else {
-                throw HermesError.healthCheckFailed(status: 200)
-            }
-            let latencyMs = Int(
-                Date().timeIntervalSince(started) * 1000
-            )
-            step = .credentialValid
-            onStep(step)
-            let ids = try await client.models(config: config, apiKey: apiKey)
-            if let first = ids.first {
-                modelID = first
-            }
-            step = .serviceInfo
-            onStep(step)
-            let status = try? await client.status(config: config)
-            var config = config
-            if !isDemo { client.clearCookies(config: config) }
-            config.username = nil
-            prepareForConnectedServer(config, key: apiKey)
-            self.config = config
-            sessionPassword = nil
-            if !isDemo {
-                KeychainStore.delete(account: CredentialKey.username)
-                KeychainStore.delete(account: CredentialKey.password)
-            }
-            persistGatewayCredentials(
-                apiKey: apiKey,
-                baseURL: config.baseString
-            )
-            noteCredentialsRecovered()
-            return ConnectionServiceInfo(
-                host: config.host,
-                hermesVersion: status?.version ?? health.version,
-                modelCount: nil,
                 latencyMs: latencyMs
             )
         } catch {
@@ -1715,46 +1624,19 @@ final class AppState {
         renewSessionAlongsideIfNeeded()
     }
 
-    /// 设置页「重新测试连接」：先认现有对话钥，通了就是成功；
-    /// 不通再换票。绝不能「钥明明能用却因 cookie reveal 失败」报缺钥。
+    /// 明确测试 Dashboard 会话，避免消耗 WS 的一次性票据。
     func retestConnection(onStep: @escaping (ProbeStep) -> Void = { _ in }) async throws {
-        guard let config else {
-            throw HermesError.sessionExpired
-        }
+        guard let config else { throw HermesError.sessionExpired }
+        let generation = accountGeneration
         onStep(.health)
         let health = try await client.health(config: config)
+        guard generation == accountGeneration, self.config == config else { throw CancellationError() }
         guard ServiceHealth.from(health: health) == .up else {
             throw HermesError.healthCheckFailed(status: 200)
         }
-
-        onStep(.apiKey)
-        let existing = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !existing.isEmpty,
-           (try? await client.models(config: config, apiKey: existing)) != nil {
-            // 现有钥可用：测试通过。顺带尽力刷新会话，失败不影响结论
-            if let password, !password.isEmpty {
-                onStep(.login)
-                let user = resolvedDashboardUsername()
-                if !user.isEmpty {
-                    _ = try? await client.login(
-                        config: config, username: user, password: password
-                    )
-                    _ = await syncAPIKeyFromDashboardSessionIfPossible()
-                }
-            }
-            noteCredentialsRecovered()
-            return
-        }
-
-        // 无钥或钥失效：恢复 Dashboard 会话即算通（聊天认 WS 票据）
-        guard await refreshGatewayAPIKeySilentlyIfPossible() != nil || hasDashboardAuth
-        else {
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .syncFailed
-            )
-            throw HermesError.apiKeyRejected
-        }
+        onStep(.login)
+        try await validateDashboardSession()
+        guard generation == accountGeneration, self.config == config else { throw CancellationError() }
         noteCredentialsRecovered()
     }
 
@@ -1813,6 +1695,16 @@ final class AppState {
 
     private func installChatStores(defaults: UserDefaults?, keyPrefix: String) {
         accountGeneration = UUID()
+        DeliveryStore.shared.resetForAccountChange()
+        // 旧账号的一次性票据与已订阅的 socket 均不能跨账号复用。
+        gatewayTicketTask?.cancel()
+        gatewayTicketTask = nil
+        gatewaySync.stop()
+        gatewayReadyEpoch = 0
+        refreshFailureCount = 0
+        refreshRestUntil = nil
+        pendingSnapshotSessionIDs.removeAll()
+        chatProcessVisibility = .init(showReasoning: false)
         accountDefaults = defaults
         loadSessionModelChoices()
         selfDecidedApprovalIDs = defaults.map { AppPreferences.loadSelfDecidedApprovalIDs(defaults: $0) } ?? []
@@ -1883,6 +1775,7 @@ final class AppState {
         availableModels = []
         chatModelGroups = []
         gatewayAliases = []
+        dashboardCapabilities = nil
         providerModelTotal = nil
         hubRecentToolDecisions = []
         liveActivityPhrase = nil
@@ -2003,25 +1896,13 @@ final class AppState {
             restoreSessionCookiesFromKeychain()
             if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
                 guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-                do {
-                    let result = try await operation(client, config)
-                    guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-                    return result
-                } catch let retryError as HermesError where retryError.isHTTPUnauthorized {
-                    gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                        hasSavedPassword: hasSavedPassword,
-                        kind: .adminTransient
-                    )
-                    throw retryError
-                }
+                let result = try await operation(client, config)
+                guard generation == accountGeneration, self.config == config else { throw CancellationError() }
+                return result
             }
             guard generation == accountGeneration, self.config == config else { throw CancellationError() }
             guard let password else {
-                // 无密码的直登用户：管理面 401 不整号踢下线，挂修复提示
-                gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                    hasSavedPassword: false,
-                    kind: .adminSessionExpired
-                )
+                // 仅身份与 WS 票据接口可报告聊天登录失效。
                 throw HermesError.sessionExpired
             }
             let outcome = await performSilentReloginSingleFlight(config: config, password: password)
@@ -2031,18 +1912,9 @@ final class AppState {
                 // 网关沿用本次重登签发的密码会话。
                 _ = await syncAPIKeyFromDashboardSessionIfPossible()
                 guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-                do {
-                    let result = try await operation(client, config)
-                    guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-                    return result
-                } catch let retryError as HermesError where retryError.isHTTPUnauthorized {
-                    // 已证明密码有效；二次 401 多半是端点权限/瞬时问题，禁止清钥匙串踢回引导
-                    gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                        hasSavedPassword: true,
-                        kind: .adminTransient
-                    )
-                    throw retryError
-                }
+                let result = try await operation(client, config)
+                guard generation == accountGeneration, self.config == config else { throw CancellationError() }
+                return result
             case .authRejected:
                 handleAuthenticationExpired(
                     reason: "服务器密码已变更或登录凭证已失效，请重新登录"
@@ -2069,56 +1941,12 @@ final class AppState {
     @discardableResult
     func syncAPIKeyFromDashboardSessionIfPossible() async -> String? {
         guard !isDemo, let config else { return nil }
-        guard passwordSession != nil || KeychainStore.readPasswordSession() != nil,
-              let tokens = client.currentPasswordSession(config: config) else { return nil }
+        guard let tokens = client.currentPasswordSession(config: config) else { return nil }
         adoptPasswordSession(tokens, deleteStoredAPIKey: true)
         return tokens.accessToken
     }
 
-    /// 现有对话钥是否仍被网关接受（只探 /v1/models，不打 reveal）。
-    func gatewayKeyStillValid(_ key: String? = nil) async -> Bool {
-        guard !isDemo, let config else { return false }
-        let candidate = (key ?? apiKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !candidate.isEmpty else { return false }
-        return (try? await client.models(config: config, apiKey: candidate)) != nil
-    }
-
-    /// 发送前就绪：WS 聊天认 Dashboard 鉴权（票据签发），
-    /// 网关钥匙不是发送前提。返回非 nil 即放行（空串＝纯
-    /// Dashboard 会话、无网关钥匙）；两者皆无才挂修复条。
-    @discardableResult
-    func ensureGatewayKeyReadyForSend() async -> String? {
-        if let key = apiKey, !key.isEmpty { return key }
-        if hasDashboardAuth {
-            // 发送链不串行等钥匙刷新/探钥（2026-12-12
-            // 362 复查）：Dashboard 鉴权本就是发送
-            // 前提（WS 票据/canonical/API 首轮皆不
-            // 认网关钥），旧口径每发 await 静默刷新
-            // （含 /v1/models 探钥网络往返）串在
-            // .sending 内。刷新改后台单飞，不挡投递；
-            // 模型目录/就绪探针面不动
-            Task { @MainActor [weak self] in
-                _ = await self?
-                    .refreshGatewayAPIKeySilentlyIfPossible()
-            }
-            gatewayAuthIssueMessage = nil
-            return apiKey ?? ""
-        }
-        gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-            hasSavedPassword: hasSavedPassword,
-            kind: .syncFailed
-        )
-        return nil
-    }
-
-    /// 单飞静默恢复登录态（refresh 优先，抄 HQ）：
-    /// 密码会话 refresh 轮换 AT；refresh 被拒
-    /// （sessionExpired）才用存的密码重登重建。
-    /// 删旧「先探 /v1/models 验钥」步——探钥往返
-    /// 串在拨号/发送链上且旧钥 401 噪音同窗出现
-    /// （2026-12-12 后台实证）；失败休息阶梯
-    /// 5/15/30/60 防重复刷 RT。
+    /// 单飞恢复登录态，优先轮换 Dashboard 会话，过期时尝试保存的密码。
     @discardableResult
     func refreshGatewayAPIKeySilentlyIfPossible() async -> String? {
         guard !isDemo, config != nil else { return nil }
@@ -2188,147 +2016,72 @@ final class AppState {
         refreshRestUntil = Date().addingTimeInterval(rest)
     }
 
-    /// 对话网关统一通道（与 performAdmin 对称）：
-    /// 遇 401 先分辨「钥真坏了」还是「本接口瞬时拒绝」——
-    /// /v1/models 仍通则不误报密钥不一致、不强制 reveal。
+    /// 仅供独立的记忆、诊断等接口使用。此类接口的权限不代表聊天登录状态。
     func performGateway<T>(
         _ operation: (HermesClientProtocol, ServerConfig, String) async throws -> T
     ) async throws -> T {
         let generation = accountGeneration
-        guard let config else {
-            throw HermesError.sessionExpired
-        }
-        let initialKey: String
-        if let ready = await ensureGatewayKeyReadyForSend() {
-            initialKey = ready
-        } else {
-            throw HermesError.apiKeyRejected
-        }
+        guard let config else { throw HermesError.sessionExpired }
+        guard let key = apiKey, !key.isEmpty else { throw HermesError.apiKeyRejected }
+        let result = try await operation(client, config, key)
         guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-        do {
-            let result = try await operation(client, config, initialKey)
-            guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-            if gatewayAuthIssueMessage != nil {
-                gatewayAuthIssueMessage = nil
-            }
-            return result
-        } catch let error as HermesError where {
-            if case .apiKeyRejected = error { return true }
-            return error.isHTTPUnauthorized
-        }() {
-            guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-            let detail = error.diagnosticDetail ?? String(describing: error)
-            ChatDiagTrace.record("gateway 鉴权拒绝 \(detail)")
-            // 先换票再试：/v1/models 可能被缓存/CDN 误报仍有效，不能据此
-            // 把网关真 401 改写成假 502 gateway_route_rejected。
-            if let refreshedKey = await refreshGatewayAPIKeySilentlyIfPossible() {
-                let changed = refreshedKey != initialKey
-                let refreshedStillValid: Bool
-                if changed {
-                    refreshedStillValid = true
-                } else {
-                    refreshedStillValid = await gatewayKeyStillValid(refreshedKey)
-                }
-                guard generation == accountGeneration, self.config == config else { throw CancellationError() }
-                if refreshedStillValid {
-                    do {
-                        let retried = try await operation(client, config, refreshedKey)
-                        gatewayAuthIssueMessage = nil
-                        ChatDiagTrace.record(
-                            "gateway 换票后重试成功 keyChanged=\(changed)"
-                        )
-                        return retried
-                    } catch let retryError as HermesError where retryError.isHTTPUnauthorized {
-                        let error = retryError
-                        let failDetail = (error as? HermesError)?.diagnosticDetail
-                            ?? error.localizedDescription
-                        ChatDiagTrace.record("gateway 换票后仍失败 \(failDetail)")
-                    }
-                }
-            }
-            // 无缓存再探 models：仍通则保留原始错误（别再伪造 502）；
-            // 不通才按密钥失效收口。
-            if await gatewayKeyStillValid(initialKey) {
-                ChatDiagTrace.record(
-                    "gateway /v1/models 仍通但本接口拒绝，保留原错误 \(detail)"
-                )
-                gatewayAuthIssueMessage = nil
-                throw error
-            }
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .ticketRejected
-            )
-            throw HermesError.apiKeyRejected
-        }
+        return result
     }
 
-    /// 网关 401 全局拦截：先确认票是否真坏，再决定是否换票/挂条。
-    func handleGatewayAuthRejected(endpoint _: String) async {
-        guard !isDemo, phase == .connected else { return }
-        if await gatewayKeyStillValid() {
-            gatewayAuthIssueMessage = nil
-            return
-        }
-        if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
-            return
+    private func noteDashboardAuthFailureIfNeeded(_ failure: Error) {
+        guard phase == .connected, let error = failure as? HermesError else { return }
+        switch error {
+        case .sessionExpired, .loginRejected: break
+        default: guard error.isHTTPUnauthorized else { return }
         }
         gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-            hasSavedPassword: hasSavedPassword,
-            kind: .ticketRejected
+            hasSavedPassword: hasSavedPassword, kind: .adminSessionExpired
         )
     }
 
-    /// 控制面 + 对话面联合就绪轻探（Compound Readiness）：
-    /// 启动恢复或回前台时轻探一次 /v1/models；若发现「面板通、对话网关 401」，
-    /// 立即自动静默换票自愈，换票失败则当场展示顶部常驻修复条，不等用户发消息卡住才暴露。
+    func validateDashboardSession() async throws {
+        let generation = accountGeneration
+        restoreSessionCookiesFromKeychain()
+        do {
+            try await performAdmin { client, config in
+                try await client.validateDashboardSession(config: config)
+            }
+        } catch {
+            if generation == accountGeneration {
+                noteDashboardAuthFailureIfNeeded(error)
+            }
+            throw error
+        }
+    }
+
+    /// 日常重连在 WS 握手时验证会话。只有用户主动修复才另查 Dashboard 身份。
     @discardableResult
     func verifyGatewayReadinessIfNeeded(force: Bool = false) async -> Bool {
-        guard !isDemo, phase == .connected, let config else { return true }
-        let now = Date()
-        if !force, gatewayAuthIssueMessage == nil,
-           let last = lastGatewayReadinessCheckAt,
-           now.timeIntervalSince(last) < 30 {
+        if isDemo { return true }
+        guard phase == .connected, config != nil else { return false }
+        if gatewaySync.isConnected && gatewaySync.isReady {
+            gatewayAuthIssueMessage = nil
             return true
         }
-        lastGatewayReadinessCheckAt = now
-        if let currentKey = apiKey, !currentKey.isEmpty {
+        if force {
+            let owner = accountGeneration
             do {
-                _ = try await client.models(config: config, apiKey: currentKey)
-                gatewayAuthIssueMessage = nil
-                return true
-            } catch let error as HermesError where {
-                if case .apiKeyRejected = error { return true }
-                return error.isHTTPUnauthorized
-            }() {
-                if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
-                    return true
-                }
-                gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                    hasSavedPassword: hasSavedPassword,
-                    kind: .ticketRejected
-                )
-                return false
+                try await validateDashboardSession()
             } catch {
-                // 网络抖动等瞬态问题不误报鉴权故障
-                return true
+                return false
             }
-        } else {
-            if await refreshGatewayAPIKeySilentlyIfPossible() != nil || hasDashboardAuth {
-                gatewayAuthIssueMessage = nil
-                return true
-            }
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .missingTicket
-            )
-            return false
+            guard owner == accountGeneration, phase == .connected else { return false }
+            noteCredentialsRecovered()
         }
+        startGatewaySyncIfNeeded()
+        return gatewayAuthIssueMessage == nil && !gatewaySync.sendUnsupported
     }
 
     /// §368 载入时刻＋配置键（CronStore 的 hasLoaded/
     /// loadedForConfig 范本再加时刻件，凑成新鲜判定三
     /// 件套）；internal 供钉测拨时刻模拟过期
+    // Do not show a different account's cached process details during a switch.
+    var chatProcessVisibility = ChatProcessVisibility(showReasoning: false)
     var modelCatalogLoadedAt: Date?
     var modelCatalogLoadedForConfig: String?
     /// §368 失效代次：写/强制刷新递增；一轮载入只服
@@ -2392,6 +2145,7 @@ final class AppState {
         availableModels = []
         chatModelGroups = []
         gatewayAliases = []
+        dashboardCapabilities = nil
         phase = .needsConnection
     }
 
@@ -2440,39 +2194,18 @@ final class AppState {
 import SwiftData
 
 extension AppState {
-    /// 集中式服务器能力快照与单飞刷新（System 6: CapabilityRegistry）
-    /// 带 5 分钟 TTL：无 TTL 时进程生命周期内服务端
-    /// 升级/换插件不重探，featureFlag 按旧结论误关
-    /// 或误开入口（sweep-b 2.4）；过期后生命周期轮
-    /// （回前台等）自然重探，失败保旧结论不误关。
-    private static var capabilityCacheLock:
-        [String: (caps: CapabilitiesResponse, checked: Date)] = [:]
-
-    func cachedCapabilities(for baseURL: String?) -> CapabilitiesResponse? {
-        guard let baseURL, !baseURL.isEmpty else { return nil }
-        return Self.capabilityCacheLock[Self.normalizedServerKey(baseURL)]?.caps
+    /// 可选能力随 Dashboard 配置刷新，不额外发请求，不从旧账号取缓存。
+    func updateDashboardCapabilities(_ raw: JSONValue?) {
+        guard let raw, let data = try? JSONEncoder().encode(raw) else {
+            dashboardCapabilities = nil
+            return
+        }
+        dashboardCapabilities = try? JSONDecoder().decode(CapabilitiesResponse.self, from: data)
     }
 
-    @discardableResult
-    func refreshCapabilitiesRegistryIfNeeded(force: Bool = false) async -> CapabilitiesResponse? {
-        guard !isDemo, phase == .connected, let config else { return nil }
-        let key = Self.normalizedServerKey(config.baseString)
-        if !force, let cached = Self.capabilityCacheLock[key],
-           Date().timeIntervalSince(cached.checked) < 300 {
-            return cached.caps
-        }
-        guard let caps = try? await performGateway({ client, cfg, apiKey in
-            try await client.capabilities(config: cfg, apiKey: apiKey)
-        }) else {
-            return Self.capabilityCacheLock[key]?.caps
-        }
-        Self.capabilityCacheLock[key] = (caps, Date())
-        let verdict = CapabilityNegotiation.selfReactionsAvailability(caps)
-        if selfReactionsAvailability != verdict {
-            selfReactionsAvailability = verdict
-            Self.storeSelfReactionsAvailability(verdict, for: config.baseString)
-        }
-        return caps
+    var connectedDashboardCapabilities: CapabilitiesResponse? {
+        guard !isDemo, phase == .connected else { return nil }
+        return dashboardCapabilities
     }
 
     /// 全局生命周期有向编排器（System 7: AppLifecycleCoordinator）：
@@ -2536,8 +2269,6 @@ extension AppState {
         // 会话验证收进票据步（401→refresh→重试），
         // 编排不再串行等 bootstrap 探钥链（整删）
         renewSessionAlongsideIfNeeded()
-        guard generation == accountGeneration, !Task.isCancelled else { return }
-        _ = await refreshCapabilitiesRegistryIfNeeded()
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await refreshIdentitySurfaces()
         guard generation == accountGeneration, !Task.isCancelled else { return }

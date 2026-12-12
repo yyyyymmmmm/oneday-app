@@ -26,6 +26,29 @@ import XCTest
 ///   onUITests）与真机（rig≠真机一贯口径）。
 final class HubSegmentsConsolidationTests: XCTestCase {
 
+    @MainActor
+    func testHubCardTextResolvesAgainstItsActualListSurface() {
+        for scheme in [ColorScheme.light, .dark] {
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            func hex(_ color: Color) -> UInt32 {
+                let resolved = color.resolve(in: environment)
+                let rgb = [resolved.red, resolved.green, resolved.blue]
+                return rgb.reduce(UInt32.zero) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
+            }
+            XCTAssertEqual(hex(MarkdownText("").textSurface.text), hex(DesignTokens.aiMessageText))
+            XCTAssertEqual(hex(MarkdownText("", textSurface: .settings).textSurface.text), hex(DesignTokens.settingsText))
+            XCTAssertEqual(hex(MarkdownText("", textSurface: .page).textSurface.text), hex(DesignTokens.pageText))
+            let card = hex(environment.settingsRowSurface)
+            XCTAssertEqual(card, hex(DesignTokens.settingsSurface))
+            XCTAssertEqual(hex(DesignTokens.settingsText), WCAGContrast.automaticText(on: card))
+            XCTAssertGreaterThanOrEqual(
+                WCAGContrast.ratio(hexForeground: hex(DesignTokens.settingsHint), hexBackground: card),
+                WCAGContrast.minimumBodyTextRatio
+            )
+        }
+    }
+
     // MARK: - ① 注册表锚格
 
     func testAvailableSegmentsStartWithAnchors() {
@@ -75,14 +98,14 @@ final class HubSegmentsConsolidationTests: XCTestCase {
 
     // MARK: - ② 落点改道
 
-    func testRetiredSegmentDestinationsRerouteToWork() {
+    func testPendingApprovalsOpenAuditWhileHistoryAndMonitorsUseWork() {
         XCTAssertEqual(
             AgentHubView.segment(for: .approvalDecision(id: "rec-1")),
             .work
         )
         XCTAssertEqual(
             AgentHubView.segment(for: .approvalHome),
-            .work
+            .audit
         )
         XCTAssertEqual(
             AgentHubView.segment(

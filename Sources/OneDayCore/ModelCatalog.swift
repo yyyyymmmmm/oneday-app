@@ -1,15 +1,6 @@
 import Foundation
 
-/// 模型目录的拼装与校验（0.2.4 修复，纯逻辑、可单测）。
-///
-/// 背景（2026-11-09 服务器实测，证据确凿）：Hermes 网关 8642
-/// 的 GET /v1/models 只返回 `hermes-agent`——那是**网关别名**
-/// （客户端调网关时填的模型名），不是上游模型；把它写进
-/// /api/config 当默认模型，上游立刻 400。上游 DeepSeek 官方
-/// /v1/models 只返回 deepseek-flash、deepseek-v4-pro。
-/// 0.2.2 的选择器把「config 当前值 ∪ 网关 /v1/models ∪ 用量」
-/// 并集，误把网关别名列成可选项，本文件是根治口径：
-/// 候选只许来自上游，并对一切来源硬排除网关别名。
+/// Dashboard 模型目录拼装。内置代理别名不能写入上游模型配置。
 public enum ModelCatalog {
     /// 老模型名 → 实际运行的上游模型（别名映射）。
     /// 依据同为上述实测：以 deepseek-chat / deepseek-reasoner
@@ -68,8 +59,7 @@ public enum ModelCatalog {
     /// 候选拼装（选择器的唯一数据源口径）：
     /// 1. 正规端点 /api/model/options 的上游列表非空即用它；
     /// 2. 为空才回落「用量历史 ∪ config 当前值」（当前值在前）；
-    /// 3. 两种来源都**硬排除网关别名**（凡出现在网关
-    ///    /v1/models 返回里的 id 一律不进候选）。
+    /// 3. 两种来源均排除内置代理别名。
     public static func candidates(
         options: [String],
         usage: [String],

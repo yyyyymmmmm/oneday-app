@@ -222,8 +222,7 @@ public struct ToolsetToggleReceipt: Decodable, Equatable, Sendable {
     }
 }
 
-/// 启停失败分类器（DESIGN §358，照 GrantRevokeDirective
-/// 同构）：码字面以 34-S 实测为准——未知集 400
+/// 工具集启停失败按服务器错误码分类。未知工具集 400
 /// unknown_toolset；enabled 非 bool 400 invalid_enabled
 /// （客户端组装恒 bool、发生即呈现层 bug，如实报）；无
 /// 鉴权 401。其余一律 .failed 如实上抛，不盲重试
@@ -235,7 +234,7 @@ public enum ToolsetToggleDirective: Sendable, Equatable {
     case unknownToolset
     /// 400 invalid_enabled：请求体形态错（客户端 bug）
     case invalidRequest
-    /// 401/403：登录密钥被拒
+    /// 服务端拒绝当前登录凭据（401/403）。
     case unauthorized
     /// 其余（服务器错/未知码）：如实上抛
     case failed

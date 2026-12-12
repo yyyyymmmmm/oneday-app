@@ -1,95 +1,62 @@
 import Foundation
 import OneDayCore
-import SwiftData
 
-/// 忙时三选的本地账（2026-12-05）：模式不持久化
-/// ——点按走默认 steer（插话），长按菜单单次选
-/// 排队/打断只管这一条、不留常驻开关；
-/// 每条消息发送时捕获的模式（进程重启后排队条目仍
-/// 按原模式处置）、气泡徽标（已注入／已降级排队／
-/// 已打断上一轮）。全走 UserDefaults 小账——条目本体不加
-/// SwiftData 字段、不动 schema；账丢了只丢徽标与模式记忆，不丢消息。
+/// 记录每条消息提交时的发送方式和待核对状态，重连时沿用原决定。
 enum BusyModeStore {
     private static let entryModesKey = "busyMode.entryModes"
-    private static let badgesKey = "busyMode.badges"
     private static let steerUnknownKey = "busyMode.steerUnknown"
-    private static let cap = 300
 
-    enum Badge: String {
-        case steered
-        case degradedQueue
-        case interrupted
+    static func entryMode(_ entryID: UUID, defaults: UserDefaults = .standard) -> BusyInputMode? {
+        let map = defaults.dictionary(forKey: entryModesKey) as? [String: String] ?? [:]
+        // Unknown persisted intents must never steer an already running turn.
+        guard let stored = map[entryID.uuidString] else { return nil }
+        return BusyInputMode(rawValue: stored) ?? .queue
     }
 
-    static func entryMode(_ entryID: UUID) -> BusyInputMode? {
-        let map = UserDefaults.standard.dictionary(
-            forKey: entryModesKey
-        ) as? [String: String] ?? [:]
-        return map[entryID.uuidString].flatMap(BusyInputMode.init)
-    }
-
-    static func setEntryMode(_ mode: BusyInputMode, for entryID: UUID) {
-        var map = UserDefaults.standard.dictionary(
-            forKey: entryModesKey
-        ) as? [String: String] ?? [:]
+    static func setEntryMode(
+        _ mode: BusyInputMode, for entryID: UUID, defaults: UserDefaults = .standard
+    ) {
+        var map = defaults.dictionary(forKey: entryModesKey) as? [String: String] ?? [:]
+        guard map[entryID.uuidString] != mode.rawValue else { return }
         map[entryID.uuidString] = mode.rawValue
-        if map.count > cap {
-            map = Dictionary(
-                uniqueKeysWithValues: Array(map.suffix(cap))
-            )
-        }
-        UserDefaults.standard.set(map, forKey: entryModesKey)
+        defaults.set(map, forKey: entryModesKey)
     }
 
-    static func badge(for entryID: UUID) -> Badge? {
-        let map = UserDefaults.standard.dictionary(
-            forKey: badgesKey
-        ) as? [String: String] ?? [:]
-        return map[entryID.uuidString].flatMap(Badge.init)
+    /// Read-only migration guard. Never automatically re-submit a pre-upgrade
+    /// delivery for which the current authority has no idempotency record.
+    static func hasUnverifiedPreviousDelivery(_ id: UUID, defaults: UserDefaults = .standard) -> Bool {
+        if defaults.bool(forKey: "chat.unverifiedDelivery." + id.uuidString) { return true }
+        guard let prior = defaults.string(forKey: "chat.pendingTransport." + id.uuidString) else { return false }
+        return prior != "authority"
     }
 
-    static func isSteered(_ entryID: UUID) -> Bool {
-        badge(for: entryID) == .steered
+    static func clearPreviousDeliveryMarker(_ id: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: "chat.unverifiedDelivery." + id.uuidString)
+        defaults.removeObject(forKey: "chat.pendingTransport." + id.uuidString)
     }
 
-    /// steer 结果未知停泊标记（跨进程存活）：在册
-    /// 条目续投前必须先 transcript 对账（Core
-    /// SteerUnknownReconcile），对账认账/证明未吸收
-    /// 后才清标；标记丢了最坏退回旧风险，不丢消息
-    static func isSteerUnknown(_ entryID: UUID) -> Bool {
-        let list = UserDefaults.standard.stringArray(
-            forKey: steerUnknownKey
-        ) ?? []
-        return list.contains(entryID.uuidString)
+    static func clearEntryMode(_ entryID: UUID, defaults: UserDefaults = .standard) {
+        clearPreviousDeliveryMarker(entryID, defaults: defaults)
+        guard var map = defaults.dictionary(forKey: entryModesKey) as? [String: String],
+              map.removeValue(forKey: entryID.uuidString) != nil else { return }
+        if map.isEmpty { defaults.removeObject(forKey: entryModesKey) }
+        else { defaults.set(map, forKey: entryModesKey) }
     }
 
-    static func setSteerUnknown(_ unknown: Bool, for entryID: UUID) {
-        var list = UserDefaults.standard.stringArray(
-            forKey: steerUnknownKey
-        ) ?? []
-        if unknown {
-            if !list.contains(entryID.uuidString) {
-                list.append(entryID.uuidString)
-            }
-            if list.count > cap {
-                list = Array(list.suffix(cap))
-            }
-        } else {
-            list.removeAll { $0 == entryID.uuidString }
-        }
-        UserDefaults.standard.set(list, forKey: steerUnknownKey)
+    /// 跨进程保留引导结果未知标记。模式清理或其它消息积压均不得跳过对账。
+    static func isSteerUnknown(_ entryID: UUID, defaults: UserDefaults = .standard) -> Bool {
+        defaults.stringArray(forKey: steerUnknownKey)?.contains(entryID.uuidString) == true
     }
 
-    static func setBadge(_ badge: Badge, for entryID: UUID) {
-        var map = UserDefaults.standard.dictionary(
-            forKey: badgesKey
-        ) as? [String: String] ?? [:]
-        map[entryID.uuidString] = badge.rawValue
-        if map.count > cap {
-            map = Dictionary(
-                uniqueKeysWithValues: Array(map.suffix(cap))
-            )
-        }
-        UserDefaults.standard.set(map, forKey: badgesKey)
+    static func setSteerUnknown(
+        _ unknown: Bool, for entryID: UUID, defaults: UserDefaults = .standard
+    ) {
+        var list = defaults.stringArray(forKey: steerUnknownKey) ?? []
+        let id = entryID.uuidString
+        guard list.contains(id) != unknown else { return }
+        if unknown { list.append(id) }
+        else { list.removeAll { $0 == id } }
+        if list.isEmpty { defaults.removeObject(forKey: steerUnknownKey) }
+        else { defaults.set(list, forKey: steerUnknownKey) }
     }
 }

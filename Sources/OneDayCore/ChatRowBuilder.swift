@@ -8,8 +8,8 @@ import Foundation
 ///
 /// 口径出处：HQ 一 turn 一消息、parts 到达序、直播历史
 /// 同一 builder；workedSinceWords 并泡（只隔思考/静默
-/// 工具的相邻正文并一泡，真实工具打断）；322 正文段
-/// 永不进折叠（旁白是气泡不是步）；思考秒数只认思考
+/// 工具的相邻正文并一泡，真实工具打断）。仅在有终答
+/// 和实际工具时收起明确的过渡语。思考秒数只认思考
 /// 部件区间和、无部件不编秒（整轮墙钟不冒充思考时长，
 /// 有工具步时「工作了」才用整轮实测）。
 public struct ChatProcessStep: Equatable, Sendable, Identifiable {
@@ -94,9 +94,46 @@ public enum ChatRowBuilder {
     /// HQ 静默工具：不入步、不打断并泡。
     public static func isSilentTool(_ name: String?) -> Bool {
         switch name {
-        case "react", "todo", "todo_list": return true
+        case "react_to_message", "react", "todo", "todo_list": return true
         default: return false
         }
+    }
+
+    /// No prefix matching. A result, qualifier, question, link, or second sentence
+    /// must stay in the conversation even if it begins with a progress phrase.
+    private static let progressPhrases: Set<String> = [
+        "我先查一下", "我查一下", "我先看一下", "我看一下", "我先检查一下",
+        "我先确认一下", "我先核实一下", "我先搜索一下", "我先试一下",
+        "我再查一下", "我再确认一下", "正在查询", "正在检查", "正在搜索",
+        "let me check", "let me take a look", "checking now", "looking into it"
+    ]
+
+    public static func foldedProgressIDs(
+        parts: [TurnPart], phase: Phase,
+        visibility: ChatProcessVisibility, keepingTextIDs: Set<String> = []
+    ) -> Set<String> {
+        guard phase == .settled, visibility.showToolProgress,
+              let final = parts.lastIndex(where: { $0.kind.isText }),
+              parts[final].kind == .final, parts[final].status == .completed,
+              parts[final].text.contains(where: { !$0.isWhitespace })
+        else { return [] }
+        var result = Set<String>()
+        var precedesTool = false
+        for part in parts[..<final].reversed() {
+            switch part.kind {
+            case .thinking: continue
+            case .tool: precedesTool = !isSilentTool(part.toolName) && part.status == .completed
+            case .narration:
+                defer { precedesTool = false }
+                guard precedesTool, part.status == .completed,
+                      !keepingTextIDs.contains(part.id), part.text.utf8.count <= 80 else { continue }
+                var phrase = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                while let last = phrase.last, "。.…".contains(last) { phrase.removeLast() }
+                if progressPhrases.contains(phrase.lowercased()) { result.insert(part.id) }
+            case .file, .interactive, .final: precedesTool = false
+            }
+        }
+        return result
     }
 
     /// 展开账唯一键：等待行、直播过程行、落定行同键，
@@ -119,28 +156,25 @@ public enum ChatRowBuilder {
         return seen ? total : nil
     }
 
-    /// 过程步单派生：思考/真实工具按到达序；旁白不入
-    /// 步（322）；静默工具不入步；空思考只在直播占位
-    /// （保行位）或带秒数时出「已思考」步。
+    /// 过程步单派生：思考/真实工具按到达序。正常静默
+    /// 工具不入步，失败必须显示。空思考只在直播占位
+    /// （保行位）或带秒数时保留标题，详情不重复标题。
     public static func processSteps(
-        parts: [TurnPart], phase: Phase
+        parts: [TurnPart], phase: Phase,
+        visibility: ChatProcessVisibility = .init(),
+        foldedIDs: Set<String> = []
     ) -> [ChatProcessStep] {
         parts.compactMap { part in
             switch part.kind {
             case .thinking:
-                let text = part.text.trimmingCharacters(
+                guard visibility.showReasoning else { return nil }
+                let text = part.awaitingReasoningPreview ? "" : part.text.trimmingCharacters(
                     in: .whitespacesAndNewlines
                 )
                 if text.isEmpty {
-                    if phase == .live {
-                        return ChatProcessStep(
-                            id: part.id, kind: .thought, text: "",
-                            detail: nil, at: part.startedAt
-                        )
-                    }
-                    guard part.endedAt != nil else { return nil }
+                    guard phase == .live || part.endedAt != nil else { return nil }
                     return ChatProcessStep(
-                        id: part.id, kind: .thought, text: "已思考",
+                        id: part.id, kind: .thought, text: "",
                         detail: nil, at: part.startedAt
                     )
                 }
@@ -149,7 +183,8 @@ public enum ChatRowBuilder {
                     detail: nil, at: part.startedAt
                 )
             case .tool:
-                guard !isSilentTool(part.toolName) else { return nil }
+                guard part.toolFailed || (!isSilentTool(part.toolName) && visibility.showToolProgress)
+                else { return nil }
                 let detail: String?
                 if part.toolFailed {
                     detail = part.toolSummary.map { "\($0) · 未成功" }
@@ -163,6 +198,11 @@ public enum ChatRowBuilder {
                     detail: detail, at: part.startedAt,
                     toolName: part.toolName, failed: part.toolFailed
                 )
+            case .narration where foldedIDs.contains(part.id):
+                return ChatProcessStep(
+                    id: part.id, kind: .progress, text: part.text,
+                    detail: nil, at: part.startedAt
+                )
             case .narration, .final, .interactive, .file:
                 return nil
             }
@@ -171,11 +211,13 @@ public enum ChatRowBuilder {
 
     public static func processSummary(
         parts: [TurnPart], token: String, phase: Phase,
-        turnSeconds: Double? = nil
+        turnSeconds: Double? = nil,
+        visibility: ChatProcessVisibility = .init(),
+        foldedIDs: Set<String> = []
     ) -> ChatProcessSummary? {
-        let steps = processSteps(parts: parts, phase: phase)
+        let steps = processSteps(parts: parts, phase: phase, visibility: visibility, foldedIDs: foldedIDs)
         guard !steps.isEmpty else { return nil }
-        let progress = steps.filter { $0.kind == .progress }
+        let progress = steps.filter { $0.kind == .progress && !foldedIDs.contains($0.id) }
         let seconds = progress.isEmpty
             ? thinkingSeconds(parts: parts) : turnSeconds
         var seenTitles: [String] = []
@@ -201,11 +243,15 @@ public enum ChatRowBuilder {
     /// （纯思考/纯工具轮思考行不消失）。
     public static func rows(
         parts: [TurnPart], token: String, phase: Phase,
-        turnSeconds: Double? = nil
+        turnSeconds: Double? = nil,
+        visibility: ChatProcessVisibility = .init(),
+        keepingTextIDs: Set<String> = []
     ) -> [ChatRowDescriptor] {
+        let folded = foldedProgressIDs(parts: parts, phase: phase, visibility: visibility,
+                                       keepingTextIDs: keepingTextIDs)
         let summary = processSummary(
             parts: parts, token: token, phase: phase,
-            turnSeconds: turnSeconds
+            turnSeconds: turnSeconds, visibility: visibility, foldedIDs: folded
         )
         // workedSinceWords 并泡：相邻正文只隔思考/静默
         // 工具时并一泡；真实工具/文件/交互卡打断。
@@ -223,6 +269,9 @@ public enum ChatRowBuilder {
         for part in parts {
             switch part.kind {
             case .narration, .final:
+                if folded.contains(part.id) { continue }
+                let standalone = keepingTextIDs.contains(part.id)
+                if standalone { flushText() }
                 let text = part.text.trimmingCharacters(
                     in: .whitespacesAndNewlines
                 )
@@ -239,9 +288,10 @@ public enum ChatRowBuilder {
                         isFinal: part.kind == .final
                     )
                 }
+                if standalone { flushText() }
             case .thinking:
                 continue
-            case .tool where isSilentTool(part.toolName):
+            case .tool where isSilentTool(part.toolName) && !part.toolFailed:
                 continue
             case .tool, .interactive:
                 flushText()
@@ -265,5 +315,26 @@ public enum ChatRowBuilder {
             body.append(.process(summary))
         }
         return body
+    }
+}
+
+/// Hermes dashboard display preferences. Failed tools and interactive requests remain visible.
+public struct ChatProcessVisibility: Sendable, Equatable {
+    public var showReasoning: Bool
+    public var showToolProgress: Bool
+
+    public init(showReasoning: Bool = true, showToolProgress: Bool = true) {
+        self.showReasoning = showReasoning
+        self.showToolProgress = showToolProgress
+    }
+
+    public init(config: [String: JSONValue]) {
+        let display = config["display"]?.objectValue
+        let reason = display?["show_reasoning"]
+        let progress = display?["tool_progress"]
+        showReasoning = reason?.boolValue != false && reason?.numberValue != 0
+            && reason?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "false"
+        showToolProgress = progress?.boolValue != false
+            && progress?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "off"
     }
 }

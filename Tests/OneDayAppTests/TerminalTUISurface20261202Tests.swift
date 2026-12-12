@@ -88,7 +88,8 @@ final class TerminalTUISurface20261202Tests: XCTestCase {
         XCTAssertFalse(computers.contains("宿主机实时终端 (PTY)"))
 
         let deploy = try source("Sources/OneDayApp/QuickDeployView.swift")
-        XCTAssertTrue(deploy.contains("打开 Hermes 终端会话"))
+        XCTAssertTrue(deploy.contains("复制安装命令"))
+        XCTAssertFalse(deploy.contains("handOffSkillInstallToHermes"))
     }
 
     /// 设置目录 hostPTY 条目换 TUI 口径：标题/摘要更新、Shell 关键词退役
