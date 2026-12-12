@@ -39,37 +39,6 @@ final class CanonicalChatCoreTests: XCTestCase {
             CanonicalFailure.provesNotAccepted(
                 code: "session_read_only"))
     }
-    func testStopEpochParkExtendOnly() {
-        var c = CanonicalStopController()
-        let before = c.epoch
-        c.beginStop(shown: "hello")
-        XCTAssertTrue(c.isLateFrame(epoch: before))
-        XCTAssertTrue(c.queueParked)
-        XCTAssertEqual(c.extendPartial("hel"), "hello")       // never shrink
-        XCTAssertEqual(c.extendPartial("hello world"), "hello world")
-        XCTAssertFalse(c.admits(epoch: c.epoch))               // parked
-        c.resume()
-        XCTAssertTrue(c.admits(epoch: c.epoch))
-    }
-    func testQueueCardOps() {
-        let q = [CanonicalQueueEntry(id: "1", text: "a"),
-                 CanonicalQueueEntry(id: "2", text: "b")]
-        XCTAssertEqual(CanonicalQueue.sendNow(q, id: "2").map(\.id), ["2", "1"])
-        XCTAssertEqual(CanonicalQueue.withdraw(q, id: "1").map(\.id), ["2"])
-        XCTAssertEqual(CanonicalQueue.edit(q, id: "1", text: "z").first?.text, "z")
-    }
-    func testStreamPolicy() {
-        XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 10), 50)
-        XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 1000), 90)
-        XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 9000), 150)
-        XCTAssertFalse(CanonicalStreamPolicy.shouldApplyLayout(dragging: true, decelerating: false, msSinceLayout: 999))
-        XCTAssertTrue(CanonicalStreamPolicy.shouldApplyLayout(dragging: false, decelerating: false, msSinceLayout: 50))
-        let w = CanonicalStreamPolicy.window(Array(0..<500))
-        XCTAssertEqual(w.tail.count, 160); XCTAssertEqual(w.hiddenOlder, 340)
-        XCTAssertEqual(CanonicalStreamPolicy.changedIDs(old: ["a": "1", "b": "2"], new: ["a": "1", "b": "3"]),
-                       ["b"])
-        XCTAssertFalse(CanonicalStreamPolicy.shouldFollow(distanceFromBottom: 0, userScrolledUp: true))
-    }
 
     func testSubmitWireExplicitAttachmentsAPITextAndModel() {
         let empty = CanonicalWire.params(

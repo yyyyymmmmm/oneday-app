@@ -216,87 +216,8 @@ public enum CanonicalFailure {
     }
 }
 
-/// Stop closure (HQ shape + canonical verbs): epoch invalidates in-flight
-/// sends, queue parks until Resume, late frames are dropped, partial may
-/// only extend what is already shown, a failed stop never drops a reply.
-public struct CanonicalStopController: Equatable, Sendable {
-    public private(set) var epoch = 0
-    public private(set) var queueParked = false
-    public private(set) var shownPartial = ""
-    public init() {}
-    public mutating func beginStop(shown: String) {
-        epoch += 1; queueParked = true; shownPartial = shown
-    }
-    public func admits(epoch e: Int) -> Bool { e == epoch && !queueParked }
-    public mutating func resume() { queueParked = false }
-    /// Extend-only partial: returns the text to show, never a shrink.
-    public mutating func extendPartial(_ candidate: String) -> String {
-        if candidate.hasPrefix(shownPartial) { shownPartial = candidate }
-        return shownPartial
-    }
-    public func isLateFrame(epoch e: Int) -> Bool { e < epoch }
-}
 
-/// Pending admissions join the queue card (no half-built surface):
-/// queued entries are editable / withdrawable / send-now.
-public struct CanonicalQueueEntry: Equatable, Sendable, Identifiable {
-    public var id: String  // submission_id
-    public var text: String
-    public var admissionID: String?
-    public var status: AdmissionStatus
-    public init(id: String, text: String, admissionID: String? = nil,
-                status: AdmissionStatus = .queued) {
-        self.id = id; self.text = text
-        self.admissionID = admissionID; self.status = status
-    }
-}
-public enum CanonicalQueue {
-    public static func withdraw(_ entries: [CanonicalQueueEntry], id: String)
-        -> [CanonicalQueueEntry] { entries.filter { $0.id != id } }
-    public static func edit(_ entries: [CanonicalQueueEntry], id: String, text: String)
-        -> [CanonicalQueueEntry] {
-        entries.map { var e = $0; if e.id == id { e.text = text }; return e }
-    }
-    /// Send Now = move to front; server FIFO does the rest after interrupt.
-    public static func sendNow(_ entries: [CanonicalQueueEntry], id: String)
-        -> [CanonicalQueueEntry] {
-        guard let hit = entries.first(where: { $0.id == id }) else { return entries }
-        return [hit] + entries.filter { $0.id != id }
-    }
-}
 
-/// Streaming feel: adaptive apply interval + layout throttle + windowing.
-public enum CanonicalStreamPolicy {
-    public static func applyIntervalMs(pendingChars: Int, thermalThrottled: Bool = false) -> Int {
-        if thermalThrottled { return pendingChars > 2000 ? 200 : 140 }
-        if pendingChars > 4000 { return 150 }
-        if pendingChars > 800 { return 90 }
-        return 50
-    }
-    /// Layout throttle: keep only latest, wait 50ms after layout,
-    /// freeze the batch while dragging/decelerating (drag wins).
-    public static func shouldApplyLayout(dragging: Bool, decelerating: Bool,
-                                         msSinceLayout: Int) -> Bool {
-        !dragging && !decelerating && msSinceLayout >= 50
-    }
-    public static let tailWindow = 160
-    public static func window<T>(_ items: [T]) -> (tail: [T], hiddenOlder: Int) {
-        guard items.count > tailWindow else { return (items, 0) }
-        return (Array(items.suffix(tailWindow)), items.count - tailWindow)
-    }
-    /// Precise change set: only touched row ids rebuild.
-    public static func changedIDs(old: [String: String], new: [String: String]) -> Set<String> {
-        var out = Set<String>()
-        for (k, v) in new where old[k] != v { out.insert(k) }
-        for k in old.keys where new[k] == nil { out.insert(k) }
-        return out
-    }
-    /// Anchor/follow: stop following when the reader scrolls up / reads top.
-    public static func shouldFollow(distanceFromBottom: Double,
-                                    userScrolledUp: Bool) -> Bool {
-        !userScrolledUp && distanceFromBottom <= 48
-    }
-}
 
 
 /// One canonical live frame, parsed once for the event

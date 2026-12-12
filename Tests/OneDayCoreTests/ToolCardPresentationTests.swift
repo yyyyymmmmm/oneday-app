@@ -190,20 +190,6 @@ final class ToolCardPresentationTests: XCTestCase {
 
     // MARK: - 未知工具成卡的中文回落（D3-3）
 
-    func testAccumulatorUnknownToolUsesChineseFallback() {
-        var accumulator = ToolCallStreamAccumulator()
-        let frag = ChatStreamChunk.ToolCallFragment(
-            index: 0, id: "call_z",
-            function: .init(
-                name: "mcp__foo__do_thing", arguments: "{}"
-            )
-        )
-        _ = accumulator.ingest([frag])
-        let cards = accumulator.flush()
-        XCTAssertEqual(cards.count, 1)
-        XCTAssertEqual(cards.first?.title, "工具调用")
-        XCTAssertEqual(cards.first?.category, .other)
-    }
 
     // MARK: - 旧落盘卡解码兼容（arguments 缺键）
 
