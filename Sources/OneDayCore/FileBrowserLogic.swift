@@ -209,3 +209,36 @@ public enum FileBrowserLogic {
         return String(path.dropLast())
     }
 }
+
+/// 目录加载代次门（2026-12-12 性能批 5a）：文件页
+/// 快速切目录时，旧目录请求可能后于新目录返回；
+/// 旧口径无条件把 listing＋currentPath 改写回旧目
+/// 录，用户被拉回。判定单源在此：一次加载只在
+/// 「仍是最近一次发起」且「请求路径仍是当前路径」
+/// 时才许落地（成功与失败同门）。只认代次不够——
+/// 用户已切走、新加载的 .task 还没起跑的窗口里，
+/// 旧结果的代次仍是最新，靠路径校验拦下；只认路
+/// 径也不够——同目录刷新与旧请求同路径，靠代次
+/// 分先后。取消（CancellationError）由调用方另行
+/// 静默，不进错误呈现。
+public struct DirectoryLoadGate: Equatable, Sendable {
+    private var generation = 0
+
+    public init() {}
+
+    /// 发起一次加载，领取代次号
+    public mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    /// 结果落地判定：代次须为最新，请求路径须仍
+    /// 等于当前路径（nil＝尚未定位的默认根，两侧
+    /// 同为 nil 才算未切走）
+    public func accepts(
+        token: Int, requestedPath: String?,
+        currentPath: String?
+    ) -> Bool {
+        token == generation && requestedPath == currentPath
+    }
+}
