@@ -2,20 +2,6 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 过程时长文案（落定头行与直播头行共用）：<60 秒
-/// 给「N 秒」，≥60 秒给「M 分 SS 秒」（秒两位补零）。
-enum ProcessDurationText {
-    static func format(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        if total < 60 {
-            return L10n.format("%lld 秒", total)
-        }
-        return L10n.format(
-            "%lld 分 %02lld 秒", total / 60, total % 60
-        )
-    }
-}
-
 /// 过程折叠 chevron（2026-12-06）：单一「›」随展开
 /// 旋转 90° 朝下，与 iOS 原生 DisclosureGroup／ChatGPT
 /// 同式——旧形态在 chevron.right／chevron.down 两个
@@ -51,6 +37,8 @@ struct ProcessInlineStep: Identifiable {
     let at: Date?
     /// 工具步小图标（按工具类别；思考/旁白为 nil）
     var symbol: String? = nil
+    /// 工具步失败（HQ oneLine meta 红字计数源）
+    var failed: Bool = false
 
     /// 工具类别 → SF Symbol（DeepSeek「搜索到 N 个网页」
     /// 放大镜、「已浏览」文档同式）
@@ -113,7 +101,8 @@ struct ProcessInlineStep: Identifiable {
                     at: Date(
                         timeIntervalSinceReferenceDate: part.startedAt
                     ),
-                    symbol: symbol(forToolName: part.toolName)
+                    symbol: symbol(forToolName: part.toolName),
+                    failed: part.toolFailed
                 )
             case .narration:
                 // A still-open text segment can become the final answer on older servers.
@@ -193,6 +182,8 @@ struct ProcessInlineContentView: View {
     /// 2026-12-06 补点；行托管换 rootView 不换根，
     /// @State 随行键留存，行复用不串）
     @State private var followEnabled = true
+    /// HQ 步截断：>12 步默认只显最后 10，点按全显
+    @State private var showAllSteps = false
     /// H4：减弱动效开启时跟随滚动无动画直达底部。
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAtBottom = true
@@ -323,14 +314,42 @@ struct ProcessInlineContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(DesignTokens.secondaryText)
             } else {
+                // HQ 展开卡：thought 全文在上、步在下；
+                // 步 >12 只显最后 10 + 显示全部/收起。
+                // 直播占位态保原序（行位不跳）。
+                let thoughts = hideThoughtText
+                    ? [] : visibleSteps.filter { $0.kind == .thought }
+                let rest = hideThoughtText
+                    ? visibleSteps
+                    : visibleSteps.filter { $0.kind != .thought }
+                let shown = Array(rest.suffix(
+                    ReasoningPresentation.visibleStepCount(
+                        total: rest.count, showAll: showAllSteps
+                    )
+                ))
                 VStack(
                     alignment: .leading,
                     spacing: OneDayMetrics.spacingM
                 ) {
-                    ForEach(visibleSteps) { step in
+                    ForEach(thoughts + shown) { step in
                         ProcessInlineStepBlock(
                             step: step,
                             thoughtAsPlaceholder: hideThoughtText
+                        )
+                    }
+                    if let toggle = ReasoningPresentation
+                        .showAllTitle(
+                            total: rest.count,
+                            showAll: showAllSteps
+                        ) {
+                        Button(toggle) {
+                            showAllSteps.toggle()
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(
+                            "chat.turnSteps.showAll"
                         )
                     }
                 }
@@ -534,300 +553,6 @@ struct ProcessInlineStepBlock: View {
     }
 }
 
-/// 智能体活动行（直播态，2026-12-06 对齐 DeepSeek）：
-/// 思考中默认展开、实时出思考原文与工具步骤（限高
-/// 区内自动贴底）；正文一开流即默认收起、表头换成
-/// 「思考了 X 秒」。表头文案在思考期走微光
-/// （思考标题／工具短语／「思考中」），点按原地切换
-/// 展开，用户点过的状态沿账本、不再自动收。
-struct LiveActivityRowView: View {
-    /// 文案派生结果（行构建拍定行高、行内定文案共用）
-    enum Label: Equatable {
-        /// 正文已在流：不成行（文本部件即尾元素，
-        /// 行构建按 activity.rendersAsRow 判），
-        /// 保留标签供修订口径；309 过程头形态退役
-        case replying
-        case tool(String)
-        case title(String)
-        /// 思考中但没有服务端标题：只报「思考中」，
-        /// 不把思考原文尾巴搬上表头（大厂口径）
-        case thinking
-        case phase
-
-        /// 行修订标签（模式切换即换修订、驱动行高更新）
-        var revisionTag: String {
-            switch self {
-            case .replying: return "replying"
-            case .tool: return "tool"
-            case .title: return "title"
-            case .thinking: return "thinking"
-            case .phase: return "phase"
-            }
-        }
-    }
-
-    let store: ChatLiveTurnStore
-    /// 相位词（agentActivity 派生、行构建拍快照）：思
-    /// 考相位为「思考中…」，其余为发送/同步/发件箱文案
-    let phaseLabel: String
-    /// 相位词是否走微光（思考相位 true；等待相位 false）
-    let phaseShimmers: Bool
-    /// 是否展开（行构建拍快照：账本覆盖 ∨ 默认口径）
-    let expanded: Bool
-    /// 过程区高度（行构建已限高，与行高同口径）
-    let contentHeight: CGFloat
-    /// 过程区是否被限高截断（顶部渐隐暗示还有内容）
-    let contentClipped: Bool
-    /// 点按切换展开（无过程段时行内自关）
-    let onToggle: (() -> Void)?
-
-    /// 文案派生：活动状态由有序部件单源派生
-    /// （Core `OrderedTurnParts.activity`：工具短
-    /// 语只在无思考步时上表头、正文在流 replying、滚动标题替思考
-    /// 尾巴、无标题回落最新思考段尾巴、再否则相
-    /// 位）；本处只把活动翻译成行文案。replying
-    /// 不成行（行构建按 activity.rendersAsRow 判），
-    /// 此处保留标签供修订口径
-    static func derive(
-        parts: [TurnPart], publishedTextEmpty: Bool,
-        liveTitle: String?
-    ) -> Label {
-        let turn = OrderedTurnParts(parts: parts, isSettled: false)
-        switch turn.activity(
-            liveTitle: liveTitle,
-            hasPublishedText: !publishedTextEmpty
-        ) {
-        case .none, .phase:
-            return .phase
-        case .replying:
-            return .replying
-        case .tool(let partID):
-            // 正在运行的工具优先显示自己的状态，避免
-            // 已开始输出正文时仍把状态行显示成思考。
-            let tool = parts.first { $0.id == partID }
-            return .tool(
-                ToolCardClassifier.capsuleStatusPhrase(
-                    forToolName: tool?.toolName ?? "",
-                    preview: tool?.toolSummary ?? ""
-                )
-            )
-        case .thinking(let title):
-            if let title, !title.isEmpty, title == liveTitle {
-                return .title(title)
-            }
-            return .thinking
-        }
-    }
-
-    /// 动态状态文案（2026-12-12 先生令）：随动作变化——
-    /// 正在搜索…／正在读取文件…／正在调用 xx 工具…，
-    /// 省略号+微光给若隐若现的加载感。
-    static func dynamicPhrase(_ phrase: String) -> String {
-        let base = phrase.hasPrefix("正在") ? phrase : "正在" + phrase
-        return base.hasSuffix("…") ? base : base + "…"
-    }
-
-    private var hasProcess: Bool {
-        // 过程代次触碰：思考原文增长只抬它，展开区
-        // 据此重绘（部件本体不进观察面）
-        _ = store.processGeneration
-        // 322：旁白不再是过程件——正文段是气泡，
-        // 不进折叠；纯正文轮次无过程区
-        return store.structureParts.contains {
-            $0.kind == .thinking || $0.kind == .tool
-        }
-    }
-
-    /// 思考中可展开过程区并实时显示工具步骤。正文
-    /// 开始后思考状态行退出，运行中的工具状态仍显示。
-    var body: some View {
-        let showsContent = expanded && hasProcess
-        VStack(
-            alignment: .leading,
-            spacing: showsContent ? OneDayMetrics.spacingXS : 0
-        ) {
-            header
-            if showsContent {
-                LiveProcessScrollView(
-                    steps: ProcessInlineStep.liveSteps(
-                        from: store.structureParts
-                    ),
-                    height: contentHeight,
-                    clipped: contentClipped
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .animation(MotionTokens.disclosure, value: expanded)
-    }
-
-    /// 表头：思考期显示思考状态，运行工具时显示工具
-    /// 状态；正文开始后思考行退出。有过程可点时带
-    /// chevron，整行点按原地切换展开。
-    private var header: some View {
-        let label = Self.derive(
-            parts: store.structureParts,
-            publishedTextEmpty: store.publishedText.isEmpty,
-            liveTitle: store.liveTitle
-        )
-        return Group {
-            if let onToggle, hasProcess {
-                Button(action: onToggle) {
-                    content(label, showsChevron: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(
-                    L10n.string(expanded ? "已展开" : "已收起")
-                )
-                .accessibilityHint(
-                    L10n.string(
-                        expanded
-                            ? "点按收起思考过程" : "点按展开思考过程"
-                    )
-                )
-            } else {
-                content(label, showsChevron: false)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 正文开流后的表头（322）：直播期不挂秒数——
-    /// 计时只用落盘链 B（reasoningSeconds），落定
-    /// 后冻结在折叠头行；直播行无秒数回落「已思考」
-    private var settledLabel: String {
-        L10n.string("已思考")
-    }
-
-    @ViewBuilder
-    private func content(
-        _ label: Label, showsChevron: Bool
-    ) -> some View {
-        HStack(spacing: OneDayMetrics.spacingXS) {
-            Group {
-                switch label {
-                case .replying:
-                    // 正文已开：过程自动收起，表头换落定
-                    // 同款「思考了 X 秒」，不再报
-                    // 「正在回复」（回复正文本身就在下面）
-                    Text(settledLabel)
-                case .tool(let phrase):
-                    LiveShimmerText(
-                        text: Self.dynamicPhrase(phrase),
-                        bandColor: DesignTokens.tertiaryText
-                    )
-                case .title(let title):
-                    // 动态标题微光表进行中（开源通行口径），
-                    // 换题淡入淡出不跳字（swap 档）
-                    LiveShimmerText(
-                        text: title, bandColor: DesignTokens.tertiaryText
-                    )
-                    .id(title)
-                    .transition(.opacity)
-                    .animation(MotionTokens.swap, value: title)
-                case .thinking:
-                    LiveShimmerText(
-                        text: L10n.string("思考中…"),
-                        bandColor: DesignTokens.tertiaryText
-                    )
-                case .phase:
-                    if phaseShimmers {
-                        LiveShimmerText(
-                            text: phaseLabel, bandColor: DesignTokens.tertiaryText
-                        )
-                    } else {
-                        Text(phaseLabel)
-                    }
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(DesignTokens.secondaryText)
-            if showsChevron {
-                ProcessDisclosureChevron(expanded: expanded)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, OneDayMetrics.bubblePaddingH)
-        .frame(minHeight: OneDayMetrics.minTapTarget)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// 直播过程区（DeepSeek 同式）：固定限高，只跟随最
-/// 新一步纵向贴底；内容超限时顶部渐隐，暗示上面还
-/// 有已划过的思考。高度由行构建与行高同口径传入，
-/// 区内不自行量高（原生行高是预排的）。
-private struct LiveProcessScrollView: View {
-    let steps: [ProcessInlineStep]
-    let height: CGFloat
-    let clipped: Bool
-
-    private static let bottomAnchor = "live-process-bottom"
-    /// 顶部渐隐带高（pt）
-    private static let topFade: CGFloat = 14
-
-    /// 增长指纹：任一部件文本或细节变化即贴底
-    private var token: String {
-        steps.map {
-            "\($0.id)#\($0.text.count)#\($0.detail?.count ?? 0)"
-        }.joined(separator: "|")
-    }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    // H3：直播区思考原文流式期不显，思
-                    // 考步只出占位行（保行位）＋工具步。
-                    ProcessInlineContentView(
-                        steps: steps,
-                        summarySections: nil,
-                        emptyText: L10n.string("思考中"),
-                        hideThoughtText: true
-                    )
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.bottomAnchor)
-                }
-            }
-            .frame(height: height)
-            // 直播中不接手动滚动：始终贴最新一步，
-            // 避免流式增长与手势互相抢位
-            .scrollDisabled(true)
-            .mask(alignment: .top) {
-                LinearGradient(
-                    stops: clipped
-                        ? [
-                            .init(color: .clear, location: 0),
-                            .init(
-                                color: DesignTokens.scrimBlack,
-                                location: min(
-                                    0.4, Self.topFade / max(height, 1)
-                                )
-                            ),
-                            .init(color: DesignTokens.scrimBlack, location: 1)
-                        ]
-                        : [
-                            .init(color: DesignTokens.scrimBlack, location: 0),
-                            .init(color: DesignTokens.scrimBlack, location: 1)
-                        ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .onAppear {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-            .onChange(of: token) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-                }
-            }
-        }
-    }
-}
-
 extension ProcessInlineStep {
     static func activitySteps(from parts: [TurnPart]) -> [Self] {
         steps(from: parts, includeNarration: true, includeThought: true).filter {
@@ -836,10 +561,14 @@ extension ProcessInlineStep {
     }
 }
 
-/// 直播活动折叠行（2026-12-12 先生真机返工）：
-/// 无图标、只留动态文案＋展开指示，点击行内展开
-/// 过程详情——旧形态（太阳头像＋底部 sheet 卡片）
-/// 整删。文案随动作变化带省略号微光，静止不报。
+/// 直播等待行（2026-12-12 照 HQ 抄核心面）：
+/// 回复下方「<agent> 正在思考…／正在<工具短语>…」，
+/// 计时前 10s 不显、≥10s「· M:SS」，≥60s 无
+/// running 步换 still 文案；正文开流整行消失
+/// （行构建门控＋此处 replying 空渲染双保险，
+/// 「回复中」态已删）。三点胶囊/glyph 按先生既令
+/// 不抄（删常转图标、静止静止），文案 shimmer 2s。
+/// 点击行内展开过程详情（既有形态保留）。
 struct ChatLiveActivityFooter: View {
     let store: ChatLiveTurnStore
     let agentName: String
@@ -848,30 +577,60 @@ struct ChatLiveActivityFooter: View {
     let expanded: Bool
     let steps: [ProcessInlineStep]
     let onToggle: (() -> Void)?
+    /// 等待起点（HQ since：本轮首见）；nil 时以
+    /// 本行首现时刻计。elapsedOverride 供渲染测钉态。
+    var startedAt: Date? = nil
+    var elapsedOverride: TimeInterval? = nil
 
-    private var label: String {
-        guard showsActivity else { return phaseLabel }
-        switch store.activity() {
-        case .tool(let id):
-            let tool = store.structureParts.first { $0.id == id }
-            return LiveActivityRowView.dynamicPhrase(
-                ToolCardClassifier.capsuleStatusPhrase(
-                    forToolName: tool?.toolName ?? "", preview: tool?.toolSummary ?? ""
-                )
-            )
-        case .replying where store.hasOpenPublishedText:
-            return L10n.string("回复中")
-        default:
-            if let title = store.liveTitle, !title.isEmpty {
-                return title
-            }
-            return phaseLabel == "思考中" ? L10n.string("思考中…") : phaseLabel
+    @State private var appearedAt = Date()
+
+    private var toolPhrase: String? {
+        guard case .tool(let id) = store.activity() else {
+            return nil
         }
+        let tool = store.structureParts.first { $0.id == id }
+        return ToolCardClassifier.capsuleStatusPhrase(
+            forToolName: tool?.toolName ?? "",
+            preview: tool?.toolSummary ?? ""
+        )
+    }
+
+    private var isReplying: Bool {
+        if case .replying = store.activity() { return true }
+        return store.hasOpenPublishedText
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: expanded ? OneDayMetrics.spacingXS : 0) {
-            header
+        if showsActivity, isReplying {
+            EmptyView()
+        } else {
+            TimelineView(
+                .periodic(from: .now, by: 1)
+            ) { context in
+                content(now: context.date)
+            }
+        }
+    }
+
+    private func content(now: Date) -> some View {
+        let elapsed = elapsedOverride
+            ?? now.timeIntervalSince(startedAt ?? appearedAt)
+        let words = showsActivity
+            ? ReasoningPresentation.waitingWords(
+                agentName: agentName,
+                toolPhrase: toolPhrase,
+                hasSteps: steps.contains { $0.kind == .progress },
+                elapsed: elapsed
+            )
+            : phaseLabel
+        let timer = showsActivity
+            ? ReasoningPresentation.waitingTimer(elapsed: elapsed)
+            : nil
+        return VStack(
+            alignment: .leading,
+            spacing: expanded ? OneDayMetrics.spacingXS : 0
+        ) {
+            header(words: words, timer: timer)
             if expanded {
                 ProcessInlineContentView(
                     steps: steps,
@@ -880,42 +639,64 @@ struct ChatLiveActivityFooter: View {
                     followLive: true,
                     hideThoughtText: true
                 )
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(
+                    .opacity.combined(with: .move(edge: .top))
+                )
             }
         }
         .animation(MotionTokens.disclosure, value: expanded)
         .accessibilityIdentifier("chat.liveActivity")
+        .accessibilityLabel(
+            timer.map { "\(words) \($0)" } ?? words
+        )
     }
 
-    private var header: some View {
+    private func header(words: String, timer: String?) -> some View {
         Group {
             if let onToggle {
                 Button {
                     Haptics.selection()
                     onToggle()
-                } label: { content }
+                } label: { row(words: words, timer: timer) }
                 .buttonStyle(.plain)
-                .accessibilityValue(L10n.string(expanded ? "已展开" : "已收起"))
-                .accessibilityHint(L10n.string(expanded ? "点按收起思考过程" : "点按展开思考过程"))
+                .accessibilityValue(
+                    L10n.string(expanded ? "已展开" : "已收起")
+                )
+                .accessibilityHint(
+                    L10n.string(
+                        expanded
+                            ? "点按收起思考过程"
+                            : "点按展开思考过程"
+                    )
+                )
             } else {
-                content
+                row(words: words, timer: timer)
             }
         }
-        .accessibilityLabel("\(agentName)，\(label)")
     }
 
-    private var content: some View {
+    private func row(words: String, timer: String?) -> some View {
         HStack(spacing: OneDayMetrics.spacingXS) {
             Group {
                 if showsActivity {
-                    LiveShimmerText(text: label, bandColor: DesignTokens.tertiaryText)
+                    LiveShimmerText(
+                        text: words,
+                        bandColor: DesignTokens.tertiaryText
+                    )
                 } else {
-                    Text(label)
+                    Text(words)
                 }
             }
             .font(.subheadline)
             .foregroundStyle(DesignTokens.secondaryText)
             .lineLimit(1)
+            if let timer {
+                Text(timer)
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
             if onToggle != nil {
                 ProcessDisclosureChevron(expanded: expanded)
             }

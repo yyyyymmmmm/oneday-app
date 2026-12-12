@@ -3119,7 +3119,7 @@ struct ChatView: View {
         if runHere {
             var liveRows = liveStreamingRows(composer: composer, styleKey: styleKey)
             if !liveTurnStore.turnParts.isSettled,
-               liveTurnStore.hasRunningTool || !liveTurnStore.hasOpenPublishedText,
+               !liveTurnStore.hasOpenPublishedText,
                let activity = agentActivity() {
                 liveRows.append(liveActivityRow(activity, styleKey: styleKey, composer: composer))
             }
@@ -4489,10 +4489,20 @@ struct ChatView: View {
             revision.addText(step.text)
             revision.addText(step.detail)
         }
-        let count = L10n.format("%lld 步", summary.steps.count)
-        let duration = summary.seconds.map {
-            L10n.format("思考了 %@", ProcessDurationText.format($0))
+        // HQ oneLine：无步 thought 标题／有步「工作了
+        // 4:05 · 14 步」／无秒过去时摘要；失败 meta 红字
+        let progress = summary.steps.filter { $0.kind == .progress }
+        var seenTitles: [String] = []
+        for step in progress where !seenTitles.contains(step.text) {
+            seenTitles.append(step.text)
         }
+        let oneLine = ReasoningPresentation.oneLine(
+            seconds: summary.seconds,
+            stepCount: progress.count,
+            failedCount: progress.filter(\.failed).count,
+            pastSummary: seenTitles.prefix(2)
+                .joined(separator: "、")
+        )
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
                 steps: summary.steps, summarySections: nil,
@@ -4518,8 +4528,13 @@ struct ChatView: View {
                         }
                     } label: {
                         HStack(spacing: OneDayMetrics.spacingXS) {
-                            Text(duration ?? count)
-                            if duration != nil { Text(verbatim: "· \(count)") }
+                            Text(oneLine.title)
+                            if let meta = oneLine.meta {
+                                Text(verbatim: "· \(meta)")
+                                    .foregroundStyle(
+                                        DesignTokens.dangerText
+                                    )
+                            }
                             ProcessDisclosureChevron(expanded: expanded)
                             Spacer(minLength: 0)
                         }
@@ -4621,7 +4636,8 @@ struct ChatView: View {
                         text: entry.toolCard?.title ?? entry.traceEcho?.headline ?? entry.content,
                         detail: ProcessInlineStep.toolDetail(detail, failed: entry.toolCard?.resultFailed == true),
                         at: entry.createdAt,
-                        symbol: ProcessInlineStep.symbol(forToolName: entry.toolCard?.toolName)))
+                        symbol: ProcessInlineStep.symbol(forToolName: entry.toolCard?.toolName),
+                        failed: entry.toolCard?.resultFailed == true))
                 }
             }
         }
@@ -4749,7 +4765,9 @@ struct ChatView: View {
                                 expandedTurnStepKeys.insert(key)
                             }
                         }
-                    }
+                    },
+                    startedAt: reasoningStartedAt
+                        ?? steps.compactMap(\.at).min()
                 ))
             }
         )
@@ -6065,9 +6083,8 @@ struct ChatView: View {
     }
 
     /// 回合头（与思考摘要头同一视觉语言：
-    /// brain 图标＋captionText＋次级色）。思考中这一
-    /// 态走同一计时函数 ReasoningPresentation.header，
-    /// 秒数同源，换装不跳变
+    /// captionText＋次级色）。思考呈现走 HQ 状态机
+    /// ReasoningPresentation（waitingWords/oneLine）
     @ViewBuilder
     func bubble(_ entry: ChatEntry, inAnswerSection: Bool = false) -> some View {
         if entry.traceKey != nil {
