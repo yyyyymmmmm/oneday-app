@@ -46,8 +46,10 @@ def _tool(name, desc, props, required, handler):
             out = {"ok": False, "error": "hodie_tool_unavailable"}
         return json.dumps(out, ensure_ascii=False, default=str)
 
+    # Hermes resolves session.create(source="gui") using the local CLI policy.
+    # Preserve opt-outs by declaring defaults, never rewriting platform_toolsets.
     return dict(name=name, toolset="oneday", handler=wrapped, description=desc,
-                default_platforms=("desktop", "api_server", "cron"),
+                default_platforms=("cli", "desktop", "api_server", "cron"),
                 schema={"name": name, "description": desc,
                         "parameters": {"type": "object", "properties": props,
                                        "required": required, "additionalProperties": False}})
@@ -137,7 +139,7 @@ def _tools():
                 "Include the returned oneday-card fence verbatim in chat.",
                 {"path": STRING, "title": STRING}, ["path"],
                 lambda db, a: core.deliver_file(db, a["path"], a.get("title")))
-    yield _tool("oneday_post_card", "Validate a static Hodie card. Return the oneday-card fence "
+    yield _tool("oneday_post_card", "Create a Hodie chat card (聊天卡片、地点、地图、清单、文件). Return the oneday-card fence "
                 "verbatim in the reply. A file needs delivery_id from oneday_deliver_file or oneday_files_list.",
                 {"id": STRING, "kind": {"type": "string", "enum": sorted(phase3.ALLOWED_CARD_KINDS)},
                  "title": STRING, "data": {"type": "object"}},

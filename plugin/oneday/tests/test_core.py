@@ -521,6 +521,9 @@ class HodieContracts(unittest.TestCase):
         declared = set(re.findall(r"- (oneday_\w+)", (base / "plugin.yaml").read_text()))
         self.assertEqual(set(tools), declared)
         self.assertEqual(len(tools), 20)
+        for name, tool in tools.items():
+            self.assertEqual(set(tool["default_platforms"]), {"cli", "desktop", "api_server", "cron"}, name)
+        self.assertIn("oneday_post_card", tools)
         self.assertEqual(len(hooks), 4)
         self.assertNotIn("ensure_named_job", (base / "__init__.py").read_text())
 
