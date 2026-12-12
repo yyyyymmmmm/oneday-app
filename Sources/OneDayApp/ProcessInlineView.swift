@@ -54,6 +54,15 @@ struct ProcessInlineStep: Identifiable {
         }
     }
 
+    init(
+        id: String, kind: Kind, text: String, detail: String?,
+        at: Date?, symbol: String? = nil, failed: Bool = false
+    ) {
+        self.id = id; self.kind = kind; self.text = text
+        self.detail = detail; self.at = at
+        self.symbol = symbol; self.failed = failed
+    }
+
     /// Core 单一 RowBuilder 步 → 呈现步（组装决定
     /// 只在 ChatRowBuilder，此处只补图标与本地化细节）。
     init(_ step: ChatProcessStep) {
@@ -63,10 +72,7 @@ struct ProcessInlineStep: Identifiable {
             text: step.text,
             detail: step.failed
                 ? Self.toolDetail(
-                    step.detail?.replacingOccurrences(
-                        of: " · 未成功", with: ""
-                    ).replacingOccurrences(of: "未成功", with: "")
-                        .nilIfEmpty,
+                    Self.stripFailedMark(step.detail),
                     failed: true
                 )
                 : step.detail,
@@ -83,6 +89,14 @@ struct ProcessInlineStep: Identifiable {
         from summary: ChatProcessSummary?
     ) -> [ProcessInlineStep] {
         summary?.steps.map(ProcessInlineStep.init) ?? []
+    }
+
+    static func stripFailedMark(_ detail: String?) -> String? {
+        guard let detail else { return nil }
+        let cleaned = detail
+            .replacingOccurrences(of: " · 未成功", with: "")
+            .replacingOccurrences(of: "未成功", with: "")
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     static func toolDetail(_ summary: String?, failed: Bool) -> String? {
