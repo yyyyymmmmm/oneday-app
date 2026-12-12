@@ -3030,7 +3030,7 @@ struct ChatView: View {
                     hasDivider: plan.dividers[entry.id] != nil || entry.id == unreadAnchorEntryID
                 )
             }
-            let turnSteps = settledTurnSteps(plan.items)
+            let turnSteps = Self.settledTurnSteps(plan.items)
             let inputs = plan.items.map(gapInput)
             let liveInput: ChatRowGapInput? = (sendTask != nil || activeRunThreadID != nil)
                 && (liveTurnStore.hasPublishedText || !liveTurnStore.sealedTextSegments.isEmpty)
@@ -4340,48 +4340,94 @@ struct ChatView: View {
         let hasRestoredText = hasPersistedOpenAssistantPartial()
         let parts = store.structureParts
         let token = activeRunUserEntryID
-        let lastFinalID = parts.last { $0.kind == .final && visibleTextIDs.contains($0.id) }?.id
+        // 单一 RowBuilder（内核 3 期）：直播组装只经
+        // ChatRowBuilder，部件正文以已发布快照为准喂入。
+        var builderParts = parts
+        for index in builderParts.indices
+        where builderParts[index].kind.isText {
+            if let published = store.publishedSegmentsSnapshot[
+                builderParts[index].id
+            ] {
+                builderParts[index].text = published
+            }
+        }
+        let descriptors = ChatRowBuilder.rows(
+            parts: builderParts, token: token ?? streamKey,
+            phase: .live
+        )
+        let partByID = Dictionary(
+            uniqueKeysWithValues: parts.map { ($0.id, $0) }
+        )
         var rows: [ChatNativeRow] = []
-        for part in parts {
-            let key = "\(streamKey)-\(part.id)"
-            var revision = ChatNativeRowRevision()
-            revision.addText(styleKey)
-            if part.kind.isText, !hasRestoredText, visibleTextIDs.contains(part.id),
-               let text = store.publishedSegmentsSnapshot[part.id]
-                   ?? (store.publishedCardsSnapshot[part.id] != nil ? "" : nil) {
-                if part.id == lastFinalID, let token,
-                   !settledStepsAlreadyVisible(token: token) {
-                    let steps = ProcessInlineStep.activitySteps(from: parts)
-                    if !steps.isEmpty {
-                        rows.append(turnStepsRow(
-                            .init(key: Self.thinkingRowKey(token: token), steps: steps, seconds: nil),
-                            styleKey: styleKey, live: true, composer: composer
-                        ))
-                    }
+        for descriptor in descriptors {
+            switch descriptor {
+            case .process(let summary):
+                if let token, !settledStepsAlreadyVisible(token: token) {
+                    rows.append(turnStepsRow(
+                        TurnStepsSummary(summary),
+                        styleKey: styleKey, live: true,
+                        composer: composer
+                    ))
                 }
-                revision.addFlag(part.isOpen)
+            case .activity:
+                continue
+            case .text(let partIDs, _, _):
+                guard !hasRestoredText else { continue }
+                let visibleIDs = partIDs.filter {
+                    visibleTextIDs.contains($0)
+                }
+                guard let firstID = visibleIDs.first else { continue }
+                let texts = visibleIDs.compactMap { id in
+                    store.publishedSegmentsSnapshot[id]
+                        ?? (store.publishedCardsSnapshot[id] != nil
+                            ? "" : nil)
+                }
+                guard texts.count == visibleIDs.count else { continue }
+                let text = texts.filter { !$0.isEmpty }
+                    .joined(separator: "
+
+")
+                let isOpen = visibleIDs.contains {
+                    partByID[$0]?.isOpen == true
+                }
+                let key = "\(streamKey)-\(firstID)"
+                var revision = ChatNativeRowRevision()
+                revision.addText(styleKey)
+                revision.addFlag(isOpen)
                 let textHeight: CGFloat
-                if part.isOpen {
+                if isOpen {
                     revision.addCount(livePublishedBucket)
-                    textHeight = StreamingLiveText.estimatedHeight(for: text, composer: composer)
+                    textHeight = StreamingLiveText.estimatedHeight(
+                        for: text, composer: composer
+                    )
                 } else {
                     revision.addText(text)
-                    textHeight = composer.markdownHeight(text, wide: false)
+                    textHeight = composer.markdownHeight(
+                        text, wide: false
+                    )
                 }
-                let liveCards = store.publishedCardsSnapshot[part.id] ?? []
+                let liveCards = visibleIDs.flatMap {
+                    store.publishedCardsSnapshot[$0] ?? []
+                }
                 if !liveCards.isEmpty {
-                    revision.addText(liveCards.map(\.id).joined(separator: ","))
+                    revision.addText(
+                        liveCards.map(\.id).joined(separator: ",")
+                    )
                 }
                 let cardsHeight = liveCards.reduce(CGFloat(0)) {
                     $0 + CardFenceView.estimatedHeight(for: $1)
                         + OneDayMetrics.spacingS
                 }
-                let height = textHeight + OneDayMetrics.bubblePaddingV * 2
-                    + cardsHeight
-                rowMeasureDesk.noteSeamHeight(rowKey: key, height: height)
+                let height = textHeight
+                    + OneDayMetrics.bubblePaddingV * 2 + cardsHeight
+                rowMeasureDesk.noteSeamHeight(
+                    rowKey: key, height: height
+                )
+                let singleOpenID = isOpen && visibleIDs.count == 1
+                    ? firstID : nil
                 rows.append(ChatNativeRow(
-                    key: key, entryID: nil, revision: revision, height: height,
-                    heightIsProvisional: true,
+                    key: key, entryID: nil, revision: revision,
+                    height: height, heightIsProvisional: true,
                     gapBefore: OneDayMetrics.chatGroupGap,
                     makeView: {
                         AnyView(VStack(
@@ -4389,8 +4435,11 @@ struct ChatView: View {
                             spacing: OneDayMetrics.spacingS
                         ) {
                             assistantBubble {
-                                if part.isOpen {
-                                    StreamingLiveStoreView(store: store, partID: part.id)
+                                if let singleOpenID {
+                                    StreamingLiveStoreView(
+                                        store: store,
+                                        partID: singleOpenID
+                                    )
                                 } else {
                                     MarkdownText(text)
                                 }
@@ -4420,11 +4469,17 @@ struct ChatView: View {
                         })
                     }
                 ))
-            } else if let file = part.file {
+            case .file(let partID):
+                guard let part = partByID[partID],
+                      let file = part.file else { continue }
+                var revision = ChatNativeRowRevision()
+                revision.addText(styleKey)
                 revision.addText(file.fileName)
                 rows.append(ChatNativeRow(
-                    key: key, entryID: nil, revision: revision,
-                    height: FilePartCardView.estimatedHeight + OneDayMetrics.bubblePaddingV * 2,
+                    key: "\(streamKey)-\(part.id)", entryID: nil,
+                    revision: revision,
+                    height: FilePartCardView.estimatedHeight
+                        + OneDayMetrics.bubblePaddingV * 2,
                     heightIsProvisional: true,
                     makeView: {
                         AnyView(assistantBubble {
@@ -4443,6 +4498,14 @@ struct ChatView: View {
         let key: String
         let steps: [ProcessInlineStep]
         let seconds: Double?
+        let oneLine: ReasoningPresentation.OneLine
+
+        init(_ summary: ChatProcessSummary) {
+            key = summary.key
+            steps = ProcessInlineStep.steps(from: summary)
+            seconds = summary.seconds
+            oneLine = summary.oneLine
+        }
     }
 
     private func settledStepsAlreadyVisible(token: String) -> Bool {
@@ -4469,23 +4532,10 @@ struct ChatView: View {
             revision.addText(step.text)
             revision.addText(step.detail)
         }
-        // HQ oneLine：无步 thought 标题／有步「工作了
-        // 4:05 · 14 步」／无秒过去时摘要；失败 meta 红字
-        let progress = summary.steps.filter { $0.kind == .progress }
-        var seenTitles: [String] = []
-        for step in progress where !seenTitles.contains(step.text) {
-            seenTitles.append(step.text)
-        }
-        let oneLine = ReasoningPresentation.oneLine(
-            seconds: summary.seconds,
-            stepCount: progress.count,
-            failedCount: progress.filter(\.failed).count,
-            pastSummary: seenTitles.prefix(2)
-                .joined(separator: "、")
-        )
+        let oneLine = summary.oneLine
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: summary.steps, summarySections: nil,
+                steps: summary.steps,
                 thoughtAsPlaceholder: live)
             : 0)
         return ChatNativeRow(
@@ -4528,7 +4578,6 @@ struct ChatView: View {
                     if expanded {
                         ProcessInlineContentView(
                             steps: summary.steps,
-                            summarySections: nil,
                             emptyText: L10n.string("思考中"),
                             followLive: live,
                             hideThoughtText: live
@@ -4541,89 +4590,145 @@ struct ChatView: View {
         )
     }
 
-    /// The process summary belongs to the whole turn and is anchored above its answer.
+    /// 落定/历史过程行（内核 3 期单一 RowBuilder）：
+    /// 条目先映射成与直播同一部件模型，组装只经
+    /// ChatRowBuilder——半截条目同样出思考行（不撤
+    /// 行）、旁白是气泡不入步、vault 轮认 turnOwnerID
+    /// 轮界不串轮、纯思考秒数认思考区间不认墙钟。
     @MainActor
-    func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
+    static func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
         var result: [UUID: TurnStepsSummary] = [:]
         var root: ChatEntry?
+        var ownerID: UUID?
         var anchor: UUID?
         var answer: ChatEntry?
         var lastText: ChatEntry?
-        var steps: [ProcessInlineStep] = []
-        var isPartial = false
+        var parts: [TurnPart] = []
         var seenTools: Set<String> = []
 
-        func flush(lastTextID: UUID?, lastTextDate: Date?) {
+        func flush() {
             defer {
                 anchor = nil
                 answer = nil
                 lastText = nil
-                steps.removeAll(keepingCapacity: true)
+                parts.removeAll(keepingCapacity: true)
                 seenTools.removeAll(keepingCapacity: true)
-                isPartial = false
             }
-            guard !isPartial, !steps.isEmpty,
-                  let rowID = answer?.id ?? lastTextID ?? anchor else { return }
-            let end = answer?.createdAt ?? lastTextDate ?? steps.compactMap(\.at).max()
-            let duration = root.flatMap { start in end.map { max(0, $0.timeIntervalSince(start.createdAt)) } }
-            result[rowID] = TurnStepsSummary(
-                key: Self.thinkingRowKey(token: root?.id.uuidString ?? rowID.uuidString),
-                steps: steps, seconds: duration
+            guard let rowID = answer?.id ?? lastText?.id ?? anchor
+            else { return }
+            let end = answer?.createdAt ?? lastText?.createdAt
+            let turnSeconds = root.flatMap { start in
+                end.map {
+                    max(0, $0.timeIntervalSince(start.createdAt))
+                }
+            }
+            let descriptors = ChatRowBuilder.rows(
+                parts: parts,
+                token: ownerID?.uuidString ?? root?.id.uuidString
+                    ?? rowID.uuidString,
+                phase: .settled, turnSeconds: turnSeconds
             )
+            for descriptor in descriptors {
+                if let summary = descriptor.processSummary {
+                    result[rowID] = TurnStepsSummary(summary)
+                }
+            }
+        }
+
+        func noteOwner(_ entry: ChatEntry) {
+            guard let owner = entry.turnOwnerID else { return }
+            if let current = ownerID, current != owner {
+                flush()
+                root = nil
+            }
+            ownerID = owner
         }
 
         for item in items {
             switch item {
             case .entry(let entry):
                 if entry.startsChatTurn {
-                    flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
+                    flush()
                     root = entry
+                    ownerID = entry.id
                     continue
                 }
-                isPartial = isPartial || livePartialEntryIDs.contains(entry.id)
-                guard entry.role == "assistant", !entry.isSystemAnchored, entry.toolCardData == nil else { continue }
-                if let thought = entry.reasoning, !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
-                        text: thought, detail: nil, at: entry.createdAt))
+                noteOwner(entry)
+                guard entry.role == "assistant",
+                      !entry.isSystemAnchored,
+                      entry.toolCardData == nil else { continue }
+                let start = entry.createdAt
+                    .timeIntervalSinceReferenceDate
+                if let thought = entry.reasoning,
+                   !thought.trimmingCharacters(
+                       in: .whitespacesAndNewlines
+                   ).isEmpty {
+                    parts.append(TurnPart(
+                        id: "reasoning-\(entry.id)",
+                        kind: .thinking, status: .completed,
+                        text: thought, startedAt: start,
+                        endedAt: entry.reasoningSeconds.map {
+                            start + $0
+                        }
+                    ))
                     if anchor == nil { anchor = entry.id }
-                } else if entry.reasoningSeconds != nil {
-                    steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
-                        text: L10n.string("已思考"), detail: nil, at: entry.createdAt))
+                } else if let seconds = entry.reasoningSeconds {
+                    parts.append(TurnPart(
+                        id: "reasoning-\(entry.id)",
+                        kind: .thinking, status: .completed,
+                        startedAt: start, endedAt: start + seconds
+                    ))
                     if anchor == nil { anchor = entry.id }
                 }
                 if entry.content.contains(where: { !$0.isWhitespace }) {
                     lastText = entry
                     if entry.turnPartRole == "answer" {
                         answer = entry
-                    } else if entry.turnPartRole == "narration",
-                              let step = ProcessInlineStep.narration(
-                                id: "narration-\(entry.id)", text: entry.content, at: entry.createdAt
-                              ) {
-                        steps.append(step)
                     }
+                    parts.append(TurnPart(
+                        id: entry.id.uuidString,
+                        kind: entry.turnPartRole == "answer"
+                            ? .final : .narration,
+                        status: .completed, text: entry.content,
+                        sourceID: entry.id.uuidString,
+                        startedAt: start, endedAt: start
+                    ))
                 }
             case .traceGroup(let entries):
                 if anchor == nil { anchor = entries.first?.id }
                 for entry in entries {
-                    isPartial = isPartial || livePartialEntryIDs.contains(entry.id)
-                    if let card = entry.toolCard, !seenTools.insert(card.id).inserted { continue }
-                    let detail = entry.toolCard?.summary ?? entry.traceEcho?.outcome
-                    steps.append(.init(id: entry.id.uuidString, kind: .progress,
-                        text: entry.toolCard?.title ?? entry.traceEcho?.headline ?? entry.content,
-                        detail: ProcessInlineStep.toolDetail(detail, failed: entry.toolCard?.resultFailed == true),
-                        at: entry.createdAt,
-                        symbol: ProcessInlineStep.symbol(forToolName: entry.toolCard?.toolName),
-                        failed: entry.toolCard?.resultFailed == true))
+                    noteOwner(entry)
+                    if let card = entry.toolCard,
+                       !seenTools.insert(card.id).inserted {
+                        continue
+                    }
+                    let start = entry.createdAt
+                        .timeIntervalSinceReferenceDate
+                    parts.append(TurnPart(
+                        id: entry.id.uuidString, kind: .tool,
+                        status: entry.toolCard?.resultFailed == true
+                            ? .failed : .completed,
+                        toolID: entry.toolCard?.id,
+                        toolName: entry.toolCard?.toolName,
+                        toolTitle: entry.toolCard?.title
+                            ?? entry.traceEcho?.headline
+                            ?? entry.content,
+                        toolSummary: entry.toolCard?.summary
+                            ?? entry.traceEcho?.outcome,
+                        sourceID: entry.id.uuidString,
+                        startedAt: start, endedAt: start
+                    ))
                 }
             }
         }
-        flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
+        flush()
         return result
     }
 
-    /// 思考行键（直播与落定共用一个派生口）
+    /// 思考行键（等待行/直播/落定共用 ChatRowBuilder
+    /// 单派生，展开只记一本账）
     static func thinkingRowKey(token: String) -> String {
-        "thinking-\(token)"
+        ChatRowBuilder.processKey(token: token)
     }
 
     func isRestoredAnswerText(_ entry: ChatEntry) -> Bool {
@@ -4704,9 +4809,17 @@ struct ChatView: View {
         _ activity: AgentActivity, styleKey: String,
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
-        let key = "activity-\(liveStreamRowKey())"
+        let summary = ChatRowBuilder.processSummary(
+            parts: liveTurnStore.structureParts,
+            token: activeRunUserEntryID ?? liveStreamRowKey(),
+            phase: .live
+        )
+        let key = summary?.key ?? Self.thinkingRowKey(
+            token: activeRunUserEntryID ?? liveStreamRowKey()
+        )
         let expanded = rowStateLedger.expansionOverride(for: key) ?? false
-        let steps = ProcessInlineStep.activitySteps(from: liveTurnStore.structureParts)
+        let steps = ProcessInlineStep.steps(from: summary)
+            .filter { $0.kind != .thought || !$0.text.isEmpty }
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(expanded)
@@ -4720,7 +4833,7 @@ struct ChatView: View {
         let store = liveTurnStore
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: steps, summarySections: nil,
+                steps: steps,
                 thoughtAsPlaceholder: true)
             : 0)
         return ChatNativeRow(

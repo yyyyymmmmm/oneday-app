@@ -1,4 +1,4 @@
-# Chat turn contract (canonical authority, phase 2)
+# Chat turn contract (canonical authority, phase 3)
 
 Retired: the old runs contract (`POST /v1/runs`, busy_mode wire, status
 polling + transcript guessing) is superseded by this document. The main
@@ -161,8 +161,8 @@ events, status polling and control endpoints are deleted from Sources.
   HTTP first-turn SSE, reconnect replay and history readback:
   `reasoning.delta` accumulates, `reasoning.available` reconciles
   the current step as a whole block; the two never share a replace
-  entry. Summary, tool and final-answer parts stay separate; with
-  no server summary the settled row never shows raw reasoning.
+  entry. Thinking, tool and final-answer parts stay separate;
+  raw reasoning shows only behind the settled row's 查看原文.
   The write-only shadow segment fold in the live path is deleted.
 - Reasoning-effort depth distinguishes locally selected vs
   server-applied: applied is recorded only after a successful
@@ -195,3 +195,33 @@ events, status polling and control endpoints are deleted from Sources.
   (`AppState.applySettledTurnData`); foreground presentation
   (thinking seconds, live-segment mapping, haptics/read-aloud)
   is injected via `SettledTurnPresentation` hooks.
+
+## Single RowBuilder + single thinking derivation (kernel phase 3, 1.0.34/369)
+
+- `ChatRowBuilder` (Core) is the only row-assembly entry: live
+  feeds `OrderedTurnParts`, settled/history map entries onto the
+  same part model first. Process-row anchor, step order, seconds,
+  step/failed counts, one-line title and expansion key derive in
+  one place; live == settled == history for the same parts.
+- workedSinceWords merging: adjacent text parts separated only by
+  thinking or silent tools (react/todo/todo_list) merge into one
+  bubble; a real tool breaks the bubble. Narration is a bubble,
+  never a process step (322).
+- Thinking seconds come from thinking-part intervals only; the
+  whole-turn wall clock never poses as thinking time. With tool
+  steps, 工作了 uses the measured whole turn; with no interval
+  data the title falls back to 已思考 without inventing seconds.
+- Expansion has one ledger and one key (`thinking-<token>`) for
+  the waiting row, live process row and settled row; settling
+  clears that key so the settled row starts collapsed.
+- Deleted: the shadow segment fold and its projection, the
+  thinking-summary client face, and the three former assembly
+  paths. Thinking-full preservation is integrated at the single
+  settle entry (`TurnProcessPreservation`): partial reasoning is
+  merged before partials are deleted, empty/failed settles
+  promote partials, tool-only settles attach reasoning to a tool
+  entry or a pure-thinking carrier, failed turns keep their
+  process entries, and stop promotes partials with turn identity.
+  Batch-2 fixes (reconnect refresh, goals board, files/history
+  paging, cold-start copy) are merged; the duplicate batch-2
+  data branch stays unmerged as equivalent to the phase-0 gate.

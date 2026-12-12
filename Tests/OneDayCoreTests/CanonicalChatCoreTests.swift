@@ -58,23 +58,6 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertEqual(CanonicalQueue.withdraw(q, id: "1").map(\.id), ["2"])
         XCTAssertEqual(CanonicalQueue.edit(q, id: "1", text: "z").first?.text, "z")
     }
-    func testRowBuilderLiveEqualsHistory() {
-        var r = SegmentReducer()
-        r.apply(.messageStart(turnID: "t1"), now: 0)
-        r.apply(.messageDelta("first"), now: 1)
-        r.apply(.toolStart(id: "x", name: "search", title: nil, summary: nil, silent: false), now: 2)
-        r.apply(.toolComplete(id: "x", failed: false, summary: nil), now: 3)
-        r.apply(.messageDelta("second"), now: 4)
-        r.apply(.sessionInfo(running: false), now: 5)
-        let live = CanonicalRowBuilder.rows(live: r)
-        let history = CanonicalRowBuilder.rows(history: [
-            SegmentHistoryRow(id: "h1", kind: .text, text: "first", at: 1),
-            SegmentHistoryRow(id: "h2", kind: .tool, toolID: "x", toolName: "search", at: 2),
-            SegmentHistoryRow(id: "h3", kind: .text, text: "second", at: 3),
-        ], turnID: "t1")
-        XCTAssertEqual(live.count, history.count)
-        XCTAssertEqual(live.count, 3)
-    }
     func testStreamPolicy() {
         XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 10), 50)
         XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 1000), 90)

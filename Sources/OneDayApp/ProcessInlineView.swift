@@ -27,7 +27,6 @@ struct ProcessInlineStep: Identifiable {
     enum Kind {
         case thought
         case progress
-        case narration
     }
 
     let id: String
@@ -55,73 +54,35 @@ struct ProcessInlineStep: Identifiable {
         }
     }
 
-    /// 直播部件 → 过程步：思考／工具按到达序。
-    /// 322：旁白不进过程区（正文段是气泡，已在
-    /// 流内另行呈现，不在此重复）；思考步仍取，
-    /// 流式期只出占位行（保行位与步序、不露原文）
-    static func liveSteps(
-        from parts: [TurnPart]
-    ) -> [ProcessInlineStep] {
-        steps(
-            from: parts, includeNarration: false,
-            includeThought: true
+    /// Core 单一 RowBuilder 步 → 呈现步（组装决定
+    /// 只在 ChatRowBuilder，此处只补图标与本地化细节）。
+    init(_ step: ChatProcessStep) {
+        self.init(
+            id: step.id,
+            kind: step.kind == .thought ? .thought : .progress,
+            text: step.text,
+            detail: step.failed
+                ? Self.toolDetail(
+                    step.detail?.replacingOccurrences(
+                        of: " · 未成功", with: ""
+                    ).replacingOccurrences(of: "未成功", with: "")
+                        .nilIfEmpty,
+                    failed: true
+                )
+                : step.detail,
+            at: Date(
+                timeIntervalSinceReferenceDate: step.at
+            ),
+            symbol: step.kind == .progress
+                ? Self.symbol(forToolName: step.toolName) : nil,
+            failed: step.failed
         )
     }
 
-    private static func steps(
-        from parts: [TurnPart], includeNarration: Bool,
-        includeThought: Bool
+    static func steps(
+        from summary: ChatProcessSummary?
     ) -> [ProcessInlineStep] {
-        parts.compactMap { part in
-            switch part.kind {
-            case .thinking:
-                guard includeThought else { return nil }
-                let text = part.text.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                )
-                // 整轮常驻：思考步原文未到也出步——
-                // 占位行先占住行位与步序，渲染端只出
-                // 占位、不露原文（步块按形态选渲染）
-                return ProcessInlineStep(
-                    id: part.id,
-                    kind: .thought,
-                    text: text,
-                    detail: nil,
-                    at: Date(
-                        timeIntervalSinceReferenceDate: part.startedAt
-                    )
-                )
-            case .tool:
-                let title = part.toolTitle ?? part.toolName ?? "工具"
-                return ProcessInlineStep(
-                    id: part.id,
-                    kind: .progress,
-                    text: title,
-                    detail: toolDetail(part.toolSummary, failed: part.toolFailed),
-                    at: Date(
-                        timeIntervalSinceReferenceDate: part.startedAt
-                    ),
-                    symbol: symbol(forToolName: part.toolName),
-                    failed: part.toolFailed
-                )
-            case .narration:
-                // A still-open text segment can become the final answer on older servers.
-                guard includeNarration, !part.isOpen else { return nil }
-                return narration(
-                    id: part.id, text: part.text,
-                    at: Date(timeIntervalSinceReferenceDate: part.startedAt)
-                )
-            case .final, .interactive, .file:
-                return nil
-            }
-        }
-    }
-
-    static func narration(id: String, text: String, at: Date) -> Self? {
-        let content = CardFence.extract(from: CitationMarker.strip(in: text)).strippedText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty else { return nil }
-        return Self(id: id, kind: .narration, text: content, detail: nil, at: at)
+        summary?.steps.map(ProcessInlineStep.init) ?? []
     }
 
     static func toolDetail(_ summary: String?, failed: Bool) -> String? {
@@ -138,7 +99,6 @@ struct ProcessInlineStep: Identifiable {
 /// 或空文案由调用方定，322）。
 struct ProcessInlineContentView: View {
     let steps: [ProcessInlineStep]
-    let summarySections: [ThinkingSummarySection]?
     let emptyText: String
     /// 直播态才自动跟随最新行（落定展开态内容静
     /// 止、打开即从头看，不跟随）
@@ -200,13 +160,6 @@ struct ProcessInlineContentView: View {
             total += step.text.count
                 + (step.detail?.count ?? 0)
         }
-        if let summarySections {
-            total += summarySections.count * 991
-            for section in summarySections {
-                total += section.title.count
-                    + section.body.count
-            }
-        }
         return total
     }
     /// H3：流式期隐藏思考原文。true 时思考步只出
@@ -214,13 +167,6 @@ struct ProcessInlineContentView: View {
     /// 照常（旁白段已不进过程区）。落定行默认
     /// false——用户主动点开且摘要缺失时才显原文。
     var hideThoughtText: Bool = false
-
-    /// 摘要分支专用：摘要即思考的呈现，工具步仍
-    /// 同列原序（旁白段已不进过程区），思考步不
-    /// 在此重复出
-    private var progressSteps: [ProcessInlineStep] {
-        steps.filter { $0.kind != .thought }
-    }
 
     /// 可见步：全步同列——思考步在直播态由步块渲
     /// 染成占位行，不再整段过滤（整轮常驻口径：
@@ -294,22 +240,7 @@ struct ProcessInlineContentView: View {
     /// 块内滚动）：原 Group 内容原样下移至此。
     private var contentStack: some View {
         Group {
-            if let summarySections, !summarySections.isEmpty {
-                VStack(
-                    alignment: .leading,
-                    spacing: OneDayMetrics.spacingM
-                ) {
-                    ForEach(
-                        Array(summarySections.enumerated()),
-                        id: \.offset
-                    ) { _, section in
-                        ProcessSummarySectionBlock(section: section)
-                    }
-                    ForEach(progressSteps) { step in
-                        ProcessInlineStepBlock(step: step)
-                    }
-                }
-            } else if visibleSteps.isEmpty {
+            if visibleSteps.isEmpty {
                 Text(emptyText)
                     .font(.subheadline)
                     .foregroundStyle(DesignTokens.secondaryText)
@@ -411,36 +342,6 @@ struct ProcessInlineContentView: View {
     }
 }
 
-/// 摘要一节：小标题＋短段，灰字分段同式。
-private struct ProcessSummarySectionBlock: View {
-    let section: ThinkingSummarySection
-
-    var body: some View {
-        VStack(
-            alignment: .leading,
-            spacing: OneDayMetrics.spacingXS
-        ) {
-            Text(section.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DesignTokens.secondaryText)
-            ForEach(
-                Array(
-                    ProcessInlineStepBlock.paragraphs(section.body)
-                        .enumerated()
-                ),
-                id: \.offset
-            ) { _, paragraph in
-                Text(paragraph)
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 /// 过程一步的灰字块：思考段分段呈现，工具步紧凑
 /// 灰行（小图标＋标题＋细节）。失败只以文字呈现，
 /// 不标红（既有口径）。
@@ -491,8 +392,6 @@ struct ProcessInlineStepBlock: View {
                     paragraphsView
                 }
             }
-        case .narration:
-            paragraphsView
         case .progress:
             HStack(
                 alignment: .top,
@@ -538,13 +437,7 @@ struct ProcessInlineStepBlock: View {
                 ) { _, paragraph in
                     Text(paragraph)
                         .font(.subheadline)
-                        // 旁白是说出口的话、思考是心里的话：
-                        // 同列灰字区内以墨色深浅分开
-                        .foregroundStyle(
-                            step.kind == .narration
-                                ? DesignTokens.primaryText
-                                : DesignTokens.secondaryText
-                        )
+                        .foregroundStyle(DesignTokens.secondaryText)
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -553,13 +446,6 @@ struct ProcessInlineStepBlock: View {
     }
 }
 
-extension ProcessInlineStep {
-    static func activitySteps(from parts: [TurnPart]) -> [Self] {
-        steps(from: parts, includeNarration: true, includeThought: true).filter {
-            $0.kind != .thought || !$0.text.isEmpty
-        }
-    }
-}
 
 /// 直播等待行（2026-12-12 照 HQ 抄核心面）：
 /// 回复下方「<agent> 正在思考…／正在<工具短语>…」，
@@ -634,7 +520,6 @@ struct ChatLiveActivityFooter: View {
             if expanded {
                 ProcessInlineContentView(
                     steps: steps,
-                    summarySections: nil,
                     emptyText: L10n.string("思考中"),
                     followLive: true,
                     hideThoughtText: true

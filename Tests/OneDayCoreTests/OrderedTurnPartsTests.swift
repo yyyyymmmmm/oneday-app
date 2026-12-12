@@ -3,7 +3,7 @@ import XCTest
 
 /// 有序部件钉测（2026-12-05 架构重构）：一轮一数组、
 /// 活动纯派生、终条下无活动行。未接线渲染投影与历史
-/// 映射已删，投影语义由 SegmentReducerTests 钉。
+/// 映射已删，组装语义由 ChatRowBuilderTests 钉。
 final class OrderedTurnPartsTests: XCTestCase {
     private func card(
         _ id: String, result: String? = nil, failed: Bool = false

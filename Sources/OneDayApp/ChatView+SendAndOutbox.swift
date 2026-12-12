@@ -1974,7 +1974,7 @@ extension ChatView {
     }
 
     /// Canonical 事件订阅：part 事件驱动直播 fold
-    /// （SegmentReducer + 有序部件同源），终态看
+    /// （有序部件单账），终态看
     /// message.complete / session.info running=false。
     enum FollowEventsOutcome: Equatable {
         case received
@@ -3501,11 +3501,19 @@ extension ChatView {
                 && (ownerID == nil || $0.turnOwnerID == ownerID)
         }
         if !partials.isEmpty {
-            for row in partials {
-                if row.turnPartRole == "partialAnswer" {
-                    row.turnPartRole = "answer"
-                } else if row.turnPartRole == "partialText" {
-                    row.turnPartRole = "narration"
+            // 停止半截晋升走保全单点（含工具/文件半截
+            // 与纯思考载体，轮身份不变）
+            if let ownerID {
+                TurnProcessPreservation.promotePartials(
+                    in: thread, ownerID: ownerID.uuidString
+                )
+            } else {
+                for row in partials {
+                    if row.turnPartRole == "partialAnswer" {
+                        row.turnPartRole = "answer"
+                    } else if row.turnPartRole == "partialText" {
+                        row.turnPartRole = "narration"
+                    }
                 }
             }
             livePartialEntryIDs = []
