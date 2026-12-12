@@ -471,6 +471,23 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
         }
     }
 
+    /// 暂存清扫（合流修复）：只删条目已不存在的暂
+    /// 存目录。keeping 必须是本地库全量条目集（调用
+    /// 方 fail-closed：全量取不到整趟不清）——拿最近
+    /// 名单清共享目录是 0 期保数据闸明令删除的形态，
+    /// 本函数不接受名单口径。在飞写盘条目跳过。
+    public func prune(keeping validEntryIDs: Set<UUID>) throws {
+        guard fileManager.fileExists(atPath: rootURL.path)
+        else { return }
+        for name in try fileManager.contentsOfDirectory(
+            atPath: rootURL.path) {
+            guard let id = UUID(uuidString: name),
+                  !validEntryIDs.contains(id)
+            else { continue }
+            try remove(entryID: id)
+        }
+    }
+
 }
 
 /// 服务端会话历史分页计划。`/messages` 分页口径
