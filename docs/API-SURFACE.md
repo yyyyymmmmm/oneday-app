@@ -62,7 +62,11 @@
 
 ## 卡片与安全输入
 
-普通卡只认 `oneday_post_card` 生成的声明式围栏，见[类型校验](../Sources/OneDayCore/CardFence.swift)、[展示模型](../Sources/OneDayCore/CardFencePresentation.swift)和[文档预览](../Sources/OneDayCore/CardFenceDocuments.swift)。购物车复用商品协议的 `data.lines`。选项通过 `clarify` 发起。连接卡展示权限和目标站点，需用户核实后打开。HTML 仅做静态预览，禁止脚本和表单，文件引用使用登记的 SHA-256。
+[系统提示词](../hermes-native-skills-cn/standing-context/SYSTEM_PROMPT.md)说明选卡时机，[聊天卡片技能](../hermes-native-skills-cn/skills/claude-chat-cards/SKILL.md)列出字段与示例。Hermes 会按初始工具列表筛选可见技能。发卡工具可以按需加载，技能不能用 `requires_tools` 把自己隐藏。先在会话中查找可用工具，找不到时如实退回文字。可见性不授予工具权限。
+
+[插件](../plugin/oneday/__init__.py)的 `oneday_post_card` 返回 `fence`。助手须将它原样写入最终回复。客户端只解析助手正文中的合法卡片块，不验证生成来源，也不会从工具日志自动补发。普通表格不会转成卡片。文件附件另有独立的交付路径。验收时分开检查自然语言请求是否选卡、工具是否成功、正文是否包含卡片和重开会话后能否显示。
+
+见[类型校验](../Sources/OneDayCore/CardFence.swift)、[展示模型](../Sources/OneDayCore/CardFencePresentation.swift)和[文档预览](../Sources/OneDayCore/CardFenceDocuments.swift)。购物车复用商品协议的 `data.lines`。选项通过 `clarify` 发起。连接卡展示权限和目标站点，需用户核实后打开。HTML 仅做静态预览，禁止脚本和表单，文件引用使用登记的 SHA-256。
 
 密码库交互只接收 Hermes 专用请求 `vault.save_login`、`vault.unlock_prompt` 和 `vault.code`。提交时核对原会话、连接、请求编号和服务器快照，仅通过加密连接向目标 Hermes 发送。拒绝用空字符串。敏感值不写进消息、发件箱或应用日志。新请求、撤回、重连与超时由[安全输入队列](../Sources/OneDayApp/HermesVaultPrompts.swift)处理。打开登录站点或发出响应都不能作为登录成功的证明。
 

@@ -141,6 +141,17 @@ def main() -> int:
         with open(src_files[arc], encoding="utf-8") as source:
             return source.read()
     core = read_text("config-templates/core-skills.txt").splitlines()
+    # Hermes builds its skill index before deferred tools appear. A hard
+    # requirement on the card tool makes the discovery instructions invisible.
+    card_slug = "claude-chat-cards"
+    header = read_text(f"skills/{card_slug}/SKILL.md").split("---", 2)
+    if card_slug not in core or len(header) != 3 or header[0].strip():
+        raise ValueError("聊天卡片必须有技能说明并随推荐方案安装")
+    if re.search(r"\brequires_tool(?:s|sets)\b", header[1]):
+        raise ValueError("发卡工具可以按需加载，聊天卡片技能应在调用时检查工具可用性")
+    for instructions in [header[2], read_text("standing-context/SYSTEM_PROMPT.md")]:
+        if not all(token in instructions for token in ("oneday_post_card", "tool_search", "fence", "行程表")):
+            raise ValueError("请保留自然语言选卡、按需查找工具及回复回传说明")
     if not core or len(core) != len(set(core)) or not set(core) <= skills:
         raise ValueError("核心清单无效，请检查空行、重复和缺失的技能")
     for profile in json.loads(read_text("config-templates/profiles-presets.json"))["profiles"]:
