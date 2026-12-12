@@ -36,7 +36,7 @@ final class ProcessInlineTests: XCTestCase {
         XCTAssertEqual(store.publishedSegments[first.id], previous)
         XCTAssertEqual(store.publishedSegments[final.id], "最终答复")
         XCTAssertTrue(store.hasOpenPublishedText)
-        XCTAssertEqual(ProcessInlineStep.activitySteps(from: store.structureParts).map(\.text), [previous, "运行命令"])
+        XCTAssertEqual(ChatRowBuilder.processSteps(parts: store.structureParts, phase: .live).map(\.text), ["运行命令"])
     }
 
     func testLiveStepsKeepArrivalOrderAndSkipText() {
@@ -63,7 +63,7 @@ final class ProcessInlineTests: XCTestCase {
         timeline.openTextSegment(index: 0, now: 3)
         timeline.appendThinking("再想想下一步", now: 4)
 
-        let steps = ProcessInlineStep.liveSteps(from: timeline.parts)
+        let steps = ProcessInlineStep.steps(from: ChatRowBuilder.processSummary(parts: timeline.parts, token: "t", phase: .live))
         XCTAssertEqual(steps.map(\.kind), [.thought, .progress, .thought])
         XCTAssertEqual(steps[0].text, "先想想从哪查")
         XCTAssertEqual(steps[1].text, "执行命令")
@@ -76,7 +76,7 @@ final class ProcessInlineTests: XCTestCase {
         var timeline = OrderedTurnParts()
         timeline.appendThinking("   \n  ", now: 0)
         XCTAssertTrue(
-            ProcessInlineStep.activitySteps(from: timeline.parts).isEmpty
+            ChatRowBuilder.processSteps(parts: timeline.parts, phase: .settled).isEmpty
         )
     }
 
@@ -92,9 +92,12 @@ final class ProcessInlineTests: XCTestCase {
         timeline.appendTextDelta("最终答复", now: 3, phase: .final)
         timeline.settle(now: 4)
 
-        let steps = ProcessInlineStep.activitySteps(from: timeline.parts)
-        XCTAssertEqual(steps.map(\.kind), [.thought, .narration, .progress])
-        XCTAssertEqual(steps.map(\.text), ["先核对要求", "正在查找附件。", "读取附件"])
+        let steps = ProcessInlineStep.steps(from: ChatRowBuilder.processSummary(parts: timeline.parts, token: "t", phase: .settled))
+        XCTAssertEqual(steps.map(\.kind), [.thought, .progress])
+        XCTAssertEqual(steps.map(\.text), ["先核对要求", "读取附件"])
+        // 旁白是气泡不入步（322 单一 RowBuilder 口径）
+        let rows = ChatRowBuilder.rows(parts: timeline.parts, token: "t", phase: .settled)
+        XCTAssertTrue(rows.contains { if case .text(_, let text, _) = $0 { return text.contains("正在查找附件") }; return false })
     }
 
     @MainActor
@@ -129,29 +132,18 @@ final class ProcessInlineTests: XCTestCase {
             ),
         ]
         let shortHeight = composer.processInlineContentHeight(
-            steps: short, summarySections: nil
+            steps: short
         )
         let longHeight = composer.processInlineContentHeight(
-            steps: long, summarySections: nil
+            steps: long
         )
         XCTAssertGreaterThan(shortHeight, 0)
         XCTAssertGreaterThan(longHeight, shortHeight)
 
-        // 摘要就绪：节数组替思考原文，工具步仍计高
-        let summaryHeight = composer.processInlineContentHeight(
-            steps: long,
-            summarySections: [
-                ThinkingSummarySection(
-                    title: "先查状态", body: "确认容器都活着。"
-                )
-            ]
-        )
-        XCTAssertGreaterThan(summaryHeight, 0)
-        XCTAssertLessThan(summaryHeight, longHeight)
 
         // 空步给一行高（「思考中…」占位）
         let emptyHeight = composer.processInlineContentHeight(
-            steps: [], summarySections: nil
+            steps: []
         )
         XCTAssertGreaterThan(emptyHeight, 0)
         XCTAssertLessThan(emptyHeight, shortHeight + 40)

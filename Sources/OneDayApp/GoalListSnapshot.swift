@@ -95,8 +95,18 @@ final class GoalOrganizer {
     private var scope: ServerConfig?
     private var scopeBoard: String?
     private var loadGeneration = UUID()
+    /// 同配置同看板的在飞加载（多入口并发触发时合
+    /// 并等同一轮，不互相作废对方的落位）
+    private var loadTask: Task<Void, Never>?
+    private var loadTaskKey: String?
 
     func reset() {
+        resetContents()
+        loadTask = nil
+        loadTaskKey = nil
+    }
+
+    private func resetContents() {
         request = UUID()
         loadGeneration = UUID()
         records = [:]
@@ -110,7 +120,31 @@ final class GoalOrganizer {
 
     func load(app: AppState, board: String) async {
         guard let config = app.config else { reset(); return }
-        if scope != config || scopeBoard != board { reset() }
+        let key = config.baseString + "|" + board
+        if let loadTask, loadTaskKey == key {
+            await loadTask.value
+            return
+        }
+        let task = Task {
+            await self.performLoad(
+                app: app, board: board, config: config
+            )
+        }
+        loadTask = task
+        loadTaskKey = key
+        await task.value
+        if loadTaskKey == key {
+            loadTask = nil
+            loadTaskKey = nil
+        }
+    }
+
+    private func performLoad(
+        app: AppState, board: String, config: ServerConfig
+    ) async {
+        if scope != config || scopeBoard != board {
+            resetContents()
+        }
         if busy {
             busy = false
             request = UUID()
@@ -163,8 +197,28 @@ final class GoalOrganizer {
 
     @discardableResult
     func save(_ row: GoalPlacement, app: AppState, board: String) async -> Bool {
-        guard scope == app.config, scopeBoard == board, ready, let folder, !busy,
-              canMove(row.id, into: row.parent), row.position.isFinite else { return false }
+        // 保存失败一律明示：前置条件不满足也落人话
+        // 错误，不再静默回 false 让调用方无话可说。
+        // 唯看板/配置已切换的过期调用不污染新面
+        guard scope == app.config, scopeBoard == board else {
+            return false
+        }
+        guard ready, let folder else {
+            error = "清单布局尚未同步，请刷新后重试。"
+            return false
+        }
+        guard !busy else {
+            error = "清单布局正在同步，请稍后再试。"
+            return false
+        }
+        guard canMove(row.id, into: row.parent) else {
+            error = "不能把事项移动到它自己的下级里。"
+            return false
+        }
+        guard row.position.isFinite else {
+            error = "布局保存失败，请刷新核对。"
+            return false
+        }
         let token = request
         busy = true
         defer { if request == token { busy = false } }
@@ -181,7 +235,14 @@ final class GoalOrganizer {
                     throw OneDayBridgeError.failed("这项清单布局已被其他设备修改，请刷新核对。")
                 }
             }
-            guard request == token, loadGeneration == token else { return false }
+            guard request == token, loadGeneration == token else {
+                // 同板重载作废了本轮落位：如实明示，
+                // 不假装保存成功；已切板则不污染新面
+                if scopeBoard == board {
+                    error = "清单布局刚刷新过，这次保存没有确认，请核对后重试。"
+                }
+                return false
+            }
             records[row.id] = row
             error = nil
             return true

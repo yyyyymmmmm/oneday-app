@@ -782,40 +782,6 @@ extension HermesClient {
     }
 }
 
-// MARK: - 思考摘要（thinking-summary 插件面）
-//
-// 与 kanban 同一条 dashboard 会话 cookie 通道
-// （performAdmin 的 401 重登兜底同样适用）。只读
-// 一轮的整理稿；插件缺席/未生成由服务端状态字段
-// 表达，客户端一律回落原文、不报错面。
-
-extension HermesClient {
-    func thinkingSummary(
-        config: ServerConfig, sessionID: String, replyMessageID: Int
-    ) async throws -> ThinkingSummaryResponse {
-        try await getJSON(
-            config: config,
-            path: "/api/plugins/thinking-summary/turn",
-            endpoint: L10n.string("思考摘要"),
-            query: [
-                URLQueryItem(name: "session_id", value: sessionID),
-                URLQueryItem(
-                    name: "reply_message_id",
-                    value: String(replyMessageID)
-                ),
-            ]
-        )
-    }
-
-}
-
-/// rewind 的定性失败（DESIGN §352）：分类器耗尽/目标
-/// 不合法的用户可达结局——与 HermesError 分开，是因
-/// 为调用方的回滚文案按此三类分流（太早了/对话有新
-/// 变化/busy 已由 HermesError.sessionBusy 承接，不
-/// 在此列）。busy 耗尽抛 HermesError.sessionBusy、
-/// 其余未定性失败抛 HermesError.unexpectedStatus，
-/// 均不在本枚举
 
 struct FileCatalogPage: Decodable, Sendable {
     let data: [Item]

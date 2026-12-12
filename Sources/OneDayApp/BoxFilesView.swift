@@ -28,6 +28,9 @@ struct BoxFilesView: View {
 
     /// 相对 Box 工作区根的路径（"" 为根）
     @State private var currentPath = ""
+    /// 加载代次门（5a 同面）：旧目录迟到结果/错误
+    /// 不许盖掉当前目录（判定单源 DirectoryLoadGate）
+    @State private var loadGate = DirectoryLoadGate()
     @State private var listing: FilesListing?
     @State private var phase: Phase = .loading
     @State private var previewEntry: WorkspaceFileEntry?
@@ -159,6 +162,8 @@ struct BoxFilesView: View {
     }
 
     private func load() async {
+        let requestedPath = currentPath
+        let token = loadGate.begin()
         guard let config = appState.config else {
             phase = .notConnected
             return
@@ -166,11 +171,22 @@ struct BoxFilesView: View {
         do {
             let result = try await client.list(
                 config: config,
-                path: currentPath.isEmpty ? nil : currentPath
+                path: requestedPath.isEmpty ? nil : requestedPath
             )
+            guard loadGate.accepts(
+                token: token, requestedPath: requestedPath,
+                currentPath: currentPath
+            ) else { return }
             listing = result
             phase = .ready
+        } catch is CancellationError {
+            // 切目录取消旧任务：不进错误呈现
+            return
         } catch let error as BoxFilesError {
+            guard loadGate.accepts(
+                token: token, requestedPath: requestedPath,
+                currentPath: currentPath
+            ) else { return }
             switch error {
             case .noKey, .unauthorized:
                 phase = .notConnected
@@ -180,6 +196,10 @@ struct BoxFilesView: View {
                 phase = .failed(message)
             }
         } catch {
+            guard loadGate.accepts(
+                token: token, requestedPath: requestedPath,
+                currentPath: currentPath
+            ) else { return }
             phase = .failed("电脑里的文件没读出来，可能是网络或服务暂时没响应")
         }
     }

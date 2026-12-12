@@ -145,6 +145,35 @@ final class SessionHistorySyncTests: XCTestCase {
                 batch, existing: [print, print]).isEmpty)
     }
 
+    /// 计数口与数组口同语义（5b 跨页增量索引）：
+    /// 同文同秒连发抵扣逐条、计数不回写调用方
+    func testUnseenItemsCountsMatchesArraySemantics() {
+        let batch = [
+            item(role: "user", content: "在吗", at: 2000),
+            item(role: "user", content: "在吗", at: 2000),
+            item(role: "assistant", content: "在", at: 2001),
+        ]
+        let print = SessionHistorySync.fingerprint(of: batch[0])
+        let counts = [print: 1]
+        XCTAssertEqual(
+            SessionHistorySync.unseenItems(
+                batch, existingCounts: counts
+            ).map(\.content),
+            SessionHistorySync.unseenItems(
+                batch, existing: [print]
+            ).map(\.content)
+        )
+        XCTAssertEqual(counts[print], 1)
+        XCTAssertTrue(
+            SessionHistorySync.unseenItems(
+                batch, existingCounts: [
+                    print: 2,
+                    SessionHistorySync.fingerprint(of: batch[2]): 1,
+                ]
+            ).isEmpty
+        )
+    }
+
     func testFingerprintDistinguishesRoleAndTime() {
         let base = SessionHistorySync.fingerprint(
             of: item(role: "user", content: "同文", at: 1000)

@@ -47,10 +47,33 @@ extension AppState {
     ) async {
         guard !isDemo, config != nil,
               let apiKey, !apiKey.isEmpty else { return }
-        guard !appRunReconcilePassInFlight else { return }
         let generation = accountGeneration
-        appRunReconcilePassInFlight = true
-        defer { if accountGeneration == generation { appRunReconcilePassInFlight = false } }
+        // 运行期新触发（哨兵回铃/网络恢复）合并成
+        // 一次补跑：本轮快照之后落定的 run 不再等
+        // 下一次外部触发才被看见
+        guard appRunReconcileGate.request() else { return }
+        while true {
+            await performAppRunReconcilePass(
+                context: context, generation: generation
+            )
+            // 换账号时闸已重置，旧轮次不碰新账号的闸
+            guard accountGeneration == generation else { return }
+            switch appRunReconcileGate.finishPass(
+                success: true
+            ) {
+            case .done:
+                return
+            case .rerun:
+                continue
+            }
+        }
+    }
+
+    private func performAppRunReconcilePass(
+        context: ModelContext, generation: UUID
+    ) async {
+        guard !isDemo, config != nil,
+              let apiKey, !apiKey.isEmpty else { return }
         // 与回前台同口径：先轻验对话网关（401 自
         // 动用密码静默换票），免得整轮撞失效钥白跑
         await verifyGatewayReadinessIfNeeded()
@@ -440,26 +463,23 @@ extension AppState {
         if presentation?.retainObserved != false {
             settled.retainObservedPrefix(observed, fallbackDate: Date(), finalStepOnly: incoming.textOrigins.isEmpty && statusHint?.output == incoming.finalText)
         }
-        // 空落定最后一道门（与前台同口径）：成功落
-        // 定无可见内容时半截原地晋升、不删——唯一副
-        // 本删了不插＝回复消失（2026-12-12）。
-        if !settled.failed, !settled.hasVisibleContent {
-            for row in thread.entries
-            where row.turnOwnerID?.uuidString
-                == entry.userEntryID {
-                switch row.turnPartRole {
-                case "partialText":
-                    row.turnPartRole = "narration"
-                case "partialAnswer":
-                    row.turnPartRole = "answer"
-                case "partialTool":
-                    row.turnPartRole = "tool"
-                case "partialFile":
-                    row.turnPartRole = "file"
-                default:
-                    break
-                }
-            }
+        // 思考保全单点（思考全审整合）：删半截前先取
+        // 半截思考与落定思考拼齐，状态路后半截不冲掉
+        // 半截前半截。
+        let effectiveReasoning = TurnProcessPreservation
+            .mergedReasoning(
+                settled: settled.reasoning,
+                partial: TurnProcessPreservation.partialReasoning(
+                    in: thread, ownerID: entry.userEntryID
+                )
+            )
+        // 空落定最后一道门（成功与失败同口径）：落定
+        // 无可见内容时半截原地晋升、不删——唯一副本
+        // 删了不插＝回复/思考消失（2026-12-12）。
+        if !settled.hasVisibleContent {
+            TurnProcessPreservation.promotePartials(
+                in: thread, ownerID: entry.userEntryID
+            )
             try? context.save()
         } else {
             presentation?.beforeDeletePartials?()
@@ -495,6 +515,22 @@ extension AppState {
                 uuidString: entry.userEntryID
             ) {
                 runLedger.remove(userEntryID: uid)
+            }
+            // 失败轮过程保留（思考全审洞 2）：已产出
+            // 工具/正文/思考入账，失败标记另挂，不许
+            // 因终局形态整轮冲掉。
+            if settled.hasVisibleContent {
+                TurnProcessPreservation.insertProcessEntries(
+                    thread: thread,
+                    ownerID: UUID(uuidString: entry.userEntryID),
+                    toolCards: settled.toolCards,
+                    toolCardDates: settled.toolCardDates,
+                    texts: settled.displayTexts,
+                    reasoning: effectiveReasoning,
+                    reasoningSeconds: presentation?.thinkingSeconds,
+                    context: context
+                )
+                try? context.save()
             }
             if presentation == nil {
                 markRunFailedAtAppLevel(
@@ -571,7 +607,7 @@ extension AppState {
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
-                reasoning: isFirst ? settled.reasoning : nil,
+                reasoning: isFirst ? effectiveReasoning : nil,
                 reasoningSeconds: isFirst ? presentation?.thinkingSeconds : nil
             )
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
@@ -634,6 +670,20 @@ extension AppState {
             }
             thread.updatedAt = Date()
         }
+        // 无正文只有工具/首段幂等跳过：思考挂工具条
+        // 目或纯思考载体，不许无处挂而消失（保全单点，
+        // 已有思考不覆写）。
+        TurnProcessPreservation.attachReasoning(
+            effectiveReasoning,
+            seconds: presentation?.thinkingSeconds,
+            thread: thread,
+            ownerID: UUID(uuidString: entry.userEntryID),
+            candidates: thread.entries.filter {
+                $0.serverRowID != nil
+                    && $0.serverRowID == settled.assistantRowID
+            },
+            context: context
+        )
         if !settled.toolCards.isEmpty || !texts.isEmpty {
             ChatSaveCoalescer.shared.flushNow(
                 context: context,

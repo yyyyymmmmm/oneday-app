@@ -369,7 +369,6 @@ struct ChatNativeRowHeightComposer {
     /// 思考原文再长也不改展开区行高；落定调用不传
     func processInlineContentHeight(
         steps: [ProcessInlineStep],
-        summarySections: [ThinkingSummarySection]?,
         thoughtAsPlaceholder: Bool = false
     ) -> CGFloat {
         let textWidth = contentWidth
@@ -445,31 +444,7 @@ struct ChatNativeRowHeightComposer {
             return max(height, 12)
         }
         var blocks: [CGFloat] = []
-        if let summarySections, !summarySections.isEmpty {
-            for section in summarySections {
-                var height = paragraphHeight(
-                    section.title, width: textWidth, semibold: true
-                )
-                let paragraphs = ProcessInlineStepBlock
-                    .paragraphs(section.body)
-                if !paragraphs.isEmpty {
-                    height += OneDayMetrics.spacingXS
-                        + paragraphs.reduce(0) {
-                            $0 + paragraphHeight($1, width: textWidth)
-                        }
-                        + OneDayMetrics.spacingS
-                        * CGFloat(paragraphs.count - 1)
-                }
-                blocks.append(height)
-            }
-            for step in steps where step.kind != .thought {
-                blocks.append(
-                    step.kind == .progress
-                        ? progressHeight(step)
-                        : thoughtHeight(step.text)
-                )
-            }
-        } else if steps.isEmpty {
+        if steps.isEmpty {
             blocks.append(swiftLineHeight(plainFont(.footnote)))
         } else {
             for step in steps {
@@ -482,8 +457,6 @@ struct ChatNativeRowHeightComposer {
                             ? swiftLineHeight(plainFont(.footnote))
                             : thoughtHeight(step.text, indented: true)
                     )
-                case .narration:
-                    blocks.append(thoughtHeight(step.text))
                 case .progress:
                     blocks.append(progressHeight(step))
                 }

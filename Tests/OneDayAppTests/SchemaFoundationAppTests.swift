@@ -173,7 +173,9 @@ final class SchemaFoundationAppTests: XCTestCase {
         XCTAssertTrue(try other.mainContext.fetch(FetchDescriptor<ChatThread>()).isEmpty)
         defaults.set("owner", forKey: AppState.legacyChatOwnerKey)
         let restored = resolver.open(accountID: "owner")
-        XCTAssertNotNil(restored.backupStoreURL)
+        // 同版本已成功打开过的同一库文件免复制
+        // （2026-12-12 冷启动性能批），不再有备份组
+        XCTAssertNil(restored.backupStoreURL)
         XCTAssertEqual(try XCTUnwrap(restored.container).mainContext.fetch(FetchDescriptor<ChatThread>()).map(\.title), ["Previous history"])
     }
 
@@ -708,6 +710,74 @@ final class SchemaFoundationAppTests: XCTestCase {
         XCTAssertEqual(
             try Data(contentsOf: returned[2]),
             Data("store-bytes".utf8)
+        )
+    }
+
+    // MARK: - ③′ 免复制判定（冷启动性能批）
+
+    func testStoreBackupSkippedOnlyForSameVersionSameFile() throws {
+        let dir = try tempDir()
+        let storeURL = dir.appendingPathComponent("default.store")
+        // 首装无库：不需要备份
+        XCTAssertFalse(ChatStoreBackup.needsBackup(
+            at: storeURL, versionTag: "6.0.0"
+        ))
+        try Data("store-bytes".utf8).write(to: storeURL)
+        // 存量首启无标记：需要备份（复制一次落标记）
+        XCTAssertTrue(ChatStoreBackup.needsBackup(
+            at: storeURL, versionTag: "6.0.0"
+        ))
+        ChatStoreBackup.recordOpened(
+            at: storeURL, versionTag: "6.0.0"
+        )
+        // 同版本同一文件：免复制
+        XCTAssertFalse(ChatStoreBackup.needsBackup(
+            at: storeURL, versionTag: "6.0.0"
+        ))
+        // 版本变化（将迁移）：照旧先备份
+        XCTAssertTrue(ChatStoreBackup.needsBackup(
+            at: storeURL, versionTag: "7.0.0"
+        ))
+        // 标记损坏/身份对不上（库被换）：照旧先备份
+        try Data("6.0.0\nbogus-identity".utf8).write(
+            to: ChatStoreBackup.openedMarkerURL(for: storeURL)
+        )
+        XCTAssertTrue(ChatStoreBackup.needsBackup(
+            at: storeURL, versionTag: "6.0.0"
+        ))
+    }
+
+    func testPersistentReopenSameVersionMakesNoBackupCopy() throws {
+        let dir = try tempDir()
+        let storeURL = dir.appendingPathComponent("default.store")
+        let first = ChatModelContainerBootstrapFactory
+            .makePersistent(storeURL: storeURL)
+        XCTAssertFalse(first.usesFallback)
+        XCTAssertNil(first.backupStoreURL)
+        let container = try XCTUnwrap(first.container)
+        swiftDataMount.retain(container)
+        container.mainContext.insert(ChatThread(title: "冷启动"))
+        try container.mainContext.save()
+
+        // 同版本重开（冷启动形态）：不复制整库、
+        // 目录里没有备份组、数据照常读回
+        let second = ChatModelContainerBootstrapFactory
+            .makePersistent(storeURL: storeURL)
+        XCTAssertFalse(second.usesFallback)
+        XCTAssertNil(second.backupStoreURL)
+        let reopened = try XCTUnwrap(second.container)
+        swiftDataMount.retain(reopened)
+        XCTAssertEqual(
+            try reopened.mainContext.fetch(
+                FetchDescriptor<ChatThread>()
+            ).map(\.title),
+            ["冷启动"]
+        )
+        let names = try FileManager.default
+            .contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(
+            names.allSatisfy { !$0.contains(".backup-") },
+            "同版本重开不许产生备份组：\(names)"
         )
     }
 

@@ -250,4 +250,51 @@ final class FileBrowserLogicTests: XCTestCase {
             ["old.txt", "mid.txt", "new.txt"]
         )
     }
+
+    // MARK: - 目录加载代次门（5a）
+
+    func testDirectoryLoadGateRejectsStaleDirectoryResult() {
+        var gate = DirectoryLoadGate()
+        // 快速切目录：A 请求先发、B 后发，A 迟到返回
+        let tokenA = gate.begin()
+        let tokenB = gate.begin()
+        XCTAssertFalse(gate.accepts(
+            token: tokenA, requestedPath: "/a", currentPath: "/b"
+        ))
+        XCTAssertTrue(gate.accepts(
+            token: tokenB, requestedPath: "/b", currentPath: "/b"
+        ))
+    }
+
+    func testDirectoryLoadGateRejectsBeforeNextLoadBegins() {
+        var gate = DirectoryLoadGate()
+        // 已切到 B 但 B 的加载还没起跑：A 代次仍是
+        // 最新，靠路径校验拦下（只认代次会漏这一窗）
+        let tokenA = gate.begin()
+        XCTAssertFalse(gate.accepts(
+            token: tokenA, requestedPath: "/a", currentPath: "/b"
+        ))
+    }
+
+    func testDirectoryLoadGateSamePathRefreshSupersedes() {
+        var gate = DirectoryLoadGate()
+        // 同目录刷新与旧请求同路径：靠代次分先后
+        let stale = gate.begin()
+        let fresh = gate.begin()
+        XCTAssertFalse(gate.accepts(
+            token: stale, requestedPath: "/a", currentPath: "/a"
+        ))
+        XCTAssertTrue(gate.accepts(
+            token: fresh, requestedPath: "/a", currentPath: "/a"
+        ))
+        // 首拉默认根：两侧同为 nil 才接受
+        var rootGate = DirectoryLoadGate()
+        let rootToken = rootGate.begin()
+        XCTAssertTrue(rootGate.accepts(
+            token: rootToken, requestedPath: nil, currentPath: nil
+        ))
+        XCTAssertFalse(rootGate.accepts(
+            token: rootToken, requestedPath: nil, currentPath: "/a"
+        ))
+    }
 }

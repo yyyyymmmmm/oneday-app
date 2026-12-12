@@ -294,7 +294,9 @@ final class GoalsStore: TenantResettable {
         liveSubscription.stop()
     }
 
-    /// 切换多看板（服务端存在多个看板时由目标页头极简胶囊触发）
+    /// 切换多看板（服务端存在多个看板时由目标页头
+    /// 极简胶囊触发）：旧板任务与布局一并清掉，新
+    /// 板任务/分类/排序由 load 按同一看板一起加载
     func selectBoard(_ slug: String, appState: AppState) async {
         guard slug != activeBoardSlug else { return }
         stopLiveUpdates()
@@ -311,6 +313,8 @@ final class GoalsStore: TenantResettable {
         goalTasksByGoal = [:]
         briefingsByGoal = [:]
         detailLoadedIDs.removeAll()
+        notes.removeAll()
+        ungroupedNote = nil
         freshness.invalidate()
         await load(appState: appState, now: Date())
     }
@@ -325,7 +329,9 @@ final class GoalsStore: TenantResettable {
 
     /// 时刻注入的门控本体（钉测用：推进时刻验过期）
     func loadIfNeeded(appState: AppState, now: Date) async {
-        guard !freshness.isFresh(
+        // 新鲜只认任务与布局双就绪：布局未同步时
+        // 不许被 TTL 挡住重试
+        guard !organizer.ready || !freshness.isFresh(
             configKey: appState.config?.baseString, now: now
         ) else { return }
         await load(appState: appState, now: now)
@@ -382,6 +388,15 @@ final class GoalsStore: TenantResettable {
                 try await client.kanbanBoard(config: cfg, board: targetBoard)
             }
             guard activeLoad == request, appState.config == config else { return true }
+            // 任务与布局按同一看板一起加载：分类/排
+            // 序/归属（organizer）随本轮任务同批落位，
+            // 不再靠页面另起一轮、切板后更不许只清旧
+            // 布局不加载新板布局。布局失败不连坐任务
+            // 上屏，但不落新鲜度账，下次读触发整轮重试
+            await organizer.load(
+                app: appState, board: "board-" + targetBoard
+            )
+            guard activeLoad == request, appState.config == config else { return true }
             activeBoardSlug = targetBoard
             dataSourceMode = .kanban(board: targetBoard)
             installKanbanSnapshot(snapshot)
@@ -389,7 +404,9 @@ final class GoalsStore: TenantResettable {
             contentConfigKey = config.baseString
             contentUpdatedAt = now
             lastRefreshFailed = false
-            freshness.stamp(configKey: config.baseString, now: now)
+            if organizer.ready {
+                freshness.stamp(configKey: config.baseString, now: now)
+            }
             persistSnapshot()
             return true
         } catch {
@@ -519,7 +536,19 @@ final class GoalsStore: TenantResettable {
                 contentConfigKey = config.baseString
                 contentUpdatedAt = Date()
                 lastRefreshFailed = false
-                freshness.stamp(configKey: config.baseString, now: Date())
+                // 布局未就绪时随回读同板补载，双就绪
+                // 才落新鲜度账
+                if !organizer.ready {
+                    await organizer.load(
+                        app: appState, board: "board-" + board
+                    )
+                    guard appState.config == config,
+                          dataSourceMode == .kanban(board: board)
+                    else { return false }
+                }
+                if organizer.ready {
+                    freshness.stamp(configKey: config.baseString, now: Date())
+                }
                 persistSnapshot()
                 // 单一真源双向联动：目标看板任何写操作确认后，立即同步刷新中枢面板的共享 KanbanStore
                 await appState.sharedKanbanStore().load(appState: appState)
@@ -555,6 +584,16 @@ final class GoalsStore: TenantResettable {
             }) else { return }
             guard appState.config == config, dataSourceMode == .kanban(board: board), activeLoad == nil else { return }
             let changedIDs = snapshot.tasks.filter { kanbanTasksByID[$0.id] != $0 }.map(\.id)
+            // 布局未就绪时事件重验也同板补载，不因
+            // 任务无变化就跳过布局恢复
+            if !organizer.ready {
+                await organizer.load(
+                    app: appState, board: "board-" + board
+                )
+                guard appState.config == config,
+                      dataSourceMode == .kanban(board: board),
+                      activeLoad == nil else { return }
+            }
             guard !changedIDs.isEmpty || snapshot.tasks.map(\.id) != goals.map(\.id) else { return }
             installKanbanSnapshot(snapshot)
             contentUpdatedAt = Date()
@@ -836,18 +875,59 @@ final class GoalsStore: TenantResettable {
         return false
     }
 
-    // MARK: - 分类变更（0.40.0：PATCH {category}→回读确认）
+    // MARK: - 分类变更（布局账写入＋回读确认）
 
-    /// 改/清分类：分类归 organizer 布局账，看板
-    /// 本体无分类列（编辑面写布局账，不经此口）
+    /// 当前呈现分类（布局账显式值优先，无显式值
+    /// 时与列表同口径推断）：编辑面与列表读同一份，
+    /// 不再各读一套
+    func effectiveCategory(goalID: String) -> GoalCategory? {
+        organizationRows.first { $0.id == goalID }?.category
+            ?? goal(id: goalID)?.category
+    }
+
+    /// 改/清分类的唯一入口：分类归 organizer 布局
+    /// 账（看板本体无分类列），列表菜单与编辑表单
+    /// 都经此口写同一看板的布局账；保存失败落行内
+    /// 提示明示，绝不假报成功
     func setCategory(
         appState: AppState, goalID: String,
         category: GoalCategory?
     ) async -> Bool {
-        // 看板任务无独立分类列，分类由 organizer
-        // 布局账承载；此处不写服务端，恒成功。
-        _ = (appState, goalID, category)
-        return true
+        let board = organizationBoard
+        guard goal(id: goalID) != nil else {
+            notes[goalID] = L10n.string("这条记录已经不在了，请刷新后重试。")
+            return false
+        }
+        notes.removeValue(forKey: goalID)
+        if !organizer.ready {
+            await organizer.load(app: appState, board: board)
+        }
+        guard organizationBoard == board else { return false }
+        guard organizer.ready else {
+            notes[goalID] = organizer.error
+                ?? "清单布局尚未同步，分类没有保存，请刷新后重试。"
+            return false
+        }
+        var row = organizationRows.first { $0.id == goalID }
+            ?? GoalPlacement(
+                id: goalID,
+                parent: goal(id: goalID)?.parentId,
+                category: goal(id: goalID)?.category,
+                isTask: true
+            )
+        row.category = category
+        row.categoryIsExplicit = true
+        if await organizer.save(row, app: appState, board: board) {
+            if organizationBoard == board {
+                notes.removeValue(forKey: goalID)
+            }
+            return true
+        }
+        // 已切板：失败提示不落到新板同 id 行上
+        guard organizationBoard == board else { return false }
+        notes[goalID] = organizer.error
+            ?? "分类保存失败，请刷新核对。"
+        return false
     }
 
     // MARK: - 详情面（P2：条目流＋简报）

@@ -3,7 +3,7 @@ import Foundation
 /// 聊天内核1期事件归约同入口（2026-12-12）：WS 实
 /// 时、HTTP 首轮、断线补帧、历史回读的直播事件只
 /// 许经本入口进 OrderedTurnParts 一本部件账——旧
-/// 双 fold（影子 SegmentReducer 直播写-only＋部件
+/// 双 fold（影子直播写-only＋部件
 /// 账）整删，直播不再有第二套在算。
 ///
 /// reasoning 两路分家（旧同进替换入口互相覆盖）：
@@ -11,8 +11,7 @@ import Foundation
 /// - reasoningAvailable：整块快照对账本步思考（替
 ///   换本步、排正文前），不累加、不覆盖别步。
 /// 摘要/工具/最终答案分开：思考原文只进思考部件，
-/// 落定呈现只读服务端摘要（无摘要不摊原文，见
-/// ThinkingSummary 契约）；工具只进工具部件；正文
+/// 落定展开原文二级（322）；工具只进工具部件；正文
 /// 增量只进文本部件，interim 全文替换本步旁白。
 public struct TurnEventReducer: Equatable, Sendable {
     /// 部件账本体（直播容器桥接读写；事件只许经 apply 进）

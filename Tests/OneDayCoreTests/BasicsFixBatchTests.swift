@@ -246,4 +246,79 @@ final class BasicsFixBatchTests: XCTestCase {
         XCTAssertNil(label(.sending, 30, true))
         XCTAssertNil(label(.queued, 30, true))
     }
+
+    // MARK: - 历史分页走查（5b 重复页终止）
+
+    func testHistoryPageWalkDuplicatePageStuck() {
+        var walk = HistoryPageWalk(pageSize: 3, expectedTotal: 10)
+        XCTAssertEqual(
+            walk.accept(pageIDs: [1, 2, 3], currentOffset: 0),
+            .advance(nextOffset: 3)
+        )
+        // 服务端忽略 offset：第二页与第一页全同
+        XCTAssertEqual(
+            walk.accept(pageIDs: [1, 2, 3], currentOffset: 3),
+            .stuck
+        )
+        // 重复页不虚增处理量（不许冒充拉齐）
+        XCTAssertEqual(walk.uniqueCount, 3)
+    }
+
+    func testHistoryPageWalkDriftOverlapContinuesAndShortPageExhausts() {
+        var walk = HistoryPageWalk(pageSize: 3, expectedTotal: 0)
+        XCTAssertEqual(
+            walk.accept(pageIDs: [4, 5, 6], currentOffset: 0),
+            .advance(nextOffset: 3)
+        )
+        // 窗口漂移部分重叠：有新 id 就继续
+        XCTAssertEqual(
+            walk.accept(pageIDs: [2, 3, 4], currentOffset: 3),
+            .advance(nextOffset: 6)
+        )
+        XCTAssertEqual(
+            walk.accept(pageIDs: [1], currentOffset: 6),
+            .exhausted
+        )
+        XCTAssertEqual(walk.uniqueCount, 6)
+    }
+
+    func testHistoryPageWalkEmptyAndShortDuplicate() {
+        var walk = HistoryPageWalk(pageSize: 3, expectedTotal: 0)
+        XCTAssertEqual(
+            walk.accept(pageIDs: [], currentOffset: 0),
+            .exhausted
+        )
+        var dup = HistoryPageWalk(pageSize: 3, expectedTotal: 10)
+        _ = dup.accept(pageIDs: [1, 2, 3], currentOffset: 0)
+        // 短重复页同样是卡死、不是拉尽
+        XCTAssertEqual(
+            dup.accept(pageIDs: [2, 3], currentOffset: 3),
+            .stuck
+        )
+    }
+
+    func testHistoryPageWalkExpectedTotalHardCap() {
+        var walk = HistoryPageWalk(pageSize: 2, expectedTotal: 4)
+        // 服务端每页造新 id：超过总数＋两页余量终止
+        XCTAssertEqual(
+            walk.accept(pageIDs: [1, 2], currentOffset: 0),
+            .advance(nextOffset: 2)
+        )
+        XCTAssertEqual(
+            walk.accept(pageIDs: [3, 4], currentOffset: 2),
+            .advance(nextOffset: 4)
+        )
+        XCTAssertEqual(
+            walk.accept(pageIDs: [5, 6], currentOffset: 4),
+            .advance(nextOffset: 6)
+        )
+        XCTAssertEqual(
+            walk.accept(pageIDs: [7, 8], currentOffset: 6),
+            .advance(nextOffset: 8)
+        )
+        XCTAssertEqual(
+            walk.accept(pageIDs: [9, 10], currentOffset: 8),
+            .stuck
+        )
+    }
 }

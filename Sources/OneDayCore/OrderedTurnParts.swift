@@ -8,10 +8,8 @@ import Foundation
 /// 不再是独立实体——它由末个运行部件派生；终条落定即
 /// 无活动行，机制上消灭「终条气泡下挂正在回复」。
 ///
-/// 持久化仍用既有 ChatEntry（不迁库）。历史映射旧口
-/// 未接线部
-/// 已于治本一期整删，历史改走 SegmentReducer(history:)
-/// 与直播共用 SegmentProjection（docs/spec/segment-reducer.md）。
+/// 持久化仍用既有 ChatEntry（不迁库）。直播/落定/历史
+/// 组装统一经 ChatRowBuilder（内核 3 期）。
 public enum TurnPartKind: String, Equatable, Sendable {
     /// 旁白文本（工具前的中间文本；直播期未定性的文本
     /// 先以此入列，落定时最后一个文本晋升 final）。

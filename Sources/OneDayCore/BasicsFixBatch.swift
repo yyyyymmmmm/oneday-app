@@ -523,6 +523,80 @@ public enum SessionHistoryPagePlanner {
     }
 }
 
+/// 历史分页走查状态机（2026-12-12 性能批 5b）。
+/// `/messages` 没有可用的向后游标：实查口径只有
+/// limit/offset/order（oldest/latest），after_row_id
+/// 是尾对账的水位参数、待服务端接入且方向向前，
+/// timeline 的 next_cursor 只带 prompt 元数据、不
+/// 带消息正文——回补只能 offset 向后翻。offset 翻
+/// 页的终止判定收口在此，不许调用方各写一份：
+/// - 短页（<pageSize）＝拉尽；
+/// - 整页 id 全已见＝重复页（服务端忽略 offset／
+///   窗口卡死）：立即终止，旧口径会无限翻下去、
+///   每页整表重扫＋保存。窗口漂移（拉取期间会话
+///   变长）的部分重叠不算重复页——只要有新 id 就
+///   继续，offset 照常前进；
+/// - 已知总数时设硬顶：唯一 id 数超过总数＋两页
+///   余量仍不停（服务端每页造新 id 的病态形态）
+///   同样终止。总数未知（0）不设顶，靠短页/重复
+///   页终止。
+/// uniqueCount 是处理量判据（与服务端总数对齐
+/// 用）：重复/重叠 id 不重复计数，旧口径按页长累
+/// 加会把重复页算成进度、误判拉齐。
+public struct HistoryPageWalk: Sendable {
+    public enum Decision: Equatable, Sendable {
+        /// 继续翻下一页（nextOffset）
+        case advance(nextOffset: Int)
+        /// 短页拉尽，正常收官
+        case exhausted
+        /// 重复页/超顶：终止走查，拉齐与否由调用
+        /// 方按 uniqueCount 对总数判定（未对齐＝
+        /// partial，不许冒充 complete）
+        case stuck
+    }
+
+    public let pageSize: Int
+    public let expectedTotal: Int
+    public private(set) var seenIDs: Set<Double> = []
+    public private(set) var pagesAccepted = 0
+
+    public init(
+        pageSize: Int = SessionHistoryPagePlanner.pageSize,
+        expectedTotal: Int = 0
+    ) {
+        self.pageSize = pageSize
+        self.expectedTotal = expectedTotal
+    }
+
+    public var uniqueCount: Int { seenIDs.count }
+
+    /// 喂入一页的 id 集，返回下一步。currentOffset
+    /// 是本页的请求偏移（advance 时按页长前进，与
+    /// 既有 nextOffset 同口径）
+    public mutating func accept(
+        pageIDs: [Double], currentOffset: Int
+    ) -> Decision {
+        pagesAccepted += 1
+        let fresh = pageIDs.filter { !seenIDs.contains($0) }
+        seenIDs.formUnion(pageIDs)
+        // 非空整页零新 id＝重复页（短页形态同论）；
+        // 空页是拉尽、不是卡死
+        if !pageIDs.isEmpty, fresh.isEmpty {
+            return .stuck
+        }
+        if pageIDs.count < pageSize {
+            return .exhausted
+        }
+        if expectedTotal > 0,
+           uniqueCount > expectedTotal + 2 * pageSize {
+            return .stuck
+        }
+        return .advance(
+            nextOffset: currentOffset + pageIDs.count
+        )
+    }
+}
+
 /// 多文件上传的真实进度聚合：已完成文件字节数 +
 /// 当前文件由 URLSession 回报的已发送比例。聚合值
 /// 只前进不后退，避免多文件切换时百分比跳水。

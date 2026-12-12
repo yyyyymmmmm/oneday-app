@@ -435,6 +435,13 @@ struct FilesBrowserView: View {
 
     /// nil = 尚未定位，首拉用服务端默认根，回来后落具体路径
     @State private var currentPath: String?
+    /// 加载代次门（5a）：只接受当前目录最新请求，
+    /// 旧目录迟到结果/错误一律丢弃、不改写路径
+    @State private var loadGate = DirectoryLoadGate()
+    /// 规范化改写待免拉路径：load 把 currentPath
+    /// 改写为服务端具体路径时记下，紧随其后的
+    /// .task 重触发只免这一轮（见 loadIfNeeded）
+    @State private var canonicalRewritePath: String?
     @State private var listing: FilesListing?
     @State private var loadError: String?
     @State private var sortKey: FileBrowserLogic.SortKey = .name
@@ -585,7 +592,7 @@ struct FilesBrowserView: View {
         } message: {
             Text("覆盖后原文件无法恢复。")
         }
-        .task(id: currentPath) { await load() }
+        .task(id: currentPath) { await loadIfNeeded() }
         .navigationDestination(for: WorkspaceFileEntry.self) { entry in
             FileOpenContent(target: FileOpenTarget(entry: entry), origin: .serverFile)
         }
@@ -942,16 +949,54 @@ struct FilesBrowserView: View {
         }
     }
 
+    /// 路径驱动的加载（.task id=currentPath）：服
+    /// 务端规范化回写的具体路径（首拉 nil→根、尾
+    /// 斜杠归一）改 currentPath 会再触发一轮
+    /// .task，旧口径每切一次目录白拉两遍——只免
+    /// 改写紧随的这一轮；重进页面/切回目录照常拉
+    /// 新。变更后刷新走 load() 直调、不经此门
+    private func loadIfNeeded() async {
+        if let canonicalRewritePath,
+           canonicalRewritePath == currentPath,
+           listing?.path == currentPath {
+            self.canonicalRewritePath = nil
+            return
+        }
+        canonicalRewritePath = nil
+        await load()
+    }
+
     private func load() async {
+        // 请求路径发起时钉死：闭包里现读 currentPath
+        // 会让迟到的重试（401 重登后重发）改读新目
+        // 录、结果却按旧请求落地
+        let requestedPath = currentPath
+        let token = loadGate.begin()
         do {
             let result = try await appState.performAdmin {
                 client, config in
-                try await client.files(config: config, path: currentPath)
+                try await client.files(
+                    config: config, path: requestedPath
+                )
             }
+            guard loadGate.accepts(
+                token: token, requestedPath: requestedPath,
+                currentPath: currentPath
+            ) else { return }
             listing = result
+            if result.path != currentPath {
+                canonicalRewritePath = result.path
+            }
             currentPath = result.path
             loadError = nil
         } catch {
+            // 切目录取消旧任务、账号切换取消在飞请求：
+            // 不是目录读失败，不许弹错误/盖掉新目录状态
+            if error is CancellationError { return }
+            guard loadGate.accepts(
+                token: token, requestedPath: requestedPath,
+                currentPath: currentPath
+            ) else { return }
             let message = (error as? HermesError)?.userMessage
                 ?? "目录没读出来，可能是网络或服务暂时没响应"
             if listing == nil {

@@ -151,9 +151,11 @@ struct GoalsView: View {
             // pedTasksView 均自带 navigationTitle）
             .toolbar(.hidden, for: .navigationBar)
             .task {
-                async let goals: Void = loadGoalsForCurrentMode()
-                async let organizer: Void = store.organizer.load(app: appState, board: store.organizationBoard)
-                _ = await (goals, organizer)
+                // 任务与布局由 store 按同一看板一起加
+                // 载；页面不再并行另拉一份布局（旧口径
+                // 在看板未落定时按旧板拉、切板后无人
+                // 加载新板布局）
+                await loadGoalsForCurrentMode()
             }
             .onChange(of: appState.router.goalOpenRequest, initial: true) { _, id in
                 guard let id else { return }
@@ -321,6 +323,7 @@ struct GoalsView: View {
                 ) {
                     organizerLink
                         .id("goals-top")
+                    layoutNotice
                     categoryFilters
                     if !groups.active.isEmpty {
                         goalGroup(
@@ -396,13 +399,26 @@ struct GoalsView: View {
     }
 
     private func setCategory(_ category: GoalCategory?, for goal: BridgeGoal) {
-        var row = store.organizer.records[goal.id]
-            ?? GoalPlacement(id: goal.id, parent: goal.parentId,
-                             position: Double(store.organizationRows.firstIndex(where: { $0.id == goal.id }) ?? 0) * 1024,
-                             category: goal.category)
-        row.category = category
-        row.categoryIsExplicit = true
-        Task { _ = await store.organizer.save(row, app: appState, board: store.organizationBoard) }
+        // 唯一入口在 store：保存失败落行内提示
+        // （notes 已在行下呈现），不再丢弃结果
+        Task {
+            _ = await store.setCategory(
+                appState: appState, goalID: goal.id,
+                category: category
+            )
+        }
+    }
+
+    /// 布局未同步明示：分类/排序读不到时如实说，
+    /// 不拿推断值冒充已同步
+    @ViewBuilder
+    private var layoutNotice: some View {
+        if !store.organizer.ready {
+            Text(store.organizer.error
+                ?? "清单布局正在同步，分类和排序稍后更新。")
+                .font(.footnote)
+                .foregroundStyle(DesignTokens.secondaryText)
+        }
     }
 
     private var organizerLink: some View {
@@ -428,6 +444,7 @@ struct GoalsView: View {
                 }
                 Button("添加待办", systemImage: "plus") { createSheet = .quickAdd }
                     .buttonStyle(.bordered)
+                layoutNotice
                 organizerLink
                 GoalCategoryRowsView { category in
                     createSheet = .intro(category)
