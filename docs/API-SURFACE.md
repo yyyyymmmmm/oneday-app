@@ -28,6 +28,8 @@
 
 ## 维护入口与兼容边界
 
+[原生接口调用索引](HERMES-API-INDEX.md)按文件列出可静态识别的 HTTP、WebSocket 和 RPC 调用。更新客户端后运行 `python3 -B Scripts/index-hermes-api.py --write`，持续集成会检查索引与代码是否一致。
+
 | 范围 | 维护位置 | 验证方式 |
 |---|---|---|
 | Hermes 原生 Dashboard | [客户端协议](../Sources/OneDayApp/HermesClient.swift) 及各功能扩展 | 使用登录档案的服务器 URL 与会话，连接能力由握手和实际响应决定 |

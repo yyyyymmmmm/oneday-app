@@ -701,21 +701,38 @@ final class QuickDeployStore {
     // Limit parallel requests to avoid flooding smaller NAS servers.
     private func existingTemplatePaths(_ templates: [QuickDeployTemplateFile], root: String,
                                        appState: AppState) async throws -> Set<String> {
-        let names = templates.map(\.relativePath)
-        return try await withThrowingTaskGroup(of: String?.self) { group in
+        // Inventory needs names only. Never fetch the user's memory, inbox or
+        // unchanged prompts to calculate the update preview.
+        let folders = Dictionary(grouping: templates.map(\.relativePath)) {
+            ($0 as NSString).deletingLastPathComponent
+        }
+        let directories = folders.keys.sorted()
+        return try await withThrowingTaskGroup(of: Set<String>.self) { group in
             var result = Set<String>()
             var next = 0
-            func enqueue(_ name: String) {
-                let path = Self.joinPath(root, name)
-                group.addTask { [self] in
+            func enqueue(_ folder: String) {
+                let path = folder.isEmpty ? root : Self.joinPath(root, folder)
+                let requested = folders[folder] ?? []
+                group.addTask {
                     try Task.checkCancellation()
-                    return try await existingFile(at: path, appState: appState) == nil ? nil : name
+                    do {
+                        let listing = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                            try await client.files(config: config, path: path)
+                        }
+                        try QuickDeployLocation.check(listing, expected: path)
+                        let names = Set(listing.entries.filter {
+                            !$0.isDirectory && $0.path == Self.joinPath(path, $0.name)
+                        }.map(\.name))
+                        return Set(requested.filter { names.contains(($0 as NSString).lastPathComponent) })
+                    } catch HermesError.unexpectedStatus(_, 404) {
+                        return []
+                    }
                 }
             }
-            while next < min(5, names.count) { enqueue(names[next]); next += 1 }
-            while let path = try await group.next() {
-                if let path { result.insert(path) }
-                if next < names.count { enqueue(names[next]); next += 1 }
+            while next < min(5, directories.count) { enqueue(directories[next]); next += 1 }
+            while let matches = try await group.next() {
+                result.formUnion(matches)
+                if next < directories.count { enqueue(directories[next]); next += 1 }
             }
             return result
         }
@@ -805,9 +822,13 @@ final class QuickDeployStore {
                     metadata: metadata, kit: kit, official: !isCustomPackage)
             }
             let markerPath = Self.joinPath(resolvedWorkspace, QuickDeployManagedMarker.fileName)
-            let marker = try? await existingFile(at: markerPath, appState: appState)
+            let marker = try await existingFile(at: markerPath, appState: appState)
             guard Self.targetConfig == appState.config, !Task.isCancelled else { return }
             inspectedMarker = marker.flatMap { QuickDeployManagedMarker.decoded(from: $0) }
+            guard marker == nil || inspectedMarker != nil else {
+                probeError = "部署记录无法读取，未修改服务器。请检查工作区后重试。"
+                return
+            }
             installedVersion = inspectedMarker?.kitVersion
             pluginStatus = plugin
             probedLocation = location
@@ -950,12 +971,14 @@ final class QuickDeployStore {
 
         // 回读部署指纹标记：模板与配置两步的三档覆盖都以它为准
         markerDirty = false
+        managedMarker = QuickDeployManagedMarker()
         if includeTemplates || includeSkills || includePlugin {
             guard await loadManagedMarker(workspaceRoot: workspaceRoot, appState: appState) else { return }
         }
 
         let incremental = !managedMarker.kitVersion.isEmpty
-        if let inspectedMarker, inspectedMarker != managedMarker {
+        if (includeTemplates || includeSkills || includePlugin),
+           (inspectedMarker ?? QuickDeployManagedMarker()) != managedMarker {
             let message = "部署记录已变化，请重新检查后再更新。"
             stepStates[.prepare] = .failed(message: message)
             recordLog(category: "配置", name: "部署记录", status: .failed(message))

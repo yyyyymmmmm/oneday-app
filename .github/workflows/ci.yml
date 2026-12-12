@@ -34,6 +34,7 @@ jobs:
 
       - name: Verify Hodie client routes and deployment bundle
         run: |
+          python3 -B Scripts/index-hermes-api.py --check
           python3 -B Scripts/verify-hodie-routes.py
           python3 -B Scripts/verify-kit-zip.py
 

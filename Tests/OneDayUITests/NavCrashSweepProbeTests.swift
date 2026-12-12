@@ -419,12 +419,24 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         guard let raw = ProcessInfo.processInfo.environment["HODIE_LOCAL_LIST_THREAD"],
               let thread = UUID(uuidString: raw) else { throw XCTSkip("Requires a local test thread.") }
         let app = try connectedApp()
-        let card = app.descendants(matching: .any)["chat.hodieCard.list"].firstMatch
         let row = app.buttons["drawer.row.side.local." + thread.uuidString].firstMatch
         if !row.exists || !row.isHittable {
             try tap(app.buttons["drawer.open"].firstMatch, in: app)
         }
         try tap(row, in: app)
+        // The thread may now have more recent lists. Find the specific card by
+        // its own heading, even when the table has recycled the original cells.
+        let transcript = app.collectionViews.firstMatch
+        let card = app.descendants(matching: .any).matching(identifier: "chat.hodieCard.list")
+            .containing(NSPredicate(format: "identifier == %@ AND label == %@",
+                                    "chat.hodieCard.list.title", "有天卡片验收")).firstMatch
+        guard transcript.waitForExistence(timeout: 8) else { return XCTFail("未打开指定旁聊。") }
+        for _ in 0..<15 {
+            if card.exists { break }
+            try checkNoAlert(app)
+            transcript.swipeDown()
+        }
+        guard card.waitForExistence(timeout: 5) else { return XCTFail("指定旁聊中未找到验收清单。") }
         assertRenderedListCard(card, in: app)
     }
 

@@ -759,6 +759,11 @@ final class ConnectedAccountChecks: XCTestCase {
         switch mode {
         case .inspect:
             XCTAssertTrue(verifiedPlugin(), "Verify plugin v4.3.1 and gateway after reopening.")
+            if element("installed").exists && element("installed").label == "已安装 v4.3.1" {
+                XCTAssertFalse(element("changes").exists)
+                XCTAssertEqual(action.label, "重新检查安装状态")
+                print("HODIE_UP_TO_DATE action=checkOnly")
+            }
         case .upgrade:
             guard upgradeOffered() else {
                 return XCTFail("Expected a verified upgrade from v4.3.0 to v4.3.1. Nothing submitted.")
