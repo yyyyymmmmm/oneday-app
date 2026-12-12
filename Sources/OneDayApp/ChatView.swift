@@ -4702,6 +4702,19 @@ struct ChatView: View {
                     }
                     let start = entry.createdAt
                         .timeIntervalSinceReferenceDate
+                    if let thought = entry.reasoning,
+                       !thought.trimmingCharacters(
+                           in: .whitespacesAndNewlines
+                       ).isEmpty {
+                        parts.append(TurnPart(
+                            id: "reasoning-\(entry.id)",
+                            kind: .thinking, status: .completed,
+                            text: thought, startedAt: start,
+                            endedAt: entry.reasoningSeconds.map {
+                                start + $0
+                            }
+                        ))
+                    }
                     parts.append(TurnPart(
                         id: entry.id.uuidString, kind: .tool,
                         status: entry.toolCard?.resultFailed == true
