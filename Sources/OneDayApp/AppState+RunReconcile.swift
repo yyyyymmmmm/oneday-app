@@ -10,7 +10,7 @@ import OneDayCore
 /// 染已落定状态（大厂口径：同步是 App 的义务、不
 /// 是页面的义务）。
 ///
-/// 与前台 ChatView 的分工（认领集在 AppState）：
+/// 与前台引擎的分工（同轮单驱归引擎 drive 槽）：
 /// - 前台 reconcileRun 是「正在看的那条线程」的唯
 ///   一驱动（直播呈现/审批卡/朗读只在那儿成立），
 ///   在席期间整线程认领，App 级整线程跳过；
@@ -78,8 +78,9 @@ extension AppState {
         }
         var settledThreadIDs: [UUID] = []
         for threadID in threadOrder {
-            // 前台正在驱动的线程整线程让行
-            if foregroundRunThreadIDs.contains(threadID) {
+            // 前台引擎正在驱动的线程整线程让行（认领集整删）
+            if chatEngine.isDrivingRun,
+               chatEngine.activeRunThreadID == threadID {
                 continue
             }
             guard let thread = threadsByID[threadID],
@@ -87,17 +88,16 @@ extension AppState {
             else { continue }
             var threadSettled = false
             for entry in entries {
-                if appSettlingEntryIDs.contains(
-                    entry.userEntryID
+                if !chatEngine.beginDrive(
+                    entryID: entry.userEntryID
                 ) { break }
-                claimAppSettlingEntry(entry.userEntryID)
                 let outcome =
                     await reconcileOneRunAtAppLevel(
                         thread: thread, entry: entry,
                         context: context
                     )
                 guard accountGeneration == generation else { return }
-                releaseAppSettlingEntry(entry.userEntryID)
+                chatEngine.endDrive(entryID: entry.userEntryID)
                 if outcome == .settled {
                     threadSettled = true
                 } else {
@@ -180,7 +180,8 @@ extension AppState {
             storedSessionID: entry.sessionID,
             admissionID: admissionID)
         guard accountGeneration == generation else { return .deferred }
-        if foregroundRunThreadIDs.contains(thread.id) {
+        if chatEngine.isDrivingRun,
+           chatEngine.activeRunThreadID == thread.id {
             return .deferred
         }
         if let uid = UUID(uuidString: entry.userEntryID),
@@ -293,7 +294,7 @@ extension AppState {
         if settled.failed, entry.stopRequested || statusHint?.status == .interrupted || statusHint?.status == .cancelled {
             return false // A failed-turn marker contains no answer. Keep the local partials via the status path.
         }
-        applySettledTurnAtAppLevel(
+        applySettledTurnData(
             thread: thread, entry: entry,
             settled: settled, statusHint: statusHint,
             context: context
@@ -381,7 +382,7 @@ extension AppState {
                 failed: false, failureText: nil,
                 finalTexts: [output]
             )
-            applySettledTurnAtAppLevel(
+            applySettledTurnData(
                 thread: thread, entry: entry,
                 settled: settled, statusHint: status,
                 context: context
@@ -401,23 +402,44 @@ extension AppState {
         return false
     }
 
-    /// 落定数据效果（前台 applySettledTurn 的数据
-    /// 层同集）：整段替换半截、失败挂标记、成功钉
-    /// 桩＋送达＋清重试账、工具卡/正文/附件落盘、
-    /// 摘账本、收尾标记。呈现面不在本层（无直播
-    /// 状态/触感/朗读——§140 静默口径：回来已落
-    /// 定，只在侧边栏点未读蓝点）
-    private func applySettledTurnAtAppLevel(
+    /// 落定呈现钩子（前台独有件）：思考秒数/未核验
+    /// 标/直播段映射/失败呈现/送达清乐观快照。
+    /// 数据效果只此一份（内核2期落定双实现收一），
+    /// App 级传 nil 走静默口径（§140）
+    struct SettledTurnPresentation {
+        var thinkingSeconds: Double? = nil
+        var unverified = false
+        var retainObserved = true
+        var userStopped = false
+        var beforeDeletePartials: (@MainActor () -> Void)? = nil
+        var onUserDelivered: (@MainActor (UUID) -> Void)? = nil
+        var onAssistantLanded: (@MainActor (ChatEntry, String, Bool) -> Void)? = nil
+    }
+
+    enum SettledTurnOutcome {
+        case failed(HermesError)
+        case settled(landed: ChatEntry?, texts: [String])
+    }
+
+    /// 落定唯一实现：整段替换半截、失败挂标记、成
+    /// 功钉桩＋送达＋清重试账、工具卡/正文/附件落
+    /// 盘、摘账本。前台与 App 级共用本函数，呈现
+    /// 差异只经 SettledTurnPresentation 钩子注入
+    @discardableResult
+    func applySettledTurnData(
         thread: ChatThread, entry: RunLedgerEntry,
         settled incoming: SettledRunTurn,
         statusHint: CanonicalTerminalHint?,
-        context: ModelContext
-    ) {
+        context: ModelContext,
+        presentation: SettledTurnPresentation? = nil
+    ) -> SettledTurnOutcome {
         var settled = incoming
         let observed = thread.sortedEntries.filter { row in
             row.turnOwnerID?.uuidString == entry.userEntryID && (row.turnPartRole == "partialText" || row.turnPartRole == "partialAnswer")
         }.map(\.content)
-        settled.retainObservedPrefix(observed, fallbackDate: Date(), finalStepOnly: incoming.textOrigins.isEmpty && statusHint?.output == incoming.finalText)
+        if presentation?.retainObserved != false {
+            settled.retainObservedPrefix(observed, fallbackDate: Date(), finalStepOnly: incoming.textOrigins.isEmpty && statusHint?.output == incoming.finalText)
+        }
         // 空落定最后一道门（与前台同口径）：成功落
         // 定无可见内容时半截原地晋升、不删——唯一副
         // 本删了不插＝回复消失（2026-12-12）。
@@ -440,12 +462,14 @@ extension AppState {
             }
             try? context.save()
         } else {
+            presentation?.beforeDeletePartials?()
             deleteTurnPartialsAtAppLevel(
                 thread: thread, entry: entry,
                 context: context
             )
         }
         let userStopped = entry.stopRequested
+            || presentation?.userStopped == true
         if !isDemo, let config = config {
             let status: LedgerStatus = userStopped || statusHint?.status == .interrupted ? .other("interrupted") : statusHint?.status == .cancelled ? .cancelled
                 : (settled.failed || statusHint?.status == .failed || statusHint?.status == .interrupted ? .failed : .completed)
@@ -472,15 +496,17 @@ extension AppState {
             ) {
                 runLedger.remove(userEntryID: uid)
             }
-            markRunFailedAtAppLevel(
-                thread: thread, entry: entry,
-                failure: failure, context: context
-            )
-            finishThreadRun(
-                thread.id, currentVisibleThreadID: nil,
-                failed: true
-            )
-            return
+            if presentation == nil {
+                markRunFailedAtAppLevel(
+                    thread: thread, entry: entry,
+                    failure: failure, context: context
+                )
+                finishThreadRun(
+                    thread.id, currentVisibleThreadID: nil,
+                    failed: true
+                )
+            }
+            return .failed(failure)
         }
         if let userEntry = thread.entries.first(
             where: { $0.id.uuidString == entry.userEntryID }
@@ -494,6 +520,7 @@ extension AppState {
                 }
             }
             userEntry.markSendState(.delivered, in: context)
+            presentation?.onUserDelivered?(userEntry.id)
             // 落定成功清本条重试记账（单点、按条目）
             turnState.clear(entryID: userEntry.id)
         }
@@ -517,6 +544,7 @@ extension AppState {
             DeliveryStore.shared.ingest(settled.attachments)
         }
         let texts = settled.displayTexts
+        var landedAssistantEntry: ChatEntry?
         if ChatView.settledTurnAffectsFileLibrary(
             attachments: settled.attachments, texts: texts
         ) {
@@ -544,7 +572,7 @@ extension AppState {
                 role: "assistant", content: text,
                 thread: thread,
                 reasoning: isFirst ? settled.reasoning : nil,
-                reasoningSeconds: nil
+                reasoningSeconds: isFirst ? presentation?.thinkingSeconds : nil
             )
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
             assistantEntry.turnPartRole = isLast ? "answer" : "narration"
@@ -590,10 +618,16 @@ extension AppState {
                     Double(textIndex) * 0.001
                 )
             context.insert(assistantEntry)
+            if landedAssistantEntry == nil {
+                landedAssistantEntry = assistantEntry
+            }
+            presentation?.onAssistantLanded?(
+                assistantEntry, text, isLast)
             // 无服务端行号＝待核验（与前台落定同口
             // 径）：尾对账按行覆写自愈，不许半截与
             // 全文双份并存
-            if assistantEntry.serverRowID == nil {
+            if presentation?.unverified == true
+                || assistantEntry.serverRowID == nil {
                 UnverifiedEntryStore.shared.mark(
                     assistantEntry.id
                 )
@@ -610,20 +644,23 @@ extension AppState {
             // 清账只清本轮这条（§451 同口径）
             runLedger.remove(userEntryID: uid)
         }
-        // 已链接旁聊一轮完整落地：顶刷新令牌等服
-        // 务端 AI 标题（与前台落定同点）
-        if thread.serverSessionID != nil,
-           thread.id != sessionLedger.mainThreadID {
-            noteLinkedSideChatTurnFinished()
+        if presentation == nil {
+            // 已链接旁聊一轮完整落地：顶刷新令牌等服
+            // 务端 AI 标题（与前台落定同点）
+            if thread.serverSessionID != nil,
+               thread.id != sessionLedger.mainThreadID {
+                noteLinkedSideChatTurnFinished()
+            }
+            finishThreadRun(
+                thread.id, currentVisibleThreadID: nil,
+                failed: false
+            )
+            // 回合落定后跟一次 Hermes 身份（与前台同点）
+            Task {
+                await refreshIdentitySurfaces(force: true)
+            }
         }
-        finishThreadRun(
-            thread.id, currentVisibleThreadID: nil,
-            failed: false
-        )
-        // 回合落定后跟一次 Hermes 身份（与前台同点）
-        Task {
-            await refreshIdentitySurfaces(force: true)
-        }
+        return .settled(landed: landedAssistantEntry, texts: texts)
     }
 
     /// 整段替换的删除面（数据层）：本轮半截候选

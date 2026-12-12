@@ -255,7 +255,7 @@ final class StreamingPresentation485Tests: XCTestCase {
         let finish = try segment(
             chatView,
             from: "func finishRunPresentation(",
-            to: "func requestRunStop()"
+            to: "func resumeHeldQueue()"
         )
         XCTAssertTrue(finish.contains("resetStreamPresentation()"))
         XCTAssertFalse(finish.contains("streamingText"))

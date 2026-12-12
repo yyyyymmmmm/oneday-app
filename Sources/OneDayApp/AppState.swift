@@ -625,14 +625,7 @@ final class AppState {
     private(set) var unreadThreadIDs: Set<UUID> = []
     private var backgroundRunWatchers: [UUID: Task<Void, Never>] = [:]
 
-    /// App 级对账协调（同步归 App 不归页面）：前台
-    /// 驱动认领（线程集）——ChatView 的 reconcileRun
-    /// 在席期间登记，App 级对账整线程跳过，同一 run
-    /// 不许两处驱动；App 级落定认领（条目集）——数
-    /// 据层落定在途的条目，前台 driveAcceptedTurn
-    /// 据此跳过（见 AppState+RunReconcile）
-    private(set) var foregroundRunThreadIDs: Set<UUID> = []
-    private(set) var appSettlingEntryIDs: Set<String> = []
+    /// 同轮单驱归 chatEngine drive 槽（认领集整删，内核2期）
     /// 后台哨兵见终态的回铃：RootView 观察本值触发
     /// 一轮 App 级对账把成品落回本地（哨兵本体只翻
     /// 标记、不落盘，落定归对账面）
@@ -647,22 +640,6 @@ final class AppState {
     var appRunReconcilePassInFlight = false
     var lifecycleOrchestrationInFlight = false
     var lastSceneActiveLifecyclePassAt: Date?
-
-    func claimForegroundRun(threadID: UUID) {
-        foregroundRunThreadIDs.insert(threadID)
-    }
-
-    func releaseForegroundRun(threadID: UUID) {
-        foregroundRunThreadIDs.remove(threadID)
-    }
-
-    func claimAppSettlingEntry(_ userEntryID: String) {
-        appSettlingEntryIDs.insert(userEntryID)
-    }
-
-    func releaseAppSettlingEntry(_ userEntryID: String) {
-        appSettlingEntryIDs.remove(userEntryID)
-    }
 
     func noteBackgroundRunTerminal() {
         backgroundRunTerminalTick += 1
@@ -685,7 +662,9 @@ final class AppState {
     }
 
     func isThreadRunning(_ id: UUID) -> Bool {
-        runningThreadIDs.contains(id)
+        // 忙碌单源（内核2期）：账本在飞即生成中，
+        // runningThreadIDs 只管未读/哨兵，不再判忙
+        ChatEngine.isBusy(threadID: id, ledger: runLedger.entries)
     }
 
     func isThreadUnread(_ id: UUID) -> Bool {
@@ -938,6 +917,9 @@ final class AppState {
     /// 未落定 run 账本（0.31.0）：生成中切后台/杀进程
     /// 后靠它恢复对账（ChatView 驱动消费）
     private(set) var runLedger: RunLedgerStore
+    /// 聊天内核引擎（2 期）：发送/恢复/停止/结束
+    /// 唯一主人，跨页面存活；ChatView 只注入 Host
+    let chatEngine = ChatEngine()
     /// 发件箱自动重试记账（台账 154，DESIGN §336）
     private(set) var turnState: TurnStateStore
     /// 推送登记（总表 138，DESIGN §397）：远程推送的
@@ -1241,6 +1223,7 @@ final class AppState {
                 signalBox.value?.noteNetworkPathChange(change)
             }
         }
+        chatEngine.appState = self
     }
 
     // MARK: - 启动恢复
@@ -1816,8 +1799,7 @@ final class AppState {
         backgroundRunWatchers.removeAll()
         runningThreadIDs = []
         unreadThreadIDs = []
-        foregroundRunThreadIDs = []
-        appSettlingEntryIDs = []
+        chatEngine.reset()
         tailSyncInFlightThreadIDs = []
         silentGatewayKeyRefreshTask?.cancel()
         silentGatewayKeyRefreshTask = nil

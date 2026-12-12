@@ -150,83 +150,37 @@ struct ChatView: View {
     /// 双门串联整件退役，跳尾窗/skip 随之删除）
 
     @State private var didRepairHistoricalImageRows = false
-    @State var sendTask: Task<Void, Never>?
-    /// §451 提交泵：在跑线程集与任务句柄（同线程串
-    /// 行 POST；提交窗停止时按线程取消泵任务）
-    @State var submitPumpThreads: Set<UUID> = []
-    @State var submitPumpTasks:
-        [UUID: Task<Void, Never>] = [:]
-    /// 提交泵代次（停止后旧泵收尾不许清掉新泵的
-    /// 线程位/任务句柄）
-    @State var submitPumpGenerations: [UUID: UUID] = [:]
-    /// 泵在跑期间到达的踢动登记（丢唤醒治本）：
-    /// 旧口径 kick 撞上在跑泵直接 return——泵若随
-    /// 即按旧快照判定 blocked/idle/停泊退出，这记
-    /// 踢（新消息/连接恢复）就丢了，条目无钟 stranded。
-    /// 现登记待复查位，泵收尾同拍自重启复查车道
-    @State var submitPumpRecheckThreads: Set<UUID> = []
-    /// §451 消费环任务（单例防重入）：按提交序逐轮
-    /// 驱动当前线程已受理未落定轮次
-    @State var consumeTask: Task<Void, Never>?
-    /// §451 泵内正在提交的条目集（准备/提交段在
-    /// 飞）：编辑/撤回/孤儿浮现对本条让路
-    @State var pumpInFlightEntryIDs: Set<UUID> = []
-    /// 「发送中」标 2 秒宽限复查（HQ 2.05s 定时
-    /// 复查同口径，SendingLabelPolicy）：到期
-    /// epoch 自增强制呈现重算，仍未受理才亮标；
-    /// 呈现面读 epoch 订阅唤醒
-    @State var sendingLabelWakeEpoch = 0
-    /// 本次投递开始时刻（进入 .sending 时记，条
-    /// 目 id 键）：「发送中」宽限恒按此起算，不
-    /// 按 createdAt——排队/停泊/重发旧条目不许
-    /// 零宽限（2026-12-12 362 复查）。受理即摘
-    @State var sendDeliveryStartedAt: [UUID: Date] = [:]
-    /// §451 提交工单：send/重发登记时捕获的出站形
-    /// 态（进程重启后无工单的条目由泵按重发口径现
-    /// 组，见 rebuiltSubmitJob）
-    @State var submitJobs: [UUID: SubmitJob] = [:]
-
-    /// §451 提交工单（与 launchTurn 旧签名同集＋发
-    /// 送打点起点：打点归工单自带，不再借全局起点
-    /// 串到别条头上）
-    struct SubmitJob {
-        var thread: ChatThread
-        var userEntry: ChatEntry
-        var text: String
-        var filePayloads: [(name: String, data: Data)]
-        var presetFilePaths: [String]
-        var seedSnapshot: [SeedEntry]
-        var context: [ChatMessage]
-        var frameStartedAt: Date?
-        /// 本轮带外指令（带外通道包，2026-12-02）：
-        /// 本机实时上下文块——随工单到 performSubmit
-        /// 进 runs 的 instructions 字段，不进 text／
-        /// context 正文；无注入恒 nil
-        var instructions: String? = nil
-        /// 本条发送时捕获的忙时模式（launchTurn 落
-        /// 账）：忙时提交按此选 canonical 动词，排队模式
-        /// 由提交泵扣留到轮终
-        var busyMode: BusyInputMode = .default
+    /// 聊天内核引擎（2 期）：泵/消费环/停止/恢复
+    /// 唯一主人，AppState 持有、跨页面存活；本页
+    /// 只读投影＋注入 Host 呈现叶子，不持有调度状态
+    var engine: ChatEngine { appState.chatEngine }
+    var sendTask: Task<Void, Never>? {
+        get { engine.sendTask } nonmutating set { engine.sendTask = newValue }
     }
-
-    /// §451 提交结果（泵的堵/通判定面）：accepted
-    /// 含「结果未知交对账」；rejected/prepareFailed
-    /// 是未受理失败、堵泵；offlineParked 折回待发
-    /// 巷不堵（等下一次触发）；stopped 静默收尾
-    enum SubmissionOutcome {
-        case accepted
-        case rejected
-        case prepareFailed
-        case offlineParked
-        /// 限流停泊（发送失败机制包·等待门）：服务
-        /// 端明示等待时长，条目折回待发、唤醒钟已
-        /// 在停泊点排好，到点自动续——不是失败
-        case rateLimitedParked
-        /// steer 结果未知停泊：插话可能已吸收，条目
-        /// 折回待发等 transcript 对账，不许换路排队
-        /// submit 重发同一句（派活双跑批）
-        case steerUnknownParked
-        case stopped
+    var submitPumpThreads: Set<UUID> {
+        get { engine.submitPumpThreads } nonmutating set { engine.submitPumpThreads = newValue }
+    }
+    var submitPumpTasks: [UUID: Task<Void, Never>] {
+        get { engine.submitPumpTasks } nonmutating set { engine.submitPumpTasks = newValue }
+    }
+    var submitPumpGenerations: [UUID: UUID] {
+        get { engine.submitPumpGenerations } nonmutating set { engine.submitPumpGenerations = newValue }
+    }
+    var submitPumpRecheckThreads: Set<UUID> {
+        get { engine.submitPumpRecheckThreads } nonmutating set { engine.submitPumpRecheckThreads = newValue }
+    }
+    var consumeTask: Task<Void, Never>? {
+        get { engine.consumeTask } nonmutating set { engine.consumeTask = newValue }
+    }
+    var pumpInFlightEntryIDs: Set<UUID> {
+        get { engine.pumpInFlightEntryIDs } nonmutating set { engine.pumpInFlightEntryIDs = newValue }
+    }
+    @State var sendingLabelWakeEpoch = 0
+    var sendDeliveryStartedAt: [UUID: Date] {
+        get { engine.sendDeliveryStartedAt } nonmutating set { engine.sendDeliveryStartedAt = newValue }
+    }
+    var submitJobs: [UUID: SubmitJob] {
+        get { engine.submitJobs } nonmutating set { engine.submitJobs = newValue }
     }
     /// 本轮 run 的状态机（0.31.0）：相位与终态证据的
     /// 单一出处（Core RunTurnStateMachine），驱动见
@@ -240,19 +194,27 @@ struct ChatView: View {
     }
     /// 正在驱动/对账的 run 所属线程（呈现状态只对它
     /// 有意义；切线程时旧轮在后台任务里继续落定）
-    @State var activeRunUserEntryID: String?
-    @State var activeRunThreadID: UUID?
+    var activeRunUserEntryID: String? {
+        get { engine.activeRunUserEntryID } nonmutating set { engine.activeRunUserEntryID = newValue }
+    }
+    var activeRunThreadID: UUID? {
+        get { engine.activeRunThreadID } nonmutating set { engine.activeRunThreadID = newValue }
+    }
     /// events 重挂的续传位（Last-Event-ID）
     var lastEventSeq: Int {
         get { liveTurnStore.lastEventSeq }
         nonmutating set { liveTurnStore.lastEventSeq = newValue }
     }
     /// 驱动在途标记（防 resume 与 send 双驱同一轮）
-    @State var isDrivingRun = false
+    var isDrivingRun: Bool {
+        get { engine.isDrivingRun } nonmutating set { engine.isDrivingRun = newValue }
+    }
     /// 驱动代次令牌：driveAcceptedTurn 的 defer 只
     /// 复位自己这一代的 isDrivingRun，旧驱动迟到收
     /// 尾不许清掉新驱动的在途标记
-    @State var drivingRunToken: UUID?
+    var drivingRunToken: UUID? {
+        get { engine.drivingRunToken } nonmutating set { engine.drivingRunToken = newValue }
+    }
     /// 已落盘的半截条目 id（落定时整段替换的名单）
     @State var livePartialEntryIDs: [UUID] = []
     /// 终态事件携带的 output（transcript 滞后时的合
@@ -533,8 +495,12 @@ struct ChatView: View {
     /// 按线程分槽（同线程只留最早一记）：旧单槽全
     /// 局只记一记，多会话同时停泊时其余线程的钟被
     /// 丢弃、无限「等待发送」
-    @State var outboxWakeTasks: [UUID: Task<Void, Never>] = [:]
-    @State var outboxWakeAts: [UUID: Date] = [:]
+    var outboxWakeTasks: [UUID: Task<Void, Never>] {
+        get { engine.outboxWakeTasks } nonmutating set { engine.outboxWakeTasks = newValue }
+    }
+    var outboxWakeAts: [UUID: Date] {
+        get { engine.outboxWakeAts } nonmutating set { engine.outboxWakeAts = newValue }
+    }
     /// 发送失败机制包：App 启动排空发件箱的一次性
     /// 标记——触发源正确集合（语义 4）里「进/切线
     /// 程」只许对账、不许触发提交轴重投，drain 只
@@ -950,7 +916,11 @@ struct ChatView: View {
     /// （activeRunThreadID）与驱动旗（isDrivingRun，
     /// 演示流/消费环），正文真值在 liveTurnStore
     var isStreaming: Bool {
-        activeRunThreadID != nil || isDrivingRun
+        // 忙碌单源（内核2期）：账本在飞即忙；演示流
+        // 无账本，以驱动旗为唯一例外
+        if appState.isDemo { return isDrivingRun }
+        guard let currentThreadID else { return false }
+        return engine.isBusy(threadID: currentThreadID)
     }
 
     // MARK: - §158 隐藏服务商（§449 迁中枢选择面）
@@ -1033,7 +1003,8 @@ struct ChatView: View {
         .blurScaleAlert(Text("发送已暂停"), isPresented: Binding(get: { budgetNotice != nil }, set: { if !$0 { budgetNotice = nil } })) {
             Button("返回对话", role: .cancel) {}
         } message: { Text(budgetNotice ?? "") }
-        .onAppear { handleChatAppear() }
+        .onAppear { bindChatEngine(); handleChatAppear() }
+        .onChange(of: threads.map(\.id)) { _, _ in bindChatEngine() }
         // 0.7.0（D2 回告）：总览快照随前台 30 秒轮询换新
         // 时顺带拉新通知——回告卡与铃铛/通知 sheet 读
         // 同一份通知状态，不另开轮询
@@ -2050,7 +2021,7 @@ struct ChatView: View {
                 Task { await appState.refreshIdentitySurfaces() }
                 if let thread = currentThread,
                    appState.runLedger.entry(forThreadID: thread.id) != nil || isDrivingRun {
-                    Task { await resumeRunIfNeeded() }
+                    Task { await engine.resumeRunIfNeeded() }
                 }
                 syncTailIfIdle()
                 if currentThread?.entries.contains(where: { isOutboxEntry($0) }) == true {
@@ -2072,7 +2043,7 @@ struct ChatView: View {
         // 账——与回前台同一入口（resumeRunIfNeeded），
         // 路径信号只做触发器、不预判成败
         .onChange(of: appState.networkPathEpoch) {
-            Task { await resumeRunIfNeeded() }
+            Task { await engine.resumeRunIfNeeded() }
             syncTailIfIdle(force: true)
             // 台账 154（DESIGN §336）：网络恢复同拍
             // 排发件箱——离线失败条目的主复活点
@@ -2199,11 +2170,11 @@ struct ChatView: View {
             if let thread = currentThread,
                thread.serverSessionID == nil,
                thread.entries.isEmpty {
-                if let activeRunThreadID, activeRunThreadID != thread.id { await resumeRunIfNeeded() }
+                if let activeRunThreadID, activeRunThreadID != thread.id { await engine.resumeRunIfNeeded() }
                 return
             }
             let openingID = currentThreadID
-            await resumeRunIfNeeded()
+            await engine.resumeRunIfNeeded()
             guard !Task.isCancelled, openingID == currentThreadID else { return }
             // 台账 154（DESIGN §336）：进/切对话排本
             // 线程发件箱。发送失败机制包（语义 4）：
@@ -4109,7 +4080,7 @@ struct ChatView: View {
             forThreadID: thread.id
         ) == nil else {
             showNotice(ledgerBusyNotice(threadID: thread.id))
-            Task { await resumeRunIfNeeded() }
+            Task { await engine.resumeRunIfNeeded() }
             return
         }
         let entries = thread.sortedEntries
@@ -8930,7 +8901,7 @@ struct ChatView: View {
             onSendWithMode: { mode in
                 send(mode: mode)
             },
-            onStop: requestRunStop,
+            onStop: { engine.requestRunStop() },
             onMicTap: { currentDraft in
                 composerFocusHandle.dismiss()
                 SpeechPlayer.shared.stop()
@@ -9107,7 +9078,7 @@ struct ComposerBarLayout: Layout {
         let isStopDisc = trailingState == .stop
         return Button {
             trailingState.activateDisc(onSend: { send()
- }, onStop: requestRunStop)
+ }, onStop: { engine.requestRunStop() })
         } label: {
             Image(systemName: isStopDisc ? "stop.fill" : "arrow.up")
                 .font(.system(size: isStopDisc ? FrameworkIcon.miniGlyphSize : FrameworkIcon.smallGlyphSize, weight: .bold))

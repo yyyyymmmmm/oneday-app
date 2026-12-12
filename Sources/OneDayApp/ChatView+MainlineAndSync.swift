@@ -1915,7 +1915,7 @@ extension ChatView {
             instructions: instructions,
             busyMode: busyMode
         )
-        kickSubmitPump(thread: thread)
+        engine.kickPump(thread: thread)
     }
 
     /// 本轮失败的统一落点（基础止血包 P1/P2）：条目

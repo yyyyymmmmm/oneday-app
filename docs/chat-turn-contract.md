@@ -167,3 +167,31 @@ events, status polling and control endpoints are deleted from Sources.
 - Reasoning-effort depth distinguishes locally selected vs
   server-applied: applied is recorded only after a successful
   server sync, and the badge/sheet say 待生效 until they match.
+
+## Unified send/recover/stop/finish engine (kernel phase 2, 1.0.33/368)
+
+- `ChatEngine` (owned by `AppState`, survives pages) is the single
+  owner of send/recover/stop/finish scheduling: submit pump,
+  consumer loop, wake clocks, stop confirmation and resume entry
+  live in `ChatEngine.swift`, not in `ChatView`. ChatView injects
+  presentation leaf operations via `ChatEngine.Host` and holds no
+  pump/loop state (its former `@State` pump/consumer/drive fields
+  are read/write projections onto the engine).
+- The engine self-subscribes to run-ledger changes
+  (`withObservationTracking`): a newly accepted turn wakes the
+  consumer loop, a settled turn wakes the pump. Pump↔consumer
+  mutual kicks are deleted.
+- Foreground/App-level claim sets are deleted; one drive slot in
+  the engine (`beginDrive`/`endDrive`) serialises the same turn.
+- Busy has a single source: a turn in flight in the run ledger
+  (`ChatEngine.isBusy`); `isStreaming` and drawer running state
+  derive from it (demo stream excepted, it has no ledger).
+- Stop: 正在停止 first, server confirmation of the same turn
+  ending before records are cleared and 已停止生成 is reported;
+  the partial is captured from live turn parts and persisted with
+  its turn identity (`persistStoppedPartial`). The old
+  `streamingText` variable stays deleted.
+- Settling has one data implementation
+  (`AppState.applySettledTurnData`); foreground presentation
+  (thinking seconds, live-segment mapping, haptics/read-aloud)
+  is injected via `SettledTurnPresentation` hooks.

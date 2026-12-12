@@ -160,7 +160,7 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
         let finish = try segment(
             chatView,
             from: "func finishRunPresentation",
-            to: "func requestRunStop"
+            to: "func resumeHeldQueue"
         )
         XCTAssertFalse(
             chatView.contains("streamingText"),
