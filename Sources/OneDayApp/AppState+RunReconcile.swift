@@ -547,10 +547,14 @@ extension AppState {
         if let userEntry = thread.entries.first(
             where: { $0.id.uuidString == entry.userEntryID }
         ) {
-            // 落定同点钉桩＋时刻校正（与前台同口径）
-            if let rowID = settled.userRowID,
-               userEntry.serverRowID == nil {
-                userEntry.serverRowID = rowID
+            // 落定钉桩（四处收口之四）：判定同
+            // ReceiptRowBinding，已钉异值不覆写；
+            // 新钉才校正 createdAt 为服务端行时刻
+            if case .pin(let pinned) = ReceiptRowBinding
+                .decision(
+                    existingRowID: userEntry.serverRowID,
+                    incomingRowID: settled.userRowID) {
+                userEntry.serverRowID = pinned
                 if let rowDate = settled.userRowDate {
                     userEntry.createdAt = rowDate
                 }

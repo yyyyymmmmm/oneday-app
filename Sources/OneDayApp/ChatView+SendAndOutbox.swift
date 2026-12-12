@@ -607,14 +607,18 @@ extension ChatView {
         // 正文在流顶栏仍报发送中）。后续停泊/终局
         // 失败照常覆写状态，不被本标记钉死
         var firstEvidenceMarked = false
-        func markFirstEvidence() {
-            guard !firstEvidenceMarked else { return }
+        func markFirstEvidence(userRowID: String? = nil) {
+            // 首轮帧带 user_row_id 时即使已清标也要
+            // 补钉原气泡（回执绑原气泡收口点）；无行
+            // 号帧只清标一次（HTTP200/claim 即清）
+            if firstEvidenceMarked, userRowID == nil { return }
             firstEvidenceMarked = true
             runMachine.apply(.submitAccepted)
             markAcceptedEntryAccepted(
                 thread: thread,
                 userEntryID: userEntry.id.uuidString,
-                submissionID: submissionID)
+                submissionID: submissionID,
+                rowID: userRowID.flatMap(Int.init))
         }
         // 双份发送治本（2026-12-12）：首轮流断/终文
         // 未达恒同 submission_id 回插件对账（完成回
@@ -636,8 +640,8 @@ extension ChatView {
                         return .stopped
                     }
                     switch event {
-                    case .accepted:
-                        markFirstEvidence()
+                    case .accepted(let userRowID):
+                        markFirstEvidence(userRowID: userRowID)
                     case .reasoningDelta, .reasoningAvailable:
                         // 首轮 reasoning 同归约入口：
                         // delta 累加、available 整块对账
@@ -689,6 +693,13 @@ extension ChatView {
                     // 不清、泵带钟同键续对账，永不走
                     // canonical），先放泵处理后续判定
                     duplicateWaits += 1
+                    // 409 等待期呈现排队非发送中（HQ 清
+                    // 标口径）：同键已在服务端跑，本条是
+                    // 排队等回放，不是还在投递
+                    if !firstEvidenceMarked {
+                        userEntry.markSendState(
+                            .queued, in: modelContext)
+                    }
                     if duplicateWaits > 24 {
                         appState.runLedger.remove(
                             userEntryID: userEntry.id)
@@ -793,6 +804,10 @@ extension ChatView {
         }
         var sessionID = initialSessionID
         let owner = appState.accountGeneration
+        // HQ 停止 epoch：本发捕获纪元，各等待点后查
+        // 对照——Stop 已按过则撤回投递永不发出；已投
+        // 递回执停后到达则补 interrupt（受理段）
+        let sendEpoch = engine.stopOrder.stopEpoch
         // 预算门单跑（2026-12-12 362 复查）：只
         // 在 send 入口 withChatBudget 查一遍，旧
         // 口径 submit 前再查一遍网络用量、串在
@@ -851,7 +866,8 @@ extension ChatView {
             markAcceptedEntryAccepted(
                 thread: thread,
                 userEntryID: userEntry.id.uuidString,
-                submissionID: submissionID)
+                submissionID: submissionID,
+                rowID: prior?.userRowID.flatMap(Int.init))
             clearPendingDeliveryMark(entry: userEntry)
             return .accepted
         }
@@ -1125,6 +1141,13 @@ extension ChatView {
             held.queueHeld = false
             appState.runLedger.upsert(held)
         }
+        if engine.stopOrder.isVoided(sendEpoch: sendEpoch) {
+            // 停后撤回：未投递不发出，条目回待发巷
+            // （文字留气泡可重发，HQ 回输入框同义）
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            userEntry.markPendingSend(in: modelContext)
+            return .stopped
+        }
         var attempt = 0
         while true {
             attempt += 1
@@ -1158,17 +1181,27 @@ extension ChatView {
                 // 放行 held：新条目恒非 held
                 ledger.queueHeld = false
                 appState.runLedger.upsert(ledger)
+                // 回执绑原气泡收口：三档同点清标＋钉桩
+                // （bound 带行号钉原条目，余档无行号只
+                // 清标、后续 receipt/事件/落定补绑必达）
+                if engine.stopOrder.isVoided(sendEpoch: sendEpoch) {
+                    // 回执停后到达（HQ 表二第 8 步）：照常
+                    // 清标钉桩，但对新轮补发 interrupt——
+                    // 第一发可能赶在受理前到达
+                    ledger.stopRequested = true
+                    appState.runLedger.upsert(ledger)
+                    _ = await appState.gatewaySync.interrupt(
+                        storedSessionID: sessionID,
+                        generation: ledger.executionGeneration,
+                        holdQueue: true)
+                }
                 switch admission.presentation {
                 case .bound(let rowID):
-                    if let numeric = Int(rowID),
-                       userEntry.serverRowID == nil {
-                        userEntry.serverRowID = numeric
-                        try? modelContext.save()
-                    }
                     markAcceptedEntryAccepted(
                         thread: thread,
                         userEntryID: userEntry.id.uuidString,
-                        submissionID: submissionID)
+                        submissionID: submissionID,
+                        rowID: Int(rowID))
                 case .acceptedUnbound:
                     markAcceptedEntryAccepted(
                         thread: thread,
@@ -1294,14 +1327,28 @@ extension ChatView {
     /// createdAt，旧条目零宽限且不武装）；多条
     /// 在飞各武装各的，不再单槽互取消
     func armSendingLabelWake(entry: ChatEntry) {
+        // 同条只武装一次（闪屏节流）：重复武装不新起
+        // 唤醒、不重置起算——状态翻转不许靠唤醒放大
+        guard sendingLabelWakeArmed.insert(entry.id).inserted
+        else { return }
         let started = sendDeliveryStartedAt[entry.id] ?? Date()
         let delay = started
             .addingTimeInterval(SendingLabelPolicy.wakeSeconds)
             .timeIntervalSinceNow
-        guard delay > 0 else { return }
+        guard delay > 0 else {
+            sendingLabelWakeArmed.remove(entry.id)
+            return
+        }
+        let entryID = entry.id
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
-            sendingLabelWakeEpoch += 1
+            sendingLabelWakeArmed.remove(entryID)
+            // 到期仍未受理才敲 epoch 重算呈现；已受理
+            // 恒不敲（同值发布不重建，Presentation-
+            // FlipGate 同义），防整页无谓重算闪屏
+            if sendDeliveryStartedAt[entryID] != nil {
+                sendingLabelWakeEpoch += 1
+            }
         }
     }
 
@@ -1346,7 +1393,8 @@ extension ChatView {
             markAcceptedEntryAccepted(
                 thread: thread,
                 userEntryID: entry.userEntryID,
-                submissionID: entry.idempotencyKey
+                submissionID: entry.idempotencyKey,
+                rowID: entry.userRowID.flatMap(Int.init)
             )
             runMachine.apply(.streamLost)
         } else {
@@ -2092,12 +2140,44 @@ extension ChatView {
             }
             // 内核1期同入口：事件只经 reducer 归约
             // 一次，影子 fold 已整删
-            if let rowID = event.userRowID,
-               let userEntry = thread.entries.first(
-                   where: { $0.id.uuidString == entry.userEntryID }),
-               userEntry.serverRowID == nil, let numeric = Int(rowID) {
-                userEntry.serverRowID = numeric
-                try? modelContext.save()
+            // complete 帧 persisted user_row_id：第二
+            // 清标/钉桩点收口到 markAccepted 同一点
+            if let rowID = event.userRowID {
+                markAcceptedEntryAccepted(
+                    thread: thread,
+                    userEntryID: entry.userEntryID,
+                    submissionID: entry.idempotencyKey,
+                    rowID: Int(rowID))
+            }
+            // 迟到帧只许延长（HQ 表二第 11 步）：停止
+            // 标在场时 delta/reasoning/tool/start 一律
+            // 丢弃屏幕冻结；complete interrupted 只许
+            // 前缀延长；非 interrupted 且停止未送达才
+            // 整篇落定。终局帧（complete/info/error）
+            // 恒放行确认终局
+            if engine.stopOrder.interrupted,
+               appState.runLedger.entry(
+                   forUserEntryID: UUID(
+                       uuidString: entry.userEntryID) ?? UUID()
+               )?.stopRequested == true {
+                let verdict = engine.stopOrder.lateFrame(
+                    isComplete: event.type == "message.complete",
+                    completeInterrupted:
+                        event.completeStatus == "interrupted"
+                        || event.completeStatus == "cancelled",
+                    shownText: liveTurnStore.mergedFullText,
+                    incomingText: event.completeText ?? "")
+                switch verdict {
+                case .drop:
+                    if event.isTerminal {
+                        engine.stopOrder.terminalFrameReached()
+                    }
+                    continue
+                case .extendOnly, .settleWholeReply, .admit:
+                    if event.isTerminal {
+                        engine.stopOrder.terminalFrameReached()
+                    }
+                }
             }
             guard let envelope = event.envelope else {
                 if event.type == "session.info", event.running == false,
@@ -2486,35 +2566,13 @@ extension ChatView {
         }
         appState.startGatewaySyncIfNeeded()
         _ = await appState.gatewaySync.waitReady(seconds: 5)
-        // 无 admission：同键重投（exactly-once 取回，不双跑）
+        // 单入口投递（HQ 表一第 7 步）：消费环/对账
+        // 不再对 runID=nil 账本再调 performSubmit——
+        // 泵是唯一投递者。未受理账本在此停环并踢泵
+        // 同键续投（恢复路），受理后账本自订阅踢环
         if entry.runID == nil {
-            guard let userEntry = thread.entries.first(
-                where: { $0.id.uuidString == entry.userEntryID })
-            else {
-                appState.runLedger.remove(userEntryID: entryID)
-                finishRunPresentation(failed: false)
-                return
-            }
-            let text = MessageQuote.outgoingContent(
-                userText: userEntry.content, quote: userEntry.quote,
-                sourceQuote: userEntry.sourceQuote)
-            let outcome = await performSubmit(
-                thread: thread,
-                tail: ChatMessage(role: "user", content: text),
-                sessionID: entry.sessionID, userEntry: userEntry,
-                instructions: entry.instructions, busyMode: .queue,
-                images: userEntry.allImageDatas,
-                filePaths: userEntry.remoteFilePaths)
-            guard outcome == .accepted,
-                  let refreshed = appState.runLedger.entry(
-                      forUserEntryID: entryID),
-                  refreshed.runID != nil
-            else { return }
-            entry = refreshed
-            runMachine.apply(.submitAccepted)
-            markAcceptedEntryAccepted(
-                thread: thread, userEntryID: entry.userEntryID,
-                submissionID: entry.idempotencyKey)
+            engine.kickPump(thread: thread)
+            return
         }
         if entry.stopRequested {
             _ = await appState.gatewaySync.interrupt(
@@ -2559,6 +2617,15 @@ extension ChatView {
                 entry.executionGeneration = receipt.generation
                     ?? entry.executionGeneration
                 entry.userRowID = receipt.userRowID ?? entry.userRowID
+                // receipt 补绑必达（旧洞：只写账本不钉
+                // 条目）：回执行号同点钉回原气泡＋清标
+                if let rowID = receipt.userRowID {
+                    markAcceptedEntryAccepted(
+                        thread: thread,
+                        userEntryID: entry.userEntryID,
+                        submissionID: entry.idempotencyKey,
+                        rowID: Int(rowID))
+                }
                 // receipt 不带 queue_held（实测字段表）：
                 // held 只归快照/停止/放行三处写，旧口径
                 // 在此覆写 false 会把 park 队列误放行
@@ -2836,9 +2903,15 @@ extension ChatView {
     /// Queue 守卫），失败态条目在重发受理时经此
     /// 清失败标记（markSendState 的 accepted/
     /// delivered 同组语义自带）
+    /// 回执绑原气泡唯一收口（HQ acknowledge 同义）：
+    /// admission/receipt/事件 complete/落定四处钉桩
+    /// 全经本点——rowID 在场同点钉原条目（判定
+    /// ReceiptRowBinding：已钉异值不覆写），清发送
+    /// 中标与钉桩同拍，不再各写一份
     func markAcceptedEntryAccepted(
         thread: ChatThread, userEntryID: String,
-        submissionID: String? = nil
+        submissionID: String? = nil,
+        rowID: Int? = nil
     ) {
         // 守卫落空兜底（2026-12-12 362 复查）：
         // 条目不在 thread.entries（关系未挂/分页
@@ -2874,8 +2947,15 @@ extension ChatView {
                             == resolvedSubmissionID)
             }
         }
-        guard let userEntry, userEntry.role == "user",
-              userEntry.sendState != .delivered
+        guard let userEntry, userEntry.role == "user"
+        else { return }
+        if case .pin(let pinned) = ReceiptRowBinding.decision(
+            existingRowID: userEntry.serverRowID,
+            incomingRowID: rowID) {
+            userEntry.serverRowID = pinned
+            try? modelContext.save()
+        }
+        guard userEntry.sendState != .delivered
         else { return }
         sendDeliveryStartedAt[userEntry.id] = nil
         // 发送失败机制包（语义 1 双轴）：内部状态落

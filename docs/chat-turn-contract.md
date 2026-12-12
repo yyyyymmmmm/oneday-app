@@ -283,3 +283,44 @@ events, status polling and control endpoints are deleted from Sources.
   note). File-card/capability/push surfaces keep their live
   implementations; no second implementation was found to
   sweep in this phase.
+## HQ send/stop event order (1.0.38/373)
+
+- Single-entry delivery: the submit pump is the only
+  `performSubmit` caller. A pre-admission ledger row
+  (`runID=nil`) is a recovery/stop credential only; the
+  ledger self-subscription kicks the consumer only for
+  admitted rows, and the consumer drives admitted rows
+  only (`SingleEntryDelivery`). The consumer-loop
+  re-submit branch and the fix/369 claim slot are deleted
+  (single entry needs no slot). NativeDispatch is the
+  documented exemption (no pre-admission local row/ledger,
+  deterministic submission_id, admitted ledger only,
+  unknown parks to the pump).
+- Receipt binds the original bubble: admission, receipt,
+  complete-frame `user_row_id`, and settle pin through
+  one point (`markAcceptedEntryAccepted(rowID:)` /
+  `ReceiptRowBinding`); a conflicting later row id never
+  overwrites the first pin. First-turn frames carry
+  `user_row_id` when upstream provides it (plugin injects
+  `user.row`); when upstream provides none this degrades
+  explicitly to tail-merge claiming, never fingerprint.
+- History merges by id in the tail read (`HistoryMerge-
+  Planner`, HQ graft): row-id upsert, then submission_id
+  claim, then order-constrained text claim (cross-second
+  same text yields one bubble), then insert only for true
+  misses. Fingerprint claim/unseen and segment binding
+  leave the tail read; fingerprint remains a one-time
+  stock migration inside full backfill only.
+- Sending label clears on the admission receipt (first
+  turn: HTTP 200/claim); a 409 duplicate-in-flight wait
+  presents as queued, not sending.
+- Stop order (HQ table 2): epoch voids in-flight sends,
+  local mark lands synchronously before the network,
+  interrupt receipt never settles, terminal frame (or
+  ledger clear / snapshot idle with the admission no
+  longer pending) confirms, late frames only extend.
+  Interrupt is single-flight with an owed re-send.
+- Flash gate: the double-submit loop that flipped state
+  at high frequency is deleted; ChangeSet rebuilds only
+  touched rows and the sending-label wake arms once per
+  entry and fires only while still unadmitted.

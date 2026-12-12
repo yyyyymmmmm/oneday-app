@@ -911,7 +911,7 @@ final class SessionHistoryBackfiller {
     /// 轻量增量尾对账（消息可靠性三件套：服务端唯一真源＋按行号原位覆写＋待核验自愈）：
     /// 1) 尾增量拉取：若无待核验/未钉桩的本地助手条目，传 `afterRowID`（待服务端接入 `after_row_id` 后零开销）；
     ///    若存在待核验或未钉桩条目，则拉最近一页最新消息，确保能覆写半截兜底条目；
-    /// 2) 按行号覆写＋未钉桩原位自愈：
+    /// 2) 按行号 upsert 唯一合并口（HQ graft）：
     ///    - 已钉桩条目（同 `serverRowID`）：若正文短于服务端或处于待核验集，原位覆盖为服务端全文并清标；
     ///    - 未钉桩条目（`serverRowID == nil`，如兜底落定的旁白段/终条段）：按段绑定判定（逐字→双向唯一前缀→单对时间窗）
     ///      原位钉桩并覆写为服务端全文，杜绝「指纹不同导致半截＋全文双份并存」；
@@ -973,91 +973,80 @@ final class SessionHistoryBackfiller {
         let items = SessionHistoryImport.richItems(from: ordered)
         seedVaultBlocks(thread: thread, items: items)
 
-        // 1) 对账既有条目：完全同指纹者补钉 serverRowID、同步反应
-        SessionHistoryInserter.reconcileReactions(
-            items: items, entries: thread.entries
-        )
-
+        // 历史按 ID 合并唯一口（HQ graft，1.0.36/371）：
+        // 行号 upsert → submission_id 认领 → 顺序文本
+        // 认领（跨秒同文只认原气泡）→ 真漏收才新插。
+        // 指纹认领/指纹 unseen/段绑定整删出尾读（指纹
+        // 含秒取整跨秒失配新插孪生即旧病）；存量回补
+        // （backfill）仍走指纹一次性迁移，不进日常尾读。
+        // 判定单点 Core HistoryMergePlanner，本处只执行
+        let localFacts = thread.sortedEntries.map {
+            HistoryMergePlanner.Local(
+                id: $0.id, role: $0.role, content: $0.content,
+                serverRowID: $0.serverRowID,
+                submissionID: $0.clientMessageID)
+        }
+        let serverFacts = items.map {
+            HistoryMergePlanner.Server(
+                role: $0.role, content: $0.content,
+                serverRowID: $0.serverRowID,
+                submissionID: $0.submissionID)
+        }
+        let actions = HistoryMergePlanner.plan(
+            local: localFacts, server: serverFacts)
         var healedCount = 0
-        var entriesByRowID: [Int: ChatEntry] = [:]
-        for entry in thread.entries {
-            if let rowID = entry.serverRowID {
-                entriesByRowID[rowID] = entry
-            }
-        }
-
-        // 2) 已钉桩条目按 serverRowID 原位覆写（修复截断或待核验条目）
-        for item in items {
-            guard let rowID = item.serverRowID,
-                  let existing = entriesByRowID[rowID]
-            else { continue }
-            let isUnverified = unverifiedStore.contains(existing.id)
-            if item.role == existing.role,
-               (item.content.count > existing.content.count
-                || (isUnverified && item.content != existing.content)) {
-                existing.content = item.content
-                if !item.imagePaths.isEmpty && existing.remoteImagePaths.isEmpty {
-                    existing.remoteImagePathsData = try? JSONEncoder().encode(item.imagePaths)
+        var unseen: [SessionHistoryImport.RichItem] = []
+        let entriesByID = Dictionary(
+            uniqueKeysWithValues: thread.entries.map { ($0.id, $0) })
+        for action in actions {
+            switch action {
+            case .insert(let serverIndex):
+                unseen.append(items[serverIndex])
+            case .upsert(let localID, let serverIndex),
+                 .claimBySubmission(let localID, let serverIndex),
+                 .claimByOrderedText(let localID, let serverIndex):
+                guard let existing = entriesByID[localID]
+                else { continue }
+                let item = items[serverIndex]
+                let isClaim = existing.serverRowID == nil
+                if isClaim, let rowID = item.serverRowID {
+                    existing.serverRowID = rowID
+                    if let date = item.date {
+                        existing.createdAt = date
+                    }
+                    healedCount += 1
                 }
-                if !item.fileRefs.isEmpty && existing.remoteFilePaths.isEmpty {
-                    existing.remoteFilePathsData = try? JSONEncoder().encode(item.fileRefs)
+                let isUnverified = unverifiedStore.contains(existing.id)
+                if item.role == existing.role,
+                   (item.content.count > existing.content.count
+                    || isClaim
+                    || (isUnverified && item.content != existing.content)) {
+                    if existing.content != item.content {
+                        existing.content = item.content
+                        healedCount += 1
+                    }
+                    if !item.imagePaths.isEmpty && existing.remoteImagePaths.isEmpty {
+                        existing.remoteImagePathsData = try? JSONEncoder().encode(item.imagePaths)
+                    }
+                    if !item.fileRefs.isEmpty && existing.remoteFilePaths.isEmpty {
+                        existing.remoteFilePathsData = try? JSONEncoder().encode(item.fileRefs)
+                    }
+                    existing.applyReactions(item.reactions)
                 }
-                existing.applyReactions(item.reactions)
-                healedCount += 1
-            }
-            if existing.reasoning == nil,
-               let reasoning = item.reasoning,
-               !reasoning.isEmpty {
-                existing.reasoning = reasoning
-            }
-            if isUnverified {
-                unverifiedStore.clear(existing.id)
-            }
-        }
-
-        // 3) 未钉桩段绑定行身份＋原位覆写（历史成
-        // 段二期：判定单点 HistorySegmentBinder——
-        // 逐字先行、双向唯一前缀、单对时间窗；旧
-        // 逐行贪心首命中会把旁白段误绑终条行覆写
-        // 成全文，段序串位）
-        let boundIDs = SessionHistoryInserter
-            .bindUnpinnedSegments(
-                items: items, entries: thread.entries,
-                isUnverified: {
-                    unverifiedStore.contains($0)
+                if existing.reasoning == nil,
+                   let reasoning = item.reasoning,
+                   !reasoning.isEmpty {
+                    existing.reasoning = reasoning
                 }
-            )
-        if !boundIDs.isEmpty {
-            for id in boundIDs {
-                unverifiedStore.clear(id)
-            }
-            healedCount += boundIDs.count
-            for entry in thread.entries {
-                if let rowID = entry.serverRowID {
-                    entriesByRowID[rowID] = entry
+                if isUnverified {
+                    unverifiedStore.clear(existing.id)
                 }
             }
-        }
-
-        // 4) 过滤掉已存在的 serverRowID 与指纹，补插服务端完整但手机端漏收的消息
-        let knownRowIDs = Set(entriesByRowID.keys)
-        let existingPrints = thread.entries.map {
-            SessionHistoryInserter.fingerprint(of: $0)
-        }
-        // 计数配对先行、行号过滤在后（见 unseenItems 注）
-        let unseen = SessionHistorySync.unseenItems(
-            items, existing: existingPrints
-        ).filter { item in
-            guard let rowID = item.serverRowID else { return true }
-            return !knownRowIDs.contains(rowID)
         }
         let inserted = SessionHistoryInserter.insert(
             items: unseen, into: thread, context: context
         )
         if inserted > 0 || healedCount > 0 {
-            SessionHistoryInserter.convergeStockDuplicates(
-                entries: thread.entries, context: context
-            )
             thread.historyLoadedCount = thread.entries.count
             thread.updatedAt = Date()
             try? context.save()

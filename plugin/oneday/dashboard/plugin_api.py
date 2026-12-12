@@ -253,6 +253,14 @@ async def session_first_turn(session_id: str, body: dict = Body(...)):
                                         except Exception:
                                             continue
                                         if isinstance(payload, dict) and \
+                                                payload.get("user_row_id") is not None:
+                                            # HQ 回执绑原气泡：上游帧带
+                                            # user_row_id 即注入 user.row，
+                                            # 客户端同点钉原条目；上游不带
+                                            # 则无此帧，客户端降级尾读认领
+                                            await queue.put(("user_row",
+                                                             payload["user_row_id"]))
+                                        if isinstance(payload, dict) and \
                                                 payload.get("content") is not None and \
                                                 payload.get("completed"):
                                             final = payload["content"]
@@ -279,7 +287,10 @@ async def session_first_turn(session_id: str, body: dict = Body(...)):
         yield _sse("run.started", {"session_id": session_id})
         while True:
             item = await queue.get()
-            if item[0] == "chunk":
+            if item[0] == "user_row":
+                yield _sse("user.row", {"session_id": session_id,
+                                        "user_row_id": item[1]})
+            elif item[0] == "chunk":
                 yield item[1]
             elif item[0] == "error":
                 yield _sse("error", {"session_id": session_id,
