@@ -352,7 +352,8 @@ public enum CanonicalEventParser {
                 // Hidden analysis never becomes visible text.
                 envelope(.other(name: type))
             } else if let text = str("text") {
-                    event.envelope?.deltaOffset =
+                envelope(.contentDelta(text))
+                event.envelope?.deltaOffset =
                     (payload["offset"] as? NSNumber)?.intValue
                 event.envelope?.deltaSegment =
                     (payload["segment"] as? NSNumber)?.intValue
@@ -363,7 +364,8 @@ public enum CanonicalEventParser {
                 }
             } else {
                 // null text = segment boundary before tool lines
-                }
+                envelope(.interimBoundary)
+            }
         case "message.interim":
             let text = str("text") ?? ""
             envelope(payload["already_streamed"] as? Bool == true
@@ -392,18 +394,19 @@ public enum CanonicalEventParser {
             if text.isEmpty {
                 envelope(.other(name: type))
             } else {
-                }
+                envelope(.reasoningDelta(text))
+            }
         case "reasoning.available":
             let text = str("text") ?? ""
             if text.isEmpty {
                 envelope(.other(name: type))
             } else {
-                }
+                envelope(.reasoningAvailable(text))
+            }
         case "tool.start":
             let id = str("tool_id") ?? ""
             let name = str("name") ?? ""
             let preview = str("context") ?? str("preview") ?? ""
-                summary: preview, silent: false)
             envelope(.toolStarted(id: id, name: name, preview: preview))
         case "tool.complete":
             let id = str("tool_id") ?? ""
@@ -419,8 +422,7 @@ public enum CanonicalEventParser {
                 id: id, name: name, preview: preview, failed: failed))
         case "session.info":
             event.running = payload["running"] as? Bool
-            if let running = event.running {
-                }
+            envelope(.other(name: type))
         case "error":
             event.completeStatus = "error"
             event.completeText = str("message") ?? str("text")
