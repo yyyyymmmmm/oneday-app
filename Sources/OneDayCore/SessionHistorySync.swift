@@ -145,8 +145,23 @@ public enum SessionHistorySync {
         _ items: [SessionHistoryImport.RichItem],
         existing: [HistoryFingerprint]
     ) -> [SessionHistoryImport.RichItem] {
-        var remaining: [HistoryFingerprint: Int] = [:]
-        for print in existing { remaining[print, default: 0] += 1 }
+        var counts: [HistoryFingerprint: Int] = [:]
+        for print in existing { counts[print, default: 0] += 1 }
+        return unseenItems(items, existingCounts: counts)
+    }
+
+    /// 计数口（2026-12-12 性能批 5b）：分页回补的
+    /// 调用方跨页维护指纹计数（初始一遍组装、每页
+    /// 只增新落项），不再每页拿全表指纹数组重建计
+    /// 数表。抵扣语义与数组口逐字一致（计数配对、
+    /// 行号过滤在配对之后）。注意：本函数只读计数、
+    /// 不回写——新落项的计数增补由调用方在落盘后
+    /// 做（落盘失败/被行号滤掉的项不许预增）
+    public static func unseenItems(
+        _ items: [SessionHistoryImport.RichItem],
+        existingCounts: [HistoryFingerprint: Int]
+    ) -> [SessionHistoryImport.RichItem] {
+        var remaining = existingCounts
         return items.filter { item in
             let print = fingerprint(of: item)
             guard let count = remaining[print], count > 0

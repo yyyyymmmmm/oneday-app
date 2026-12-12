@@ -42,22 +42,42 @@ enum SessionHistoryInserter {
     /// 先按行号合并最新版本，再处理正文、附件与选项；已缓存的普通气泡也服从 hidden。
     static func visiblePage(_ messages: [SessionMessage], thread: ChatThread, context: ModelContext) -> [SessionMessage] {
         let visible = SessionHistoryImport.visibleTranscript(messages)
-        let hidden = Set(messages.lazy.filter { $0.displayKind == "hidden" }.compactMap { Int(exactly: $0.id) })
-            .subtracting(visible.compactMap { Int(exactly: $0.id) })
-        if !hidden.isEmpty {
-            var removed = false
-            for entry in thread.entries where !entry.isSystemAnchored && (entry.role == "user" || entry.role == "assistant") {
-                if let id = entry.serverRowID, id > 0, hidden.contains(id) {
-                    context.delete(entry)
-                    removed = true
-                }
-            }
-            if removed {
-                thread.historyLoadedCount = thread.entries.count
-                try? context.save()
-            }
+        let hidden = hiddenRowIDs(messages: messages, visible: visible)
+        if deleteHiddenEntries(
+            hidden, entries: thread.entries, context: context
+        ) > 0 {
+            thread.historyLoadedCount = thread.entries.count
+            try? context.save()
         }
         return visible
+    }
+
+    /// hidden 行号集（纯判定，可离主线程算）：本页
+    /// 标 hidden 且不在可见集里的行
+    static func hiddenRowIDs(
+        messages: [SessionMessage], visible: [SessionMessage]
+    ) -> Set<Int> {
+        Set(messages.lazy.filter { $0.displayKind == "hidden" }.compactMap { Int(exactly: $0.id) })
+            .subtracting(visible.compactMap { Int(exactly: $0.id) })
+    }
+
+    /// 删本地已缓存的 hidden 普通气泡，返回删除
+    /// 数。不保存——保存时机归调用方（visiblePage
+    /// 即时存、回补走查合并存）
+    @discardableResult
+    static func deleteHiddenEntries(
+        _ hidden: Set<Int>, entries: [ChatEntry],
+        context: ModelContext
+    ) -> Int {
+        guard !hidden.isEmpty else { return 0 }
+        var removed = 0
+        for entry in entries where !entry.isSystemAnchored && (entry.role == "user" || entry.role == "assistant") {
+            if let id = entry.serverRowID, id > 0, hidden.contains(id) {
+                context.delete(entry)
+                removed += 1
+            }
+        }
+        return removed
     }
 
     /// 首次导入同样先执行可见性规则。
@@ -84,13 +104,30 @@ enum SessionHistoryInserter {
     @discardableResult
     static func insert(
         items: [SessionHistoryImport.RichItem],
-        into thread: ChatThread, context: ModelContext
+        into thread: ChatThread, context: ModelContext,
+        knownUserRowIDs: Set<Int>? = nil
     ) -> Int {
-        var knownUsers = Set(thread.entries.compactMap { $0.role == "user" ? $0.serverRowID : nil })
-        var inserted = 0
+        insertReturningEntries(
+            items: items, into: thread, context: context,
+            knownUserRowIDs: knownUserRowIDs
+        ).count
+    }
+
+    /// 同上并返回新落条目（分页回补跨页维护本地快
+    /// 照/索引，不再每页重读 thread.entries 关系）。
+    /// knownUserRowIDs：调用方已维护的 user 行号集，
+    /// 免每页全表扫一遍判重；缺席时现场组装（旧口
+    /// 径）
+    @discardableResult
+    static func insertReturningEntries(
+        items: [SessionHistoryImport.RichItem],
+        into thread: ChatThread, context: ModelContext,
+        knownUserRowIDs: Set<Int>? = nil
+    ) -> [ChatEntry] {
+        var knownUsers = knownUserRowIDs ?? Set(thread.entries.compactMap { $0.role == "user" ? $0.serverRowID : nil })
+        var inserted: [ChatEntry] = []
         for item in items {
             if item.role == "user", let id = item.serverRowID, !knownUsers.insert(id).inserted { continue }
-            inserted += 1
             let chatEntry = ChatEntry(
                 role: item.role, content: item.content,
                 thread: thread, sourceQuote: item.sourceQuote,
@@ -115,6 +152,7 @@ enum SessionHistoryInserter {
             }
             chatEntry.applyReactions(item.reactions)
             context.insert(chatEntry)
+            inserted.append(chatEntry)
         }
         return inserted
     }
@@ -126,15 +164,43 @@ enum SessionHistoryInserter {
     /// 序逐个配对（队列消费）：一条项只配一条目，
     /// 不许覆写两处。指纹口径与去重同源（Session-
     /// HistorySync.fingerprint），不另起配对口径
+    /// 返回本轮对账新钉的行号（分页回补并入行号
+    /// 索引，5b；旧调用方忽略）
+    @discardableResult
     static func reconcileReactions(
         items: [SessionHistoryImport.RichItem],
         entries: [ChatEntry]
-    ) {
+    ) -> [Int] {
+        // 候选预筛（5b）：指纹含正文全文，旧口径每
+        // 页对全表条目逐个算指纹（含正文哈希）。先
+        // 以（角色，时刻秒）廉价键圈候选——指纹必
+        // 含此二字段，圈外条目不可能命中——只对候
+        // 选算全指纹。配对语义不变
+        struct CandidateKey: Hashable {
+            let role: String
+            let epochSeconds: Int
+        }
+        let candidateKeys = Set(items.compactMap { item -> CandidateKey? in
+            guard item.serverRowID != nil else { return nil }
+            let print = SessionHistorySync.fingerprint(of: item)
+            return CandidateKey(
+                role: print.role, epochSeconds: print.epochSeconds
+            )
+        })
+        guard !candidateKeys.isEmpty else { return [] }
         var byFingerprint: [HistoryFingerprint: [ChatEntry]] = [:]
         for entry in entries {
+            let key = CandidateKey(
+                role: entry.role,
+                epochSeconds: Int(
+                    entry.createdAt.timeIntervalSince1970.rounded()
+                )
+            )
+            guard candidateKeys.contains(key) else { continue }
             byFingerprint[fingerprint(of: entry), default: []]
                 .append(entry)
         }
+        var newlyPinned: [Int] = []
         for item in items {
             guard let rowID = item.serverRowID else { continue }
             let print = SessionHistorySync.fingerprint(of: item)
@@ -147,6 +213,7 @@ enum SessionHistoryInserter {
             byFingerprint[print] = queue
             if entry.serverRowID == nil {
                 entry.serverRowID = rowID
+                newlyPinned.append(rowID)
             }
             // 历史成段二期：存量条目思考缺席时以服
             // 务端聚合回填（已有思考不覆写——直播落
@@ -158,6 +225,7 @@ enum SessionHistoryInserter {
             }
             entry.applyReactions(item.reactions)
         }
+        return newlyPinned
     }
 
     /// 历史成段二期（2026-12-05）：未钉桩段绑定
@@ -169,13 +237,20 @@ enum SessionHistoryInserter {
     /// 配不上的段保持未钉桩等下轮，绝不贪心误绑
     /// 把旁白气泡覆写成终条。尾对账与回补共用本
     /// 单点。返回已绑条目 id（调用方清待核验标）
+    /// pinnedRowIDs/localCandidates：分页回补跨页
+    /// 维护的索引（5b），传入则免每页全表扫；缺席
+    /// 时现场组装（旧口径）。localCandidates 须为
+    /// 已按下方同口径过滤的未钉桩助手段（本函数仍
+    /// 按 createdAt 排序、判定口径不变）
     @discardableResult
     static func bindUnpinnedSegments(
         items: [SessionHistoryImport.RichItem],
         entries: [ChatEntry],
-        isUnverified: (UUID) -> Bool
+        isUnverified: (UUID) -> Bool,
+        pinnedRowIDs: Set<Int>? = nil,
+        localCandidates: [ChatEntry]? = nil
     ) -> [UUID] {
-        let pinnedRowIDs = Set(
+        let pinnedRowIDs = pinnedRowIDs ?? Set(
             entries.compactMap(\.serverRowID)
         )
         let serverItems = items.filter {
@@ -184,7 +259,9 @@ enum SessionHistoryInserter {
                 && !pinnedRowIDs.contains($0.serverRowID!)
         }
         guard !serverItems.isEmpty else { return [] }
-        let localEntries = entries.filter {
+        // 候选恒以未钉桩为准：调用方缓存的候选表
+        // 可能已被对账钉桩，误绑会覆写已钉条目
+        let localEntries = (localCandidates ?? entries).filter {
             $0.role == "assistant"
                 && $0.serverRowID == nil
                 && $0.toolCard == nil
@@ -450,9 +527,13 @@ enum HistoryPullOutcome: Equatable {
 /// §190 大厂对位——历史是渐进补齐的后台义务、不
 /// 是打开/发送的前置（Muse／ChatGPT 同形态：
 /// 先给可用会话、历史随后到齐）。一轮＝从头分页
-/// 全拉（order=latest），逐页按指纹去重落盘到既
-/// 有线程；指纹对账使重拉天然幂等：已落条目不重
-/// 复落、分页窗口漂移不丢不重。状态落线程三字段
+/// 全拉（order=latest，无向后游标、offset 走查见
+/// Core HistoryPageWalk），逐页按指纹去重落盘到
+/// 既有线程；指纹对账使重拉天然幂等：已落条目
+/// 不重复落、分页窗口漂移不丢不重、重复页终止
+/// 不空转。本地索引整轮组装一遍逐页增量、纯解
+/// 析离主线程、保存分批、存量收敛整轮一次（5b）。
+/// 状态落线程三字段
 /// （historyUnsynced/historyServerCount/history-
 /// LoadedCount），呈现层据此安静标记、不弹窗。
 @MainActor
@@ -531,81 +612,227 @@ final class SessionHistoryBackfiller {
         ) {
             thread.historyServerCount = session.messageCount ?? 0
         }
+        // 5b 走查与增量索引：/messages 无向后游标
+        // （口径见 Core HistoryPageWalk 注），offset
+        // 翻页的终止/重复页判定收口走查状态机；本地
+        // 索引（快照/指纹计数/行号集/未钉桩段）整轮
+        // 只组装一遍、逐页增量维护——旧口径每页重扫
+        // 全表算指纹、跑存量收敛、保存一次，长历史
+        // 是页数×全表的平方账且全在主线程
+        var walk = HistoryPageWalk(
+            expectedTotal: thread.historyServerCount
+        )
+        var localEntries = thread.entries
+        var fingerprintCounts: [HistoryFingerprint: Int] = [:]
+        var knownRowIDs: Set<Int> = []
+        var knownUserRowIDs: Set<Int> = []
+        var unpinnedAssistants: [ChatEntry] = []
+        func rebuildIndex() {
+            localEntries = thread.entries
+            fingerprintCounts = [:]
+            knownRowIDs = []
+            knownUserRowIDs = []
+            unpinnedAssistants = []
+            for entry in localEntries {
+                fingerprintCounts[
+                    SessionHistoryInserter.fingerprint(of: entry),
+                    default: 0
+                ] += 1
+                if let rowID = entry.serverRowID {
+                    knownRowIDs.insert(rowID)
+                    if entry.role == "user" {
+                        knownUserRowIDs.insert(rowID)
+                    }
+                } else if entry.role == "assistant",
+                          entry.toolCard == nil,
+                          !entry.isSystemAnchored,
+                          !entry.content.trimmingCharacters(
+                              in: .whitespacesAndNewlines
+                          ).isEmpty {
+                    unpinnedAssistants.append(entry)
+                }
+            }
+        }
+        rebuildIndex()
         var offset = 0
-        var processed = 0
+        var pagesIngested = 0
+        var pagesSinceSave = 0
+        var walkStuck = false
+        var walkExhausted = false
         // 台账 117 降级（§389）：分页被服务端以 400
         // invalid_pagination 拒时，本轮只许降级一次
         // 无参全量拉取（与打开链 §331 首屏降级同口
         // 径）；全量也失败才走既有部分/失败收尾
         var paginationFallbackUsed = false
-        // 一页（或全量降级的一整批）的落盘单点：对账
-        // →指纹去重→落新项，分页与降级共用、不许两
-        // 份实现漂移
         // §441：选择框播种候选——逐页按尾位规则
         // 更新（后页更新、末页为准）；收尾时再对
         // 本地线程尾位复核才入覆盖层
         var seedCandidate: (serverRowID: Int, options: MessageOptions)?
-        func ingest(_ page: [SessionMessage]) {
-            let ordered = SessionHistoryPagePlanner.chronological(SessionHistoryInserter.visiblePage(page, thread: thread, context: context))
-            seedCandidate = OptionsCardLogic
-                .seedCandidate(in: ordered)
-            let items = SessionHistoryImport.richItems(
-                from: ordered
-            )
+        // 一页（或全量降级的一整批）的落盘单点：纯
+        // 解析（可见集/时序/富内容项/播种候选）离主
+        // 线程算，主线程只做对账→绑定→去重→落新项
+        // 的模型写入；分页与降级共用、不许两份漂移
+        func ingest(_ page: [SessionMessage]) async {
+            let prep = await Task.detached(priority: .utility) {
+                let visible = SessionHistoryImport
+                    .visibleTranscript(page)
+                let ordered = SessionHistoryPagePlanner
+                    .chronological(visible)
+                return (
+                    hidden: SessionHistoryInserter.hiddenRowIDs(
+                        messages: page, visible: visible
+                    ),
+                    seed: OptionsCardLogic.seedCandidate(
+                        in: ordered
+                    ),
+                    items: SessionHistoryImport.richItems(
+                        from: ordered
+                    )
+                )
+            }.value
+            seedCandidate = prep.seed
+            let items = prep.items
+            // hidden 删除是稀有路：删了就重建索引
+            // （计数/行号/快照与删除后实况对齐）
+            if SessionHistoryInserter.deleteHiddenEntries(
+                prep.hidden, entries: localEntries,
+                context: context
+            ) > 0 {
+                rebuildIndex()
+            }
             seedVaultBlocks(thread: thread, items: items)
             // 台账 187：先对账（既有条目补钉＋镜像覆
             // 写）再落新项——新项落盘自带钉桩/镜像，
-            // 不走对账口（防同页内自配）
-            SessionHistoryInserter.reconcileReactions(
-                items: items, entries: thread.entries
-            )
+            // 不走对账口（防同页内自配）。对账新钉的
+            // 行号并入行号集，后续页行号过滤认它
+            let newlyPinned = SessionHistoryInserter
+                .reconcileReactions(
+                    items: items, entries: localEntries
+                )
+            knownRowIDs.formUnion(newlyPinned)
+            for item in items where item.role == "user" {
+                if let rowID = item.serverRowID,
+                   newlyPinned.contains(rowID) {
+                    knownUserRowIDs.insert(rowID)
+                }
+            }
             // 历史成段二期：指纹含时刻秒，兜底落定
             // 段的合成时刻与服务端行时刻不等、指纹
             // 配不上——先按段绑定钉桩，再以行号＋指
-            // 纹双过滤落新项，防同段重复落一份
-            let boundIDs = SessionHistoryInserter
-                .bindUnpinnedSegments(
-                    items: items, entries: thread.entries,
-                    isUnverified: {
-                        UnverifiedEntryStore.shared
-                            .contains($0)
+            // 纹双过滤落新项，防同段重复落一份。未
+            // 钉桩段只减不增（新落项自带行号），绑
+            // 完即不再逐页扫。候选表先剔除刚被对账
+            // 钉桩者——缓存候选若不刷新，已钉条目会
+            // 被误绑到另一行、覆写正文并吞掉那行新
+            // 项（149/150 实证）
+            unpinnedAssistants.removeAll {
+                $0.serverRowID != nil
+            }
+            if !unpinnedAssistants.isEmpty {
+                let printsBeforeBind = Dictionary(
+                    uniqueKeysWithValues: unpinnedAssistants.map {
+                        ($0.id, SessionHistoryInserter.fingerprint(of: $0))
                     }
                 )
-            for id in boundIDs {
-                UnverifiedEntryStore.shared.clear(id)
-            }
-            let knownRowIDs = Set(
-                thread.entries.compactMap(\.serverRowID)
-            )
-            let existing = thread.entries.map {
-                SessionHistoryInserter.fingerprint(of: $0)
+                let boundIDs = SessionHistoryInserter
+                    .bindUnpinnedSegments(
+                        items: items, entries: localEntries,
+                        isUnverified: {
+                            UnverifiedEntryStore.shared
+                                .contains($0)
+                        },
+                        pinnedRowIDs: knownRowIDs,
+                        localCandidates: unpinnedAssistants
+                    )
+                if !boundIDs.isEmpty {
+                    let bound = Set(boundIDs)
+                    for entry in unpinnedAssistants
+                    where bound.contains(entry.id) {
+                        if let rowID = entry.serverRowID {
+                            knownRowIDs.insert(rowID)
+                        }
+                        // 绑定覆写正文＝指纹变化：计数
+                        // 旧减新增，与条目实况对齐
+                        if let oldPrint = printsBeforeBind[entry.id] {
+                            fingerprintCounts[oldPrint, default: 0] -= 1
+                            fingerprintCounts[
+                                SessionHistoryInserter
+                                    .fingerprint(of: entry),
+                                default: 0
+                            ] += 1
+                        }
+                    }
+                    unpinnedAssistants.removeAll {
+                        bound.contains($0.id)
+                    }
+                    for id in boundIDs {
+                        UnverifiedEntryStore.shared.clear(id)
+                    }
+                }
             }
             // 计数配对先行、行号过滤在后（见 unseenItems 注）
             let unseen = SessionHistorySync.unseenItems(
-                items, existing: existing
+                items, existingCounts: fingerprintCounts
             ).filter { item in
                 guard let rowID = item.serverRowID
                 else { return true }
                 return !knownRowIDs.contains(rowID)
             }
-            SessionHistoryInserter.insert(
-                items: unseen, into: thread, context: context
-            )
-            // 收敛包：存量原文行/重复行每页落盘后顺
-            // 手收敛（原地规范化＋同指纹合并）——修
-            // 复前落的账不许等新数据触发才治；下方
-            // 计数在收敛后取、据实
-            SessionHistoryInserter.convergeStockDuplicates(
-                entries: thread.entries, context: context
-            )
-            processed += page.count
+            let inserted = SessionHistoryInserter
+                .insertReturningEntries(
+                    items: unseen, into: thread,
+                    context: context,
+                    knownUserRowIDs: knownUserRowIDs
+                )
+            localEntries.append(contentsOf: inserted)
+            // 索引只增实落条目（批内同行被 insert 判
+            // 重跳过的项不预增计数，防吞后续同指纹项）
+            for entry in inserted {
+                fingerprintCounts[
+                    SessionHistoryInserter.fingerprint(of: entry),
+                    default: 0
+                ] += 1
+                if let rowID = entry.serverRowID {
+                    knownRowIDs.insert(rowID)
+                    if entry.role == "user" {
+                        knownUserRowIDs.insert(rowID)
+                    }
+                }
+            }
+            pagesIngested += 1
+            pagesSinceSave += 1
             // 进度分子＝本地现有条目数（用户屏幕上实
-            // 有的量）；处理量只作下方对齐判据
-            thread.historyLoadedCount = thread.entries.count
-            try? context.save()
+            // 有的量）；处理量判据走 walk.uniqueCount
+            thread.historyLoadedCount = localEntries.count
+            // 保存分批：每 5 页落一次盘（中途被杀最
+            // 多丢 4 页、指纹对账使重拉幂等），收尾
+            // 必存；旧口径每页保存是主线程平方账一环
+            if pagesSinceSave >= 5 {
+                try? context.save()
+                pagesSinceSave = 0
+            }
             if ChatView.richItemsAffectFileLibrary(unseen) {
                 appState.noteFileLibraryChanged()
             }
+            // 页间让出主线程一拍：长走查不许把界面
+            // 连续占满（解析已离主线程，模型写入按
+            // 页分批）
+            await Task.yield()
+        }
+        // 收尾单点：存量收敛整轮只跑一次（旧口径每
+        // 页跑全表规范化＋合并）、计数据实、保存。
+        // 一页都没落时不收敛（与旧口径首屏失败同）
+        func finalizeRound() {
+            if pagesIngested > 0 {
+                SessionHistoryInserter.convergeStockDuplicates(
+                    entries: localEntries, context: context
+                )
+            }
+            thread.historyLoadedCount = thread.entries.count
+            try? context.save()
+            finalizeOptionsSeed(
+                thread: thread, candidate: seedCandidate
+            )
         }
         while true {
             let page: [SessionMessage]
@@ -632,37 +859,51 @@ final class SessionHistoryBackfiller {
                        }
                    ) {
                     paginationFallbackUsed = true
-                    ingest(full)
+                    _ = walk.accept(
+                        pageIDs: full.map(\.id),
+                        currentOffset: offset
+                    )
+                    walkExhausted = true
+                    await ingest(full)
                     break
                 }
                 // 降级口径：已落部分保留、未同步标记
                 // 在位，整段失败呈现就此退役（§331）
                 thread.historyUnsynced = true
-                thread.historyLoadedCount = thread.entries.count
-                try? context.save()
-                finalizeOptionsSeed(thread: thread, candidate: seedCandidate)
-                return processed > 0 ? .partial : .failed
+                finalizeRound()
+                return walk.uniqueCount > 0 ? .partial : .failed
             }
-            ingest(page)
-            guard let next = SessionHistoryPagePlanner.nextOffset(
-                currentOffset: offset, receivedCount: page.count
-            ) else { break }
-            offset = next
+            // 重复页先判后落：整页已见的页不重复入
+            // 库（去重本会全滤掉，但对账/收敛/保存的
+            // 全表账照付）——走查终止、按未拉齐收尾
+            let decision = walk.accept(
+                pageIDs: page.map(\.id), currentOffset: offset
+            )
+            if decision == .stuck {
+                walkStuck = true
+                break
+            }
+            await ingest(page)
+            switch decision {
+            case .advance(let next):
+                offset = next
+            case .exhausted:
+                walkExhausted = true
+            case .stuck:
+                break
+            }
+            if walkExhausted { break }
         }
-        finalizeOptionsSeed(thread: thread, candidate: seedCandidate)
-        // 拉齐判据：分页已尽，且处理量对齐已知总数
-        // （总数未知时以拉尽为准）。未对齐多因拉取
-        // 期间会话又长了——保持未同步、下轮再对账
-        if thread.historyServerCount == 0
-            || processed >= thread.historyServerCount {
-            thread.historyUnsynced = false
-            thread.historyLoadedCount = thread.entries.count
-            try? context.save()
-            return .complete
-        }
-        thread.historyUnsynced = true
-        try? context.save()
-        return .partial
+        // 拉齐判据：唯一处理量对齐已知总数；总数未
+        // 知时以短页拉尽为准。重复页卡死且未对齐＝
+        // partial（保持未同步、下轮再对账），不许
+        // 按页长累加冒充拉齐
+        let complete = thread.historyServerCount > 0
+            ? walk.uniqueCount >= thread.historyServerCount
+            : walkExhausted && !walkStuck
+        thread.historyUnsynced = !complete
+        finalizeRound()
+        return complete ? .complete : .partial
     }
 
     /// 轻量增量尾对账（消息可靠性三件套：服务端唯一真源＋按行号原位覆写＋待核验自愈）：

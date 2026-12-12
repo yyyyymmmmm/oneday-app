@@ -1319,13 +1319,20 @@ extension ChatView {
             // §331：中途失败不再整段报错——已落盘部
             // 分保留、线程记未同步、后台回补续拉（缺
             // 的只是更早的历史，会话照常可读可发）
-            var seenIDs = Set(firstPage.map(\.id))
-            var nextOffset = historyComplete
-                ? nil
-                : SessionHistoryPagePlanner.nextOffset(
-                    currentOffset: 0, receivedCount: firstPage.count
-                )
-            while let offset = nextOffset {
+            // 5b：与后台回补同一走查状态机——重复页
+            // 终止（旧口径 seenIDs 只去重不终止，服务
+            // 端忽略 offset 时无限翻页＋每页保存）
+            var walk = HistoryPageWalk(
+                pageSize: pageSize,
+                expectedTotal: thread.historyServerCount
+            )
+            var walkDecision = walk.accept(
+                pageIDs: firstPage.map(\.id), currentOffset: 0
+            )
+            var walkStuck = walkDecision == .stuck
+            var pagesSinceSave = 0
+            while !historyComplete,
+                  case .advance(let offset) = walkDecision {
                 let page: [SessionMessage]
                 do {
                     page = try await appState.performAdmin {
@@ -1342,29 +1349,43 @@ extension ChatView {
                     scheduleHistoryBackfillIfNeeded(thread: thread)
                     return .importedNew
                 }
+                let seenBeforePage = walk.seenIDs
+                walkDecision = walk.accept(
+                    pageIDs: page.map(\.id),
+                    currentOffset: offset
+                )
+                if walkDecision == .stuck {
+                    walkStuck = true
+                    break
+                }
                 let visible = SessionHistoryInserter.visiblePage(page, thread: thread, context: modelContext)
                 let fresh = SessionHistoryPagePlanner.unseen(
-                    visible, seenIDs: seenIDs
+                    visible, seenIDs: seenBeforePage
                 )
-                seenIDs.formUnion(page.map(\.id))
                 if !fresh.isEmpty {
                     insertImportedEntries(
                         SessionHistoryPagePlanner.chronological(fresh),
                         into: thread
                     )
                 }
-                try? modelContext.save()
-                importingLoadedCount = seenIDs.count
-                nextOffset = SessionHistoryPagePlanner.nextOffset(
-                    currentOffset: offset, receivedCount: page.count
-                )
+                // 保存分批（5b）：进度数逐页更新、落盘
+                // 每 5 页一次，收尾必存
+                pagesSinceSave += 1
+                if pagesSinceSave >= 5 {
+                    try? modelContext.save()
+                    pagesSinceSave = 0
+                }
+                importingLoadedCount = walk.uniqueCount
+                await Task.yield()
             }
-            // 拉齐记账：处理量对齐已知总数（或总数未
-            // 知而分页已尽）才清未同步位；未对齐保持
-            // 位置并排后台回补
+            // 拉齐记账：唯一处理量对齐已知总数（或总
+            // 数未知而分页拉尽）才清未同步位；重复页
+            // 卡死未对齐保持位置并排后台回补
             thread.historyLoadedCount = thread.entries.count
-            if thread.historyServerCount == 0
-                || seenIDs.count >= thread.historyServerCount {
+            if thread.historyServerCount > 0
+                ? walk.uniqueCount >= thread.historyServerCount
+                : (historyComplete || walkDecision == .exhausted)
+                    && !walkStuck {
                 thread.historyUnsynced = false
             } else {
                 thread.historyUnsynced = true
