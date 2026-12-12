@@ -165,6 +165,12 @@ struct ChatView: View {
     /// 提交泵代次（停止后旧泵收尾不许清掉新泵的
     /// 线程位/任务句柄）
     @State var submitPumpGenerations: [UUID: UUID] = [:]
+    /// 泵在跑期间到达的踢动登记（丢唤醒治本）：
+    /// 旧口径 kick 撞上在跑泵直接 return——泵若随
+    /// 即按旧快照判定 blocked/idle/停泊退出，这记
+    /// 踢（新消息/连接恢复）就丢了，条目无钟 stranded。
+    /// 现登记待复查位，泵收尾同拍自重启复查车道
+    @State var submitPumpRecheckThreads: Set<UUID> = []
     /// §451 消费环任务（单例防重入）：按提交序逐轮
     /// 驱动当前线程已受理未落定轮次
     @State var consumeTask: Task<Void, Never>?

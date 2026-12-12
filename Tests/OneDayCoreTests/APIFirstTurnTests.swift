@@ -57,6 +57,33 @@ final class APIFirstTurnTests: XCTestCase {
         XCTAssertEqual(
             APIFirstTurnSSE.parse(event: "done", data: "{}"),
             .done)
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "run.completed", data: "{}"),
+            .done)
+    }
+
+    /// 363 忙碌卡死钉：终局帧必须当场收流，不等
+    /// HTTP EOF——上一轮 completed 已到而流不关时，
+    /// 单泵占死、后续消息永不投递
+    func testTerminalFramesEndStream() {
+        XCTAssertTrue(APIFirstTurnEvent
+            .completed(content: "x", replayed: false)
+            .endsStream)
+        XCTAssertTrue(APIFirstTurnEvent
+            .runFailed(message: "x").endsStream)
+        XCTAssertTrue(APIFirstTurnEvent
+            .failed(message: "x").endsStream)
+        XCTAssertTrue(APIFirstTurnEvent.done.endsStream)
+        XCTAssertFalse(APIFirstTurnEvent
+            .accepted(reasoning: false).endsStream)
+        XCTAssertFalse(APIFirstTurnEvent
+            .delta("x").endsStream)
+        XCTAssertFalse(APIFirstTurnEvent
+            .commentary("x").endsStream)
+        XCTAssertFalse(APIFirstTurnEvent
+            .toolProgress(name: "x").endsStream)
+        XCTAssertFalse(APIFirstTurnEvent.ignored.endsStream)
     }
 
     func testRebindSingleCandidate() {

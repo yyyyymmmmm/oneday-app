@@ -23,6 +23,11 @@ final class GatewaySyncClient {
     /// isConnected=true 而本旗保持 false。
     private(set) var isReady = false
     private(set) var sessionAuthority = false
+    /// 本 socket 已明确无 canonical authority：
+    /// waitReady 快速失败交泵停泊带钟，不许等满
+    /// 60 秒再无钟 stranded（363 卡死形态之一）。
+    /// 新拨号/断线清理时复位，下一 socket 重新判
+    private var authorityRefused = false
     /// 最近一次断线/降级原因（界面常驻呈现用，
     /// 不许只写不读）。
     private(set) var lastError: String?
@@ -162,6 +167,7 @@ final class GatewaySyncClient {
         isConnected = false
         isReady = false
         sessionAuthority = false
+        authorityRefused = false
         attempt = 0
         everReady = false
         socketOpenedAt = nil
@@ -187,7 +193,8 @@ final class GatewaySyncClient {
     func waitReady(seconds: Double = 60) async -> Bool {
         if rpcResponderOverride != nil { return true }
         if isReady { return true }
-        if backgroundClosed || !networkUp { return false }
+        if backgroundClosed || !networkUp
+            || authorityRefused { return false }
         callerWantsSocket()
         let id = UUID()
         return await withTaskCancellationHandler {
@@ -197,6 +204,7 @@ final class GatewaySyncClient {
                     return
                 }
                 if backgroundClosed || !networkUp
+                    || authorityRefused
                     || Task.isCancelled {
                     cont.resume(returning: false)
                     return
@@ -234,6 +242,7 @@ final class GatewaySyncClient {
         guard sessionAuthority else { return }
         if socketOpenedAt == nil { socketOpenedAt = Date() }
         everReady = true
+        authorityRefused = false
         isReady = true
         lastError = nil
         wakeReadyWaiters(true)
@@ -486,6 +495,7 @@ final class GatewaySyncClient {
             isConnected = false
             isReady = false
             sessionAuthority = false
+            authorityRefused = false
             socket = nil
             attached = [:]
             helloTask?.cancel()
@@ -635,7 +645,11 @@ final class GatewaySyncClient {
             publishReady()
         } else {
             isReady = false
+            authorityRefused = true
             lastError = "服务器不支持新版发送协议，消息将排队等待"
+            // 已知必死即唤醒等待者交泵停泊带钟，
+            // 不许 waitReady 在永假门上等满 60 秒
+            wakeReadyWaiters(false)
         }
         helloTask = Task { [weak self] in
             guard let self else { return }

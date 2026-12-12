@@ -374,7 +374,14 @@ extension ChatView {
         guard !appState.isDemo else { return }
         let threadID = thread.id
         guard !submitPumpThreads.contains(threadID)
-        else { return }
+        else {
+            // 丢唤醒治本：在跑期间的踢动登记待复查，
+            // 泵收尾自重启——不许按旧快照退出后把新
+            // 消息/恢复信号丢在无钟状态
+            submitPumpRecheckThreads.insert(threadID)
+            return
+        }
+        submitPumpRecheckThreads.remove(threadID)
         submitPumpThreads.insert(threadID)
         let generation = UUID()
         submitPumpGenerations[threadID] = generation
@@ -387,6 +394,11 @@ extension ChatView {
                 submitPumpThreads.remove(threadID)
                 submitPumpTasks[threadID] = nil
                 submitPumpGenerations[threadID] = nil
+                if submitPumpRecheckThreads
+                    .remove(threadID) != nil,
+                   !Task.isCancelled {
+                    kickSubmitPump(thread: thread)
+                }
             }
         }
     }
@@ -557,13 +569,20 @@ extension ChatView {
                     // 至多 60 秒（waitReady），停泊只剩
                     // 已知必死/等满/受理未知三类。不再弹
                     // 「设备现在没有网络」误判文案（删
-                    // offlineParked→offlineNotSent 映射）、
-                    // 不再排固定 15 秒钟——连接恢复由
-                    // gatewayReadyEpoch publish 信号即刻
-                    // 踢泵（ChatView onChange），退避账
-                    // 到期点仍照排。
+                    // offlineParked→offlineNotSent 映射）。
+                    // 连接恢复由 gatewayReadyEpoch publish
+                    // 信号即刻踢泵（ChatView onChange）；
+                    // 但 publish 永不来（authority 拒绝/
+                    // 信号丢唤醒）时旧口径 earliestBackoff
+                    // 为 nil 即无钟 stranded——停泊恒带
+                    // 15 秒兜底钟，信号与钟双路、谁先到
+                    // 谁踢，另一路撞在跑泵登记复查不丢。
                     armOutboxWake(
-                        earliestBackoff, threadID: thread.id)
+                        min(
+                            earliestBackoff
+                                ?? Date().addingTimeInterval(15),
+                            Date().addingTimeInterval(15)),
+                        threadID: thread.id)
                     return
                 case .rejected, .prepareFailed:
                     // Q-5 (323): a pinned (manualOnly) failure
@@ -957,6 +976,7 @@ extension ChatView {
         var explicitRunFailure = false
         var preClaimRefusal = false
         var unknownAttempts = 0
+        var duplicateWaits = 0
         // 首帧即清「发送中」（2026-12-12 发送慢专
         // 题洞 A）：API 边无独立受理回执，首个
         // delta/commentary/toolProgress/completed
@@ -982,7 +1002,7 @@ extension ChatView {
         // 耗尽只停泊待续。判定单源 APIFirstTurnReconcile
         reconcile: while true {
             do {
-                for try await event in client.apiFirstTurnStream(
+                stream: for try await event in client.apiFirstTurnStream(
                     config: config, sessionID: sessionID,
                     submissionID: submissionID, message: message,
                     model: model, provider: provider)
@@ -1029,13 +1049,38 @@ extension ChatView {
                     case .done, .ignored:
                         break
                     }
+                    // 终局帧即收流（363 忙碌卡死治本）：
+                    // completed/done/runFailed/failed 到
+                    // 达命运已定，当场断流进落定——旧口
+                    // 径等 HTTP EOF，代理半开不送 EOF 时
+                    // 单泵被已落定的上一轮占死、后续消
+                    // 息永不投递。断流触发 stream 任务
+                    // 取消，服务端轮次已终局不受影响
+                    if event.endsStream {
+                        break stream
+                    }
                 }
             } catch let error as HermesError {
                 if case .serverError(_, _, let code) = error,
                    code == "duplicate_in_flight" {
                     // 同键首轮还在服务端跑：原地等待后
                     // 同键对账回放终文，不停泊交泵（泵
-                    // 会走 canonical 双跑，旧病根）
+                    // 会走 canonical 双跑，旧病根）。但
+                    // 等待必须有界：旧口径无限 5 秒循环，
+                    // 服务端 claim 租约 1800 秒内单泵被
+                    // 占死。等满 120 秒改停泊（欠账标记
+                    // 不清、泵带钟同键续对账，永不走
+                    // canonical），先放泵处理后续判定
+                    duplicateWaits += 1
+                    if duplicateWaits > 24 {
+                        appState.runLedger.remove(
+                            userEntryID: userEntry.id)
+                        userEntry.markPendingSend(
+                            in: modelContext)
+                        finishRunPresentation(
+                            failed: false, cancelled: true)
+                        return .offlineParked
+                    }
                     try? await Task.sleep(for: .seconds(5))
                     if Task.isCancelled { return .stopped }
                     continue reconcile
@@ -1309,6 +1354,35 @@ extension ChatView {
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
         var busy = attached.running || otherInFlight
+        // 忙闲账新鲜度（363 忙碌卡死）：attached 缓存
+        // 的 running 只在 attach/refresh 时写、事件不
+        // 更新——上一轮落定后缓存恒 true，默认 steer
+        // 模式会把新消息 steer 进已闲会话，吃未知回
+        // 执再停泊对账，targetBusy 又拿同一份陈账判
+        // 忙，15 秒一圈永不放行。判忙时先刷一记快照
+        // 以服务端 running 为准（steer/interrupt 内
+        // 部为代次新鲜仍自刷一记，不省那记）；
+        // 刷不到才保留陈账保守判忙。otherInFlight 是
+        // 本地账本残留，不单独证明服务端忙——快照
+        // 判闲且无新鲜 running 时不许它把 steer 停
+        // 泊钉死
+        var serverRunning: Bool?
+        if busy,
+           let fresh = await appState.gatewaySync
+               .refreshSnapshot(storedSessionID: sessionID) {
+            attached = fresh
+            serverRunning = fresh.running
+            ledger.executionGeneration = fresh.generation
+            appState.runLedger.upsert(ledger)
+            // 服务端快照是忙闲真值：running 或已有
+            // pending admission 才算忙；本地 other-
+            // InFlight 残账（上一轮终局未摘）不单独
+            // 判忙——否则 queue 模式 queued:true 投
+            // 进闲会话可能被 held、steer 模式停泊死
+            // 循环。真在飞轮次必在快照 running/
+            // pending 里，不靠本地账猜
+            busy = fresh.running || !fresh.pending.isEmpty
+        }
         // steer 未知停泊对账（派活双跑批）：上轮 steer
         // 回执丢失的条目，续投前先 transcript 对账——
         // 已吸收认账收口、证明未吸收才放行、判不清继
@@ -1323,7 +1397,12 @@ extension ChatView {
             switch SteerUnknownReconcile.decision(
                 messages: messages, text: tail.content,
                 entryCreatedAt: userEntry.createdAt,
-                targetBusy: busy
+                // targetBusy 只认服务端新鲜 running：
+                // 本地陈账判忙会让对账恒 park、永不
+                // 放行提交（363 卡死形态之一）；刷不
+                // 到快照时 serverRunning 为 nil、退回
+                // 陈账保守停泊
+                targetBusy: serverRunning ?? busy
             ) {
             case .absorbed:
                 BusyModeStore.setSteerUnknown(false, for: userEntry.id)
@@ -4000,6 +4079,7 @@ extension ChatView {
             // 被挡；代次一并作废防旧泵收尾清新泵的位
             submitPumpThreads.remove(threadID)
             submitPumpGenerations[threadID] = nil
+            submitPumpRecheckThreads.remove(threadID)
         }
         if !partialContent.isEmpty,
            let thread = currentThread, thread.id == targetThreadID {

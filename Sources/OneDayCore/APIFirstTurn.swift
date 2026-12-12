@@ -27,6 +27,23 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
     case runFailed(message: String)
     case done
     case ignored
+
+    /// 终局帧即收流（2026-12-12 363 忙碌卡死）：
+    /// completed/runFailed/failed/done 到达即本轮
+    /// 命运已定，消费方必须当场结束流消费——旧口
+    /// 径只记终文、继续等 HTTP EOF，代理/半开连接
+    /// 不送 EOF 时单泵被上一轮占死，后续消息永不
+    /// 投递、停止键永不收。EOF 只作无终局帧时的
+    /// 兜底，不再是收口前提。
+    public var endsStream: Bool {
+        switch self {
+        case .completed, .runFailed, .failed, .done:
+            return true
+        case .accepted, .delta, .commentary,
+             .toolProgress, .ignored:
+            return false
+        }
+    }
 }
 
 public enum APIFirstTurnSSE {
@@ -75,7 +92,11 @@ public enum APIFirstTurnSSE {
             return .failed(message: status.map {
                 "API 边首轮失败（HTTP \($0)）：\(detail)"
             } ?? detail)
-        case "done":
+        case "done", "run.completed":
+            // run.completed 与 done 同为终局收流帧：
+            // 旧口径未解析 run.completed（落 ignored），
+            // 只发 run.completed 不发 done 的上游形态
+            // 会让消费方等 EOF 等到天荒地老
             return .done
         default:
             return .ignored
