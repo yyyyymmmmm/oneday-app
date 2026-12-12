@@ -58,6 +58,27 @@ final class SideChatLinkTests: XCTestCase {
         )
     }
 
+    func testLinkRouteStopsMintingForNewEmptyChat() {
+        // 内核5期：全新空会话 canonical 创建停铸；
+        // 有种子保留 import；存量自有 id 照旧认链
+        XCTAssertEqual(
+            SideChatLink.linkRoute(
+                existingID: nil, seedEmpty: true),
+            .canonicalCreate)
+        XCTAssertEqual(
+            SideChatLink.linkRoute(
+                existingID: "local-abc", seedEmpty: true),
+            .canonicalCreate)
+        XCTAssertEqual(
+            SideChatLink.linkRoute(
+                existingID: nil, seedEmpty: false),
+            .importSeed)
+        XCTAssertEqual(
+            SideChatLink.linkRoute(
+                existingID: "oneday-side-x", seedEmpty: true),
+            .existingOwn)
+    }
+
     func testNewSessionIDFormat() {
         let id = SideChatLink.newSessionID()
         XCTAssertTrue(id.hasPrefix("oneday-side-"))

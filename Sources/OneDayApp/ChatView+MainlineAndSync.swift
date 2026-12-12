@@ -462,6 +462,38 @@ extension ChatView {
                 return false
             }
         }
+        // 内核5期停铸：目录确认无主线且本地无历史
+        // 种子＝全新主线，session.create 服务端铸
+        // canonical id，不再本地铸 oneday-main-*
+        // 再 import；创建失败留痕返 false、不铸造
+        if store.mainServerSessionID == nil {
+            let coldSeed = seedSnapshot
+                ?? mainThreadByID().map {
+                    Self.seedEntries(of: $0)
+                } ?? []
+            if SideChatLink.seedTranscript(from: coldSeed)
+                .isEmpty {
+                appState.startGatewaySyncIfNeeded()
+                guard let created = await appState.gatewaySync
+                    .createCanonicalSession(
+                        title: SideChatStore.mainTitle,
+                        model: nil, provider: nil)
+                else {
+                    store.noteMainLinkError(
+                        "主线会话创建失败：连接未就绪，请稍后重试")
+                    return false
+                }
+                store.setMainServerSessionID(created.storedID)
+                if let mainThread = mainThreadByID() {
+                    mainThread.serverSessionID = created.storedID
+                    mainThread.seedSyncState = .notOwed
+                    try? modelContext.save()
+                }
+                store.markMainLinked()
+                scheduleMainBackgroundSync()
+                return true
+            }
+        }
         let wantedID = store.ensureMainServerSessionID()
         let mainThread = mainThreadByID()
         // §331：认领会话服务端有历史即记待回补（回

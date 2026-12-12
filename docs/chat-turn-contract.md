@@ -250,3 +250,20 @@ events, status polling and control endpoints are deleted from Sources.
 - Reasoning-depth settings copy states the phase-1 rule:
   本机已选 vs 服务器已生效 (待生效 until sync succeeds); the
   old 自动生效 wording is deleted.
+
+## Stop minting old ids (kernel phase 5, 1.0.36/371)
+
+- New empty side chats and a cold-start mainline (directory
+  confirmed no mainline, no local seed) are created with
+  `session.create`; the server mints the canonical id. Local
+  minting of `oneday-side-*`/`oneday-main-*` plus import-row
+  creation for new empty chats is deleted; creation failure
+  fails the send with a retryable error, never falls back to
+  minting.
+- Retained until stock conversion completes (先生明令): the
+  HTTP first-turn conversion for read-only stock sessions,
+  same-submission-id reconciliation, and seed import for
+  fork/clone and local-history threads (seed must land;
+  `oneday-fork-*` minting lives only on that path). Deleting
+  the first-turn/import/seed layer waits for stock sessions
+  to finish converting; it is not deleted in this phase.

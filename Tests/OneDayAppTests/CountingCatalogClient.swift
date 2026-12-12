@@ -229,13 +229,7 @@ struct CountingCatalogClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func createServerSession(config: ServerConfig, apiKey: String, id: String?, title: String?) async throws -> ServerSession {
-        throw HermesError.unreachable("离线桩")
-    }
 
-    func createLinkedServerSession(config: ServerConfig, apiKey: String, id: String, model: String) async throws -> ServerSession {
-        throw HermesError.unreachable("离线桩")
-    }
 
     func importServerSession(
         config: ServerConfig, requestID: String,

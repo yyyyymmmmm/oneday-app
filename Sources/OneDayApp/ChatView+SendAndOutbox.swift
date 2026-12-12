@@ -1843,6 +1843,42 @@ extension ChatView {
                     // 绑定/绑合并桶/绑他方会话待解绑）一
                     // 律新铸——合并桶绑定在此被自有 id
                     // 覆盖、桶本体零动作
+                    // 内核5期停铸：全新空旁聊走
+                    // session.create 服务端铸 canonical
+                    // id；有种子/存量自有 id 才走旧路
+                    let seedEmpty = SideChatLink
+                        .seedTranscript(from: seedEntries)
+                        .isEmpty
+                    if SideChatLink.linkRoute(
+                        existingID: thread.serverSessionID,
+                        seedEmpty: seedEmpty
+                    ) == .canonicalCreate {
+                        appState.startGatewaySyncIfNeeded()
+                        let createModel = appState.chatModel(
+                            serverSessionID: nil,
+                            threadID: thread.id)
+                        guard let created = await appState
+                            .gatewaySync.createCanonicalSession(
+                                title: nil,
+                                model: createModel,
+                                provider: nil)
+                        else {
+                            throw HermesError.unreachable(
+                                "建会话失败：连接未就绪，请稍后重试")
+                        }
+                        thread.serverSessionID = created.storedID
+                        thread.linkedModel = createModel
+                        thread.seedSyncState = .notOwed
+                        thread.linkFailureCount = 0
+                        thread.linkLastError = nil
+                        try? modelContext.save()
+                        return (
+                            SideChatLink.payload(
+                                plan: .session(
+                                    sessionID: created.storedID),
+                                fullContext: fullContext),
+                            created.storedID)
+                    }
                     let desiredID = thread.serverSessionID
                         .flatMap {
                             SideChatLink.isOwnSessionID($0)

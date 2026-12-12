@@ -214,14 +214,6 @@ protocol HermesClientProtocol: Sendable {
     func serverSessions(config: ServerConfig, limit: Int, includeChildren: Bool) async throws -> SessionsPage
     /// GET /api/sessions/{id}
     func serverSession(config: ServerConfig, id: String) async throws -> ServerSession
-    /// 建会话：公网统一 Dashboard `POST /api/sessions/import`
-    /// （cookie）落行；不再打网关 `POST /api/sessions`（Bearer），
-    /// 避免 nginx 把 /api/* 打到面板导致 401/405。
-    /// apiKey 保留协议签名，实现可忽略。
-    func createServerSession(config: ServerConfig, apiKey: String, id: String?, title: String?) async throws -> ServerSession
-    /// 建旁聊真会话：同上，import 落行并可带 model 锁。
-    /// **不带 title**——服务端两段式标题须由首轮内容自生。
-    func createLinkedServerSession(config: ServerConfig, apiKey: String, id: String, model: String) async throws -> ServerSession
     /// 网关直建会话行（Bearer 打网关 `POST /api/sessions`，属主
     /// 自家写口）：Dashboard import 是独占维护操作、网关运行中
     /// 被 Hermes 拒绝（503 owner_unavailable，源码
