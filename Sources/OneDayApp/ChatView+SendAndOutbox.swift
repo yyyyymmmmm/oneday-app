@@ -12,39 +12,8 @@ import UniformTypeIdentifiers
 // MARK: - ChatView 发件箱、发送提交泵与 Run 驱动引擎（#33 模块化拆分）
 
 
-/// 首轮对账欠账标记（2026-12-12 双份发送治本）：
-/// 条目一旦进 API 边首轮，在终局确认前恒欠同键对
-/// 账——停泊/进程身亡后泵重投必须回首轮回放，绝
-/// 不许走 canonical 再跑一轮。终局（完成/明确失败）
-/// 即清标记。
-enum FirstTurnOwedStore {
-    private static let key = "oneday.firstTurnOwedEntryIDs"
-    static func mark(_ entryID: UUID) {
-        var ids = Set(UserDefaults.standard
-            .stringArray(forKey: key) ?? [])
-        ids.insert(entryID.uuidString)
-        UserDefaults.standard.set(Array(ids), forKey: key)
-    }
-    static func clear(_ entryID: UUID) {
-        var ids = Set(UserDefaults.standard
-            .stringArray(forKey: key) ?? [])
-        ids.remove(entryID.uuidString)
-        UserDefaults.standard.set(Array(ids), forKey: key)
-    }
-    static func owes(_ entryID: UUID) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: key) ?? [])
-            .contains(entryID.uuidString)
-    }
-    /// 记账卫生：条目已不存在的残账整清（与
-    /// OutboxRetryStore.prune 同口径、同 validIDs）
-    static func prune(validEntryIDs: Set<String>) {
-        let ids = Set(UserDefaults.standard
-            .stringArray(forKey: key) ?? [])
-        let kept = ids.intersection(validEntryIDs)
-        guard kept != ids else { return }
-        UserDefaults.standard.set(Array(kept), forKey: key)
-    }
-}
+/// 首轮对账欠账已并入 TurnState 单账（内核1期），
+/// 读写真源 appState.turnState，不再有第二本账。
 
 extension ChatView {
     // MARK: - 发件箱（台账 154／G-04，DESIGN §336）
@@ -95,7 +64,7 @@ extension ChatView {
     /// 的入口，编辑和撤回仍可由上下文菜单处理。
     func canManuallyRetryOutboxEntry(_ entry: ChatEntry) -> Bool {
         guard isOutboxEntry(entry) else { return false }
-        let record = appState.outboxRetry.record(for: entry.id)
+        let record = appState.turnState.record(for: entry.id)
         guard record?.manualOnly != true else { return false }
         switch entry.sendState {
         case .pending, .queued, .uploading, .linking, .failed:
@@ -123,7 +92,7 @@ extension ChatView {
         appState.runLedger.remove(userEntryID: entryID)
         pumpInFlightEntryIDs.remove(entryID)
         submitJobs[entryID] = nil
-        appState.outboxRetry.clear(entryID: entryID)
+        appState.turnState.clear(entryID: entryID)
         entry.sendFailed = false
         // 手点重发与 resendFailedEntry 同口径：清掉旧的全局横幅、重开
         // 发送帧——否则 5xx 旧横幅会盖在新一轮上，用户分不清新旧；
@@ -181,8 +150,8 @@ extension ChatView {
         pendingResendAttachments[entryID] = nil
         outgoingFileUploads[entryID] = nil
         try? stagedSendStore.remove(entryID: entryID)
-        appState.outboxRetry.clear(entryID: entryID)
-        FirstTurnOwedStore.clear(entryID)
+        appState.turnState.clear(entryID: entryID)
+        appState.turnState.clearFirstTurnOwed(entryID)
         let thread = entry.thread ?? currentThread
         // H3 系统 Undo：删条进撤销组（组名「撤回发送」，
         // 供提示条「撤销」钮按名核对栈顶、不错撤）。
@@ -338,7 +307,7 @@ extension ChatView {
             target.clientMessageID = UUID().uuidString
             try? modelContext.save()
         }
-        appState.outboxRetry.clear(entryID: target.id)
+        appState.turnState.clear(entryID: target.id)
         composerStore.sendFlight.launch(entry: target, reduceMotion: reduceMotion)
         resumeOutboxEntry(target)
     }
@@ -459,13 +428,13 @@ extension ChatView {
                 // 待发且无账本＝可同键自动续投
                 if entry.sendState == .pending,
                    !ledgerIDs.contains(entry.id.uuidString) {
-                    appState.outboxRetry.clearManualOnly(
+                    appState.turnState.clearManualOnly(
                         entryID: entry.id)
                 }
-                let record = appState.outboxRetry.record(
+                let record = appState.turnState.record(
                     for: entry.id
                 )
-                let policy = OutboxAutoRetryPolicy.decision(
+                let policy = TurnRetryPolicy.decision(
                     state: entry.sendState, record: record,
                     now: Date()
                 )
@@ -557,7 +526,7 @@ extension ChatView {
                         // 抖动手本点一次抽定（语义 4）：
                         // 退避到期点须全程同值；泵每秒一轮
                         // 重算，若在判定处重抽会翻面
-                        appState.outboxRetry.noteAutoAttempt(
+                        appState.turnState.noteAutoAttempt(
                             entryID: entryID, at: Date(),
                             jitterUnit: Double.random(in: 0...1)
                         )
@@ -600,9 +569,9 @@ extension ChatView {
                     // entries submit in the same run. Only a
                     // retryable failure still blocks for its
                     // backoff (lane decision re-checks).
-                    let policy = OutboxAutoRetryPolicy.decision(
+                    let policy = TurnRetryPolicy.decision(
                         state: entry.sendState,
-                        record: appState.outboxRetry.record(
+                        record: appState.turnState.record(
                             for: entryID),
                         now: Date())
                     if policy == .manualOnly {
@@ -687,9 +656,9 @@ extension ChatView {
     func failureWakeDate(
         entry: ChatEntry, earliestBackoff: Date?
     ) -> Date {
-        let policy = OutboxAutoRetryPolicy.decision(
+        let policy = TurnRetryPolicy.decision(
             state: entry.sendState,
-            record: appState.outboxRetry.record(for: entry.id),
+            record: appState.turnState.record(for: entry.id),
             now: Date()
         )
         if case .backoff(let until) = policy {
@@ -938,7 +907,7 @@ extension ChatView {
             presentSendFailure(kind: .authRejected)
             return .rejected
         }
-        FirstTurnOwedStore.mark(userEntry.id)
+        appState.turnState.markFirstTurnOwed(userEntry.id)
         var textParts = [instructions]
             .compactMap { $0 }.filter { !$0.isEmpty }
         textParts.append(tail.content)
@@ -1024,25 +993,21 @@ extension ChatView {
                         return .stopped
                     }
                     switch event {
-                    case .accepted(let reasoning):
-                        // 受理证据帧即清（2026-12-12
-                        // 362 复查）：run/message 已起
-                        // 或 reasoning 已到，不等首字；
-                        // reasoning 另置思考起点供活动
-                        // 行生成信号
-                        if reasoning, reasoningStartedAt == nil {
+                    case .accepted:
+                        markFirstEvidence()
+                    case .reasoningDelta, .reasoningAvailable:
+                        // 首轮 reasoning 同归约入口：
+                        // delta 累加、available 整块对账
+                        if reasoningStartedAt == nil {
                             reasoningStartedAt = Date()
                         }
                         markFirstEvidence()
-                    case .delta(let delta):
+                        _ = liveTurnStore.applyFirstTurnEvent(
+                            event, now: Self.liveNow)
+                    case .delta, .commentary:
                         markFirstEvidence()
-                        liveTurnStore.appendTextDelta(
-                            delta, now: Self.liveNow)
-                        offerStreamPublish()
-                    case .commentary(let text):
-                        markFirstEvidence()
-                        liveTurnStore.appendTextDelta(
-                            text, now: Self.liveNow)
+                        _ = liveTurnStore.applyFirstTurnEvent(
+                            event, now: Self.liveNow)
                         offerStreamPublish()
                     case .toolProgress:
                         markFirstEvidence()
@@ -1137,10 +1102,10 @@ extension ChatView {
                 modelContext.insert(assistantEntry)
             }
             thread.updatedAt = Date()
-            FirstTurnOwedStore.clear(userEntry.id)
+            appState.turnState.clearFirstTurnOwed(userEntry.id)
             userEntry.markSendState(.delivered, in: modelContext)
             optimisticAttachments.removeValue(forKey: userEntry.id)
-            appState.outboxRetry.clear(entryID: userEntry.id)
+            appState.turnState.clear(entryID: userEntry.id)
             appState.runLedger.remove(userEntryID: userEntry.id)
             try? modelContext.save()
             finishRunPresentation(failed: false)
@@ -1149,7 +1114,7 @@ extension ChatView {
         appState.runLedger.remove(userEntryID: userEntry.id)
         // 只有明确终局（run 已执行失败/受理前拒绝）
         // 到这里；未知态已在对账环停泊，永不落此面
-        FirstTurnOwedStore.clear(userEntry.id)
+        appState.turnState.clearFirstTurnOwed(userEntry.id)
         let terminalKind: SendFailureKind = preClaimRefusal
             ? .authRejected : .runGeneric
         markTurnFailed(entry: userEntry, failureKind: terminalKind)
@@ -1211,7 +1176,7 @@ extension ChatView {
             return .prepareFailed
         }
         let submissionID = ensureIdempotencyKey(for: userEntry)
-        if FirstTurnOwedStore.owes(userEntry.id) {
+        if appState.turnState.owesFirstTurn(userEntry.id) {
             return await performAPIFirstTurn(
                 thread: thread, tail: tail,
                 sessionID: sessionID, userEntry: userEntry,
@@ -1441,7 +1406,7 @@ extension ChatView {
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 BusyModeStore.setBadge(.steered, for: userEntry.id)
                 userEntry.markSendState(.delivered, in: modelContext)
-                appState.outboxRetry.clear(entryID: userEntry.id)
+                appState.turnState.clear(entryID: userEntry.id)
                 return .accepted
             case .park:
                 appState.runLedger.remove(userEntryID: userEntry.id)
@@ -1460,7 +1425,7 @@ extension ChatView {
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 BusyModeStore.setBadge(.steered, for: userEntry.id)
                 userEntry.markSendState(.delivered, in: modelContext)
-                appState.outboxRetry.clear(entryID: userEntry.id)
+                appState.turnState.clear(entryID: userEntry.id)
                 showNotice(
                     L10n.string("当前任务已接收插话"),
                     tier: .brief
@@ -2014,8 +1979,8 @@ extension ChatView {
             pendingResendAttachments[entryID] = nil
             outgoingFileUploads[entryID] = nil
             try? stagedSendStore.remove(entryID: entryID)
-            appState.outboxRetry.clear(entryID: entryID)
-            FirstTurnOwedStore.clear(entryID)
+            appState.turnState.clear(entryID: entryID)
+            appState.turnState.clearFirstTurnOwed(entryID)
             if let live = thread.entries.first(
                 where: { $0.id == entryID }) {
                 modelContext.delete(live)
@@ -2478,12 +2443,15 @@ extension ChatView {
             appState.liveActivityPhrase = "处理中"
         }
         guard let admissionID = entry.runID else { return .endedIdle }
+        if let uid = UUID(uuidString: entry.userEntryID) {
+            appState.turnState.advance(
+                entryID: uid, to: .running, at: Date())
+        }
         appState.startGatewaySyncIfNeeded()
         _ = await appState.gatewaySync.attach(
             storedSessionID: entry.sessionID)
         let owner = appState.accountGeneration
         var received = false
-        var lastDeltaSegment: Int?
         var liveToolStack: [(id: String, phrase: String, category: ToolCardCategory)] = []
         // approval/clarify server request 与事件流并行接
         let requestTask = Task { @MainActor in
@@ -2518,16 +2486,8 @@ extension ChatView {
                     appState.runLedger.upsert(ledger)
                 }
             }
-            if let segment = event.segment {
-                if case .messageDelta(let text) = segment,
-                   let offset = event.envelope?.deltaOffset {
-                    liveTurnStore.segmentReducer.applyDelta(
-                        text, offset: offset, now: Self.liveNow)
-                } else {
-                    liveTurnStore.segmentReducer.apply(
-                        segment, now: Self.liveNow)
-                }
-            }
+            // 内核1期同入口：事件只经 reducer 归约
+            // 一次，影子 fold 已整删
             if let rowID = event.userRowID,
                let userEntry = thread.entries.first(
                    where: { $0.id.uuidString == entry.userEntryID }),
@@ -2549,38 +2509,23 @@ extension ChatView {
                 }
                 continue
             }
-            switch envelope.event {
-            case .contentDelta(let delta):
-                if !delta.isEmpty {
-                    // 段号递增＝新段（interim/工具后）：
-                    // 先封旧段，offset 归零才不误剪
-                    if let seg = envelope.deltaSegment {
-                        if let last = lastDeltaSegment, seg != last {
-                            sealStreamSegment()
-                        }
-                        lastDeltaSegment = seg
-                    }
-                    liveTurnStore.appendTextDelta(
-                        delta, now: Self.liveNow,
-                        phase: envelope.textPhase,
-                        offset: envelope.deltaOffset)
-                    offerStreamPublish()
-                    noteRunReplying(toolsIdle: liveToolStack.isEmpty)
-                }
-            case .interim(let text):
-                liveTurnStore.applyInterim(text, now: Self.liveNow)
+            let effect = liveTurnStore.applyEvent(
+                envelope, now: Self.liveNow)
+            switch effect {
+            case .textGrew:
+                offerStreamPublish()
+                noteRunReplying(toolsIdle: liveToolStack.isEmpty)
+            case .structureChanged:
                 flushStreamPublish()
-            case .interimBoundary:
-                sealStreamSegment()
-            case .reasoningPreview(let text):
+            case .reasoning:
                 if reasoningStartedAt == nil {
                     reasoningStartedAt = Date()
                 }
-                liveTurnStore.applyStepReasoning(
-                    text, now: Self.liveNow)
                 if liveToolStack.isEmpty,
                    activeRunApproval == nil, activeRunClarify == nil {
-                    setLivePhrase("思考中")
+                    // 文案单派生：running+思考活跃才思考中
+                    setLivePhrase(TurnState(phase: .running)
+                        .statusText(reasoningActive: true))
                 }
             case .toolStarted(let id, let name, let preview):
                 appendLiveToolCard(id: id, name: name, preview: preview)
@@ -2607,15 +2552,19 @@ extension ChatView {
                 if Self.isIdentityMutatingTool(name, preview: preview) {
                     Task { await appState.refreshIdentitySurfaces(force: true) }
                 }
-            case .approvalRequest(let prompt):
+            case .approval(let prompt):
                 if activeRunApproval?.requestID != prompt.requestID {
                     sealStreamSegment()
                 }
                 appState.runLedger.setApproval(
                     prompt, runID: admissionID, sequence: envelope.seq)
-                appState.liveActivityPhrase = "需要批准"
+                if let uid = UUID(uuidString: entry.userEntryID) {
+                    appState.turnState.advance(
+                        entryID: uid, to: .waitingApproval, at: Date())
+                }
+                appState.liveActivityPhrase = TurnState(phase: .waitingApproval).statusText()
                 Haptics.impact(.medium)
-            case .approvalResponded(let requestID, let choice):
+            case .approvalDone(let requestID, let choice):
                 if let id = requestID ?? activeRunApproval?.requestID {
                     let confirmed = choice.flatMap {
                         ["once", "session", "always", "deny"].contains($0)
@@ -2632,32 +2581,24 @@ extension ChatView {
                         decidedChoice: confirmed,
                         confirmedRecord: snapshot)
                 }
-            case .clarifyRequest(let prompt):
+            case .clarify(let prompt):
                 if activeRunClarify?.requestID != prompt.requestID {
                     sealStreamSegment()
                 }
                 activeRunClarify = prompt
-                appState.liveActivityPhrase = "等待选择"
+                appState.liveActivityPhrase = TurnState(phase: .waitingChoice).statusText()
                 Haptics.impact(.light)
-            case .clarifyResponded:
+            case .clarifyDone:
                 activeRunClarify = nil
-            case .filePart(let part):
-                liveTurnStore.appendFile(part, now: Self.liveNow)
+            case .file:
+                break
             case .terminal(let kind, let output):
                 appState.runLedger.clearApproval(
                     runID: admissionID, sequence: envelope.seq)
                 appState.liveActivityPhrase = nil
                 activeRunClarify = nil
                 terminalOutputHint = output
-                if kind == .completed {
-                    if let output, !output.isEmpty {
-                        liveTurnStore.applyTerminalOutput(
-                            output, now: Self.liveNow)
-                    }
-                    liveTurnStore.settle(now: Self.liveNow)
-                } else {
-                    liveTurnStore.closeAll(now: Self.liveNow)
-                }
+                // 终局部件定格已在归约入口同帧完成
                 flushStreamPublish()
                 runMachine.apply(.statusTerminal(kind))
                 // 结束时序治本（2026-12-12，照 HQ）：
@@ -2675,7 +2616,7 @@ extension ChatView {
                 settleRunFromStatusOutput(
                     thread: thread, entry: entry)
                 return .received
-            case .other:
+            case .none:
                 break
             }
         }
@@ -2717,7 +2658,7 @@ extension ChatView {
                 sealStreamSegment()
             }
             appState.runLedger.setApproval(prompt, runID: admissionID)
-            appState.liveActivityPhrase = "需要批准"
+            appState.liveActivityPhrase = TurnState(phase: .waitingApproval).statusText()
             Haptics.impact(.medium)
         } else if request.method == "clarify" {
             let questions = params["questions"] as? [[String: Any]] ?? []
@@ -2736,7 +2677,7 @@ extension ChatView {
                 appState.runLedger.setClarify(
                     prompt, runID: admissionID)
             }
-            appState.liveActivityPhrase = "等待选择"
+            appState.liveActivityPhrase = TurnState(phase: .waitingChoice).statusText()
             Haptics.impact(.light)
         }
     }
@@ -3486,7 +3427,7 @@ extension ChatView {
             // 真终态落定成功——本条重试记账在此单点
             // 清（按条目 id、不扫线程）；失败支不许
             // 清（账留着钉死准入）
-            appState.outboxRetry.clear(entryID: userEntry.id)
+            appState.turnState.clear(entryID: userEntry.id)
         }
         let endDate = Date()
         // Background tools are stored for the turn's details sheet.

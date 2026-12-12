@@ -12,14 +12,14 @@ import Foundation
 /// 按大厂标准）：退避中的未受理失败（POST 被拒、
 /// 上传/链接等准备段失败，有钟）仍堵住其后条目
 /// 的首次提交——泵停在失败条上等自动重试到点；
-/// 钉死类失败头（OutboxAutoRetryPolicy 的 manualOnly，无钟、无自动
+/// 钉死类失败头（TurnRetryPolicy 的 manualOnly，无钟、无自动
 /// 重试）不再堵泵——跳过它、后条照常提交，该条保
 /// 留重发/取消，保序只保未失败消息的顺序。已受理条目
 /// （账本在席）不堵：它们已在服务端 FIFO 内按序排班，
 /// 与本地提交序无关。
 ///
 /// 判定材料由 App 层组装（账本在席与否、失败自
-/// 动重试是否到点走 OutboxAutoRetryPolicy 单源），
+/// 动重试是否到点走 TurnRetryPolicy 单源），
 /// 本文件只算账、可单测钉死。
 public enum SubmissionLane {
 

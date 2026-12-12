@@ -16,7 +16,11 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
     /// 口径解析为 .ignored 丢弃，模型思考多久
     /// 发送中挂多久。reasoning 为真时调用方另
     /// 置思考起点。
-    case accepted(reasoning: Bool)
+    case accepted
+    /// 首轮 reasoning 同归约入口（内核1期）：delta
+    /// 累加、available 整块对账，文本不再丢弃
+    case reasoningDelta(String)
+    case reasoningAvailable(String)
     case delta(String)
     case commentary(String)
     case toolProgress(name: String)
@@ -39,7 +43,8 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
         switch self {
         case .completed, .runFailed, .failed, .done:
             return true
-        case .accepted, .delta, .commentary,
+        case .accepted, .reasoningDelta, .reasoningAvailable,
+             .delta, .commentary,
              .toolProgress, .ignored:
             return false
         }
@@ -57,10 +62,17 @@ public enum APIFirstTurnSSE {
         switch event {
         case "run.started", "message.started",
              "assistant.started":
-            return .accepted(reasoning: false)
+            return .accepted
+        case "reasoning.available":
+            let text = payload["text"] as? String ?? ""
+            return text.isEmpty
+                ? .accepted : .reasoningAvailable(text)
         case "assistant.reasoning", "reasoning.delta",
-             "reasoning.available", "thinking.delta":
-            return .accepted(reasoning: true)
+             "thinking.delta":
+            let text = payload["text"] as? String
+                ?? payload["delta"] as? String ?? ""
+            return text.isEmpty
+                ? .accepted : .reasoningDelta(text)
         case "assistant.delta":
             let delta = payload["delta"] as? String ?? ""
             return delta.isEmpty ? .ignored : .delta(delta)
@@ -70,7 +82,7 @@ public enum APIFirstTurnSSE {
         case "tool.started", "tool.completed", "tool.failed",
              "tool.progress":
             let name = payload["tool_name"] as? String ?? ""
-            return name.isEmpty ? .accepted(reasoning: false) : .toolProgress(name: name)
+            return name.isEmpty ? .accepted : .toolProgress(name: name)
         case "assistant.completed":
             return .completed(
                 content: payload["content"] as? String ?? "",

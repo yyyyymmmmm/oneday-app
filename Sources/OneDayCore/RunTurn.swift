@@ -106,7 +106,10 @@ public enum RunStreamEvent: Sendable, Equatable {
     case toolCompleted(
         id: String, name: String, preview: String, failed: Bool
     )
-    case reasoningPreview(String)
+    /// reasoning 增量（累加）与整块快照（对账替换本步）
+    /// 分家（内核1期）：旧同进替换入口互相覆盖
+    case reasoningDelta(String)
+    case reasoningAvailable(String)
     /// 文件部件到达（`message.part`，part.type ==
     /// "file"）：引用已齐，客户端即渲染文件卡、
     /// 下载走独立传输，不等流结束
@@ -573,7 +576,7 @@ public enum RunLedger {
 /// 本留席交对账，绝不许冒充明确拒绝摘账标失败。
 /// 本分型只是「单次尝试内的传输手段」（语义
 /// 2）：不持独立预算、不增发件箱次数账，条目一
-/// 生的自动预算只在 OutboxAutoRetryPolicy 一本账
+/// 生的自动预算只在 TurnRetryPolicy 一本账
 public enum RunSubmitRetry {
     public enum Classification: Sendable {
         case notSentOffline

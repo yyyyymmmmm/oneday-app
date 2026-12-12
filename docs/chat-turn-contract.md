@@ -143,3 +143,27 @@ events, status polling and control endpoints are deleted from Sources.
 - File upload defaults to no-overwrite: same-name pre-check failure
   cancels the upload, server 409 returns to the overwrite confirmation,
   and `overwrite:true` is sent only after the user confirms.
+
+## Single ledger + single event reducer (kernel phase 1, 1.0.32/367)
+
+- One `TurnState` ledger per user turn (`TurnStateStore`, key
+  `turnState.records`): phase (queued/running/waiting-approval/
+  waiting-choice/reconciling/unknown/stopping/terminal), queue /
+  model-run / whole-turn durations recorded separately, auto-retry
+  record and first-turn reconciliation debt folded in. The two old
+  stores are deleted; legacy keys are imported once on init and
+  removed, never dual-written.
+- Status text has a single derivation (`TurnState.statusText`):
+  思考中 only while the model is running with reasoning active;
+  reconciling, unknown, waiting-approval/choice, queued and
+  stopping each report themselves.
+- One event-reducer entry (`TurnEventReducer`) for WS live frames,
+  HTTP first-turn SSE, reconnect replay and history readback:
+  `reasoning.delta` accumulates, `reasoning.available` reconciles
+  the current step as a whole block; the two never share a replace
+  entry. Summary, tool and final-answer parts stay separate; with
+  no server summary the settled row never shows raw reasoning.
+  The write-only shadow segment fold in the live path is deleted.
+- Reasoning-effort depth distinguishes locally selected vs
+  server-applied: applied is recorded only after a successful
+  server sync, and the badge/sheet say 待生效 until they match.

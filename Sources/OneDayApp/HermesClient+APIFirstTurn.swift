@@ -80,7 +80,7 @@ extension HermesClient {
                     // 口径。旧口径等首个 SSE 帧，代理
                     // 缓冲/工具轮无正文帧时「发送中」
                     // 挂满整轮（先生 ZIP 条 101 秒实证）
-                    continuation.yield(.accepted(reasoning: false))
+                    continuation.yield(.accepted)
                     var eventName = ""
                     var dataLines: [String] = []
                     func flushFrame() {

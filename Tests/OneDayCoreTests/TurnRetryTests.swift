@@ -6,7 +6,7 @@ import XCTest
 /// §336）：状态×记账的判定矩阵、退避算术、次数上
 /// 限与人工接管标记逐格钉死——drain 的行为全由
 /// 本矩阵决定，矩阵错即全链错
-final class OutboxAutoRetryTests: XCTestCase {
+final class TurnRetryTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
     private func decision(
@@ -15,11 +15,11 @@ final class OutboxAutoRetryTests: XCTestCase {
         lastAttemptSecondsAgo: TimeInterval? = nil,
         manualOnly: Bool = false,
         kind: SendFailureKind? = nil
-    ) -> OutboxAutoRetryPolicy.Decision {
+    ) -> TurnRetryPolicy.Decision {
         let record = (attempts == 0 && lastAttemptSecondsAgo == nil
                       && !manualOnly && kind == nil)
             ? nil
-            : OutboxRetryRecord(
+            : TurnRetryState(
                   attempts: attempts,
                   lastAttemptAt: lastAttemptSecondsAgo.map {
                       now.addingTimeInterval(-$0)
@@ -27,7 +27,7 @@ final class OutboxAutoRetryTests: XCTestCase {
                   manualOnly: manualOnly,
                   lastFailureKind: kind
               )
-        return OutboxAutoRetryPolicy.decision(
+        return TurnRetryPolicy.decision(
             state: state, record: record, now: now
         )
     }
@@ -177,7 +177,7 @@ final class OutboxAutoRetryTests: XCTestCase {
         XCTAssertEqual(
             decision(
                 .failed,
-                attempts: OutboxAutoRetryPolicy.maxAutoAttempts,
+                attempts: TurnRetryPolicy.maxAutoAttempts,
                 lastAttemptSecondsAgo: 86_400
             ),
             .manualOnly
@@ -201,40 +201,40 @@ final class OutboxAutoRetryTests: XCTestCase {
     }
 
     func testBackoffSecondsProgressionAndCap() {
-        XCTAssertEqual(OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 0), 0)
-        XCTAssertEqual(OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 1), 30)
-        XCTAssertEqual(OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 2), 60)
-        XCTAssertEqual(OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 3), 120)
-        XCTAssertEqual(OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 4), 240)
+        XCTAssertEqual(TurnRetryPolicy.backoffSeconds(afterAttempts: 0), 0)
+        XCTAssertEqual(TurnRetryPolicy.backoffSeconds(afterAttempts: 1), 30)
+        XCTAssertEqual(TurnRetryPolicy.backoffSeconds(afterAttempts: 2), 60)
+        XCTAssertEqual(TurnRetryPolicy.backoffSeconds(afterAttempts: 3), 120)
+        XCTAssertEqual(TurnRetryPolicy.backoffSeconds(afterAttempts: 4), 240)
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 5),
-            OutboxAutoRetryPolicy.maxBackoffSeconds
+            TurnRetryPolicy.backoffSeconds(afterAttempts: 5),
+            TurnRetryPolicy.maxBackoffSeconds
         )
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(afterAttempts: 20),
-            OutboxAutoRetryPolicy.maxBackoffSeconds
+            TurnRetryPolicy.backoffSeconds(afterAttempts: 20),
+            TurnRetryPolicy.maxBackoffSeconds
         )
     }
 
     func testRecordCodableRoundTrip() throws {
-        let record = OutboxRetryRecord(
+        let record = TurnRetryState(
             attempts: 2, lastAttemptAt: now, manualOnly: true
         )
         let data = try JSONEncoder().encode(record)
         let decoded = try JSONDecoder().decode(
-            OutboxRetryRecord.self, from: data
+            TurnRetryState.self, from: data
         )
         XCTAssertEqual(decoded, record)
     }
 
     func testRecordCodableWithFailureKind() throws {
-        let record = OutboxRetryRecord(
+        let record = TurnRetryState(
             attempts: 1, lastAttemptAt: now, manualOnly: false,
             lastFailureKind: .serverRejected
         )
         let data = try JSONEncoder().encode(record)
         let decoded = try JSONDecoder().decode(
-            OutboxRetryRecord.self, from: data
+            TurnRetryState.self, from: data
         )
         XCTAssertEqual(decoded, record)
         XCTAssertEqual(decoded.lastFailureKind, .serverRejected)
@@ -246,7 +246,7 @@ final class OutboxAutoRetryTests: XCTestCase {
         // 失败连坐
         let json = #"{"attempts":2,"manualOnly":false}"#
         let decoded = try JSONDecoder().decode(
-            OutboxRetryRecord.self, from: Data(json.utf8)
+            TurnRetryState.self, from: Data(json.utf8)
         )
         XCTAssertEqual(decoded.attempts, 2)
         XCTAssertNil(decoded.lastFailureKind)
@@ -258,10 +258,10 @@ final class OutboxAutoRetryTests: XCTestCase {
         attempts: Int,
         elapsed: TimeInterval,
         jitterUnit: Double?
-    ) -> OutboxAutoRetryPolicy.Decision {
-        OutboxAutoRetryPolicy.decision(
+    ) -> TurnRetryPolicy.Decision {
+        TurnRetryPolicy.decision(
             state: .failed,
-            record: OutboxRetryRecord(
+            record: TurnRetryState(
                 attempts: attempts,
                 lastAttemptAt: now.addingTimeInterval(-elapsed),
                 lastBackoffJitterUnit: jitterUnit
@@ -274,39 +274,39 @@ final class OutboxAutoRetryTests: XCTestCase {
         // 名义档是不动地板：抽签再低也不许压到 30s
         // 以下（压短＝把等待还回去，正是死循环方向）
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 1, jitterUnit: 0
             ), 30
         )
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 1, jitterUnit: 1
             ), 45
         )
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 2, jitterUnit: 1
             ), 90
         )
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 3, jitterUnit: 1
             ), 180
         )
         // 封顶档以 300s 为名义上限，抽满最迟 450s
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 5, jitterUnit: 1
             ), 450
         )
         // 越界抽签夹到 0…1
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 1, jitterUnit: 7
             ), 45
         )
         XCTAssertEqual(
-            OutboxAutoRetryPolicy.backoffSeconds(
+            TurnRetryPolicy.backoffSeconds(
                 afterAttempts: 1, jitterUnit: -7
             ), 30
         )
@@ -332,12 +332,12 @@ final class OutboxAutoRetryTests: XCTestCase {
         // 提交泵约每秒一轮：同一条账反复判定，
         // 到期点必须一次抽定、不许翻面（否则退避
         // 等于失效，点回立即重投）
-        let record = OutboxRetryRecord(
+        let record = TurnRetryState(
             attempts: 2,
             lastAttemptAt: now.addingTimeInterval(-60),
             lastBackoffJitterUnit: 1
         )
-        let first = OutboxAutoRetryPolicy.decision(
+        let first = TurnRetryPolicy.decision(
             state: .failed, record: record, now: now
         )
         XCTAssertEqual(first, .backoff(
@@ -345,7 +345,7 @@ final class OutboxAutoRetryTests: XCTestCase {
         ))
         for _ in 0..<50 {
             XCTAssertEqual(
-                OutboxAutoRetryPolicy.decision(
+                TurnRetryPolicy.decision(
                     state: .failed, record: record, now: now
                 ),
                 first
@@ -371,12 +371,12 @@ final class OutboxAutoRetryTests: XCTestCase {
     }
 
     func testRecordCodableRoundTripKeepsJitter() throws {
-        let record = OutboxRetryRecord(
+        let record = TurnRetryState(
             attempts: 1, lastAttemptAt: now,
             lastBackoffJitterUnit: 0.42
         )
         let decoded = try JSONDecoder().decode(
-            OutboxRetryRecord.self,
+            TurnRetryState.self,
             from: try JSONEncoder().encode(record)
         )
         XCTAssertEqual(decoded.lastBackoffJitterUnit, 0.42)

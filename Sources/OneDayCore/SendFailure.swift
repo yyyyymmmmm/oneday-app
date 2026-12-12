@@ -9,7 +9,7 @@ import Foundation
 /// 凭据/模型拒与网络抖动同等待遇全进自动重试名
 /// 单；呈现层没有成因可读，只能一句「服务器没能
 /// 处理」包打天下。本文件把成因收成一处：失败落
-/// 点必写 kind 进发件箱重试账（OutboxRetryRecord.
+/// 点必写 kind 进发件箱重试账（TurnRetryState.
 /// lastFailureKind），政策准入、呈现投影、文案取
 /// 词全从 kind 一处出，不许再有第二本账。
 ///

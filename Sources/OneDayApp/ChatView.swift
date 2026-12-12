@@ -3035,7 +3035,7 @@ struct ChatView: View {
             displayScale: UIScreen.main.scale,
             ledger: rowStateLedger,
             hubStore: appState.sharedHubStore(),
-            outboxRetry: appState.outboxRetry,
+            turnState: appState.turnState,
             agentDisplayName: appState.agentDisplayName,
             emptyStateAvatarSize: avatarTier
                 .emptyStatePointSize
@@ -4017,7 +4017,7 @@ struct ChatView: View {
                     )
                 }
             } catch {
-                FirstTurnOwedStore.clear(newEntry.id)
+                appState.turnState.clearFirstTurnOwed(newEntry.id)
                 modelContext.delete(newEntry)
                 try? stagedSendStore.remove(
                     entryID: newEntry.id
@@ -4039,7 +4039,7 @@ struct ChatView: View {
                 return
             }
             for entry in tail {
-                FirstTurnOwedStore.clear(entry.id)
+                appState.turnState.clearFirstTurnOwed(entry.id)
                 modelContext.delete(entry)
             }
             try? modelContext.save()
@@ -4158,7 +4158,7 @@ struct ChatView: View {
             // FailedEntry 同式清标记进队列态、由
             // launchTurn 接管推进
             for entry in segment {
-                FirstTurnOwedStore.clear(entry.id)
+                appState.turnState.clearFirstTurnOwed(entry.id)
                 modelContext.delete(entry)
             }
             userEntry.markSendState(.failed, in: modelContext)
@@ -5935,7 +5935,7 @@ struct ChatView: View {
     func failedStatusRow(
         for entry: ChatEntry
     ) -> some View {
-        let kind = appState.outboxRetry
+        let kind = appState.turnState
             .record(for: entry.id)?.lastFailureKind ?? .unknown
         let copy = SendFailureCopy.message(kind: kind)
         HStack(spacing: OneDayMetrics.spacingS) {
@@ -6067,8 +6067,8 @@ struct ChatView: View {
                   other.createdAt < entry.createdAt else {
                 return false
             }
-            let record = appState.outboxRetry.record(for: other.id)
-            if case .backoff = OutboxAutoRetryPolicy.decision(
+            let record = appState.turnState.record(for: other.id)
+            if case .backoff = TurnRetryPolicy.decision(
                 state: other.sendState, record: record, now: Date()
             ) {
                 return true

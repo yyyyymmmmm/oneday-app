@@ -22,8 +22,9 @@ final class ChatLiveTurnStore {
     var machine = RunTurnStateMachine()
     var reasoningStartedAt: Date?
     @ObservationIgnored var lastEventSeq = -1
-    /// Canonical part fold (live == history RowBuilder input).
-    @ObservationIgnored var segmentReducer = SegmentReducer()
+    /// 事件归约同入口（内核1期）：WS/首轮/补帧事件
+    /// 只经 reducer.apply 进部件账，影子 fold 整删
+    @ObservationIgnored var reducer = TurnEventReducer()
     @ObservationIgnored private var queue = StreamingSmoothQueue()
     @ObservationIgnored private var queuedPartID: String?
     @ObservationIgnored private var publishedStructure = -1
@@ -73,7 +74,10 @@ final class ChatLiveTurnStore {
     /// Card fences per text part (same extract as history;
     /// open part only yields complete fences)
     @ObservationIgnored private(set) var publishedCardsSnapshot: [String: [CardFence]] = [:]
-    @ObservationIgnored private(set) var turnParts = OrderedTurnParts()
+    @ObservationIgnored var turnParts: OrderedTurnParts {
+        get { reducer.parts }
+        set { reducer.parts = newValue }
+    }
     /// 结构快照：行构建与行高估算的输入，只在结构/
     /// 过程变化时整体拷贝，正文逐字增长不碰
     @ObservationIgnored private(set) var structureParts: [TurnPart] = []
@@ -95,8 +99,7 @@ final class ChatLiveTurnStore {
     }
 
     func reset() {
-        segmentReducer = SegmentReducer()
-        turnParts.reset()
+        reducer.reset()
         publishedText = ""
         publishedSegments = [:]
         queue.reset()
@@ -204,6 +207,34 @@ final class ChatLiveTurnStore {
     private func refreshTextFlag() {
         let has = !publishedSegmentsSnapshot.isEmpty
         if hasPublishedText != has { hasPublishedText = has }
+    }
+
+    /// 同入口归约：事件进 reducer 后按副作用同步
+    /// 观察面；调用方只处理呈现副作用
+    @discardableResult
+    func applyEvent(
+        _ envelope: RunEventEnvelope, now: TimeInterval
+    ) -> TurnEventReducer.Effect {
+        let effect = reducer.apply(envelope, now: now)
+        switch effect {
+        case .textGrew: syncStructure()
+        case .none: break
+        default: syncProcess()
+        }
+        return effect
+    }
+
+    @discardableResult
+    func applyFirstTurnEvent(
+        _ event: APIFirstTurnEvent, now: TimeInterval
+    ) -> TurnEventReducer.Effect {
+        let effect = reducer.applyFirstTurn(event, now: now)
+        switch effect {
+        case .textGrew: syncStructure()
+        case .none: break
+        default: syncProcess()
+        }
+        return effect
     }
 
     func appendThinking(_ delta: String, now: TimeInterval) {

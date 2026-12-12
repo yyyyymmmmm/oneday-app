@@ -29,7 +29,9 @@ final class HermesEventReplayTests: XCTestCase {
                 turn.applyInterim(text, now: now)
             case .interimBoundary:
                 turn.sealCurrentText(now: now)
-            case .reasoningPreview(let text):
+            case .reasoningDelta(let text):
+                turn.appendThinking(text, now: now)
+            case .reasoningAvailable(let text):
                 turn.applyStepReasoning(text, now: now)
             case .toolStarted(let id, let name, _):
                 _ = turn.sealCurrentText(now: now)

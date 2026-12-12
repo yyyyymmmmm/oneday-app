@@ -3,8 +3,7 @@ import Foundation
 /// 台账 154／G-04 发件箱自动重发策略（DESIGN §336）：
 /// 纯判定层——给定条目的发送状态与本条的自动重试
 /// 记账，回答「现在能不能自动再发」。网络与落盘动
-/// 作在 App 层（ChatView 的 drain 与 OutboxRetry-
-/// Store），本文件只算账、可单测钉死。
+/// 作在 App 层（ChatView 的 drain 与 TurnStateStore），本文件只算账、可单测钉死。
 ///
 /// 与 §237 的分工（单一判定源在本策略）：ChatSend-
 /// State.mayAutoResume 只述「未落定瞬态可由恢复逻
@@ -20,7 +19,7 @@ import Foundation
 /// 段/运行面失败一律钉死；记账点在自动重投执行完
 /// 毕后（App 层泵落点），清账点只在运行轴落定成
 /// 功/撤回/编辑重投（受理不清账）。
-public struct OutboxRetryRecord: Codable, Equatable, Sendable {
+public struct TurnRetryState: Codable, Equatable, Sendable {
     /// 已执行的自动重试次数（手点重发不计、不清）。
     /// 清账点全集（发送失败机制包·语义 1 收敛）：
     /// ①运行轴落定成功 ②用户撤回/删除 ③用户编辑
@@ -70,7 +69,7 @@ public struct OutboxRetryRecord: Codable, Equatable, Sendable {
     }
 }
 
-public enum OutboxAutoRetryPolicy {
+public enum TurnRetryPolicy {
     /// 失败态自动重试上限：3 次（首发不算自动重试；
     /// 3 次自动重试仍失败即回落手点，红叹号与动作
     /// 面的手动入口恒在）
@@ -97,7 +96,7 @@ public enum OutboxAutoRetryPolicy {
 
     public static func decision(
         state: ChatSendState?,
-        record: OutboxRetryRecord?,
+        record: TurnRetryState?,
         now: Date
     ) -> Decision {
         guard let state, state.remainsInQueue else {

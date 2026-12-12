@@ -79,9 +79,14 @@ final class ReasoningEffortStore {
 
     private static let overridesKey = "oneday.reasoning.effort.overrides.v1"
     private static let fastModelsKey = "oneday.reasoning.fast.models.v1"
+    private static let appliedKey = "oneday.reasoning.effort.applied.v1"
 
     /// modelName -> ReasoningEffortLevel
+    /// 本机已选（用户选了即记，未必已到服务器）
     var overrides: [String: ReasoningEffortLevel] = [:]
+    /// 服务器已生效（同步成功才记；与已选不一致时
+    /// 界面明示两档，不许把本机选择冒充已生效）
+    var appliedOverrides: [String: ReasoningEffortLevel] = [:]
     /// 开启 Fast 低延迟通道的模型集合
     var fastModels: Set<String> = []
     var isSyncing = false
@@ -99,9 +104,26 @@ final class ReasoningEffortStore {
         fastModels.contains(model)
     }
 
+    func appliedEffort(for model: String) -> ReasoningEffortLevel? {
+        appliedOverrides[model]
+    }
+
+    /// 深度档状态文案：区分本机已选/服务器已生效
+    func effortStatusText(for model: String) -> String {
+        let selected = effort(for: model)
+        guard let applied = appliedOverrides[model] else {
+            return "本机已选 \(selected.title)，服务器尚未生效"
+        }
+        return applied == selected
+            ? "服务器已生效 \(applied.title)"
+            : "本机已选 \(selected.title)，服务器已生效 \(applied.title)"
+    }
+
     func summaryBadge(for model: String) -> String {
         let level = effort(for: model).title
-        return isFastEnabled(for: model) ? "\(level) · Fast" : level
+        let base = appliedOverrides[model] == effort(for: model)
+            ? level : "\(level)（待生效）"
+        return isFastEnabled(for: model) ? "\(base) · Fast" : base
     }
 
     func setEffort(_ level: ReasoningEffortLevel, for model: String) {
@@ -133,6 +155,8 @@ final class ReasoningEffortStore {
         do {
             try await appState.applyDashboardConfig(patch
             )
+            appliedOverrides = overrides
+            save()
             lastSyncMessage = "已同步至 Hermes 服务端（\(effort(for: model).title)\(isFastEnabled(for: model) ? " + Fast" : "")）"
             Haptics.success()
         } catch {
@@ -145,6 +169,10 @@ final class ReasoningEffortStore {
            let decoded = try? JSONDecoder().decode([String: ReasoningEffortLevel].self, from: data) {
             overrides = decoded
         }
+        if let data = UserDefaults.standard.data(forKey: Self.appliedKey),
+           let decoded = try? JSONDecoder().decode([String: ReasoningEffortLevel].self, from: data) {
+            appliedOverrides = decoded
+        }
         if let list = UserDefaults.standard.stringArray(forKey: Self.fastModelsKey) {
             fastModels = Set(list)
         }
@@ -155,6 +183,9 @@ final class ReasoningEffortStore {
             UserDefaults.standard.set(data, forKey: Self.overridesKey)
         }
         UserDefaults.standard.set(Array(fastModels), forKey: Self.fastModelsKey)
+        if let data = try? JSONEncoder().encode(appliedOverrides) {
+            UserDefaults.standard.set(data, forKey: Self.appliedKey)
+        }
     }
 }
 
@@ -183,7 +214,7 @@ struct ReasoningEffortSheet: View {
                 symbol: "brain.head.profile",
                 tint: currentEffort.tint,
                 title: "推理强度与 Fast 档位",
-                subtitle: "只调整 \(modelName) 的思考深度。",
+                subtitle: "只调整 \(modelName) 的思考深度。\(store.effortStatusText(for: modelName))",
                 statusText: store.summaryBadge(for: modelName),
                 statusTone: isFast ? .warning : .healthy
             )

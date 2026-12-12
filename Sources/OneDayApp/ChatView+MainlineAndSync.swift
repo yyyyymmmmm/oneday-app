@@ -1923,7 +1923,7 @@ extension ChatView {
     /// 文件载荷在场时暂存供重发补传。成功落定清标记
     /// 在 applySettledTurn，重发启动清标记在 resend-
     /// FailedEntry。
-    /// 发送失败机制包：成因同点落账（outboxRetry.
+    /// 发送失败机制包：成因同点落账（turnState.
     /// setFailureKind）——政策准入与呈现投影的唯一
     /// 材料；旧落点不记成因，成因只活在各出口的局
     /// 部变量里，政策只能看状态、呈现只能拼整句。
@@ -1937,7 +1937,7 @@ extension ChatView {
         // §237：失败标记走统一状态写口（sendStateRaw
         // 与 sendFailed 同步落盘，不许再散写）
         entry.markSendState(.failed, in: modelContext)
-        appState.outboxRetry.setFailureKind(
+        appState.turnState.setFailureKind(
             entryID: entry.id, kind: failureKind
         )
         if !filePayloads.isEmpty {

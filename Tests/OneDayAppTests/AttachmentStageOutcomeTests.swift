@@ -87,23 +87,21 @@ final class AttachmentStageOutcomeTests: XCTestCase {
     }
 }
 
-/// FirstTurnOwed 记账卫生钉测（逻辑总图③）：
-/// prune 按 validIDs 整清残账、活账保留。
-final class FirstTurnOwedPruneTests: XCTestCase {
+/// 首轮欠账单账钉测（内核1期）：欠账位记在
+/// TurnState 单账，pruneOwed 按 validIDs 整清残账、
+/// 活账保留。
+final class TurnStateOwedPruneTests: XCTestCase {
+    @MainActor
     func testPruneDropsDeadEntriesKeepsLive() {
+        let store = TurnStateStore(persisted: false)
         let live = UUID()
         let dead = UUID()
-        FirstTurnOwedStore.mark(live)
-        FirstTurnOwedStore.mark(dead)
-        defer {
-            FirstTurnOwedStore.clear(live)
-            FirstTurnOwedStore.clear(dead)
-        }
-        XCTAssertTrue(FirstTurnOwedStore.owes(live))
-        XCTAssertTrue(FirstTurnOwedStore.owes(dead))
-        FirstTurnOwedStore.prune(
-            validEntryIDs: [live.uuidString])
-        XCTAssertTrue(FirstTurnOwedStore.owes(live))
-        XCTAssertFalse(FirstTurnOwedStore.owes(dead))
+        store.markFirstTurnOwed(live)
+        store.markFirstTurnOwed(dead)
+        XCTAssertTrue(store.owesFirstTurn(live))
+        XCTAssertTrue(store.owesFirstTurn(dead))
+        store.pruneOwed(validEntryIDs: [live.uuidString])
+        XCTAssertTrue(store.owesFirstTurn(live))
+        XCTAssertFalse(store.owesFirstTurn(dead))
     }
 }

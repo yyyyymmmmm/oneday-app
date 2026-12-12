@@ -495,7 +495,7 @@ extension AppState {
             }
             userEntry.markSendState(.delivered, in: context)
             // 落定成功清本条重试记账（单点、按条目）
-            outboxRetry.clear(entryID: userEntry.id)
+            turnState.clear(entryID: userEntry.id)
         }
         let endDate = Date()
         for (index, card) in settled.toolCards.enumerated() {
@@ -656,7 +656,7 @@ extension AppState {
             where: { $0.id.uuidString == entry.userEntryID }
         ) else { return }
         userEntry.markSendState(.failed, in: context)
-        outboxRetry.setFailureKind(
+        turnState.setFailureKind(
             entryID: userEntry.id,
             kind: SendFailureKind.classify(run: failure)
         )

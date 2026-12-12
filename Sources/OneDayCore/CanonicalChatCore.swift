@@ -424,7 +424,7 @@ public enum CanonicalEventParser {
                 envelope(.other(name: type))
             } else {
                 event.segment = .reasoningDelta(text)
-                envelope(.reasoningPreview(text))
+                envelope(.reasoningDelta(text))
             }
         case "reasoning.available":
             let text = str("text") ?? ""
@@ -432,7 +432,7 @@ public enum CanonicalEventParser {
                 envelope(.other(name: type))
             } else {
                 event.segment = .reasoningAvailable(text)
-                envelope(.reasoningPreview(text))
+                envelope(.reasoningAvailable(text))
             }
         case "tool.start":
             let id = str("tool_id") ?? ""

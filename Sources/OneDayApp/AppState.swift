@@ -939,7 +939,7 @@ final class AppState {
     /// 后靠它恢复对账（ChatView 驱动消费）
     private(set) var runLedger: RunLedgerStore
     /// 发件箱自动重试记账（台账 154，DESIGN §336）
-    private(set) var outboxRetry: OutboxRetryStore
+    private(set) var turnState: TurnStateStore
     /// 推送登记（总表 138，DESIGN §397）：远程推送的
     /// App 侧准备面——登记状态机＋令牌快照＋就绪报告；
     /// RootView 三处与伴生探测同拍 synchronize
@@ -1165,16 +1165,16 @@ final class AppState {
         let sideChatsStore = SideChatStore(persisted: false)
         let ledgerStore = SessionLedger(persisted: false)
         let runLedgerStore = RunLedgerStore(persisted: false)
-        let outboxRetryStore = OutboxRetryStore(persisted: false)
+        let turnStateStore = TurnStateStore(persisted: false)
         sideChats = sideChatsStore
         sessionLedger = ledgerStore
         runLedger = runLedgerStore
-        outboxRetry = outboxRetryStore
+        turnState = turnStateStore
         localStore = LocalStoreCoordinator(
             sessionLedger: ledgerStore,
             sideChats: sideChatsStore,
             runLedger: runLedgerStore,
-            outboxRetry: outboxRetryStore,
+            turnState: turnStateStore,
             isPersisted: false
         )
         deviceSession = DeviceSessionController()
@@ -1826,9 +1826,9 @@ final class AppState {
         sessionLedger = SessionLedger(defaults: defaults, identityStore: defaults == nil ? MemoryIdentityValueStore() : KeychainIdentityValueStore(prefix: keyPrefix))
         sideChats = SideChatStore(defaults: defaults)
         runLedger = RunLedgerStore(defaults: defaults)
-        outboxRetry = OutboxRetryStore(defaults: defaults)
+        turnState = TurnStateStore(defaults: defaults)
         localStore = LocalStoreCoordinator(sessionLedger: sessionLedger, sideChats: sideChats,
-                                          runLedger: runLedger, outboxRetry: outboxRetry, isPersisted: defaults != nil)
+                                          runLedger: runLedger, turnState: turnState, isPersisted: defaults != nil)
         sessionDeletions.ledger = sessionLedger
     }
 
@@ -2053,7 +2053,7 @@ final class AppState {
     /// 并递增恢复代次通知 ChatView 立即自动排空之前卡住的待发消息。
     func noteCredentialsRecovered() {
         gatewayAuthIssueMessage = nil
-        outboxRetry.clearAuthRejectedRecords()
+        turnState.clearAuthRejectedRecords()
         credentialsRecoveredEpoch += 1
     }
 

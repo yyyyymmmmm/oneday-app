@@ -275,7 +275,7 @@ final class ChatFailKeepPinTests: XCTestCase {
         // 管辖，本钉不钉 kind 值）；记录对象存在不作断言，
         // 只钉残余口径——首投不记自动尝试。判读见
         // release-0510-stale-ledger-triage-20261125.md。
-        let staleRecord = appState.outboxRetry.record(for: pendingID)
+        let staleRecord = appState.turnState.record(for: pendingID)
         XCTAssertEqual(
             staleRecord?.attempts ?? 0, 0,
             "账本滞留期首投被记了自动尝试次数"
@@ -315,7 +315,7 @@ final class ChatFailKeepPinTests: XCTestCase {
         await mountRoot(container: container, appState: appState)
 
         // §451 记账口径：提交泵首投不记自动尝试
-        // （OutboxAutoRetryPolicy 本义「首发不算
+        // （TurnRetryPolicy 本义「首发不算
         // 自动重试」，§419 drain 经重发口记账的旧
         // 探针自此失效）——派发探针改看失败落点
         // 本身：派发真跑到未受理失败、原位落失败态
@@ -371,7 +371,7 @@ final class ChatFailKeepPinTests: XCTestCase {
         await mountRoot(container: container, appState: appState)
 
         let attempted = await pollUntil(seconds: 10) {
-            (appState.outboxRetry.record(for: failedID)?
+            (appState.turnState.record(for: failedID)?
                 .attempts ?? 0) >= 1
         }
         XCTAssertTrue(

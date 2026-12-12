@@ -151,7 +151,7 @@ final class ChatSendConfirmPinTests: XCTestCase {
             envelope.timestamp = Double(seq)
             store.recordProgress(envelope, entry: entry, config: config)
         }
-        ingest(2, .reasoningPreview("thinking"))
+        ingest(2, .reasoningDelta("thinking"))
         ingest(3, .contentDelta("hello"))
         XCTAssertEqual(store.pendingTurns.count, 1)
         XCTAssertTrue(store.receipts.isEmpty)

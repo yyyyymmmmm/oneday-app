@@ -6,7 +6,7 @@ import OneDayCore
 /// 收口客户端本地持久化边界：
 /// - 凭据与票据：`KeychainStore`（已迁至 KeychainAccess）
 /// - 会话账本与旁聊态：`SessionLedger` / `SideChatStore`
-/// - 在途任务与发件箱：`RunLedgerStore` / `OutboxRetryStore`
+/// - 在途任务与发件箱：`RunLedgerStore` / `TurnStateStore`
 /// - 强类型本地偏好：`AppPreferences`
 /// 视图层与 AppState 通过单一入口协调状态与清理生命周期，消除多头散落写入。
 @MainActor
@@ -14,20 +14,20 @@ final class LocalStoreCoordinator {
     let sessionLedger: SessionLedger
     let sideChats: SideChatStore
     let runLedger: RunLedgerStore
-    let outboxRetry: OutboxRetryStore
+    let turnState: TurnStateStore
     let isPersisted: Bool
 
     init(
         sessionLedger: SessionLedger,
         sideChats: SideChatStore,
         runLedger: RunLedgerStore,
-        outboxRetry: OutboxRetryStore,
+        turnState: TurnStateStore,
         isPersisted: Bool
     ) {
         self.sessionLedger = sessionLedger
         self.sideChats = sideChats
         self.runLedger = runLedger
-        self.outboxRetry = outboxRetry
+        self.turnState = turnState
         self.isPersisted = isPersisted
     }
 

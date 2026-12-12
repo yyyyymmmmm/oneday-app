@@ -154,13 +154,13 @@ enum ChatNativeRowFacetSnapshotter {
         for entry: ChatEntry,
         ledger: ChatRowStateLedger,
         hubStore: AgentHubStore,
-        outboxRetry: OutboxRetryStore? = nil,
+        turnState: TurnStateStore? = nil,
         optionsCard: OptionsCardHeightInput? = nil,
         vaultCards: [VaultCardHeightInput] = []
     ) -> ChatNativeRowFacets {
         var facets = ChatNativeRowFacets()
         if entry.sendFailed,
-           let kind = outboxRetry?.record(for: entry.id)?
+           let kind = turnState?.record(for: entry.id)?
             .lastFailureKind {
             facets.failureKinds[entry.id] = kind
         }

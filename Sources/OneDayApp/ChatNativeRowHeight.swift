@@ -68,7 +68,7 @@ struct ChatNativeRowHeightComposer {
     /// 活读源（适配器形态在席；量测台形态为 nil）
     let ledger: ChatRowStateLedger?
     let hubStore: AgentHubStore?
-    let outboxRetry: OutboxRetryStore?
+    let turnState: TurnStateStore?
     let agentDisplayName: String
     let emptyStateAvatarSize: CGFloat
     /// 环境原值（量测工单按此重建核心）
@@ -97,7 +97,7 @@ struct ChatNativeRowHeightComposer {
         displayScale: CGFloat,
         ledger: ChatRowStateLedger,
         hubStore: AgentHubStore,
-        outboxRetry: OutboxRetryStore? = nil,
+        turnState: TurnStateStore? = nil,
         agentDisplayName: String,
         emptyStateAvatarSize: CGFloat
     ) {
@@ -112,7 +112,7 @@ struct ChatNativeRowHeightComposer {
         self.displayScale = displayScale
         self.ledger = ledger
         self.hubStore = hubStore
-        self.outboxRetry = outboxRetry
+        self.turnState = turnState
         self.agentDisplayName = agentDisplayName
         self.emptyStateAvatarSize = emptyStateAvatarSize
         self.screenWidth = screenWidth
@@ -142,7 +142,7 @@ struct ChatNativeRowHeightComposer {
         self.displayScale = displayScale
         self.ledger = nil
         self.hubStore = nil
-        self.outboxRetry = nil
+        self.turnState = nil
         self.agentDisplayName = agentDisplayName
         self.emptyStateAvatarSize = emptyStateAvatarSize
         self.screenWidth = screenWidth
@@ -742,7 +742,7 @@ struct ChatNativeRowHeightComposer {
                 .entryFacets(
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
-                    outboxRetry: outboxRetry,
+                    turnState: turnState,
                     optionsCard: optionsCard,
                     vaultCards: vaultCards
                 )
@@ -1183,9 +1183,9 @@ struct ChatNativeRowHeightComposer {
     private func facetFailureKind(
         for entryID: UUID
     ) -> SendFailureKind {
-        if let outboxRetry {
+        if let turnState {
             return MainActor.assumeIsolated {
-                outboxRetry.record(for: entryID)?
+                turnState.record(for: entryID)?
                     .lastFailureKind ?? .unknown
             }
         }
@@ -3420,7 +3420,7 @@ struct ChatNativeRowHeightComposer {
                 .entryFacets(
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
-                    outboxRetry: outboxRetry,
+                    turnState: turnState,
                     optionsCard: optionsCard,
                     vaultCards: vaultCards
                 )
@@ -3484,7 +3484,7 @@ struct ChatNativeRowHeightComposer {
                 .entryFacets(
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
-                    outboxRetry: outboxRetry,
+                    turnState: turnState,
                     optionsCard: optionsCard,
                     vaultCards: vaultCards
                 )

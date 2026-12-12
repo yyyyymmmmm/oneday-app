@@ -33,23 +33,25 @@ final class APIFirstTurnTests: XCTestCase {
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
                 event: "run.started", data: "{}"),
-            .accepted(reasoning: false))
+            .accepted)
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
                 event: "message.started", data: "{}"),
-            .accepted(reasoning: false))
+            .accepted)
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
-                event: "assistant.reasoning", data: "{}"),
-            .accepted(reasoning: true))
+                event: "assistant.reasoning",
+                data: #"{"text":"想"}"#),
+            .reasoningDelta("想"))
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
-                event: "reasoning.delta", data: "{}"),
-            .accepted(reasoning: true))
+                event: "reasoning.available",
+                data: #"{"text":"整块"}"#),
+            .reasoningAvailable("整块"))
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
                 event: "tool.started", data: "{}"),
-            .accepted(reasoning: false))
+            .accepted)
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
                 event: "unknown.frame", data: "{}"),
@@ -76,7 +78,7 @@ final class APIFirstTurnTests: XCTestCase {
             .failed(message: "x").endsStream)
         XCTAssertTrue(APIFirstTurnEvent.done.endsStream)
         XCTAssertFalse(APIFirstTurnEvent
-            .accepted(reasoning: false).endsStream)
+            .accepted.endsStream)
         XCTAssertFalse(APIFirstTurnEvent
             .delta("x").endsStream)
         XCTAssertFalse(APIFirstTurnEvent
