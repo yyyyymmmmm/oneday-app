@@ -115,7 +115,7 @@ final class ChatEngine {
         for task in outboxWakeTasks.values { task.cancel() }
         consumeTask?.cancel(); sendTask?.cancel()
         submitPumpThreads = []; submitPumpTasks = [:]
-        submitPumpGenerations = []; submitPumpRecheckThreads = []
+        submitPumpGenerations = [:]; submitPumpRecheckThreads = []
         consumeTask = nil; sendTask = nil
         pumpInFlightEntryIDs = []; submitJobs = [:]
         sendDeliveryStartedAt = [:]
