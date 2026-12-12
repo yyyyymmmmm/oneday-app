@@ -362,6 +362,8 @@ struct SettingsView: View {
         Section {
             navRow(icon: "brain.head.profile", title: L10n.string("记忆"), route: .agent(.memory))
             navRow(icon: "person.crop.circle", title: L10n.string("档案"), route: .profiles)
+            navRow(icon: "shippingbox", title: L10n.string("部署中心"), route: .quickDeploy)
+                .accessibilityIdentifier("settings.deployment")
             valueNavRow(icon: "cpu", title: L10n.string("模型与服务商"), value: identityStyleLabel, route: .models)
                 .accessibilityIdentifier("settings.models")
         } header: {
@@ -472,11 +474,10 @@ struct SettingsView: View {
             ]
         case .runtime:
             [
-                .init(title: L10n.string("部署中心"), symbol: "shippingbox", route: .quickDeploy),
                 .init(title: L10n.string("工具集"), symbol: "wrench.and.screwdriver", route: .agent(.toolsets)),
                 .init(title: L10n.string("定时任务"), symbol: "clock.arrow.2.circlepath", route: .agent(.cron)),
                 .init(title: L10n.string("主会话"), symbol: "link", route: .mainSession),
-                .init(title: L10n.string("插件"), symbol: "shippingbox", route: .agent(.plugins)),
+                .init(title: L10n.string("Hermes 插件"), symbol: "puzzlepiece.extension", route: .agent(.plugins)),
                 .init(title: L10n.string("导入"), symbol: "square.and.arrow.down.on.square", route: .externalSessionImport)
             ]
         case .security:

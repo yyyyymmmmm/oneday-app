@@ -668,35 +668,12 @@ final class SettingsSheetLocaleTests: XCTestCase {
         app.launch()
         app.buttons["drawer.open"].firstMatch.tap()
         app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("部署中心", app: app)
+        XCTAssertTrue(app.navigationBars["部署中心"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["导入本地包"].firstMatch.waitForExistence(timeout: 8))
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 8))
         tapSettingsRow("开发者", app: app)
-        // 分组目录口径（2026-12-05）：开发者页分组
-        // 已改默认展开的 Section、紧凑菜单（「运行」）
-        // 前提退役——部署包行直达，不再先点开菜单
-        tapSettingsRow("部署包", app: app)
-        let scope = app.buttons.containing(.staticText, identifier: "安装范围").firstMatch
-        XCTAssertTrue(scope.waitForExistence(timeout: 8))
-        scope.tap()
-        XCTAssertTrue(app.navigationBars["安装范围"].waitForExistence(timeout: 8))
-        app.buttons["完成"].firstMatch.tap()
-        let manifest = app.buttons["查看安装清单"].firstMatch
-        XCTAssertTrue(manifest.waitForExistence(timeout: 8))
-        manifest.tap()
-        XCTAssertTrue(app.navigationBars["安装清单"].waitForExistence(timeout: 8))
-        // 逐层回退并等落定（转场期点按会被吞，实跑
-        // 实证：单点 Back 后目标页 8 秒未呈）——每层
-        // 点后等目标标题，未呈重试、最多三轮
-        for title in ["部署包", "开发者"] {
-            for _ in 0..<3
-            where !app.navigationBars[title].exists {
-                app.navigationBars.buttons["BackButton"]
-                    .firstMatch.tap()
-                _ = app.navigationBars[title]
-                    .waitForExistence(timeout: 3)
-            }
-            XCTAssertTrue(
-                app.navigationBars[title].exists,
-                "回退到「\(title)」页失败")
-        }
         // 定时任务行点按重试（转场落定前点按会被吞，
         // 实跑实证单点后 8 秒未呈页）
         for _ in 0..<3
