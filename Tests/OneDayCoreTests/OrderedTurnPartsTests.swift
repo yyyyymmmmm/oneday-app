@@ -20,13 +20,12 @@ final class OrderedTurnPartsTests: XCTestCase {
         turn.appendThinking("先查网关", now: 0)
         XCTAssertEqual(turn.parts.map(\.kind), [.thinking])
         XCTAssertEqual(
-            turn.activity(liveTitle: "核验网关"),
-            .thinking(title: "核验网关"))
-        XCTAssertTrue(
-            turn.activity(liveTitle: "核验网关").rendersAsRow)
+            turn.activity(),
+            .thinking(title: "先查网关"))
+        XCTAssertTrue(turn.activity().rendersAsRow)
     }
 
-    func testToolStateBeatsTitle() {
+    func testToolStateBeatsThinking() {
         var turn = OrderedTurnParts()
         turn.appendThinking("先查", now: 0)
         turn.appendTextDelta("我先查一下", now: 1)
@@ -34,7 +33,7 @@ final class OrderedTurnPartsTests: XCTestCase {
         XCTAssertEqual(
             turn.parts.map(\.kind), [.thinking, .narration, .tool])
         XCTAssertEqual(turn.parts[1].status, .completed)
-        guard case .tool = turn.activity(liveTitle: "标题") else {
+        guard case .tool = turn.activity() else {
             return XCTFail("工具期应派生工具活动")
         }
     }

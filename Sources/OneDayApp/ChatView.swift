@@ -896,9 +896,6 @@ struct ChatView: View {
     /// 现状态退役——分享单改由中间页内的动作触发
     @State var fileOpenTarget: FileOpenTarget?
     /// §452.6：聊天侧 QuickLook 直达呈示项
-    /// 思考折叠行展开账（2026-12-12 先生令：行内
-    /// 展开、删 sheet）：键＝折叠行键，直播与落定同账
-    @State private var expandedTurnStepKeys: Set<String> = []
     @State var chatQuickLookItem: ChatQuickLookItem?
     /// §452.6：聊天侧兜底页呈示目标
     @State var chatFallbackTarget: FileOpenTarget?
@@ -4018,6 +4015,7 @@ struct ChatView: View {
                     )
                 }
             } catch {
+                FirstTurnOwedStore.clear(newEntry.id)
                 modelContext.delete(newEntry)
                 try? stagedSendStore.remove(
                     entryID: newEntry.id
@@ -4039,6 +4037,7 @@ struct ChatView: View {
                 return
             }
             for entry in tail {
+                FirstTurnOwedStore.clear(entry.id)
                 modelContext.delete(entry)
             }
             try? modelContext.save()
@@ -4157,6 +4156,7 @@ struct ChatView: View {
             // FailedEntry 同式清标记进队列态、由
             // launchTurn 接管推进
             for entry in segment {
+                FirstTurnOwedStore.clear(entry.id)
                 modelContext.delete(entry)
             }
             userEntry.markSendState(.failed, in: modelContext)
@@ -4484,7 +4484,7 @@ struct ChatView: View {
         _ summary: TurnStepsSummary, styleKey: String, live: Bool = false,
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
-        let expanded = expandedTurnStepKeys.contains(summary.key)
+        let expanded = rowStateLedger.expansionOverride(for: summary.key) ?? false
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(live)
@@ -4526,11 +4526,7 @@ struct ChatView: View {
                     Button {
                         Haptics.selection()
                         withAnimation(MotionTokens.disclosure) {
-                            if expanded {
-                                expandedTurnStepKeys.remove(summary.key)
-                            } else {
-                                expandedTurnStepKeys.insert(summary.key)
-                            }
+                            rowStateLedger.setExpansion(!expanded, for: summary.key)
                         }
                     } label: {
                         HStack(spacing: OneDayMetrics.spacingXS) {
@@ -4735,14 +4731,13 @@ struct ChatView: View {
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
         let key = "activity-\(liveStreamRowKey())"
-        let expanded = expandedTurnStepKeys.contains(key)
+        let expanded = rowStateLedger.expansionOverride(for: key) ?? false
         let steps = ProcessInlineStep.activitySteps(from: liveTurnStore.structureParts)
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(expanded)
         let label = Self.activityPhaseLabel(activity)
         revision.addText(label)
-        revision.addText(liveTurnStore.liveTitle)
         for step in steps {
             revision.addText(step.id)
             revision.addText(step.text)
@@ -4765,11 +4760,7 @@ struct ChatView: View {
                     expanded: expanded, steps: steps,
                     onToggle: steps.isEmpty ? nil : {
                         withAnimation(MotionTokens.disclosure) {
-                            if expanded {
-                                expandedTurnStepKeys.remove(key)
-                            } else {
-                                expandedTurnStepKeys.insert(key)
-                            }
+                            rowStateLedger.setExpansion(!expanded, for: key)
                         }
                     },
                     startedAt: reasoningStartedAt

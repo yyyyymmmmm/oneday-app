@@ -480,7 +480,11 @@ struct OneDayPluginSetupView: View {
         }
         switch store.state {
         case .ready(let version):
-            return "版本 \(version)，动态和点子都在用它。"
+            let base = "版本 \(version)，动态和点子都在用它。"
+            if let summary = store.unavailableSummary {
+                return base + summary + "。"
+            }
+            return base
         case .installedDisabled:
             return "插件已经在你的 Hermes 上，只是还没启用。启用后动态和点子就能用。"
         case .updateAvailable(let current, let target):

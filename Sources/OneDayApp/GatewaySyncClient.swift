@@ -1415,19 +1415,39 @@ final class GatewaySyncClient {
                                 params: params).isResult
     }
 
+    /// 附件暂存三分：已暂存／明确拒绝（带拒绝码，
+    /// 调用方只认 session_read_only 换路）／未知
+    /// （传输中断、回文残缺、attach 未成——停泊同路
+    /// 重试，不许冒充只读换 API 首轮）
+    enum AttachmentStageOutcome<Value> {
+        case staged(Value)
+        case refused(code: String)
+        case unknown
+    }
+
     /// 结构化附件：图片字节经 image.attach_bytes 上传，
     /// submit 只带 attachments[{path,mime}]。
     func attachImageBytes(storedSessionID: String, base64: String)
-        async -> CanonicalAttachment? {
+        async -> AttachmentStageOutcome<CanonicalAttachment> {
         guard let session = await attach(storedSessionID: storedSessionID)
-        else { return nil }
+        else { return .unknown }
         var params = CanonicalWire.params(
             .imageAttachBytes, sessionID: session.runtimeID)
         params["content_base64"] = base64
-        guard let r = await rpcResult(.imageAttachBytes, params: params),
-              let path = r["path"] as? String else { return nil }
-        return CanonicalAttachment(
-            path: path, mime: r["mime"] as? String ?? "image/jpeg")
+        switch await rpcOutcome(
+            method: CanonicalVerb.imageAttachBytes.rawValue,
+            params: params) {
+        case .result(let r):
+            guard let path = r["path"] as? String
+            else { return .unknown }
+            return .staged(CanonicalAttachment(
+                path: path,
+                mime: r["mime"] as? String ?? "image/jpeg"))
+        case .refused(let refusal):
+            return .refused(code: refusal.code)
+        case .unknown:
+            return .unknown
+        }
     }
 
     /// 非图片文件暂存：官方 file.attach 把已上传文件
@@ -1438,17 +1458,26 @@ final class GatewaySyncClient {
     /// 相对/绝对路径、text/plain/octet-stream 全拒；
     /// file.attach+api_text 引用实测读到原文）。
     func attachFile(storedSessionID: String, path: String)
-        async -> String? {
+        async -> AttachmentStageOutcome<String> {
         guard let session = await attach(storedSessionID: storedSessionID)
-        else { return nil }
+        else { return .unknown }
         var params = CanonicalWire.params(
             .fileAttach, sessionID: session.runtimeID)
         params["path"] = path
-        guard let r = await rpcResult(.fileAttach, params: params),
-              r["attached"] as? Bool == true,
-              let ref = r["ref_text"] as? String, !ref.isEmpty
-        else { return nil }
-        return ref
+        switch await rpcOutcome(
+            method: CanonicalVerb.fileAttach.rawValue,
+            params: params) {
+        case .result(let r):
+            guard r["attached"] as? Bool == true,
+                  let ref = r["ref_text"] as? String,
+                  !ref.isEmpty
+            else { return .unknown }
+            return .staged(ref)
+        case .refused(let refusal):
+            return .refused(code: refusal.code)
+        case .unknown:
+            return .unknown
+        }
     }
 
     // MARK: - 工具

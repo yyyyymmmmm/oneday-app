@@ -15,8 +15,7 @@ import SwiftUI
 /// 细粒度订阅：`@Observable` 按属性追踪。部件数组本体
 /// 不进观察面（正文逐字增长只写它，不惊动列表）；观察
 /// 面只有结构代次（行增删开闭）、过程代次（思考/工具
-/// 步变化）、已发布正文快照（逐字，只文字视图订）与
-/// 滚动标题。
+/// 步变化）与已发布正文快照（逐字，只文字视图订）。
 @Observable
 @MainActor
 final class ChatLiveTurnStore {
@@ -64,11 +63,6 @@ final class ChatLiveTurnStore {
     /// 过程代次：思考原文/工具步变化（活动行展开区订）
     private(set) var processGeneration = 0
 
-    /// 滚动标题（直播期思考的一行动态标题）：轮询
-    /// 写入、活动行订阅。nil＝无标题，活动行回落
-    /// 微光推理尾巴
-    private(set) var liveTitle: String?
-
     // MARK: 非观察面
 
     /// 有序部件数组本体（单一真源）
@@ -84,8 +78,6 @@ final class ChatLiveTurnStore {
     /// 过程变化时整体拷贝，正文逐字增长不碰
     @ObservationIgnored private(set) var structureParts: [TurnPart] = []
     @ObservationIgnored private var lastToken = ""
-    /// 已上屏标题的 seq：只增不减，不增不换
-    @ObservationIgnored private var liveTitleSeq = 0
 
     // MARK: 部件读口（事件处理用，不进观察面）
 
@@ -99,10 +91,7 @@ final class ChatLiveTurnStore {
     /// 活动派生（活动行成行与否的唯一判据）：终条在流
     /// 为 replying、不成行——气泡下不再挂状态行
     func activity() -> TurnActivity {
-        turnParts.activity(
-            liveTitle: liveTitle,
-            hasPublishedText: hasOpenPublishedText
-        )
+        turnParts.activity(hasPublishedText: hasOpenPublishedText)
     }
 
     func reset() {
@@ -123,31 +112,8 @@ final class ChatLiveTurnStore {
         isFirstBatch = true
         structureParts = []
         lastToken = ""
-        liveTitle = nil
-        liveTitleSeq = 0
         structureGeneration += 1
         processGeneration += 1
-    }
-
-    /// 滚动标题落账：只收带标题且 seq 递增的响应；
-    /// generating 的空标题、absent/failed、重复 seq
-    /// 一律不写——已上屏标题不因空响应消失、不回退。
-    /// resettingSeq＝门认领到新一轮：先清旧轮标题与
-    /// seq 基线（旧标题不许在新轮赖着），再按守卫
-    /// 收本响应
-    func applyLiveTitle(
-        _ response: ThinkingLiveTitleResponse,
-        resettingSeq: Bool = false
-    ) {
-        if resettingSeq {
-            liveTitleSeq = 0
-            liveTitle = nil
-        }
-        guard let title = response.title, !title.isEmpty,
-              response.seq > liveTitleSeq
-        else { return }
-        liveTitleSeq = response.seq
-        liveTitle = title
     }
 
     /// Smooth only the open text part. Sealed text is published in full once per structure change.

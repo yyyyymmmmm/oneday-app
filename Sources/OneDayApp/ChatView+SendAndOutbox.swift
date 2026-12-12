@@ -35,6 +35,15 @@ enum FirstTurnOwedStore {
         (UserDefaults.standard.stringArray(forKey: key) ?? [])
             .contains(entryID.uuidString)
     }
+    /// 记账卫生：条目已不存在的残账整清（与
+    /// OutboxRetryStore.prune 同口径、同 validIDs）
+    static func prune(validEntryIDs: Set<String>) {
+        let ids = Set(UserDefaults.standard
+            .stringArray(forKey: key) ?? [])
+        let kept = ids.intersection(validEntryIDs)
+        guard kept != ids else { return }
+        UserDefaults.standard.set(Array(kept), forKey: key)
+    }
 }
 
 extension ChatView {
@@ -173,6 +182,7 @@ extension ChatView {
         outgoingFileUploads[entryID] = nil
         try? stagedSendStore.remove(entryID: entryID)
         appState.outboxRetry.clear(entryID: entryID)
+        FirstTurnOwedStore.clear(entryID)
         let thread = entry.thread ?? currentThread
         // H3 系统 Undo：删条进撤销组（组名「撤回发送」，
         // 供提示条「撤销」钮按名核对栈顶、不错撤）。
@@ -1266,7 +1276,8 @@ extension ChatView {
         // 成 16000 字种子。现行：先投原会话，吃
         // session_read_only 拒绝再走 API 边同 id 首轮
         // （下方 refused 分支，先生令主线不新开）；
-        // 附件暂存失败同理走 API 边原始带入。
+        // 附件暂存只认明确 session_read_only 才同路
+        // 走 API 边，其余失败停泊同路重试（下）。
         var didAPIFirstTurn = false
         var attached: GatewaySyncClient.AttachedSession
         // 暖连接删强制快照往返（2026-12-12 发送慢
@@ -1319,42 +1330,59 @@ extension ChatView {
         // 文件走官方 file.attach 暂存、@file: 引用进
         // api_text（结构化 attachments 带文件必吃
         // 4001，NAS v1.0.2 实测，见 GatewaySyncClient
-        // attachFile）。暂存失败有声停发，不静默丢文件
+        // attachFile）。暂存失败分型（2026-12-12 逻辑
+        // 总图⑤）：只认明确 session_read_only（只读存
+        // 量必拒、实测）才走 API 边同 id 首轮原始带
+        // 入；其余拒绝/未知一律停泊同路重试——暂存失
+        // 败不证明会话只读，盲目换 API 首轮会把附件
+        // 形态与受理账全换一条路。停泊口径同 attach
+        // 未知：摘账、回待发、泵带钟同键续投，暂存
+        // 重跑幂等（同路径重暂存）
         var attachments: [CanonicalAttachment] = []
         var fileRefs: [String] = []
-        // 暂存失败先判只读存量：file.attach 在只读
-        // 会话必拒 session_read_only（实测），走 API
-        // 边同 id 首轮原始带入，不切新会话、不丢附件
-        while true {
-            attachments = []
-            fileRefs = []
-            var stageFailed = false
-            for path in filePaths {
-                if let ref = await appState.gatewaySync.attachFile(
-                    storedSessionID: sessionID, path: path) {
-                    fileRefs.append(ref)
-                } else { stageFailed = true }
+        var stageRefusalCodes: [String] = []
+        var stageFailed = false
+        for path in filePaths {
+            switch await appState.gatewaySync.attachFile(
+                storedSessionID: sessionID, path: path) {
+            case .staged(let ref):
+                fileRefs.append(ref)
+            case .refused(let code):
+                stageFailed = true
+                stageRefusalCodes.append(code)
+            case .unknown:
+                stageFailed = true
             }
-            for image in images {
-                if let uploaded = await appState.gatewaySync
-                    .attachImageBytes(
-                        storedSessionID: sessionID,
-                        base64: image.base64EncodedString()) {
-                    attachments.append(uploaded)
-                } else { stageFailed = true }
+        }
+        for image in images {
+            switch await appState.gatewaySync
+                .attachImageBytes(
+                    storedSessionID: sessionID,
+                    base64: image.base64EncodedString()) {
+            case .staged(let uploaded):
+                attachments.append(uploaded)
+            case .refused(let code):
+                stageFailed = true
+                stageRefusalCodes.append(code)
+            case .unknown:
+                stageFailed = true
             }
-            if !stageFailed { break }
-            // 暂存失败（只读存量必拒 session_read_only，
-            // 实测）：不切新会话，用户本条连同原始附件
-            // 走 API 边同 id 首轮（图片多模态直带、文件
-            // @file: 引用进文本，见 performAPIFirstTurn）
-            return await performAPIFirstTurn(
-                thread: thread, tail: tail,
-                sessionID: sessionID, userEntry: userEntry,
-                submissionID: submissionID,
-                instructions: instructions,
-                model: modelName, provider: choice.providerField,
-                images: images, filePaths: filePaths)
+        }
+        if stageFailed {
+            if stageRefusalCodes.contains("session_read_only") {
+                return await performAPIFirstTurn(
+                    thread: thread, tail: tail,
+                    sessionID: sessionID, userEntry: userEntry,
+                    submissionID: submissionID,
+                    instructions: instructions,
+                    model: modelName, provider: choice.providerField,
+                    images: images, filePaths: filePaths)
+            }
+            ChatDiagTrace.record(
+                "attachment_stage_parked: codes=\(stageRefusalCodes)")
+            appState.runLedger.remove(userEntryID: userEntry.id)
+            userEntry.markPendingSend(in: modelContext)
+            return .offlineParked
         }
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString }
@@ -1991,6 +2019,7 @@ extension ChatView {
             outgoingFileUploads[entryID] = nil
             try? stagedSendStore.remove(entryID: entryID)
             appState.outboxRetry.clear(entryID: entryID)
+            FirstTurnOwedStore.clear(entryID)
             if let live = thread.entries.first(
                 where: { $0.id == entryID }) {
                 modelContext.delete(live)
@@ -2043,6 +2072,7 @@ extension ChatView {
             }
         )
         appState.outboxRetry.prune(validEntryIDs: validIDs)
+        FirstTurnOwedStore.prune(validEntryIDs: validIDs)
         // 旧工单/旧泵标记清理（发送中残留治本）：
         // 条目已送达/已失败/已不存在的工单与泵标记
         // 当场摘除，头部发送中只认真在飞
