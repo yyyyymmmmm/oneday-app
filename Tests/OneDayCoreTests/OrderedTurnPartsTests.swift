@@ -266,7 +266,8 @@ final class OrderedTurnPartsLegacySemanticsTests: XCTestCase {
         turn.appendTextDelta("命令", now: 0, offset: 0)
         turn.appendTextDelta("命令", now: 1, offset: 0)
         turn.appendTextDelta("令行", now: 2, offset: 1)
-        XCTAssertEqual(turn.currentText, "命令令行")
+        // offset=1：令与已有第二字重叠剪除，只补行
+        XCTAssertEqual(turn.currentText, "命令行")
     }
 
 }
