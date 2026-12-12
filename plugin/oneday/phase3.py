@@ -1,8 +1,9 @@
 """Phase 3 plugin surfaces: card fence (agent tool), memory CRUD,
-device-tool wait-v1 leases. Stdlib only, documented context only.
+targeted device leases. Stdlib only, documented context only.
 """
 from __future__ import annotations
-import json, time, uuid
+from datetime import datetime
+import json, re, time, uuid
 
 ALLOWED_CARD_KINDS = {"file", "list", "map", "schedule", "letter",
                       "image_pick", "product", "hotel", "flight"}
@@ -15,10 +16,14 @@ def ensure(db):
     CREATE TABLE IF NOT EXISTS memory_entries(
       id TEXT PRIMARY KEY, target TEXT NOT NULL, content TEXT NOT NULL,
       created_at REAL NOT NULL, updated_at REAL NOT NULL);
-    CREATE TABLE IF NOT EXISTS device_requests(
-      request_id TEXT PRIMARY KEY, tool TEXT NOT NULL, params TEXT NOT NULL,
-      status TEXT NOT NULL, result TEXT, created_at REAL NOT NULL,
-      expires_at REAL NOT NULL, claimed_at REAL);
+    CREATE TABLE IF NOT EXISTS device_installations(
+      installation TEXT PRIMARY KEY, grants TEXT NOT NULL, last_seen REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS device_leases(
+      request_id TEXT PRIMARY KEY, installation TEXT NOT NULL, tool TEXT NOT NULL,
+      params TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at REAL NOT NULL,
+      expires_at REAL NOT NULL, claim_id TEXT, write_key TEXT, required_grant TEXT NOT NULL,
+      UNIQUE(installation, write_key));
+    CREATE INDEX IF NOT EXISTS leases_by_device ON device_leases(installation,status,created_at);
     """)
     db.commit()
 
@@ -43,8 +48,7 @@ def validate_card(card):
         raise ValueError("card id required (<=128 chars)")
     if kind not in ALLOWED_CARD_KINDS:
         raise ValueError(
-            f"kind {kind!r} is not a static card; options go through "
-            "clarify, connect through connection.request")
+            f"kind {kind!r} is not a static card; interactive choices use clarify")
     if not isinstance(data, dict) or _unsafe(data):
         raise ValueError("card data must be a safe object")
     if kind == "file":
@@ -117,93 +121,227 @@ def memory_list(db, target=None, limit=200):
 
 def memory_delete(db, entry_id):
     ensure(db)
-    db.execute("DELETE FROM memory_entries WHERE id=?", (entry_id,))
+    removed = db.execute("DELETE FROM memory_entries WHERE id=?", (entry_id,)).rowcount
     db.commit()
-    return {"ok": True}
+    return {"ok": bool(removed), "deleted": bool(removed), "id": entry_id}
 
 
+# Device leases belong to one installation. Legacy untargeted rows are never executed.
+DURATION_SECONDS = 300
+GRANTS = {*DEVICE_TOOLS, "calendar_write", "reminders_write", "appearance_write"}
+ACTIONS = {
+    "location": {"current": (), "search_places": ("query", "limit"),
+                 "geocode": ("latitude", "longitude", "address")},
+    "calendar": {"list": ("start", "end"),
+                 "create": ("title", "start", "end", "allDay", "calendarName", "location", "notes"),
+                 "update": ("eventId", "title", "start", "end", "location", "notes")},
+    "reminders": {"list": (), "create": ("title", "due", "listName", "notes"),
+                  "complete": ("reminderId",)},
+    "appearance": {"get": (), "set": ("mode",)},
+}
+WRITES = {"create", "update", "complete", "set"}
 
-# ---- device tools: wait-v1 leases -------------------------------------------
-def device_request_create(db, tool, params=None, ttl_seconds=300):
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch("[A-Za-z0-9_-]{16,100}", value):
+        raise ValueError("invalid or missing identifier")
+    return value
+
+
+def _validate_request(tool, args):
+    if tool not in ACTIONS:
+        raise ValueError("unknown device tool")
+    actions = ACTIONS[tool]
+    action = args.get("action", next(iter(actions)))
+    if not isinstance(action, str) or action not in actions:
+        raise ValueError("unknown device action")
+    fields = actions[action]
+    write = action in WRITES
+    control = {"action", "installation", "wait_seconds"}
+    if write:
+        control |= {"confirm", "idempotency_key"}
+    if set(args) - set(fields) - control:
+        raise ValueError("fields incompatible with action")
+    params = {"action": action, **{k: args[k] for k in fields if k in args}}
+    if write:
+        key = args.get("idempotency_key")
+        if args.get("confirm") is not True:
+            raise ValueError("explicit user confirmation required")
+        if not isinstance(key, str) or not key.strip() or len(key) > 128:
+            raise ValueError("idempotency_key required")
+        params["idempotency_key"] = key
+    dates = {}
+    for k in fields:
+        if k not in args:
+            continue
+        value = args[k]
+        if k in ("latitude", "longitude"):
+            bound = 90 if k == "latitude" else 180
+            if type(value) not in (float, int) or not -bound <= value <= bound:
+                raise ValueError("invalid coordinate")
+        elif k == "limit":
+            if type(value) is not int or not 1 <= value <= 20:
+                raise ValueError("limit must be 1 to 20")
+        elif k == "allDay":
+            if type(value) is not bool:
+                raise ValueError("invalid allDay")
+        elif not isinstance(value, str) or not value.strip() or len(value) > 4096:
+            raise ValueError("invalid " + k)
+        elif k in ("start", "end", "due"):
+            try:
+                stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("date needs ISO 8601 and timezone")
+            dates[k] = stamp
+    if action == "search_places" and "query" not in params:
+        raise ValueError("query required")
+    if action == "geocode" and set(params) not in (
+            {"action", "address"}, {"action", "latitude", "longitude"}):
+        raise ValueError("pass address or a coordinate pair")
+    if action == "create" and "title" not in params:
+        raise ValueError("title required")
+    if action == "complete" and "reminderId" not in params:
+        raise ValueError("reminderId required")
+    if action == "set" and params.get("mode") not in ("light", "dark", "system"):
+        raise ValueError("mode must be light, dark or system")
+    if tool == "calendar":
+        if action == "update" and ("eventId" not in params or len(params) <= 3):
+            raise ValueError("eventId and an edit required")
+        if (action == "create" or (action == "list" and dates)) and len(dates) != 2:
+            raise ValueError("start and end required together")
+        if len(dates) == 2:
+            seconds = (dates["end"] - dates["start"]).total_seconds()
+            if seconds <= 0 or (action == "list" and seconds > 14 * 86400):
+                raise ValueError("invalid date range (list max 14 days)")
+    return params, tool + ("_write" if write else "")
+
+
+def device_list(db):
     ensure(db)
-    if tool not in DEVICE_TOOLS:
-        raise ValueError(f"unknown device tool {tool!r}")
+    now = time.time()
+    items = [{"installation": row["installation"], "grants": json.loads(row["grants"]),
+              "last_seen": row["last_seen"], "recent": row["last_seen"] >= now - 60}
+             for row in db.execute("SELECT * FROM device_installations ORDER BY last_seen DESC")]
+    return {"devices": items}
+
+
+def device_request_create(db, tool, params=None, ttl_seconds=DURATION_SECONDS):
+    args = params or {}
+    payload, grant = _validate_request(tool, args)
+    devices = device_list(db)["devices"]
+    if not devices:
+        raise ValueError("device_not_registered")
+    target = args.get("installation")
+    if target is None:
+        if len(devices) != 1:
+            raise ValueError("choose_installation_from_oneday_device_list")
+        target = devices[0]["installation"]
+    device = next((d for d in devices if d["installation"] == target), None)
+    if not device:
+        raise ValueError("unknown_installation")
+    if grant not in device["grants"]:
+        raise ValueError("grant_required:" + grant)
+    key = payload.get("idempotency_key")
     rid = uuid.uuid4().hex
     now = time.time()
-    db.execute("INSERT INTO device_requests VALUES(?,?,?,?,NULL,?,?,NULL)",
-               (rid, tool, json.dumps(params or {}), "waiting",
-                now, now + max(10, min(ttl_seconds, 3600))))
-    db.commit()
+    encoded = json.dumps(payload, sort_keys=True)
+    with db:
+        db.execute("""INSERT INTO device_leases
+            (request_id,installation,tool,params,status,created_at,expires_at,write_key,required_grant)
+            VALUES(?,?,?,?,'waiting',?,?,?,?)
+            ON CONFLICT(installation,write_key) DO NOTHING""",
+            (rid, target, tool, encoded, now, now + max(10, min(ttl_seconds, 3600)), key, grant))
+        if key:
+            row = db.execute("SELECT * FROM device_leases WHERE installation=? AND write_key=?",
+                             (target, key)).fetchone()
+            if row["params"] != encoded or row["tool"] != tool:
+                raise ValueError("idempotency_key_conflict")
+            rid = row["request_id"]
     return device_request_get(db, rid)
 
 
 def device_request_get(db, request_id):
     ensure(db)
-    r = db.execute("SELECT * FROM device_requests WHERE request_id=?",
-                   (request_id,)).fetchone()
-    if not r:
+    row = db.execute("""SELECT request_id,installation,tool,params,status,result,created_at,expires_at
+                        FROM device_leases WHERE request_id=?""", (request_id,)).fetchone()
+    if not row:
         return None
-    out = dict(r)
+    out = dict(row)
     out["params"] = json.loads(out["params"])
     out["result"] = json.loads(out["result"]) if out["result"] else None
-    if out["status"] in ("waiting", "claimed") \
-            and out["expires_at"] < time.time():
+    if out["status"] in ("waiting", "claimed") and out["expires_at"] <= time.time():
         out["status"] = "expired"
-        out["result"] = {"error": "device_unreachable", "retryable": True}
+        out["result"] = {"ok": False, "error": "device_unreachable",
+                         "retryable": out["params"]["action"] not in WRITES}
     return out
 
 
-def device_request_list(db, status="waiting", limit=50):
-    """Phone discovery: unexpired requests in one status."""
+def device_request_list(db, installation, grants, limit=50):
+    """Refresh the phone-scoped grant snapshot. Revoked jobs must never resume."""
+    identifier(installation)
     ensure(db)
-    rows = db.execute(
-        "SELECT request_id FROM device_requests WHERE status=? "
-        "AND expires_at>? ORDER BY created_at LIMIT ?",
-        (status, time.time(), limit)).fetchall()
-    return {"requests": [device_request_get(db, r[0]) for r in rows]}
+    allowed = sorted(GRANTS.intersection(grants))
+    now = time.time()
+    with db:
+        db.execute("""INSERT INTO device_installations VALUES(?,?,?)
+            ON CONFLICT(installation) DO UPDATE SET grants=excluded.grants,last_seen=excluded.last_seen""",
+            (installation, json.dumps(allowed), now))
+        rows = db.execute("""SELECT request_id,required_grant FROM device_leases
+            WHERE installation=? AND status='waiting' AND expires_at>? ORDER BY created_at""",
+            (installation, now)).fetchall()
+        waiting = []
+        for row in rows:
+            if row["required_grant"] in allowed:
+                waiting.append(row["request_id"])
+            else:
+                db.execute("UPDATE device_leases SET status='done',result=? WHERE request_id=? AND status='waiting'",
+                           (json.dumps({"ok": False, "error": "grant_required"}), row["request_id"]))
+        db.execute("DELETE FROM device_leases WHERE expires_at<?", (now - 86400,))
+    return {"requests": [device_request_get(db, rid) for rid in waiting[:limit]]}
 
 
-def device_request_claim(db, request_id):
-    """Phone claims a waiting request; idempotent for the same id."""
+def device_request_claim(db, request_id, installation, claim_id):
+    """Compare and set before returning any job. A second claimant gets no details."""
+    identifier(installation)
+    identifier(claim_id)
     ensure(db)
-    cur = device_request_get(db, request_id)
-    if not cur or cur["status"] == "expired":
-        return cur
-    if cur["status"] == "waiting":
-        db.execute("UPDATE device_requests SET status='claimed',"
-                   "claimed_at=? WHERE request_id=?",
-                   (time.time(), request_id))
-        db.commit()
+    now = time.time()
+    with db:
+        cur = db.execute("""UPDATE device_leases SET status='claimed',claim_id=?
+            WHERE request_id=? AND installation=? AND expires_at>? AND status='waiting'""",
+            (claim_id, request_id, installation, now))
+        if not cur.rowcount:
+            return None
+    return {**device_request_get(db, request_id), "claim_id": claim_id}
+
+
+def device_request_result(db, request_id, installation, claim_id, result):
+    """Same claimant may retry a receipt without repeating a side effect."""
+    identifier(installation)
+    identifier(claim_id)
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        raise ValueError("expected result.ok")
+    ensure(db)
+    where = "request_id=? AND installation=? AND claim_id=?"
+    args = (request_id, installation, claim_id)
+    with db:
+        cur = db.execute("UPDATE device_leases SET status='done',result=? WHERE " + where
+                         + " AND status='claimed' AND expires_at>?",
+                         (json.dumps(result), *args, time.time()))
+        if not cur.rowcount and not db.execute(
+                "SELECT 1 FROM device_leases WHERE " + where + " AND status='done'", args).fetchone():
+            return None
     return device_request_get(db, request_id)
-
-
-def device_request_result(db, request_id, result):
-    """First result wins; repeat delivery returns the stored one."""
-    ensure(db)
-    cur = device_request_get(db, request_id)
-    if not cur:
-        return None
-    if cur["status"] == "done":
-        return cur
-    if cur["status"] == "expired":
-        return cur
-    db.execute("UPDATE device_requests SET status='done',result=? "
-               "WHERE request_id=?",
-               (json.dumps(result or {}), request_id))
-    db.commit()
-    return device_request_get(db, request_id)
-
 
 
 def device_tool_call(db, tool, params=None, wait_seconds=0):
-    """Create a lease and optionally wait for the phone. Grants live
-    on the phone: an ungranted tool answers grant_required there,
-    never a silent success here."""
+    if type(wait_seconds) not in (int, float) or not 0 <= wait_seconds <= 30:
+        raise ValueError("wait_seconds must be in 0..30")
     req = device_request_create(db, tool, params)
-    deadline = time.time() + max(0, min(wait_seconds, 120))
-    while time.time() < deadline:
-        cur = device_request_get(db, req["request_id"])
-        if cur["status"] in ("done", "expired"):
-            return cur
-        time.sleep(0.5)
-    return device_request_get(db, req["request_id"])
+    deadline = time.monotonic() + wait_seconds
+    while req["status"] in ("waiting", "claimed") and time.monotonic() < deadline:
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        req = device_request_get(db, req["request_id"])
+    return req

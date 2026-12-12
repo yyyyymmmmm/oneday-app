@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
-# Hermes 原生中文技能与全套配置包 v4.0 一键安装脚本
-# 特点：安全幂等，绝不覆盖用户已有的记忆、灵感与偏好文件！
-# - 身份与规矩四件（SOUL.md、AGENTS.md、IDENTITY.md、SYSTEM_PROMPT.md）走三档覆盖：部署会在
-#   $HERMES_HOME/.oneday-kit-managed.json 记下亲手写入内容的指纹（SHA-256）；重装时现值与指纹一致
-#   （包的旧版、你没改过）才静默升级，你改过的一律跳过并提示，覆盖前留 <名>.stock-YYYYMMDD 备份；
-#   SOUL.md 正确落位至 $HERMES_HOME/SOUL.md（Hermes Layer 1 真实加载口）；
-# - 技能递归拷贝完整目录（含 references/schemas.md），默认 16 本核心常驻 + 46 本进技能库，--full 为 62 本全量常驻；
-# - 自动补齐 ~/.hermes/config.yaml 的 tool_search.enabled=true、agent.system_prompt、
-#   agent.coding_context=off 与 platform_hints.api_server.replace（同走三档，不覆盖你改过的值）。
-#
-# 用法：
-#   ./install-to-hermes.sh                                      # 默认：16 本核心常驻 + 46 本进技能库 + 初始化工作区
-#   ./install-to-hermes.sh --full                               # 全量：62 本全部常驻 ~/.hermes/skills
-#   ./install-to-hermes.sh --skills /path/a --workspace /path/b # 指定自定义技能与工作区目录
-#   ./install-to-hermes.sh --skills-only [--full]               # 仅安装/更新中文技能，不触碰工作区
-#   ./install-to-hermes.sh --dry-run                            # 预览模式，不写入任何文件
+# 有天 Hodie · Hermes 部署包
+#   ./install-to-hermes.sh                        安装包内插件、技能、工作区模板及听写支持
+#   ./install-to-hermes.sh --plugin-only          只安装并启用包内有天插件
+#   ./install-to-hermes.sh --skills-only          只安装技能，不改插件、人格和配置
+#   ./install-to-hermes.sh --skills-only --with-plugin   安装技能和包内插件
+#   ./install-to-hermes.sh --without-plugin       跳过插件
+#   ./install-to-hermes.sh --full                 将全部技能常驻
+#   ./install-to-hermes.sh --skills /path/a --workspace /path/b   指定目标目录
+#   ./install-to-hermes.sh --dry-run              预览所选内容，不写入文件
+# 用 HERMES_HOME 指定档案目录。已修改的身份模板保留，未修改的旧版先备份再升级。
+# 插件取自本包 plugin/oneday，需可执行的 hermes 命令。安装不会创建定时任务。
 
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_SKILLS="$SCRIPT_DIR/skills"
@@ -24,45 +20,30 @@ SRC_STANDING="$SCRIPT_DIR/standing-context"
 SRC_TEMPLATES="$SCRIPT_DIR/config-templates"
 
 DRY_RUN=false
+PLUGIN_ONLY=false
+PLUGIN_MODE=auto
 SKILLS_ONLY=false
 FULL_MODE=false
 DATA_DIR="${HERMES_HOME:-$HOME/.hermes}"
 TARGET_SKILLS="${DATA_DIR}/skills"
 TARGET_WORKSPACE="${DATA_DIR}/workspace"
 
-CORE_SKILLS=(
-  "claude-chat-cards"
-  "claude-doc-document"
-  "claude-doc-markdown"
-  "claude-doc-pdf"
-  "claude-doc-presentation"
-  "claude-doc-spreadsheet"
-  "claude-wide-research"
-  "claude-daily-briefing"
-  "claude-idea-capture"
-  "claude-delivery-qa"
-  "claude-skill-authoring"
-  "claude-self-awareness"
-  "claude-forget"
-  "claude-places-search"
-  "claude-skill-manager"
-  "claude-memory-housekeeping"
-)
-
-is_core_skill() {
-  local needle="$1"
-  for item in "${CORE_SKILLS[@]}"; do
-    if [ "$item" = "$needle" ]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
       DRY_RUN=true
+      shift
+      ;;
+    --plugin-only)
+      PLUGIN_ONLY=true
+      shift
+      ;;
+    --with-plugin|--without-plugin)
+      if [[ "$PLUGIN_MODE" != auto && "$PLUGIN_MODE" != "$1" ]]; then
+        echo "不能同时要求安装和跳过插件。" >&2
+        exit 2
+      fi
+      PLUGIN_MODE="$1"
       shift
       ;;
     --skills-only)
@@ -82,8 +63,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '2,15p' "$0"
+      sed -n '2,12p' "$0"
       exit 0
+      ;;
+    -*)
+      echo "无法识别的选项 $1，可用 --help 查看帮助。" >&2
+      exit 2
       ;;
     *)
       TARGET_SKILLS="$1"
@@ -92,27 +77,212 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$PLUGIN_ONLY" == true && ( "$SKILLS_ONLY" == true || "$PLUGIN_MODE" == --without-plugin || "$FULL_MODE" == true ) ]]; then
+  echo "--plugin-only 不能与 --skills-only、--without-plugin 或 --full 合用。" >&2
+  exit 2
+fi
+
+install_hodie_plugin() {
+  python3 -I -B - "$SCRIPT_DIR/plugin/oneday" "$DATA_DIR" "$DRY_RUN" <<'PYEOF'
+from pathlib import Path
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+source, home = map(Path, sys.argv[1:3])
+preview = sys.argv[3] == "true"
+plugins, backups = home / "plugins", home / "plugin-backups"
+dest = plugins / "oneday"
+required = {"__init__.py", "core.py", "feed_ideas.py", "phase3.py", "ssh_storage.py",
+            "dashboard/plugin_api.py", "dashboard/manifest.json", "plugin.yaml"}
+for path in (source.parent.parent, source.parent, source, home, plugins, backups, dest):
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        sys.exit(f"插件路径不能是链接或非目录，已停止安装 {path}")
+if not home.is_absolute() or home.resolve() == Path("/"):
+    sys.exit("HERMES_HOME 必须是独立的绝对档案目录。")
+if not source.is_dir():
+    sys.exit("缺少有天插件目录 plugin/oneday，请使用完整部署包。")
+for other in (dest, backups):
+    a, b = source.resolve(), other.resolve()
+    if a == b or a in b.parents or b in a.parents:
+        sys.exit("插件源、安装目录和备份目录不能重叠。")
+cfg = home / "config.yaml"
+if cfg.is_symlink() or (cfg.exists() and (not cfg.is_file() or cfg.stat().st_nlink != 1)):
+    sys.exit("配置文件路径异常，已停止启用插件。")
+
+
+def scan(root, packaged=False):
+    # Check every component before copying. Never follow symlinks or device files.
+    files = {}
+    def visit(path):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            if info.st_mode & 0o500 != 0o500:
+                sys.exit(f"无权读取插件目录 {path}")
+            for child in path.iterdir():
+                visit(child)
+            return
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_mode & 0o400:
+            sys.exit(f"插件含链接、特殊文件或缺少读取权限 {path}")
+        rel = path.relative_to(root).as_posix()
+        if packaged and rel not in required and rel != "README.md" and not rel.startswith("tests/"):
+            sys.exit(f"插件包多出未识别文件 {rel}")
+        if not packaged and (info.st_uid != os.geteuid() or info.st_mode & 0o7000):
+            sys.exit(f"无法保留已有插件文件的属主或特殊权限 {path}")
+        data = path.read_bytes()
+        if packaged and rel.endswith(".py"):
+            compile(data, rel, "exec")
+        files[rel] = hashlib.sha256(data).digest()
+    visit(root)
+    return files
+
+
+package = scan(source, True)
+if not required.issubset(package):
+    sys.exit("插件文件不完整，缺少 " + ", ".join(sorted(required - package.keys())))
+manifest = json.loads((source / "dashboard/manifest.json").read_text(encoding="utf-8"))
+descriptor = (source / "plugin.yaml").read_text(encoding="utf-8")
+version = manifest.get("version")
+if (manifest.get("name") != "oneday" or not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        or "name: oneday" not in descriptor.splitlines()
+        or f'version: "{version}"' not in descriptor.splitlines()
+        or f'PLUGIN_VERSION = "{version}"' not in (source / "core.py").read_text(encoding="utf-8").splitlines()):
+    sys.exit("插件标识或版本不一致，请重新下载部署包。")
+
+if preview:
+    if dest.exists():
+        scan(dest)
+    print(f"[预览模式] 将核验、备份并启用有天插件 {version}，目标 {dest}")
+    sys.exit(0)
+
+hermes = shutil.which("hermes")
+if not hermes:
+    sys.exit("未找到 hermes 命令，无法启用插件。请确认 Hermes 已安装并加入 PATH。")
+
+home.mkdir(mode=0o700, parents=True, exist_ok=True)
+lock = os.open(home, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+fcntl.flock(lock, fcntl.LOCK_EX)
+plugins.mkdir(exist_ok=True)
+backups.mkdir(exist_ok=True)
+if any(path.is_symlink() or (path.exists() and (path.stat().st_uid != os.geteuid()
+        or (path.stat().st_mode & 0o700) != 0o700)) for path in (home, plugins, backups, dest)):
+    sys.exit("插件安装目录属主或读写权限异常，未更改插件。")
+
+before = scan(dest) if dest.exists() else {}
+changed = any(before.get(name) != digest for name, digest in package.items())
+backup = None
+print(f"正在核验有天插件 {version}，目标 {dest}", flush=True)
+if changed:
+    # Stage alongside backups, outside the scanned plugins tree. Preserve non-package data.
+    folder = Path(tempfile.mkdtemp(prefix="oneday-", dir=backups))
+    stage = folder / "staged"
+    if before or dest.exists():
+        shutil.copytree(dest, stage, symlinks=True)
+    else:
+        stage.mkdir()
+    for rel in package:
+        target = stage / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            target.unlink()
+        with target.open("xb") as output:
+            output.write((source / rel).read_bytes())
+    after = scan(stage)
+    if after != {**before, **package}:
+        sys.exit("插件校验失败，未替换原目录。")
+    if dest.exists():
+        if scan(dest) != before:
+            sys.exit("安装期间检测到原插件变化，已停止替换。")
+        backup = folder / "oneday"
+        dest.rename(backup)
+        print(f"原版插件已备份至 {backup}", flush=True)
+    try:
+        stage.rename(dest)
+    except BaseException:
+        if backup:
+            backup.rename(dest)
+        raise
+else:
+    print("已安装同一版本及内容，正在核对启用状态。", flush=True)
+
+try:
+    subprocess.run([hermes, "plugins", "enable", "oneday"], env={**os.environ, "HERMES_HOME": str(home)},
+                   check=True, stdin=subprocess.DEVNULL)
+except (OSError, subprocess.CalledProcessError):
+    if changed:
+        dest.rename(folder / "failed")
+        if backup:
+            backup.rename(dest)
+    sys.exit("有天插件启用失败，已保留原安装状态。请核对上方 Hermes 输出和启用配置。")
+if changed and not backup:
+    folder.rmdir()
+print(f"有天插件 {version} 已安装并执行启用。重启 Dashboard 和网关后，请在部署中心检查工具是否就绪。")
+PYEOF
+}
+
+if [[ "$PLUGIN_MODE" == --with-plugin || ( "$PLUGIN_MODE" == auto && "$SKILLS_ONLY" == false ) ]]; then
+  install_hodie_plugin
+fi
+if [ "$PLUGIN_ONLY" = true ]; then
+  exit 0
+fi
+
+CORE_SKILLS=()
+while IFS= read -r skill || [ -n "$skill" ]; do
+  [ -n "$skill" ] || continue
+  if [[ "$skill" == */* ]] || [ ! -f "$SRC_SKILLS/$skill/SKILL.md" ]; then
+    echo "核心技能目录无效 $skill" >&2
+    exit 1
+  fi
+  CORE_SKILLS+=("$skill")
+done < "$SRC_TEMPLATES/core-skills.txt"
+SKILL_DIRS=("$SRC_SKILLS"/*/)
+TOTAL_COUNT=${#SKILL_DIRS[@]}
+CORE_COUNT=${#CORE_SKILLS[@]}
+if [ "$CORE_COUNT" -eq 0 ] || [ "$CORE_COUNT" -gt "$TOTAL_COUNT" ]; then
+  echo "请检查核心技能清单" >&2
+  exit 1
+fi
+
+is_core_skill() {
+  local needle="$1"
+  for item in "${CORE_SKILLS[@]}"; do
+    if [ "$item" = "$needle" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 TARGET_LIBRARY="${TARGET_WORKSPACE}/skills-library"
 
 echo "=================================================="
-echo "  Hermes 原生中文技能与常驻配置包 v4.0 安装器（天天）"
+echo "  有天 Hodie · Hermes 部署包（天天）"
 echo "=================================================="
 echo "Hermes 主目录 ：$DATA_DIR"
 echo "技能常驻目录  ：$TARGET_SKILLS"
 if [ "$FULL_MODE" = true ]; then
-  echo "技能安装档位  ：全量档（62 本全部常驻）"
+  echo "技能安装档位  ：全量档（$TOTAL_COUNT 项全部常驻）"
 else
-  echo "技能安装档位  ：精简档（16 本高频常驻 + 46 本进技能库：$TARGET_LIBRARY）"
+  echo "技能安装档位  ：精简档（$CORE_COUNT 项常驻 + $((TOTAL_COUNT - CORE_COUNT)) 项进技能库：${TARGET_LIBRARY}）"
 fi
 if [ "$SKILLS_ONLY" = false ]; then
   echo "工作区目录    ：$TARGET_WORKSPACE"
 fi
 echo ""
 
-# 1. 安装 62 个中文技能（完整递归拷贝含 references/，按档位分流）
+# 1. 安装中文技能（完整递归拷贝含 references/，按档位分流）
 if [ "$DRY_RUN" = true ]; then
   echo "[预览模式] 将完整递归拷贝以下中文原生技能（含 references/）："
-  for dir in "$SRC_SKILLS"/*/; do
+  for dir in "${SKILL_DIRS[@]}"; do
     name="$(basename "$dir")"
     if [ "$FULL_MODE" = true ] || is_core_skill "$name"; then
       echo "  - [常驻] $name -> $TARGET_SKILLS/$name/"
@@ -121,26 +291,118 @@ if [ "$DRY_RUN" = true ]; then
     fi
   done
 else
-  mkdir -p "$TARGET_SKILLS"
-  if [ "$FULL_MODE" = false ]; then
-    mkdir -p "$TARGET_LIBRARY"
-  fi
-  ACTIVE_COUNT=0
-  LIB_COUNT=0
-  for dir in "$SRC_SKILLS"/*/; do
-    name="$(basename "$dir")"
-    if [ "$FULL_MODE" = true ] || is_core_skill "$name"; then
-      mkdir -p "$TARGET_SKILLS/$name"
-      cp -R "$dir/." "$TARGET_SKILLS/$name/"
-      echo "  ✅ [常驻] $name"
-      ACTIVE_COUNT=$((ACTIVE_COUNT + 1))
-    else
-      mkdir -p "$TARGET_LIBRARY/$name"
-      cp -R "$dir/." "$TARGET_LIBRARY/$name/"
-      LIB_COUNT=$((LIB_COUNT + 1))
-    fi
-  done
-  echo "👉 技能部署完成：常驻 $ACTIVE_COUNT 本 + 技能库 $LIB_COUNT 本（均含完整 references/）。"
+  # 跨档只归档这台机器上本安装器上次写入且仍与包完全一致的副本。
+  # 收据独立于人格和配置指纹。目录名称、相同内容都不能单独作为归属依据。
+  python3 -I -B - "$SRC_SKILLS" "$DATA_DIR" "$TARGET_SKILLS" "$TARGET_LIBRARY" \
+    "$FULL_MODE" "${CORE_SKILLS[@]}" <<'PYEOF'
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+roots = [Path(arg) for arg in sys.argv[1:5]]
+if any(p.is_symlink() for p in roots + [roots[3].parent]):
+    sys.exit("技能目录或工作区是符号链接，已停止安装并保留原目录。")
+source, home, active, library = [p.resolve() for p in roots]
+full, core = sys.argv[5] == "true", set(sys.argv[6:])
+backups = home / ".oneday-skill-backups"
+receipt = home / ".oneday-skill-ownership-v1.json"
+paths = (source, active, library, backups)
+if backups.is_symlink() or any(a == b or a in b.parents or b in a.parents
+                               for i, a in enumerate(paths) for b in paths[:i]):
+    sys.exit("技能包、常驻、技能库和备份目录不能相互重叠或指向链接，原目录已保留。")
+
+def fingerprint(folder):
+    """包含隐藏文件和空目录。拒绝符号链接、硬链接、特殊文件和不可读目录。"""
+    tree = {}
+    def visit(path):
+        info = path.lstat()
+        key = str(path.relative_to(folder))
+        if stat.S_ISDIR(info.st_mode):
+            tree[key] = None
+            for item in path.iterdir():
+                visit(item)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            tree[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            raise ValueError("含链接或特殊文件")
+    try:
+        visit(folder)
+        return hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest()
+    except (ValueError, OSError, RecursionError):
+        return None
+
+def identity(path, digest):
+    info = path.lstat()
+    return [info.st_dev, info.st_ino, digest]
+
+previous = {}
+if os.path.lexists(receipt):
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_nlink != 1:
+        sys.exit("技能归属记录路径异常，已保留原文件并停止安装。")
+    try:
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("owner") != "install-to-hermes.sh":
+            raise ValueError
+        previous = record.get("skills")
+        if not isinstance(previous, dict):
+            raise ValueError
+    except (ValueError, OSError):
+        sys.exit("无法核实技能归属记录，已保留原文件并停止安装。")
+
+home.mkdir(parents=True, exist_ok=True)
+installed = {}
+archive = None
+counts = {active: 0, library: 0}
+for src in sorted(source.iterdir()):
+    if src.name.startswith(".") or not src.is_dir():
+        continue
+    digest = fingerprint(src)
+    if not digest or not (src / "SKILL.md").is_file():
+        sys.exit(f"技能包内容无法完整核验，已中止安装：{src}")
+    root, other = (active, library) if full or src.name in core else (library, active)
+    dest, old = root / src.name, other / src.name
+    if os.path.lexists(dest):
+        current = fingerprint(dest) if str(dest) in previous else None
+        if not current or previous.get(str(dest)) != identity(dest, current):
+            print(f"  ⚠️ 保留已有目录，未覆盖或迁移（无归属记录、内容有改动或含链接）：{dest}")
+            continue
+        if current != digest:
+            shutil.copytree(src, dest, dirs_exist_ok=True)
+    else:
+        shutil.copytree(src, dest)
+    if fingerprint(dest) != digest:
+        print(f"  ⚠️ 目标与包不一致，已保留两处内容，未迁移：{dest}")
+        continue
+    installed[str(dest)] = identity(dest, digest)
+    counts[root] += 1
+    if not os.path.lexists(old):
+        continue
+    if previous.get(str(old)) != identity(old, digest) or fingerprint(old) != digest:
+        print(f"  ⚠️ 保留另一档同名目录（无归属记录、内容有改动或含链接）：{old}")
+        continue
+    try:
+        if archive is None:
+            backups.mkdir(exist_ok=True)
+            archive = Path(tempfile.mkdtemp(prefix="switch-", dir=backups))
+        # 仅用同一文件系统内的重命名。跨卷或失败时原样保留，不复制后删除。
+        old.rename(archive / src.name)
+    except OSError as exc:
+        print(f"  ⚠️ 无法归档，保留另一档副本 {old}（{exc}）")
+        installed[str(old)] = previous[str(old)]
+
+if installed != previous:
+    with tempfile.NamedTemporaryFile("w", dir=home, prefix=".oneday-ownership-", delete=False) as f:
+        json.dump({"owner": "install-to-hermes.sh", "skills": installed}, f, sort_keys=True)
+    os.replace(f.name, receipt)
+if archive:
+    print(f"  已归档的跨档副本可在这里恢复：{archive}")
+print(f"👉 技能核验完成：常驻 {counts[active]} 项，技能库 {counts[library]} 项。")
+PYEOF
 fi
 
 # 2. 安全初始化主目录与工作区常驻上下文（绝不覆盖用户已有数据）
@@ -166,15 +428,15 @@ copy_if_missing() {
 
 # ===== 部署指纹标记（与 App 一键部署同格式：.oneday-kit-managed.json）=====
 KIT_MARKER="$DATA_DIR/.oneday-kit-managed.json"
-KIT_VERSION_LABEL="$(grep -m1 -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' "$SCRIPT_DIR/CHANGELOG.md" 2>/dev/null || echo 'v4.0')"
+KIT_VERSION_LABEL="$(grep -m1 -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' "$SCRIPT_DIR/CHANGELOG.md" 2>/dev/null || echo 'v4.1')"
 
 kit_sha256() {
-  python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+  python3 -I -B -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
 }
 
 # 用法：kit_marker_get files|config <key> <field> → 值（无则空）
 kit_marker_get() {
-  python3 - "$KIT_MARKER" "$1" "$2" "$3" <<'PYEOF' 2>/dev/null || true
+  python3 -I -B - "$KIT_MARKER" "$1" "$2" "$3" <<'PYEOF' 2>/dev/null || true
 import json, sys
 try:
     m = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -186,7 +448,7 @@ PYEOF
 
 # 用法：kit_marker_put files|config <key> <field> <value>
 kit_marker_put() {
-  python3 - "$KIT_MARKER" "$1" "$2" "$3" "$4" "$KIT_VERSION_LABEL" <<'PYEOF' || true
+  python3 -I -B - "$KIT_MARKER" "$1" "$2" "$3" "$4" "$KIT_VERSION_LABEL" <<'PYEOF'
 import json, sys
 path, kind, key, field, value, ver = sys.argv[1:7]
 try:
@@ -212,7 +474,7 @@ install_identity_file() {
   local rel="${dst#$DATA_DIR/}"
   if [ "$DRY_RUN" = true ]; then
     if [ -f "$dst" ]; then
-      echo "  [三档判定后处理] $dst（包旧版将备份升级、你改过的将跳过保留）"
+      echo "  [三档判定后处理] ${dst}（包旧版将备份升级、你改过的将跳过保留）"
     else
       echo "  [将创建] $dst"
     fi
@@ -240,16 +502,16 @@ install_identity_file() {
     cp "$dst" "$dst.stock-$stamp"
     cp "$src" "$dst"
     kit_marker_put files "$rel" writtenHash "$src_hash"
-    echo "  ✅ 已升级身份/规矩文件（原版备份为 $dst.stock-$stamp）：$dst"
+    echo "  ✅ 已升级身份/规矩文件（原版备份为 $dst.stock-${stamp}）：$dst"
     return
   fi
   echo "  ⚠️  跳过你改过的文件（保留你的版本）：$dst"
-  echo "      新版在 $src；确认要换可先自行备份，或设 KIT_FORCE=1 重跑。"
+  echo "      新版在 ${src}；确认要换可先自行备份，或设 KIT_FORCE=1 重跑。"
 }
 
 if [ "$SKILLS_ONLY" = false ]; then
   echo ""
-  echo "--- 初始化主目录 SOUL/MEMORY 与工作区模板（已有记忆绝不覆盖）---"
+  echo "--- 初始化主目录和工作区模板（已有记忆文件只读）---"
   if [ "$DRY_RUN" = false ]; then
     mkdir -p "$DATA_DIR" \
              "$TARGET_WORKSPACE/memory/people" \
@@ -267,7 +529,6 @@ if [ "$SKILLS_ONLY" = false ]; then
   install_identity_file "$SRC_STANDING/AGENTS.md" "$TARGET_WORKSPACE/AGENTS.md"
   install_identity_file "$SRC_STANDING/IDENTITY.md" "$TARGET_WORKSPACE/IDENTITY.md"
 
-  copy_if_missing "$SRC_STANDING/MEMORY.md" "$DATA_DIR/MEMORY.md"
   copy_if_missing "$SRC_STANDING/MEMORY.md" "$TARGET_WORKSPACE/MEMORY.md"
   copy_if_missing "$SRC_STANDING/INBOX.md" "$TARGET_WORKSPACE/INBOX.md"
   copy_if_missing "$SRC_STANDING/memory/people/INDEX.md" "$TARGET_WORKSPACE/memory/people/INDEX.md"
@@ -277,10 +538,6 @@ if [ "$SKILLS_ONLY" = false ]; then
   copy_if_missing "$SRC_TEMPLATES/PROACTIVE_PREFERENCES.md" "$TARGET_WORKSPACE/PROACTIVE_PREFERENCES.md"
   copy_if_missing "$SRC_TEMPLATES/profiles-presets.json" "$TARGET_WORKSPACE/profiles-presets.json"
   copy_if_missing "$SRC_TEMPLATES/config-recommended.yaml" "$TARGET_WORKSPACE/config-templates/config-recommended.yaml"
-  copy_if_missing "$SCRIPT_DIR/reset-gateway-queue.sh" "$TARGET_WORKSPACE/scripts/reset-gateway-queue.sh"
-  if [ "$DRY_RUN" = false ] && [ -f "$TARGET_WORKSPACE/scripts/reset-gateway-queue.sh" ]; then
-    chmod +x "$TARGET_WORKSPACE/scripts/reset-gateway-queue.sh"
-  fi
 fi
 
 # 2.5 补齐 ~/.hermes/config.yaml 的 tool_search 与 agent.system_prompt（只补缺失，不覆盖已有自定义）
@@ -288,12 +545,12 @@ apply_recommended_config() {
   local cfg="$DATA_DIR/config.yaml"
   local prompt_file="$DATA_DIR/SYSTEM_PROMPT.md"
   if [ ! -f "$cfg" ]; then
-    echo "  ℹ️ 未找到 $cfg，跳过配置自动补齐（Hermes 首启生成后可重跑本脚本补齐）"
+    echo "  ℹ️ 未找到 ${cfg}，跳过配置自动补齐（Hermes 首启生成后可重跑本脚本补齐）"
     return 0
   fi
-  python3 - "$cfg" "$prompt_file" "$KIT_MARKER" "$SRC_TEMPLATES/deploy-config.json" "$KIT_VERSION_LABEL" <<'PYEOF' || true
+  python3 -I -B - "$cfg" "$prompt_file" "$KIT_MARKER" "$KIT_VERSION_LABEL" <<'PYEOF'
 import hashlib, json, re, sys
-cfg_path, prompt_path, marker_path, deploy_path, kit_ver = sys.argv[1:6]
+cfg_path, prompt_path, marker_path, kit_ver = sys.argv[1:5]
 text = open(cfg_path, encoding="utf-8").read()
 changed, notes = [], []
 
@@ -336,7 +593,7 @@ if m:
         notes.append("agent.system_prompt 你改过，已保留你的版本（新版底座未覆盖）")
 elif not re.search(r"^\s*system_prompt\s*:", text, re.MULTILINE):
     if re.search(r"^agent\s*:\s*$", text, re.MULTILINE):
-        text = re.sub(r"(^agent\s*:\s*\n)", r"\1" + new_block, text, count=1, flags=re.MULTILINE)
+        text = re.sub(r"(^agent\s*:\s*\n)", lambda match: match.group(1) + new_block, text, count=1, flags=re.MULTILINE)
     else:
         text = text.rstrip() + "\n\nagent:\n" + new_block
     marker["config"]["agent.system_prompt"] = {"writtenHash": new_hash}
@@ -347,23 +604,9 @@ else:
 # agent.coding_context=off：只补缺失
 if not re.search(r"^\s*coding_context\s*:", text, re.MULTILINE):
     if re.search(r"^agent\s*:\s*$", text, re.MULTILINE):
-        text = re.sub(r"(^agent\s*:\s*\n)", r"\1  coding_context: off\n", text, count=1, flags=re.MULTILINE)
+        text = re.sub(r"(^agent\s*:\s*\n)", r'\1  coding_context: "off"\n', text, count=1, flags=re.MULTILINE)
         marker["config"]["agent.coding_context"] = {"writtenHash": sha("off")}
         changed.append("agent.coding_context=off（关闭本体编程代理段）")
-
-# platform_hints.api_server.replace：只补缺失，文本取自包内 deploy-config.json
-if not re.search(r"^platform_hints\s*:", text, re.MULTILINE):
-    replace_text = None
-    try:
-        dc = json.load(open(deploy_path, encoding="utf-8"))
-        replace_text = dc["platform_hints"]["api_server"]["replace"]
-    except Exception:
-        pass
-    if replace_text:
-        ind = "\n".join("      " + ln if ln else "" for ln in replace_text.strip().splitlines())
-        text = text.rstrip() + "\n\nplatform_hints:\n  api_server:\n    replace: |\n" + ind + "\n"
-        marker["config"]["platform_hints.api_server.replace"] = {"writtenHash": sha(replace_text.strip())}
-        changed.append("platform_hints.api_server.replace（平台提示覆盖）")
 
 open(cfg_path, "w", encoding="utf-8").write(text)
 with open(marker_path, "w", encoding="utf-8") as f:
@@ -426,7 +669,7 @@ apply_stt_config() {
   if [ ! -f "$cfg" ]; then
     return 0
   fi
-  python3 - "$cfg" <<'PYEOF' || true
+  python3 -I -B - "$cfg" <<'PYEOF'
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
@@ -460,12 +703,19 @@ if insert:
 PYEOF
 }
 
+if [ "$SKILLS_ONLY" = true ]; then
+  if [ "$DRY_RUN" = true ]; then
+    echo "预览完成，未写入文件。"
+  else
+    echo "技能安装完成，未创建定时任务。"
+  fi
+  exit 0
+fi
+
 echo ""
 echo "--- 安装语音听写引擎（语音通话必需，本步失败不中断安装）---"
 if [ "$DRY_RUN" = true ]; then
   echo "[预览模式] 将把 faster-whisper==1.2.1 装入 Hermes 的 Python 环境、预下载 base 模型，并补齐 stt 中文配置"
-elif [ "$SKILLS_ONLY" = true ]; then
-  echo "  ⏭️ --skills-only 模式跳过听写引擎安装；需要语音通话时请去掉该参数重跑本脚本"
 else
   HERMES_PY="$(find_hermes_python || true)"
   if [ -z "$HERMES_PY" ]; then
@@ -479,95 +729,30 @@ else
   fi
 fi
 
-# 4. 收尾：API 密钥落数据目录 .env、数据目录权限收紧、开门检查
-GATE_COUNT=0
-GATE_MISSING_TEXT=""
+# 4. 保留服务器已有配置，只检查 Dashboard 登录信息与数据目录权限。
 GATE_CHECKED=false
-
 gate_var_present() {
-  local name="$1" val=""
-  eval "val=\${$name:-}"
-  if [ -n "$val" ]; then
-    return 0
-  fi
-  if [ -f "$DATA_DIR/.env" ] && grep -q "^${name}=" "$DATA_DIR/.env"; then
-    return 0
-  fi
-  return 1
-}
-
-gate_note_missing() {
-  GATE_COUNT=$((GATE_COUNT + 1))
-  GATE_MISSING_TEXT="${GATE_MISSING_TEXT}     - $1
-"
+  local name="$1"
+  [ -n "${!name:-}" ] || {
+    [ -f "$DATA_DIR/.env" ] && grep -q "^${name}=." "$DATA_DIR/.env"
+  }
 }
 
 echo ""
-echo "--- 收尾：API 密钥、数据目录权限与开门检查 ---"
+echo "--- 检查数据目录和 Dashboard 登录配置 ---"
 if [ "$DRY_RUN" = true ]; then
-  echo "[预览模式] 将确保 $DATA_DIR/.env 存在 API_SERVER_KEY、收紧 $DATA_DIR 权限为 0700，并检查开门环境变量"
-elif [ "$SKILLS_ONLY" = true ]; then
-  echo "  ⏭️ --skills-only 模式跳过收尾步骤"
+  echo "[预览模式] 将收紧 $DATA_DIR 权限为 0700，并检查 Dashboard 登录配置。"
 elif [ ! -d "$DATA_DIR" ]; then
-  echo "  ⚠️ 未找到 Hermes 数据目录 $DATA_DIR，跳过收尾步骤。"
+  echo "  ⚠️ 未找到 Hermes 数据目录 ${DATA_DIR}，跳过收尾步骤。"
 else
   GATE_CHECKED=true
-  ENV_FILE="$DATA_DIR/.env"
-  touch "$ENV_FILE"
-  if grep -q "^API_SERVER_KEY=" "$ENV_FILE"; then
-    echo "  ✅ .env 已有 API_SERVER_KEY，保留不覆盖"
-  else
-    API_KEY_GENERATED="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(28)))' 2>/dev/null || openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-28)"
-    echo "API_SERVER_KEY=$API_KEY_GENERATED" >> "$ENV_FILE"
-    echo "  🔑 已生成 API_SERVER_KEY 并写入 $ENV_FILE：$API_KEY_GENERATED"
-  fi
   chmod 0700 "$DATA_DIR"
   PERM="$(stat -c '%a' "$DATA_DIR" 2>/dev/null || stat -f '%Lp' "$DATA_DIR")"
   if [ "$PERM" != "700" ]; then
-    echo "  ❌ 数据目录权限收紧失败：$DATA_DIR 当前权限为 $PERM（需要 0700）。" >&2
+    echo "  ❌ 数据目录权限收紧失败：$DATA_DIR 当前权限为 ${PERM}（需要 0700）。" >&2
     exit 1
   fi
-  echo "  ✅ 数据目录权限已收紧为 0700 并回读确认（$DATA_DIR）"
-  if ! gate_var_present API_SERVER_HOST; then
-    gate_note_missing "API_SERVER_HOST=0.0.0.0（API 对外监听）"
-  fi
-  if ! gate_var_present HERMES_DASHBOARD_BASIC_AUTH_USERNAME; then
-    gate_note_missing "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=<面板登录账号>"
-  fi
-  if ! gate_var_present HERMES_DASHBOARD_BASIC_AUTH_PASSWORD; then
-    gate_note_missing "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=<面板登录密码>"
-  fi
-fi
-
-# OneDay 插件：部署包自带 plugin/oneday，装到 $HERMES_HOME/plugins/oneday 并 enable。
-# 备份绝不放 plugins/ 内（会被 hub 扫成本体），旧版备份到 $DATA_DIR/plugin-backups/。
-echo ""
-echo "--- OneDay 插件 ---"
-SRC_PLUGIN="$SCRIPT_DIR/plugin/oneday"
-DST_PLUGIN="$DATA_DIR/plugins/oneday"
-if [ ! -d "$SRC_PLUGIN" ]; then
-  echo "  ⚠️ 包内无 plugin/oneday，跳过插件安装（动态/点子需另装插件）。"
-elif [ "$DRY_RUN" = true ]; then
-  echo "[预览模式] 将安装 OneDay 插件到 $DST_PLUGIN 并 enable"
-elif [ "$SKILLS_ONLY" = true ]; then
-  echo "  ⏭️ --skills-only 模式跳过插件安装"
-else
-  if [ -d "$DST_PLUGIN" ]; then
-    mkdir -p "$DATA_DIR/plugin-backups"
-    cp -R "$DST_PLUGIN" "$DATA_DIR/plugin-backups/oneday-$(date +%Y%m%d%H%M%S)"
-  fi
-  mkdir -p "$DST_PLUGIN"
-  cp -R "$SRC_PLUGIN/." "$DST_PLUGIN/"
-  echo "  ✅ OneDay 插件已装到 $DST_PLUGIN"
-  if command -v hermes >/dev/null 2>&1; then
-    if HERMES_HOME="$DATA_DIR" hermes plugins enable oneday; then
-      echo "  ✅ OneDay 插件已 enable（重启 Hermes 后生效）"
-    else
-      echo "  ⚠️ enable 失败，请手动运行：hermes plugins enable oneday 后重启"
-    fi
-  else
-    echo "  ⚠️ 未找到 hermes 命令，请手动运行：hermes plugins enable oneday 后重启"
-  fi
+  echo "  ✅ 数据目录权限已收紧为 0700 并回读确认（${DATA_DIR}）"
 fi
 
 echo ""
@@ -575,17 +760,18 @@ echo "=================================================="
 if [ "$DRY_RUN" = true ]; then
   echo "👀 预览完成，未写入任何文件。去掉 --dry-run 即可正式安装。"
 else
-  echo "🎉 配置包 v4.0（天天）安装完成！接下来你可以："
-  echo "  1. 重启 Hermes 网关使新 SOUL.md、agent.system_prompt 与技能目录生效。"
-  echo "  2. 打开 有天 →「设置 → 技能」，确认 16 本核心常驻技能（含 Muse-聊天卡片）已就位。"
+  echo "有天 Hodie 部署步骤已完成。请核对上方保留项和可选组件的安装结果。"
+  echo "  1. 等当前任务完成后重启 Hermes Dashboard 和网关，使新配置与插件生效。"
+  echo "  2. 打开 有天 →「设置 → 技能」，核对本次安装结果及上文的保留提示。"
   echo "  3. 打开 有天 →「对话」，直接开始与天天协作。"
   echo "  4. 如需 Notion 等 OAuth 连接器：在 config.yaml 里补 dashboard.public_url 为你的公网域名（如 https://hermes.example.com），否则授权回调会落到局域网地址被拒。"
   echo ""
-  if [ "$GATE_CHECKED" = true ] && [ "$GATE_COUNT" -gt 0 ]; then
-    echo "🚪 开门清单（还差以下 $GATE_COUNT 项，有天 才能从外部连上这台 Hermes）："
-    printf "%s" "$GATE_MISSING_TEXT"
-  elif [ "$GATE_CHECKED" = true ]; then
-    echo "🚪 开门检查：API 对外监听与面板登录变量已就位 ✅"
+  if [ "$GATE_CHECKED" = true ]; then
+    if ! gate_var_present HERMES_DASHBOARD_BASIC_AUTH_USERNAME ||
+       ! gate_var_present HERMES_DASHBOARD_BASIC_AUTH_PASSWORD; then
+      echo "  未在当前环境中找到完整的 Dashboard 账号配置。若已在宿主配置，可直接验证登录。"
+    fi
+    echo "  在有天中用 Dashboard 地址和账号登录。反向代理需支持 /api/ws 的 WebSocket 升级。"
   fi
   if [ "$STT_READY" = true ]; then
     echo "🎧 语音通话听写：已就绪 ✅"

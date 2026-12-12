@@ -82,36 +82,15 @@ final class FilesModelsDecodeTests: XCTestCase {
         XCTAssertEqual(stats.loadAvg?.count, 3)
     }
 
-    func testChatMessageMultimodalEncoding() throws {
-        let message = ChatMessage(
-            role: "user", text: "看这张图",
-            imageDataURLs: ["data:image/jpeg;base64,QUJD"]
-        )
-        let data = try JSONEncoder().encode(message)
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let parts = object?["content"] as? [[String: Any]]
-        XCTAssertEqual(parts?.count, 2)
-        XCTAssertEqual(parts?.first?["type"] as? String, "text")
-        XCTAssertEqual(parts?.first?["text"] as? String, "看这张图")
-        XCTAssertEqual(parts?.last?["type"] as? String, "image_url")
-        let imageBody = parts?.last?["image_url"] as? [String: Any]
-        XCTAssertEqual(imageBody?["url"] as? String, "data:image/jpeg;base64,QUJD")
-    }
-
-    func testChatMessagePlainEncodingStaysString() throws {
-        let data = try JSONEncoder().encode(ChatMessage.user("你好"))
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertEqual(object?["content"] as? String, "你好")
-    }
-
-    func testChatMessageDecodePartsArray() throws {
-        let message = try decode(ChatMessage.self, """
-        {"role": "user", "content": [
-            {"type": "text", "text": "看图"},
-            {"type": "image_url", "image_url": {"url": "https://x/y.png"}}
-        ]}
-        """)
-        XCTAssertEqual(message.content, "看图")
-        XCTAssertEqual(message.parts?.count, 2)
+    func testAttachmentReferencesAreSubmittedSeparatelyFromQuotedText() {
+        let message = ChatMessage(role: "user", content: "引用内容\n看这张图")
+        let request = CanonicalWire.params(
+            .submit, sessionID: "side", submissionID: "message-1", text: message.content,
+            attachments: [CanonicalAttachment(path: "/uploads/1.jpg", mime: "image/jpeg")])
+        XCTAssertEqual(request["text"] as? String, message.content)
+        XCTAssertEqual(request["session_id"] as? String, "side")
+        XCTAssertNil(request["messages"])
+        let attachments = request["attachments"] as? [[String: Any]]
+        XCTAssertEqual(attachments?.first?["path"] as? String, "/uploads/1.jpg")
     }
 }

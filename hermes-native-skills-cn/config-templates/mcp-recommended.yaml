@@ -3,7 +3,7 @@
 # 并在 Hermes「设置 → 环境变量与密钥（/api/env）」中填入对应密钥即可生效。
 
 mcp_servers:
-  # 1. 浏览器自动化（替代旧版云电脑远程浏览器，支持网页抓取、填表、截图）
+  # 1. 浏览器自动化（可选，独立于云电脑，使用前确认目标浏览器及授权）
   playwright:
     command: "npx"
     args: ["-y", "@playwright/mcp@latest"]
@@ -29,7 +29,7 @@ mcp_servers:
     command: "npx"
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/your/workspace"]
 
-  # 5. 第三方密码库联动（替代旧版私有 Vault 保险箱；按需取消注释启用）
+  # 5. 第三方密码库联动（优先使用原生 browser_vault，第三方凭据不自动通用）
   # 5A. 1Password（需先在宿主机安装官方 op CLI 并在 /api/env 配置 OP_SERVICE_ACCOUNT_TOKEN）
   # onepassword:
   #   command: "npx"
@@ -47,5 +47,5 @@ mcp_servers:
   # 6. 邮箱 / 日历 / 办公系（Gmail、Google 日历、Outlook、Calendly、Granola 等）
   # 这类服务暂无统一的官方 MCP 包，不同实现的命令与授权方式不同，因此本模板不写死命令：
   # 在 Hermes「设置 → MCP 服务」里按向导添加你选用的实现，并在「环境变量与密钥」里填好凭据。
-  # 本包的办公类技能（Muse-Gmail邮箱、Muse-Google日历、Muse-Outlook邮箱 等）只依赖
+  # 本包的办公类技能（Google 办公与邮件、Outlook邮箱 等）只依赖
   # 「接通后的读写能力」，不绑定任何具体 MCP 包名；未接通时技能会明说未接通并给出接入路径。

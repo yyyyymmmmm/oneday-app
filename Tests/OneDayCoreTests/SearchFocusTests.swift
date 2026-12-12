@@ -64,6 +64,35 @@ final class SearchFocusTests: XCTestCase {
         )
     }
 
+    func testTruncatedShortSnippetMustBeUnique() {
+        let a = stub(1, role: "user", content: "请确认项目进度表")
+        let b = stub(2, role: "assistant", content: "项目进度表已更新")
+        for text in ["…项目进度表…", "...项目进度表..."] {
+            XCTAssertEqual(SearchTargetResolution.targetEntryID(entries: [a], snippet: text, role: nil), a.id)
+            XCTAssertNil(SearchTargetResolution.targetEntryID(entries: [a, b], snippet: text, role: nil))
+            XCTAssertEqual(SearchTargetResolution.targetEntryID(entries: [a, b], snippet: text, role: b.role), b.id)
+        }
+    }
+
+    func testThreeHanCharactersRequireUniqueEntryWithinRole() {
+        let a = stub(1, role: "user", content: "请确认项目进度表")
+        let b = stub(2, role: "assistant", content: "已更新进度表")
+        let c = stub(3, role: "user", content: "再看下进度表")
+        for text in ["进度表", " …进度表… ", "...进度表..."] {
+            XCTAssertEqual(SearchTargetResolution.targetEntryID(entries: [a], snippet: text, role: nil), a.id)
+            XCTAssertNil(SearchTargetResolution.targetEntryID(entries: [a, b], snippet: text, role: nil))
+            XCTAssertEqual(SearchTargetResolution.targetEntryID(entries: [a, b], snippet: text, role: b.role), b.id)
+            XCTAssertNil(SearchTargetResolution.targetEntryID(entries: [a, b, c], snippet: text, role: a.role))
+        }
+    }
+
+    func testThreeCharacterExceptionDoesNotLoosenOtherSnippets() {
+        for text in ["进度", "…进度…", "abc", "...abc...", "进度1", "进 度", "进度?"] {
+            XCTAssertNil(SearchTargetResolution.needle(fromSnippet: text), text)
+        }
+        XCTAssertEqual(SearchTargetResolution.needle(fromSnippet: "進度表"), "進度表")
+    }
+
     func testRoleScopedSearch() {
         let entries = [
             stub(1, role: "user", content: "同一个关键词出现了"),

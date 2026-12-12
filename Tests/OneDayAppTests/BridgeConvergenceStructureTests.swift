@@ -77,7 +77,7 @@ final class BridgeConvergenceStructureTests: XCTestCase {
         XCTAssertTrue(core.contains("applyingNewName"))
     }
 
-    func testRetiredBridgeClientHasNoRuntimeAndLegacyDeliveryIsReadOnly() throws {
+    func testRetiredBridgeAndDeliveryRegistrationHaveNoNetworkPath() throws {
         let retiredClient = repoRoot()
             .appendingPathComponent("Sources/OneDayApp/OneDayBridgeClient.swift")
         XCTAssertFalse(
@@ -93,8 +93,11 @@ final class BridgeConvergenceStructureTests: XCTestCase {
             .filter { $0.pathExtension == "swift" }
         for file in swiftFiles {
             let contents = try String(contentsOf: file, encoding: .utf8)
+            let code = codeLines(contents)
+            XCTAssertFalse(code.contains("/api/oneday-bridge"), file.lastPathComponent)
+            XCTAssertFalse(code.contains("/v1/oneday"), file.lastPathComponent)
             XCTAssertFalse(
-                codeLines(contents).contains("OneDayBridgeClient()"),
+                code.contains("OneDayBridgeClient()"),
                 "业务源码不可实例化已退役的伴生桥客户端：\(file.lastPathComponent)"
             )
         }
@@ -107,16 +110,10 @@ final class BridgeConvergenceStructureTests: XCTestCase {
         let deliverySource = try codeLines(source(
             "Sources/OneDayApp/DeliveryStore.swift"
         ))
-        guard let readerStart = deliverySource.range(
-            of: "nonisolated static func readLegacy"
-        ) else {
-            return XCTFail("旧交付资源读取器应保留在 DeliveryResourceClient")
-        }
-        let legacyReader = String(deliverySource[readerStart.lowerBound...])
-        XCTAssertTrue(legacyReader.contains("URLRequest(url: url)"))
-        XCTAssertTrue(legacyReader.contains("/api/oneday-bridge"))
-        XCTAssertTrue(legacyReader.contains("/v1/oneday"))
-        XCTAssertFalse(legacyReader.contains("httpMethod"), "旧资源兼容只允许默认 GET")
-        XCTAssertFalse(legacyReader.contains("httpBody"), "旧资源兼容不发送写请求")
+        XCTAssertTrue(deliverySource.contains("client.fileCatalogTicket("))
+        XCTAssertTrue(deliverySource.contains("part.isFirstPartyTicketURL"))
+        XCTAssertTrue(deliverySource.contains("part.fileID == id"))
+        XCTAssertTrue(deliverySource.contains("client.fileData("))
+        XCTAssertFalse(deliverySource.contains("performGateway"))
     }
 }

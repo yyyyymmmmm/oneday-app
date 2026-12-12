@@ -78,21 +78,23 @@ public struct ChatRenderPlanKey: Equatable {
 }
 
 public enum ChatTimelineOrder {
-    /// Explicit children follow their root even when a later question arrived first.
-    /// Legacy rows use transcript adjacency; missing roots never hide a message.
-    public static func grouped<T>(_ rows: [T], id: (T) -> UUID, owner: (T) -> UUID?, startsTurn: (T) -> Bool, followsAnswer: (T) -> Bool = { _ in false }) -> [T] {
+    /// Keep the transcript's order within each turn. A recovered partial or final
+    /// answer may predate a confirmed correction locally. Only that suffix needs
+    /// reordering. Earlier narration and the next queued turn keep their places.
+    public static func grouped<T>(
+        _ rows: [T], id: (T) -> UUID, owner: (T) -> UUID?, startsTurn: (T) -> Bool,
+        isSteer: (T) -> Bool = { _ in false }, isAnswer: (T) -> Bool = { _ in false }
+    ) -> [T] {
         let roots = Set(rows.filter(startsTurn).map(id))
         var children: [UUID: [T]] = [:]
-        var followUps: [UUID: [T]] = [:]
         var anchors: [T] = []
-        var legacyRoot: UUID?
+        var adjacentRoot: UUID?
         for row in rows {
             if startsTurn(row) {
-                legacyRoot = id(row)
+                adjacentRoot = id(row)
                 anchors.append(row)
-            } else if let parent = owner(row) ?? legacyRoot, roots.contains(parent) {
-                if followsAnswer(row) { followUps[parent, default: []].append(row) }
-                else { children[parent, default: []].append(row) }
+            } else if let parent = owner(row) ?? adjacentRoot, roots.contains(parent) {
+                children[parent, default: []].append(row)
             } else {
                 anchors.append(row)
             }
@@ -101,8 +103,15 @@ public enum ChatTimelineOrder {
         result.reserveCapacity(rows.count)
         for row in anchors {
             result.append(row)
-            if let items = children[id(row)] { result.append(contentsOf: items) }
-            if let items = followUps[id(row)] { result.append(contentsOf: items) }
+            guard let items = children[id(row)] else { continue }
+            guard let answer = items.firstIndex(where: isAnswer),
+                  items[answer...].contains(where: isSteer) else {
+                result.append(contentsOf: items)
+                continue
+            }
+            result.append(contentsOf: items[..<answer])
+            for item in items[answer...] where isSteer(item) { result.append(item) }
+            for item in items[answer...] where !isSteer(item) { result.append(item) }
         }
         return result
     }

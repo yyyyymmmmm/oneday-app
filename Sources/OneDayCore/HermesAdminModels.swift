@@ -310,7 +310,8 @@ public struct CronJob: Decodable, Sendable, Identifiable {
     public var isManagedContentSchedule: Bool {
         if script == "feed_ideas_tick.py" { return true }
         switch name?.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "Hodie 每日动态", "Hodie 每日点子", "Hodie 动态点子原生 tick",
+        case "有天 每日动态", "有天 每日点子", "有天 动态点子原生 tick",
+             "Hodie 每日动态", "Hodie 每日点子", "Hodie 动态点子原生 tick",
              "OneDay 每日动态", "OneDay 每日点子", "OneDay 动态点子原生 tick",
              "每日早报（平替旧动态页）", "每日点子生成":
             return true
@@ -1418,6 +1419,8 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         case toolName = "tool_name"
         case toolCallLabels = "tool_call_labels"
         case reasoningContent = "reasoning_content"
+        case displayReasoning = "display_reasoning"
+        case phase
         case reasoning
         case displayKind = "display_kind"
         case reactions
@@ -1444,15 +1447,18 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         toolCallLabels = try container.decodeIfPresent(
             [String: [SessionToolCallLabel]].self, forKey: .toolCallLabels
         ) ?? [:]
-        reasoningContent = try container.decodeIfPresent(
-            String.self, forKey: .reasoningContent
-        )
-        reasoning = try container.decodeIfPresent(
-            String.self, forKey: .reasoning
-        )
-        displayKind = try container.decodeIfPresent(
-            String.self, forKey: .displayKind
-        )
+        let phase = try? container.decode(String.self, forKey: .phase)
+        let kind = try container.decodeIfPresent(String.self, forKey: .displayKind)
+        displayKind = phase == "analysis" ? "hidden" : kind
+        // An explicitly empty public projection must not fall through to raw reasoning.
+        if displayKind == "hidden" || container.contains(.displayReasoning) {
+            reasoningContent = displayKind == "hidden" ? nil
+                : try? container.decode(String.self, forKey: .displayReasoning)
+            reasoning = nil
+        } else {
+            reasoningContent = try? container.decode(String.self, forKey: .reasoningContent)
+            reasoning = try? container.decode(String.self, forKey: .reasoning)
+        }
         reactions = try container.decodeIfPresent(
             [MessageReaction].self, forKey: .reactions
         ) ?? []
@@ -1841,6 +1847,7 @@ public struct LogsResponse: Decodable, Sendable {
 /// "current": "default"}；切换走 POST 同路径 {"name": "…"}。
 public struct ProfileItem: Decodable, Sendable, Identifiable, Equatable {
     public let name: String
+    public let path: String?
     public let isDefault: Bool?
     public let model: String?
     public let provider: String?
@@ -1853,7 +1860,7 @@ public struct ProfileItem: Decodable, Sendable, Identifiable, Equatable {
     public var id: String { name }
 
     enum CodingKeys: String, CodingKey {
-        case name, model, provider, description
+        case name, path, model, provider, description
         case isDefault = "is_default"
         case skillCount = "skill_count"
         case gatewayRunning = "gateway_running"
@@ -1866,6 +1873,7 @@ public struct ProfileItem: Decodable, Sendable, Identifiable, Equatable {
     /// 模块构造不到（同 AgentPluginCatalogEntry 先例）
     public init(
         name: String,
+        path: String? = nil,
         isDefault: Bool? = nil,
         model: String? = nil,
         provider: String? = nil,
@@ -1876,6 +1884,7 @@ public struct ProfileItem: Decodable, Sendable, Identifiable, Equatable {
         descriptionAuto: Bool? = nil
     ) {
         self.name = name
+        self.path = path
         self.isDefault = isDefault
         self.model = model
         self.provider = provider

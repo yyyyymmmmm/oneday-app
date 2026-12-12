@@ -2,6 +2,7 @@ import Observation
 import OneDayCore
 import OneDayDesign
 import SwiftUI
+import UIKit
 
 /// 直播轮唯一容器（2026-12-05 有序部件重构）。
 ///
@@ -28,6 +29,14 @@ final class ChatLiveTurnStore {
     @ObservationIgnored private var queue = StreamingSmoothQueue()
     @ObservationIgnored private var queuedPartID: String?
     @ObservationIgnored private var publishedStructure = -1
+    @ObservationIgnored private var hasPendingOffer = false
+    @ObservationIgnored private var pendingReasoningRefresh = false
+    @ObservationIgnored private var lastReasoningRefresh: TimeInterval?
+    @ObservationIgnored private var lastFrameTime: TimeInterval?
+    @ObservationIgnored private var completionPart: TurnPart?
+    @ObservationIgnored private var completionGeneration = 0
+    @ObservationIgnored weak var publishTicker: StreamPublishDisplayLink?
+    private(set) var cardGeneration = 0
     @ObservationIgnored private var sealedPresentation: [String: String] = [:]
     @ObservationIgnored private var sealedCards: [String: [CardFence]] = [:]
     // MARK: 观察面
@@ -63,6 +72,8 @@ final class ChatLiveTurnStore {
     private(set) var structureGeneration = 0
     /// 过程代次：思考原文/工具步变化（活动行展开区订）
     private(set) var processGeneration = 0
+    /// Updates when public previews or tool details change, never per reasoning token.
+    private(set) var summaryGeneration = 0
 
     // MARK: 非观察面
 
@@ -98,6 +109,15 @@ final class ChatLiveTurnStore {
         turnParts.activity(hasPublishedText: hasOpenPublishedText)
     }
 
+    /// Keep the old snapshot readable until the last mounted live host goes
+    /// away. Terminal state and replay position still belong to the run.
+    func successorAfterSettlement() -> ChatLiveTurnStore {
+        let successor = ChatLiveTurnStore()
+        successor.machine = machine
+        successor.lastEventSeq = lastEventSeq
+        return successor
+    }
+
     func reset() {
         reducer.reset()
         publishedText = ""
@@ -105,6 +125,12 @@ final class ChatLiveTurnStore {
         queue.reset()
         queuedPartID = nil
         publishedStructure = -1
+        hasPendingOffer = false
+        pendingReasoningRefresh = false
+        lastReasoningRefresh = nil
+        lastFrameTime = nil
+        completionGeneration += 1
+        completionPart = nil
         sealedPresentation = [:]
         sealedCards = [:]
         publishedSegmentsSnapshot = [:]
@@ -119,55 +145,85 @@ final class ChatLiveTurnStore {
         processGeneration += 1
     }
 
-    /// Smooth only the open text part. Sealed text is published in full once per structure change.
-    func publish(now: TimeInterval, flush: Bool = false, tick: Bool = false) {
-        let open = turnParts.parts.last { $0.kind.isText && $0.isOpen }
+    var needsPublishFrame: Bool {
+        pendingReasoningRefresh || hasPendingOffer || queue.hasUnpublished || publishedStructure != structureGeneration
+    }
+
+    /// The first unit is immediate. Subsequent network packets only mark the
+    /// newest cumulative source pending, so one frame performs at most one
+    /// parse. Long Markdown needs fewer redraws than a short line.
+    static func frameInterval(bytes: Int, saving: Bool) -> TimeInterval {
+        if saving { return bytes > 5_000 ? 0.15 : 0.09 }
+        if bytes > 5_000 { return 0.09 }
+        if bytes > 1_500 { return 0.06 }
+        return 0.03
+    }
+
+    func publish(now: TimeInterval, flush: Bool = false, tick: Bool = false,
+                 reduceMotion: Bool? = nil) {
+        if pendingReasoningRefresh && (tick || flush) {
+            let now = Date.timeIntervalSinceReferenceDate
+            let gap = ProcessInfo.processInfo.isLowPowerModeEnabled ? 0.20 : 0.10
+            if flush || now - (lastReasoningRefresh ?? 0) >= gap {
+                syncProcess()
+                lastReasoningRefresh = now
+            }
+        }
+        let structureChanged = publishedStructure != structureGeneration
+        if !tick && !flush && !structureChanged && completionPart == nil {
+            hasPendingOffer = true
+            publishTicker?.requestFrame()
+            return
+        }
+        guard flush || !tick || needsPublishFrame else { return }
+        if tick, !flush, !structureChanged, !queue.isDraining, let lastFrameTime {
+            let power = ProcessInfo.processInfo
+            let interval = Self.frameInterval(
+                bytes: queue.publishedText.utf8.count,
+                saving: power.isLowPowerModeEnabled || power.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+            if now >= lastFrameTime && now - lastFrameTime < interval { return }
+        }
+        let open = completionPart ?? turnParts.parts.last { $0.kind.isText && $0.isOpen }
         if queuedPartID != open?.id {
             queuedPartID = open?.id
             queue.reset()
         }
-        let structureChanged = publishedStructure != structureGeneration
         if structureChanged {
             publishedStructure = structureGeneration
             sealedPresentation = [:]
             sealedCards = [:]
             for part in turnParts.parts where part.kind.isText && !part.isOpen {
-                let fence = CardFence.extract(
-                    from: CitationMarker.strip(in: part.text))
-                if !fence.strippedText.isEmpty {
-                    sealedPresentation[part.id] = fence.strippedText
-                }
-                if !fence.cards.isEmpty {
-                    sealedCards[part.id] = fence.cards
-                }
+                let fence = CardFence.extract(from: CitationMarker.strip(in: part.text))
+                if !fence.strippedText.isEmpty { sealedPresentation[part.id] = fence.strippedText }
+                if !fence.cards.isEmpty { sealedCards[part.id] = fence.cards }
             }
         }
         let snapshot: String?
         if let open {
-            if tick, !flush {
-                snapshot = queue.tick(now: now)
-            } else {
-                let offered = queue.offer(open.text, now: now)
-                snapshot = flush ? queue.flush() ?? offered : offered
-            }
+            let offered = tick && !flush && !hasPendingOffer && !structureChanged
+                ? queue.tick(now: now)
+                : queue.offer(open.text, now: now)
+            snapshot = flush || (reduceMotion ?? UIAccessibility.isReduceMotionEnabled)
+                ? queue.flush() ?? offered : offered
         } else {
             snapshot = nil
         }
+        hasPendingOffer = false
+        if queue.hasUnpublished { publishTicker?.requestFrame() }
         guard structureChanged || snapshot != nil else { return }
-        let openFence = open == nil
-            ? (cards: [CardFence](), strippedText: "")
-            : CardFence.extract(
-                from: CitationMarker.strip(
-                    in: snapshot ?? queue.publishedText))
+        lastFrameTime = now
+        let openFence = Self.presentation(of: open == nil ? "" : queue.publishedText,
+                                          streaming: !flush)
         let openText = openFence.strippedText
         var segments = sealedPresentation
         if let open, !openText.isEmpty { segments[open.id] = openText }
         var cards = sealedCards
-        if let open, !openFence.cards.isEmpty {
-            cards[open.id] = openFence.cards
+        if let open, !openFence.cards.isEmpty { cards[open.id] = openFence.cards }
+        if cards != publishedCardsSnapshot {
+            publishedCardsSnapshot = cards
+            cardGeneration += 1
         }
-        publishedCardsSnapshot = cards
-        guard segments != publishedSegmentsSnapshot else { return }
+        guard segments != publishedSegmentsSnapshot || publishedText != openText else { return }
         publishedText = openText
         publishedSegments = segments
         publishedSegmentsSnapshot = segments
@@ -178,8 +234,80 @@ final class ChatLiveTurnStore {
         refreshTextFlag()
     }
 
-    private static func displayText(_ text: String) -> String {
-        CardFence.extract(from: CitationMarker.strip(in: text)).strippedText
+    /// Never flash the JSON of a partially received OneDay card. An invalid
+    /// *finished* fence still degrades to the same plain text as history.
+    static func presentation(of source: String, streaming: Bool) -> (cards: [CardFence], strippedText: String) {
+        let text = CitationMarker.strip(in: source)
+        guard text.contains("```oneday-card") else {
+            return ([], text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if streaming, let marker = text.range(of: "```oneday-card", options: .backwards) {
+            let start = text[..<marker.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            if text[start..<marker.lowerBound].allSatisfy({ $0.isWhitespace }),
+               !text[marker.upperBound...].split(separator: "\n").contains(where: {
+                   $0.trimmingCharacters(in: .whitespaces) == "```"
+               }) {
+                return CardFence.extract(from: String(text[..<start]))
+            }
+        }
+        return CardFence.extract(from: text)
+    }
+
+    /// The server may send the complete answer in its last frame only.
+    /// Project that answer on a copy. The reducer and persistent transcript
+    /// are still owned by the terminal handler, including on interruption.
+    func drainForCompletion(finalText: String? = nil, whileCurrent: () -> Bool) async {
+        guard !Task.isCancelled, whileCurrent(), !UIAccessibility.isReduceMotionEnabled,
+              completionPart == nil else { return }
+        var preview = turnParts
+        if var finalText, !finalText.isEmpty {
+            let prefix = preview.sealedTextSegments.joined(separator: "\n\n")
+            if !prefix.isEmpty {
+                if finalText == prefix { return }
+                if finalText.hasPrefix(prefix + "\n\n") { finalText.removeFirst(prefix.count + 2) }
+            }
+            preview.applyTerminalOutput(finalText, now: Date().timeIntervalSinceReferenceDate)
+        }
+        guard let part = preview.parts.last(where: { $0.kind.isText && $0.isOpen }) else { return }
+        let shown = queuedPartID == part.id ? queue.publishedText : ""
+        guard part.text.hasPrefix(shown), part.text.count - shown.count > 4 else { return }
+        completionGeneration += 1
+        let ticket = completionGeneration
+        completionPart = part
+        if !structureParts.contains(where: { $0.id == part.id }) {
+            structureParts = preview.parts
+            structureGeneration += 1
+        }
+        defer {
+            if completionGeneration == ticket {
+                completionPart = nil
+                structureParts = turnParts.parts
+                publishedStructure = -1
+            }
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(300))
+        let now = Date().timeIntervalSince1970
+        publish(now: now)
+        guard queue.unpublishedCount > 4 else { return }
+        queue.beginDrain(now: now)
+        while queue.isDraining && completionGeneration == ticket {
+            guard !Task.isCancelled && whileCurrent() else { return }
+            if clock.now >= deadline || UIAccessibility.isReduceMotionEnabled {
+                publish(now: Date().timeIntervalSince1970, flush: true)
+                return
+            }
+            do {
+                try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(30))))
+            } catch { return }
+            guard !Task.isCancelled, completionGeneration == ticket, whileCurrent() else { return }
+            // A ticker is absent during a synchronous recovery or in tests.
+            if publishTicker == nil { publish(now: Date().timeIntervalSince1970, tick: true) }
+        }
+    }
+
+    func joinedText(for ids: [String]) -> String {
+        ids.compactMap { publishedSegments[$0] }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     /// 结构指纹变了才刷新快照并抬结构代次——正文
@@ -188,6 +316,7 @@ final class ChatLiveTurnStore {
         let token = turnParts.structureToken
         guard token != lastToken else { return }
         lastToken = token
+        publishTicker?.requestFrame()
         structureParts = turnParts.parts
         structureGeneration += 1
         refreshTextFlag()
@@ -196,7 +325,9 @@ final class ChatLiveTurnStore {
     /// 过程变化（思考原文/工具步）：刷新快照并抬过程
     /// 代次，结构代次只在指纹变化时同抬
     private func syncProcess() {
+        pendingReasoningRefresh = false
         structureParts = turnParts.parts
+        summaryGeneration += 1
         processGeneration += 1
         syncStructure()
     }
@@ -211,26 +342,29 @@ final class ChatLiveTurnStore {
 
     /// 同入口归约：事件进 reducer 后按副作用同步
     /// 观察面；调用方只处理呈现副作用
-    @discardableResult
-    func applyEvent(
-        _ envelope: RunEventEnvelope, now: TimeInterval
-    ) -> TurnEventReducer.Effect {
-        let effect = reducer.apply(envelope, now: now)
-        switch effect {
-        case .textGrew: syncStructure()
-        case .none: break
-        default: syncProcess()
+    private func scheduleReasoningRefresh() {
+        guard publishTicker != nil, lastToken == turnParts.structureToken else {
+            syncProcess()
+            lastReasoningRefresh = Date.timeIntervalSinceReferenceDate
+            return
         }
-        return effect
+        pendingReasoningRefresh = true
+        publishTicker?.requestFrame()
     }
 
     @discardableResult
-    func applyFirstTurnEvent(
-        _ event: APIFirstTurnEvent, now: TimeInterval
+    func applyEvent(
+        _ envelope: RunEventEnvelope, now: TimeInterval, displayReasoningStream: Bool = false
     ) -> TurnEventReducer.Effect {
-        let effect = reducer.applyFirstTurn(event, now: now)
+        let effect = reducer.apply(envelope, now: now, displayReasoningStream: displayReasoningStream)
         switch effect {
         case .textGrew: syncStructure()
+        case .reasoning:
+            if case .reasoningDelta = envelope.event, !displayReasoningStream {
+                syncStructure()
+            } else {
+                scheduleReasoningRefresh()
+            }
         case .none: break
         default: syncProcess()
         }
@@ -393,13 +527,12 @@ final class ChatLiveTurnStore {
 /// 不因逐字增量失效
 struct StreamingLiveStoreView: View {
     let store: ChatLiveTurnStore
-    var partID: String? = nil
+    let partIDs: [String]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         StreamingLiveText(
-            text: partID.map { store.publishedSegments[$0] ?? "" }
-                ?? store.publishedText,
+            text: store.joinedText(for: partIDs),
             entrancePlan: StreamingEntrance.plan(
                 typewriterEnabled: true,
                 reduceMotion: reduceMotion,

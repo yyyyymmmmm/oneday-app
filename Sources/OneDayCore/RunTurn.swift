@@ -63,18 +63,21 @@ public struct RunApprovalPrompt: Codable, Sendable, Equatable, Identifiable {
     public let description: String
     public let choices: [String]
     public let executionGeneration: Int?
+    /// Bare JSON-RPC server requests are answered by their frame id, not the tool's request_id.
+    public let serverRequestID: String?
 
     public var id: String { requestID }
 
     public init(
         requestID: String, command: String, description: String,
-        choices: [String], executionGeneration: Int?
+        choices: [String], executionGeneration: Int?, serverRequestID: String? = nil
     ) {
         self.requestID = requestID
         self.command = command
         self.description = description
         self.choices = choices
         self.executionGeneration = executionGeneration
+        self.serverRequestID = serverRequestID
     }
 }
 
@@ -84,17 +87,30 @@ public struct RunClarifyPrompt: Codable, Sendable, Equatable, Identifiable {
     public let question: String
     public let options: [String]
     public let executionGeneration: Int?
+    public let serverRequestID: String?
+    public let multiSelect: Bool?
 
     public var id: String { requestID }
 
     public init(
         requestID: String, question: String, options: [String],
-        executionGeneration: Int?
+        executionGeneration: Int?, serverRequestID: String? = nil, multiSelect: Bool? = nil
     ) {
         self.requestID = requestID
         self.question = question
         self.options = options
         self.executionGeneration = executionGeneration
+        self.serverRequestID = serverRequestID
+        self.multiSelect = multiSelect
+    }
+
+    public func answer(selected: Set<String>, text: String) -> String? {
+        let other = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard multiSelect == true else { return other.isEmpty ? nil : other }
+        var values = options.filter(selected.contains)
+        if !other.isEmpty && !values.contains(other) { values.append(other) }
+        guard !values.isEmpty, let data = try? JSONEncoder().encode(values) else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 
@@ -327,11 +343,39 @@ public struct PendingRunApproval: Codable, Sendable, Equatable {
 }
 
 public struct RunLedgerEntry: Codable, Sendable, Equatable {
+    /// The cursor is valid only together with the saved rows of this exact admission.
+    public struct PartialCursor: Codable, Sendable, Equatable {
+        public let sessionID: String
+        public let admissionID: String
+        public let epoch: String
+        public let firstRow: UUID
+        public let lastRow: UUID
+        public let count: Int
+        public let sequence: Int
+    }
+    public var partialCursor: PartialCursor?
+
+    public mutating func recordCheckpoint(_ rows: [UUID], sequence: Int, epoch: String) {
+        guard let first = rows.first, let last = rows.last, let runID,
+              !runID.isEmpty, sequence >= 0 else { partialCursor = nil; return }
+        partialCursor = .init(sessionID: sessionID, admissionID: runID, epoch: epoch,
+                              firstRow: first, lastRow: last, count: rows.count, sequence: sequence)
+    }
+
+    public func checkpointSequence(_ rows: [UUID], epoch: String) -> Int {
+        guard let mark = partialCursor, mark.sessionID == sessionID, mark.admissionID == runID,
+              mark.epoch == epoch, mark.count == rows.count, mark.firstRow == rows.first,
+              mark.lastRow == rows.last else { return -1 }
+        return mark.sequence
+    }
+
     public var executionGeneration: Int?
     public var userRowID: String?
     public var queueHeld: Bool = false
     public var pendingApprovals: [PendingRunApproval] = []
     public var pendingClarify: RunClarifyPrompt?
+    public var remainingClarifications: [RunClarifyPrompt] = []
+    public var clarifyEventSeq: Int?
     public var approvalEventSeq: Int?
     public var threadID: String
     public var sessionID: String
@@ -388,6 +432,7 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         case userEntryID, userText, instructions, submittedAt
         case stopRequested
         case pendingApprovals, pendingClarify, approvalEventSeq, missingReconcileCount, firstMissingAt
+        case remainingClarifications, clarifyEventSeq, partialCursor
     }
 
     /// 存量落盘 JSON 无丢失累计二字段：缺键按零账
@@ -396,12 +441,15 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         let container = try decoder.container(
             keyedBy: CodingKeys.self
         )
+        partialCursor = try container.decodeIfPresent(PartialCursor.self, forKey: .partialCursor)
         approvalEventSeq = try container.decodeIfPresent(Int.self, forKey: .approvalEventSeq)
         executionGeneration = try container.decodeIfPresent(Int.self, forKey: .executionGeneration)
         userRowID = try container.decodeIfPresent(String.self, forKey: .userRowID)
         queueHeld = try container.decodeIfPresent(Bool.self, forKey: .queueHeld) ?? false
         pendingApprovals = try container.decodeIfPresent([PendingRunApproval].self, forKey: .pendingApprovals) ?? []
         pendingClarify = try container.decodeIfPresent(RunClarifyPrompt.self, forKey: .pendingClarify)
+        remainingClarifications = try container.decodeIfPresent([RunClarifyPrompt].self, forKey: .remainingClarifications) ?? []
+        clarifyEventSeq = try container.decodeIfPresent(Int.self, forKey: .clarifyEventSeq)
         threadID = try container.decode(
             String.self, forKey: .threadID
         )
@@ -442,12 +490,15 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         var container = encoder.container(
             keyedBy: CodingKeys.self
         )
+        try container.encodeIfPresent(partialCursor, forKey: .partialCursor)
         try container.encodeIfPresent(approvalEventSeq, forKey: .approvalEventSeq)
         try container.encodeIfPresent(executionGeneration, forKey: .executionGeneration)
         try container.encodeIfPresent(userRowID, forKey: .userRowID)
         if queueHeld { try container.encode(queueHeld, forKey: .queueHeld) }
         if !pendingApprovals.isEmpty { try container.encode(pendingApprovals, forKey: .pendingApprovals) }
         try container.encodeIfPresent(pendingClarify, forKey: .pendingClarify)
+        if !remainingClarifications.isEmpty { try container.encode(remainingClarifications, forKey: .remainingClarifications) }
+        try container.encodeIfPresent(clarifyEventSeq, forKey: .clarifyEventSeq)
         try container.encode(threadID, forKey: .threadID)
         try container.encode(sessionID, forKey: .sessionID)
         try container.encodeIfPresent(runID, forKey: .runID)
@@ -553,70 +604,6 @@ public enum RunLedger {
     }
 }
 
-/// §451 提交错误分型：提交泵 performSubmit 共用同一
-/// 分型——确定未发出（设备无网、请求没出设备）折
-/// 回待发巷；瞬断（transientNetwork）有界重试、同
-/// key 重演回原 run；其余为明确拒绝，但回执不明
-/// 两形除外（2xx 解码失败、5xx——受理与否判不
-/// 出，归结果未知，见下段）。429（全局并发帽）经
-/// 客户端 rateLimited 到达、走等待门（提交段内按
-/// Retry-After 等待，不落失败）；409（queue_full）
-/// 归明确拒绝：条目落 .failed 未受理失败，堵泵走
-/// 发件箱重试轨（DESIGN §451）。
-///
-/// 发送失败机制包（横扫 P1-1 关账）：非 Hermes-
-/// Error 不再一律判瞬态——判不出成因的错误单列
-/// .unknown，只许在单次尝试内再试 1 次，耗尽走
-/// 结果未知（账本留席交对账，不定性为错误、不
-/// 直落失败）。2026-12-02 回执对账审计第 1 条补
-/// 洞：.unknown 的定义扩为「结果未知」双形——成
-/// 因判不出（非 HermesError）与回执不明（Hermes-
-/// Error.isSubmitReceiptUnclear：解码失败/5xx，
-/// run 可能已建成）同归此档、同走 1 次重试＋账
-/// 本留席交对账，绝不许冒充明确拒绝摘账标失败。
-/// 本分型只是「单次尝试内的传输手段」（语义
-/// 2）：不持独立预算、不增发件箱次数账，条目一
-/// 生的自动预算只在 TurnRetryPolicy 一本账
-public enum RunSubmitRetry {
-    public enum Classification: Sendable {
-        case notSentOffline
-        case transient
-        case unknown
-        case rejected
-    }
-
-    /// 瞬态重试上限（首投之外至多
-    /// 再试 2 次，恒同幂等键）
-    public static let maxTransientRetries = 2
-
-    /// 未知成因重试上限：只试 1 次——判不出的错误
-    /// 不配拿瞬态的全额重试（P1-1）
-    public static let maxUnknownRetries = 1
-
-    public static func classify(
-        _ error: Error
-    ) -> Classification {
-        guard let hermesError = error as? HermesError
-        else { return .unknown }
-        if case .notSentOffline = hermesError {
-            return .notSentOffline
-        }
-        if hermesError.isTransient { return .transient }
-        // 结果未知补洞（2026-12-02 回执对账审计第
-        // 1 条）：回执不明两形（2xx 解码失败、准入
-        // 后 5xx）受理与否判不出——旧口径在此直落
-        // .rejected，performSubmit 随之摘账本＋标
-        // 失败，run 其实可能已建成、自断对账路。
-        // 现归 .unknown：同 key 再试 1 次，耗尽账
-        // 本留席交既有对账环核实（重演取回/run-
-        // Status 对账），查实前不许向用户报失败
-        if hermesError.isSubmitReceiptUnclear {
-            return .unknown
-        }
-        return .rejected
-    }
-}
-
 // MARK: - Transcript 落定
 
 /// 本轮在服务端 transcript 里的落定段（对账提取）：
@@ -633,6 +620,8 @@ public struct SettledRunTurn: Sendable, Equatable {
     public var found: Bool
     public var toolCards: [ToolCard]
     public var reasoning: String?
+    /// 每个工具步骤前的公开思考。并行工具只以首个调用为锚，汇总全文仍保留在 reasoning。
+    public var reasoningByToolID: [String: String] = [:]
     public var finalText: String?
     /// 按段分条的正文（一条助理泡一段）；空＝无正文。
     /// finalText 仍为 "\n\n" 拼接，供朗读/旧调用方。
@@ -856,7 +845,7 @@ public enum RunTranscriptSettle {
             anchorIndex = index
         } else {
             guard let index = messages.lastIndex(
-                where: { $0.role == "user" }
+                where: { $0.role == "user" && !SessionHistoryImport.isSteerRow($0) }
             ) else { return .notFound }
             anchorIndex = index
         }
@@ -868,33 +857,24 @@ public enum RunTranscriptSettle {
                 $0.role == "user" && $0.displayKind != "steer"
             }
             ?? messages.endIndex
-        let segment = Array(
-            messages[(anchorIndex + 1)..<segmentEnd]
-        )
+        // 失败边界的正文只用于错误分类。其后的补帧、重试和下一轮都不属于本次过程。
+        let failedIndex = messages[(anchorIndex + 1)..<segmentEnd].firstIndex {
+            $0.displayKind == "failed_turn"
+        }
+        let failedRow = failedIndex.map { messages[$0] }
+        let segment = Array(messages[(anchorIndex + 1)..<(failedIndex ?? segmentEnd)])
         let hasTurnRows = segment.contains {
             $0.role == "assistant" || $0.role == "tool"
         }
-        guard hasTurnRows else { return .notFound }
-
-        if let failedRow = segment.first(
-            where: { $0.displayKind == "failed_turn" }
-        ) {
-            let text = failedRow.content.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            return SettledRunTurn(
-                found: true, toolCards: [], reasoning: nil,
-                finalText: nil, failed: true,
-                failureText: text.isEmpty ? nil : text,
-                userRowID: Self.rowID(messages[anchorIndex]),
-                userRowDate: messages[anchorIndex].date
-            )
-        }
+        guard hasTurnRows || failedRow != nil else { return .notFound }
 
         // 工具卡与各自来源行的服务端时刻成对提取
         // （0.51.2：落定写行级时刻用，见 Settled-
         // RunTurn.toolCardDates）
         let items = ToolCardBuilder.build(from: segment)
+        let reasoningByItem = SessionHistoryImport.reasoningByItem(items)
+        var reasoningByToolID: [String: String] = [:]
+        var seenToolIDs: Set<String> = []
         var texts: [String] = []
         var origins: [SettledRunTurn.TextOrigin] = []
         var cards: [ToolCard] = []
@@ -909,7 +889,7 @@ public enum RunTranscriptSettle {
             previousDate = max(serverDate ?? minimum, minimum)
             return previousDate
         }
-        for item in items {
+        for (index, item) in items.enumerated() {
             switch item {
             case .message(let row):
                 guard row.role == "assistant", row.displayKind != "hidden",
@@ -920,10 +900,16 @@ public enum RunTranscriptSettle {
             case .toolCard(let card, let date):
                 cards.append(card)
                 cardDates.append(nextDate(date))
+                // 同一轮重用调用 ID 时无法唯一定位，保留全文，不猜挂载位置。
+                if seenToolIDs.insert(card.id).inserted {
+                    reasoningByToolID[card.id] = reasoningByItem[index]
+                } else {
+                    reasoningByToolID.removeValue(forKey: card.id)
+                }
             }
         }
         let reasoningParts = segment
-            .filter { $0.role == "assistant" }
+            .filter { $0.role == "assistant" && $0.displayKind != "hidden" }
             .map {
                 ($0.reasoningContent ?? $0.reasoning ?? "")
                     .trimmingCharacters(
@@ -931,6 +917,20 @@ public enum RunTranscriptSettle {
                     )
             }
             .filter { !$0.isEmpty }
+        let reasoning = reasoningParts.isEmpty ? nil : reasoningParts.joined(separator: "\n\n")
+        if let failedRow {
+            let text = failedRow.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            var failure = SettledRunTurn(
+                found: true, toolCards: cards, reasoning: reasoning,
+                finalText: nil, failed: true,
+                failureText: text.isEmpty ? nil : text,
+                userRowID: Self.rowID(messages[anchorIndex]),
+                userRowDate: messages[anchorIndex].date,
+                toolCardDates: cardDates
+            )
+            failure.reasoningByToolID = reasoningByToolID
+            return failure
+        }
         var turnAttachments: [BridgeDelivery] = []
         var seenAttachmentIDs: Set<String> = []
         for row in segment where row.role == "assistant" && row.displayKind != "hidden" {
@@ -959,8 +959,7 @@ public enum RunTranscriptSettle {
         var result = SettledRunTurn(
             found: true,
             toolCards: cards,
-            reasoning: reasoningParts.isEmpty
-                ? nil : reasoningParts.joined(separator: "\n\n"),
+            reasoning: reasoning,
             finalText: textParts.isEmpty
                 ? nil : textParts.joined(separator: "\n\n"),
             failed: false, failureText: nil,
@@ -986,6 +985,7 @@ public enum RunTranscriptSettle {
             finalTexts: textParts
         )
         result.textOrigins = origins
+        result.reasoningByToolID = reasoningByToolID
         return result
     }
 

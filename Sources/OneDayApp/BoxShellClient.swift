@@ -11,12 +11,7 @@ enum BoxShellError: Error, Sendable, Equatable {
     case failed(String)
 }
 
-/// Box 终端客户端（A1 甩桥，MCP 直连）：
-///
-/// 原桥端点（已退役）：
-/// - POST /api/box-bridge/shell → shell MCP 工具
-///
-/// 公开 API 不变（run 签名保持），内部改为直连 Box MCP。
+/// 通过 MCP 调用 Box 终端。
 /// 命令由用户逐条手输、原样透传，超时 90 秒。
 ///
 /// shell 工具返回文本，尾部带 `[exit status N]` 标记

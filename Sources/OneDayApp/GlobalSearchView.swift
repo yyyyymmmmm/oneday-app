@@ -203,9 +203,7 @@ struct GlobalSearchView: View {
             Section("定时任务") {
                 ForEach(cronHits) { job in
                     NavigationLink {
-                        CronJobDetailView(job: job) {
-                            Task { await cronStore.refresh() }
-                        }
+                        CronJobDetailView(job: job)
                     } label: {
                         VStack(
                             alignment: .leading,

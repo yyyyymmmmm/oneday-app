@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// §237 基础正解批的 Core 地基：发送状态、待发附件
@@ -152,7 +153,10 @@ public struct StagedSendAttachment: Codable, Equatable, Sendable {
     public let relativePath: String
     public let byteCount: Int
 
-    public init(fileName: String, relativePath: String, byteCount: Int) {
+    public let sha256: Data?
+
+    public init(fileName: String, relativePath: String, byteCount: Int, sha256: Data? = nil) {
+        self.sha256 = sha256
         self.fileName = fileName
         self.relativePath = relativePath
         self.byteCount = byteCount
@@ -162,6 +166,7 @@ public struct StagedSendAttachment: Codable, Equatable, Sendable {
 public enum StagedSendAttachmentStoreError: Error, Equatable, Sendable {
     case missingFile(String)
     case byteCountMismatch(String)
+    case digestMismatch(String)
     /// 在飞 stage 超过等待上限仍未落定（2026-12-02
     /// 卡死批）：等待方超时放行、本次按「暂存还没
     /// 好」收尾，磁盘上的在飞写盘不被打断，后续读
@@ -186,6 +191,7 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
     /// 全部落定才放行
     private let stageFlightCondition = NSCondition()
     private var stageFlightCounts: [UUID: Int] = [:]
+    private var pendingWrites: [UUID: DispatchQueue] = [:]
 
     /// 等在飞 stage 落定的上限秒数（2026-12-02 卡
     /// 死批）：旧口径无超时（见 waitForStageFlight
@@ -269,7 +275,8 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
                 StagedSendAttachment(
                     fileName: fileName,
                     relativePath: relativePath,
-                    byteCount: payload.data.count
+                    byteCount: payload.data.count,
+                    sha256: Data(SHA256.hash(data: payload.data))
                 )
             )
         }
@@ -311,12 +318,22 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
     /// （与旧 `try? stage` 同口径）；完成由在飞登记兜底，
     /// 读侧 loadPayloads/transfer/remove 会等它落定再动
     public func stageDetached(
-        entryID: UUID, payloads: [StagedSendPayload]
+        entryID: UUID, payloads: [StagedSendPayload], replacing: Bool = false
     ) {
-        beginStageFlight(entryID)
-        Task.detached(priority: .userInitiated) {
+        // 同一条消息的编辑必须在旧写入之后执行。不同消息仍可并行。
+        stageFlightCondition.lock()
+        defer { stageFlightCondition.unlock() }
+        let queue = pendingWrites[entryID] ?? DispatchQueue(
+            label: "OneDay.stagedSend.\(entryID)", qos: .userInitiated)
+        pendingWrites[entryID] = queue
+        stageFlightCounts[entryID, default: 0] += 1
+        queue.async {
             defer { self.endStageFlight(entryID) }
-            try? self.stage(entryID: entryID, payloads: payloads)
+            if replacing {
+                try? self.fileManager.removeItem(at: self.entryDirectory(entryID))
+                if payloads.isEmpty { return }
+            }
+            _ = try? self.stage(entryID: entryID, payloads: payloads)
         }
     }
 
@@ -343,6 +360,7 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
             stageFlightCounts[entryID] = remaining
         } else {
             stageFlightCounts.removeValue(forKey: entryID)
+            pendingWrites[entryID] = nil
         }
         stageFlightCondition.broadcast()
         stageFlightCondition.unlock()
@@ -428,6 +446,9 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
                     record.fileName
                 )
             }
+            if let expected = record.sha256, Data(SHA256.hash(data: data)) != expected {
+                throw StagedSendAttachmentStoreError.digestMismatch(record.fileName)
+            }
             return StagedSendPayload(name: record.fileName, data: data)
         }
     }
@@ -476,14 +497,32 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
     /// 方 fail-closed：全量取不到整趟不清）——拿最近
     /// 名单清共享目录是 0 期保数据闸明令删除的形态，
     /// 本函数不接受名单口径。在飞写盘条目跳过。
-    public func prune(keeping validEntryIDs: Set<UUID>) throws {
+    public func prune(keeping validEntryIDs: Set<UUID>, modifiedBefore cutoff: Date? = nil) throws {
         guard fileManager.fileExists(atPath: rootURL.path)
         else { return }
         for name in try fileManager.contentsOfDirectory(
             atPath: rootURL.path) {
+            if name.hasPrefix("."), name.contains(".tmp-") {
+                let parts = String(name.dropFirst()).components(separatedBy: ".tmp-")
+                if parts.count == 2, let id = UUID(uuidString: parts[0]), UUID(uuidString: parts[1]) != nil,
+                   !stageInFlight(entryID: id) {
+                    let url = rootURL.appendingPathComponent(name)
+                    if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                       modified.timeIntervalSinceNow < -86400 {
+                        try? fileManager.removeItem(at: url)
+                    }
+                }
+                continue
+            }
             guard let id = UUID(uuidString: name),
                   !validEntryIDs.contains(id)
             else { continue }
+            guard !stageInFlight(entryID: id) else { continue }
+            if let cutoff {
+                guard let date = try? entryDirectory(id).resourceValues(
+                    forKeys: [.contentModificationDateKey]).contentModificationDate, date < cutoff
+                else { continue }
+            }
             try remove(entryID: id)
         }
     }

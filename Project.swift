@@ -20,10 +20,8 @@ let project = Project(
             deploymentTargets: iOS26,
             infoPlist: .default,
             sources: ["Sources/OneDayCore/**"],
-            // §417：swift-markdown 解析核（0.6.0）+ #22 RFC 8895 EventSource（1.6.0 动态库）
             dependencies: [
                 .external(name: "Markdown"),
-                .external(name: "EventSource"),
             ]
         ),
         .target(
@@ -129,7 +127,6 @@ let project = Project(
                 // 第 2 批成熟库真切流（#20–#23）
                 .external(name: "KeychainAccess"),
                 .external(name: "Highlightr"),
-                .external(name: "EventSource"),
                 .external(name: "MCP"),
             ],
             // 备用 App 图标（2026-12-05 第 2 问）：8 款

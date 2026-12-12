@@ -412,6 +412,39 @@ struct FileUploadPickerModifier: ViewModifier {
     }
 }
 
+/// Path navigation shared by the server file browser and the computer workspace.
+struct FileBreadcrumbBar: View {
+    let crumbs: [FileCrumb]
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: OneDayMetrics.spacingXS) {
+                ForEach(Array(crumbs.enumerated()), id: \.element.id) {
+                    index, crumb in
+                    if index > 0 {
+                        DisclosureChevron(font: .system(size: FrameworkIcon.badgeGlyphSize))
+                    }
+                    Button {
+                        onSelect(crumb.path)
+                    } label: {
+                        Text(crumb.name)
+                            .font(DesignTokens.calloutText)
+                            .foregroundStyle(
+                                index == crumbs.count - 1
+                                    ? DesignTokens.primaryText : DesignTokens.accent
+                            )
+                    }
+                    .buttonStyle(.odPressable)
+                    .disabled(index == crumbs.count - 1)
+                    .contentShape(Rectangle())
+                    .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 浏览段（目录浏览器）
 
 /// 状态驱动路径的目录浏览器：面包屑点跳、排序三键、
@@ -843,29 +876,8 @@ struct FilesBrowserView: View {
         let crumbs = FileBrowserLogic.breadcrumbs(
             root: rootPath, path: listing.path
         )
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: OneDayMetrics.spacingXS) {
-                ForEach(Array(crumbs.enumerated()), id: \.element.id) {
-                    index, crumb in
-                    if index > 0 {
-                        DisclosureChevron(font: .system(size: FrameworkIcon.badgeGlyphSize))
-                    }
-                    Button {
-                        currentPath = crumb.path
-                    } label: {
-                        Text(crumb.name)
-                            .font(.callout)
-                            .foregroundStyle(
-                                index == crumbs.count - 1
-                                    ? DesignTokens.primaryText : DesignTokens.accent
-                            )
-                    }
-                    .buttonStyle(.odPressable)
-                    .disabled(index == crumbs.count - 1)
-                    .contentShape(Rectangle())
-                    .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
-                }
-            }
+        return FileBreadcrumbBar(crumbs: crumbs) { path in
+            currentPath = path
         }
     }
 

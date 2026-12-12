@@ -378,11 +378,12 @@ final class DeviceSourcesTests: XCTestCase {
         )
     }
 
-    /// 文案诚实钉：定位必须写明现读现回与没有后台
-    /// 定位——承诺边界写在明处
+    /// 定位仅限前台，回退到近期定位时必须披露时间及使用上限。
     func testEverydaySourceCopyHonesty() {
         let location = DeviceSourceDirectory.descriptor(.location, locale: Locale(identifier: "zh-Hans"))
-        XCTAssertTrue(location.agentNote.contains("现读现回"))
+        XCTAssertTrue(location.agentNote.contains("前台"))
+        XCTAssertTrue(location.footnote.contains("15 分钟"))
+        XCTAssertTrue(location.footnote.contains("注明时间"))
         XCTAssertTrue(location.footnote.contains("后台"))
     }
 }

@@ -1,22 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 会话供给单门面（大厂口径）：业务只问「会话行在不在 / 如何分支」，
-/// 不许再自己挑 performAdmin / performGateway / Bearer / cookie。
-///
-/// ## 双面事实（Hermes 源码＋公网 nginx 实测）
-/// - **Gateway Bearer（:8642）**：`/v1/*`；源码里还有
-///   `POST /api/sessions`、`…/fork`、`…/model`、`…/chat`——
-///   公网若 nginx 只把 `/api/*` 打到 Dashboard，这些会是 401/404/405。
-/// - **Dashboard cookie（:9119）**：`GET/PATCH/DELETE /api/sessions*`、
-///   `POST /api/sessions/import`（唯一可靠的「落会话行」写口，空 messages 亦可）。
-///
-/// ## 统一策略
-/// - 确保会话存在 → import 优先；import 被独占维护门拒绝
-///   （503）且空种子时，回退网关直建（Bearer POST
-///   /api/sessions，属主自家写口）
-/// - 分支克隆（带种子）→ import（不能丢种子，无回退）
-/// - 模型重锁 → 尽力 Bearer，失败不挡发送（逐请求 model 仍有效）
+/// 使用 Dashboard 导入带有指定 ID 或历史消息的会话。新会话由 Session Authority 建立。
 enum HermesSessionProvisioner {
     /// 确保服务端存在 `id` 会话行；`seed` 空则只落行（可带 model 锁）。
     static func ensureSessionRow(
@@ -49,40 +34,14 @@ enum HermesSessionProvisioner {
                 "会话供给 import 落行 id=\(id) seed=\(seed.count) model=\(model ?? "nil")"
             )
         } catch {
-            // import 是 Dashboard 的独占维护操作：原装 Hermes 在
-            // 网关运行中会回 503 owner_unavailable（源码
-            // gateway/runtime_ownership.py，2026-12-02 实测确诊，
-            // 且该门随网关状态时开时闭、不可靠）。空种子落行改走
-            // 网关直建（属主自家写口、恒可用）；带种子的落行
-            // （分支克隆）不能丢种子，照旧抛 import 的错。
+            // 仅空种子可以通过回读已存在的行确认成功。带种子的导入必须完整落地。
             guard seed.isEmpty,
                   case HermesError.serverError(_, 503, "owner_unavailable") = error
             else { throw error }
-            ChatDiagTrace.record(
-                "会话供给 import 未达 id=\(id)：\((error as? HermesError)?.diagnosticDetail ?? error.localizedDescription)，回退网关直建"
-            )
-            do {
-                try await appState.performGateway { client, config, apiKey in
-                    try await client.createGatewaySessionRow(
-                        config: config, apiKey: apiKey,
-                        id: id, title: title, model: model
-                    )
-                }
-            } catch {
-                // 直建也失败时回读对账：行其实已在（重复链接）
-                // 就按已落行处理，不把已链接线程误判失败。
-                let existing = try? await appState.performAdmin { client, config in
-                    try await client.serverSession(config: config, id: id)
-                }
-                guard existing != nil else { throw error }
-                ChatDiagTrace.record(
-                    "会话供给 回退后回读见行 id=\(id)，按已落行处理"
-                )
-                return
+            let existing = try? await appState.performAdmin { client, config in
+                try await client.serverSession(config: config, id: id)
             }
-            ChatDiagTrace.record(
-                "会话供给 网关直建落行 id=\(id) model=\(model ?? "nil")"
-            )
+            guard existing != nil else { throw error }
         }
     }
 
@@ -130,29 +89,5 @@ enum HermesSessionProvisioner {
             "会话分支 import 落成 from=\(sourceID) to=\(newID) msgs=\(seeds.count)"
         )
         return created
-    }
-
-    /// 会话模型重锁：源码在网关面；公网常不可达。尽力 Bearer，失败不抛给发送链。
-    @discardableResult
-    static func tryRelockModel(
-        appState: AppState,
-        sessionID: String,
-        model: String
-    ) async -> Bool {
-        do {
-            try await appState.performGateway { client, config, apiKey in
-                try await client.updateServerSessionModel(
-                    config: config, apiKey: apiKey,
-                    id: sessionID, model: model
-                )
-            }
-            return true
-        } catch {
-            // cookie 打 Dashboard 也会挂——重锁失败不挡发送（逐请求 model 仍有效）
-            ChatDiagTrace.record(
-                "会话重锁未达网关 \(sessionID)：\((error as? HermesError)?.diagnosticDetail ?? error.localizedDescription)"
-            )
-            return false
-        }
     }
 }

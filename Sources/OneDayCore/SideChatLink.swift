@@ -1,57 +1,15 @@
 import Foundation
 
-/// 旁聊真会话链接状态机（0.21.0，用户 2026-11-10
-/// 00:07 点选「给旁聊建真会话，标题根治」）。
-///
-/// 背景（§47.3 坐实）：App 内新建旁聊此前走无状态
-/// 重放发送（/v1/chat/completions 不带会话 id）、永
-/// 不建服务端会话——服务端两段式 AI 标题（derived
-/// →llm）无从回流，抽屉标题永远停在首消息派生值；
-/// 切后台恢复也只能走「删半截重发」分支。本包把旁
-/// 聊升为真服务端会话：发送前先建会话（POST /api/
-/// sessions＋模型锁 require_model_lock，模型＝建时
-/// 胶囊所选，研究档实测链背书），落 ChatThread.
-/// serverSessionID 后转会话模式发送（请求头
-/// X-Hermes-Session-Id 续会话、服务端持上下文、客
-/// 户端只发本轮新消息）。
-///
-/// 状态机三相＋一瞬时相：
-/// - 未链接（unlinked）：serverSessionID 为 nil 且
-///   无失败记录——发送时先尝试链接；
-/// - 链接中（linking）：瞬时相，一次发送内的建会
-///   话请求在飞（ChatView 任务内持有，不落盘）；
-/// - 已链接（linked）：serverSessionID 非 nil——
-///   会话模式发送、标题走 DrawerThreadTitle 管线
-///   回流、恢复走服务端补齐分支；
-/// - 链接失败（linkFailed）：0.27.0 起链接失败＝
-///   本轮不发（无头回退整类已删，见 SideChatSend-
-///   Plan 注），失败计数与原因落线程留痕并在聊天
-///   页/设置页可见，下次发送再试链接。
-/// 本文件只管由持久字段（serverSessionID＋失败计
-/// 数）派生相位与发送计划的纯判定，网络动作在
-/// ChatView/HermesClient。
+/// 由旁聊持久化的会话 ID 与失败次数判断链接状态。
+/// 新会话使用 session.create，已有会话通过 session.resume 重新订阅。
+/// 未取得独立会话前保留待发条目，防止把旁聊发给主聊。
 public enum SideChatLinkPhase: Equatable, Sendable {
     case unlinked
     case linkFailed(attempts: Int)
     case linked(sessionID: String)
 }
 
-/// 本轮发送计划（send 起手按绑定定形）：
-/// - linkAndSeed：尚无可用绑定（无绑定／绑的是合
-///   并桶）——先执行链接建立（建会话或导入种子），
-///   成功后本轮转会话模式发出；失败整轮不发、无
-///   任何回退形态（0.27.0 串话热修：无头重放回退
-///   就此整类删除——它在服务端按对话开头派生合并
-///   落库，是主线/旁聊串话的入口，诊断档 main-
-///   sidechat-bleed-diagnosis-20261110 判死）；
-/// - session：绑定已知——会话模式（仅本轮新消息
-///   ＋会话头，服务端持上下文）。
-/// §331（根治版包 2）改判：种子位退出发送计划——
-/// 自有会话种子未落不再先链接补种，id 已知即会话
-/// 模式直发，种子改由后台同步补齐（SessionSeed-
-/// Syncer）；0.27.0 的「confirmed && seeded」双位
-/// 硬门同批废除（2026-11-18 重装三连的爆炸半径正
-/// 是此门：链接侧任一故障＝全部发送功能灭）。
+/// 尚无独立绑定时先建会话或导入分支种子。已有绑定时只提交本轮内容。
 public enum SideChatSendPlan: Equatable, Sendable {
     case linkAndSeed
     case session(sessionID: String)
@@ -261,17 +219,6 @@ public enum SideChatLink {
         }
     }
 
-    /// 已链接线程本轮是否需要重锁模型：只对我方链
-    /// 接并落锁的线程（linkedModel 有记录）判定——
-    /// 记录与当前胶囊不一致才推一次 POST /api/
-    /// sessions/{id}/model；导入线程（linkedModel
-    /// 为 nil、锁非我方所设）永不代推
-    public static func needsModelRelock(
-        linkedModel: String?, capsuleModel: String
-    ) -> Bool {
-        guard let linkedModel else { return false }
-        return linkedModel != capsuleModel
-    }
 }
 
 // MARK: - 种子与请求体（0.27.0，服务端契约实证）

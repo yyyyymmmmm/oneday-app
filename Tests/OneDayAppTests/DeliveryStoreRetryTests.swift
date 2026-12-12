@@ -18,7 +18,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// 首拉网络失败→次拉成功：失败计数推进触发 .task 重跑
     func testNetworkFailureThenSuccessRetries() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let testID = "test-delivery-123"
@@ -65,7 +65,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// 404 查无此号→落 .notFound，不再重试
     func testNotFoundDoesNotRetry() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let testID = "missing-delivery-404"
@@ -85,7 +85,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// 持续失败→重试上限 5 次后停止
     func testRetryBoundedAtFiveAttempts() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let testID = "perpetual-failure"
@@ -122,7 +122,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// 成功后失败计数清零：同一 store 不同 id 独立计数
     func testSuccessClearsFailureCount() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let idA = "delivery-a"
@@ -187,7 +187,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// ingest 预灌成功→清零计数
     func testIngestClearsFailureCount() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let testID = "test-456"
@@ -213,7 +213,7 @@ final class DeliveryStoreRetryTests: XCTestCase {
     /// retryMeta 手点重试→清零计数，给新预算
     func testRetryMetaClearsFailureCount() async {
         let store = DeliveryStore()
-        let client = MockFailingBridgeClient()
+        let client = FailingDeliveryReader()
         let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
 
         let testID = "test-789"
@@ -235,9 +235,9 @@ final class DeliveryStoreRetryTests: XCTestCase {
 
 // MARK: - Mock Client
 
-/// 假桥客户端：可配置失败次数与返回值，用于重试测试
+/// 独立控制附件元数据读取次数和返回值。
 @MainActor
-final class MockFailingBridgeClient: OneDayBridgeClientProtocol {
+private final class FailingDeliveryReader: DeliveryMetadataReading {
     var callCount = 0
     var failureCount = 0
     var shouldReturnNotFound = false
@@ -247,7 +247,7 @@ final class MockFailingBridgeClient: OneDayBridgeClientProtocol {
         callCount += 1
 
         if shouldReturnNotFound {
-            throw OneDayBridgeError.recordGone
+            throw HermesError.unexpectedStatus(endpoint: "资源库", status: 404)
         }
 
         if callCount <= failureCount {
@@ -260,51 +260,4 @@ final class MockFailingBridgeClient: OneDayBridgeClientProtocol {
 
         return meta
     }
-
-    // MARK: - 桩方法（协议要求，不实现）
-
-    func feedPosts(config: ServerConfig) async throws -> [BridgeFeedPost] {
-        fatalError("Stub not implemented")
-    }
-
-    func feedGeneration(config: ServerConfig) async throws -> BridgeFeedGeneration {
-        fatalError("Stub not implemented")
-    }
-
-    func feedBrief(config: ServerConfig) async throws -> BridgeBriefDoc {
-        fatalError("Stub not implemented")
-    }
-
-    func saveFeedText(config: ServerConfig, text: String) async throws -> BridgeBriefDoc {
-        fatalError("Stub not implemented")
-    }
-
-    func markFeedPostRead(config: ServerConfig, id: String) async throws -> BridgeFeedPost {
-        fatalError("Stub not implemented")
-    }
-
-    func setFeedPostLiked(config: ServerConfig, id: String, liked: Bool) async throws -> BridgeFeedPost {
-        fatalError("Stub not implemented")
-    }
-
-    func ideas(config: ServerConfig) async throws -> [BridgeIdea] {
-        fatalError("Stub not implemented")
-    }
-
-    func createIdea(config: ServerConfig, request body: BridgeIdeaCreateRequest) async throws -> BridgeIdea {
-        fatalError("Stub not implemented")
-    }
-
-    func deleteIdea(config: ServerConfig, id: String) async throws {
-        fatalError("Stub not implemented")
-    }
-
-    func patchIdea(config: ServerConfig, id: String, request body: BridgeIdeaPatchRequest) async throws -> BridgeIdea {
-        fatalError("Stub not implemented")
-    }
-
-    func generationInfo(config: ServerConfig) async throws -> BridgeGenerationInfo {
-        fatalError("Stub not implemented")
-    }
-
 }

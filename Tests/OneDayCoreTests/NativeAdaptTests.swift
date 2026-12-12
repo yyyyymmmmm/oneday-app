@@ -1,13 +1,13 @@
 import XCTest
 @testable import OneDayCore
 
-/// 本体适配钉测：分端口路由、capabilities 分流字段、
+/// 本体适配钉测：分端口路由、Dashboard 会话、
 /// 原生动态/点子 DTO 映射、密码会话过期判定。
 final class NativeAdaptTests: XCTestCase {
     func testSplitPortRouting() {
         let config = ServerConfig(rawInput: "http://192.168.31.173:19119")!
         XCTAssertEqual(
-            config.endpoint("/v1/models").port, 18642
+            config.endpoint("/v1/toolsets").port, 18642
         )
         XCTAssertEqual(
             config.endpoint("/api/feed/units").port, 19119
@@ -16,7 +16,7 @@ final class NativeAdaptTests: XCTestCase {
             config.endpoint("/auth/password-login").port, 19119
         )
         XCTAssertEqual(
-            config.gatewayEndpoint("/api/sessions").port, 18642
+            config.endpoint("/api/model/options").port, 19119
         )
         let gatewaySide = ServerConfig(
             rawInput: "http://192.168.31.173:18642"
@@ -24,33 +24,14 @@ final class NativeAdaptTests: XCTestCase {
         XCTAssertEqual(
             gatewaySide.canonicalAddress, config.canonicalAddress
         )
+        for path in ["/api/status", "/api/model/options", "/api/auth/me", "/api/auth/ws-ticket", "/api/sessions/import"] {
+            XCTAssertEqual(gatewaySide.endpoint(path).port, 19119, path)
+        }
         let prod = ServerConfig(rawInput: "https://hermes.example.com")!
         XCTAssertEqual(
-            prod.endpoint("/v1/models").absoluteString,
-            "https://hermes.example.com/v1/models"
+            prod.endpoint("/v1/toolsets").absoluteString,
+            "https://hermes.example.com/v1/toolsets"
         )
-    }
-
-    func testCapabilitiesPasswordSessionField() throws {
-        let json = """
-        {"object":"hermes.api_server.capabilities",
-         "auth":{"type":"bearer","required":true,
-                 "api_key":false,"password_session":true},
-         "features":{},"endpoints":{}}
-        """
-        let caps = try JSONDecoder().decode(
-            CapabilitiesResponse.self, from: Data(json.utf8)
-        )
-        XCTAssertEqual(caps.authPasswordSession, true)
-        XCTAssertEqual(caps.authAPIKey, false)
-        let legacy = """
-        {"auth":{"type":"bearer","required":true},
-         "features":{},"endpoints":{}}
-        """
-        let old = try JSONDecoder().decode(
-            CapabilitiesResponse.self, from: Data(legacy.utf8)
-        )
-        XCTAssertNil(old.authPasswordSession)
     }
 
     func testNativeFeedUnitMapping() throws {

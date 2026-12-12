@@ -107,6 +107,116 @@ final class OrderedTurnPartsTests: XCTestCase {
         XCTAssertEqual(turn.displayTexts.count, 2)
     }
 
+    func testRestorePreservesMeasuredThinkingToolAndFileOrderAcrossReplay() {
+        var turn = OrderedTurnParts()
+        let file = FilePart(fileID: "report", fileName: "report.txt", isCatalogFile: true)
+        turn.restore([
+            .thinking("先查看", seconds: 1.5),
+            .tool(card("t1", result: "ok"), interactive: false),
+            .file(file),
+            .thinking("检查结果", seconds: 2),
+            .text(segmentIndex: 0, text: "正文")
+        ], now: 1_000)
+        XCTAssertEqual(turn.parts.map(\.kind), [.thinking, .tool, .file, .thinking, .narration])
+        XCTAssertEqual(turn.parts.map(\.startedAt), [996.5, 998, 998, 998, 1_000])
+        XCTAssertEqual(turn.parts.filter { $0.kind == .thinking }.map(\.status), [.completed, .completed])
+        XCTAssertEqual(turn.currentText, "正文")
+        let ids = turn.parts.map(\.id)
+        turn.appendFile(file, now: 1_100)
+        turn.applyStepReasoning("检查结果修订", now: 1_101)
+        turn.applyStepReasoning("检查结果修订", now: 1_102)
+        turn.settle(now: 1_200)
+        XCTAssertEqual(turn.fileParts, [file])
+        XCTAssertEqual(turn.parts.map(\.id), ids)
+        XCTAssertEqual(turn.reasoningPreview, "先查看\n\n检查结果修订")
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: turn.parts), 3.5)
+    }
+
+    func testRestoredThinkingOnlyResumesTimingOnFirstVisibleDelta() {
+        var turn = OrderedTurnParts()
+        let file = FilePart(fileID: "f", fileName: "f.md", isCatalogFile: true)
+        turn.restore([.thinking("原文", seconds: 3), .file(file)], now: 50)
+        let originalID = turn.parts.first?.id
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: turn.parts), 3)
+        XCTAssertEqual(turn.appendThinking("续传", now: 100), originalID)
+        XCTAssertEqual(turn.appendThinking("后续", now: 101), originalID)
+        XCTAssertEqual(turn.reasoningPreview, "原文续传后续")
+        turn.applyStepReasoning("更新后的完整预览", now: 102)
+        turn.applyStepReasoning("更新后的完整预览", now: 500)
+        XCTAssertEqual(turn.parts.map(\.kind), [.thinking, .file])
+        XCTAssertEqual(turn.parts.first?.id, originalID)
+        XCTAssertEqual(turn.reasoningPreview, "更新后的完整预览")
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: turn.parts), 5)
+    }
+
+    func testRestoredPreviewAndPrivateDeltaCollapseIntoOnePublicSnapshot() {
+        var turn = OrderedTurnParts()
+        turn.restore([.thinking("已公开", seconds: 2)], now: 100)
+        let id = turn.parts.first?.id
+        turn.appendThinking("不可展示", now: 200, awaitingPreview: true)
+        XCTAssertEqual(turn.reasoningPreview, "已公开")
+        turn.appendTextDelta("回复", now: 201)
+        turn.applyStepReasoning("服务端公开摘要", now: 220)
+        XCTAssertEqual(turn.parts.map(\.kind), [.thinking, .narration])
+        XCTAssertEqual(turn.parts.first?.id, id)
+        XCTAssertEqual(turn.reasoningPreview, "服务端公开摘要")
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: turn.parts), 3)
+    }
+
+    func testRestoreNeverInventsMissingOrInvalidDurations() {
+        let durations: [Double?] = [nil, -1, .infinity, .nan]
+        for seconds in durations {
+            var turn = OrderedTurnParts()
+            turn.restore([.thinking("已有摘要", seconds: seconds)], now: 1)
+            turn.applyStepReasoning("公开摘要", now: 50)
+            turn.settle(now: 150)
+            XCTAssertEqual(turn.reasoningPreview, "公开摘要")
+            XCTAssertNil(ChatRowBuilder.thinkingSeconds(parts: turn.parts))
+        }
+    }
+
+    func testFirstTurnPreviewSurvivesWaitAndReplacesRestoredStep() throws {
+        var reducer = TurnEventReducer()
+        func apply(_ type: String, _ payload: [String: String], seq: Int) throws {
+            let event = CanonicalEventParser.parse([
+                "method": "event",
+                "params": [
+                    "type": type, "session_id": "test", "seq": seq,
+                    "admission_id": "a1", "execution_generation": 1, "payload": payload
+                ]
+            ])
+            let envelope = try XCTUnwrap(event?.envelope)
+            reducer.apply(envelope, now: Double(seq))
+        }
+        try apply("tool.progress", ["tool_name": "_thinking", "delta": "首个摘要"], seq: 1)
+        XCTAssertEqual(reducer.parts.reasoningPreview, "首个摘要")
+        reducer.parts.restore([.thinking("首个摘要")], now: 2)
+        try apply("thinking.delta", ["text": "Waiting for provider"], seq: 3)
+        XCTAssertEqual(reducer.parts.reasoningPreview, "首个摘要")
+        try apply("tool.progress", ["name": "_thinking", "preview": "新摘要"], seq: 4)
+        XCTAssertEqual(reducer.parts.reasoningPreview, "新摘要")
+        try apply("reasoning.available", ["text": "已核实摘要"], seq: 5)
+        XCTAssertEqual(reducer.parts.parts.map(\.text), ["已核实摘要"])
+        XCTAssertNil(ChatRowBuilder.thinkingSeconds(parts: reducer.parts.parts))
+    }
+
+    func testRestoredDurationWithoutPreviewSurvivesSettlementButNotEmptyPlaceholders() {
+        var turn = OrderedTurnParts()
+        turn.restore([.thinking(""), .thinking(" ", seconds: -1),
+                      .thinking("", seconds: 2.5), .thinking(" ", seconds: 0)], now: 100)
+        XCTAssertEqual(turn.parts.count, 2)
+        XCTAssertNil(turn.reasoningPreview)
+        turn.appendTextDelta("正文", now: 200)
+        turn.settle(now: 300)
+        XCTAssertEqual(turn.parts.map(\.kind), [.thinking, .thinking, .final])
+        XCTAssertNil(turn.reasoningPreview)
+        XCTAssertEqual(ChatRowBuilder.thinkingSeconds(parts: turn.parts), 2.5)
+        turn.reset()
+        turn.appendThinking("", now: 1)
+        turn.settle(now: 10)
+        XCTAssertTrue(turn.parts.isEmpty)
+    }
+
     func testRestoreKeepsArrivalOrder() {
         var turn = OrderedTurnParts()
         turn.restore([
@@ -265,7 +375,25 @@ final class OrderedTurnPartsLegacySemanticsTests: XCTestCase {
         turn.appendTextDelta("命令", now: 0, offset: 0)
         turn.appendTextDelta("命令", now: 1, offset: 0)
         turn.appendTextDelta("令行", now: 2, offset: 1)
-        XCTAssertEqual(turn.currentText, "命令令行")
+        XCTAssertEqual(turn.currentText, "命令行")
+    }
+
+    func testWireOffsetsIncludeUTF16AndTrimmedLeadingNewlines() {
+        var turn = OrderedTurnParts()
+        turn.appendTextDelta("\n🚀好", now: 0, offset: 0)
+        turn.appendTextDelta("🚀好", now: 1, offset: 1)
+        turn.appendTextDelta("好呀", now: 2, offset: 3)
+        XCTAssertEqual(turn.currentText, "🚀好呀")
+        turn.appendTextDelta("哈", now: 3, offset: 5)
+        turn.appendTextDelta("哈", now: 4, offset: 6)
+        XCTAssertEqual(turn.currentText, "🚀好呀哈哈")
+    }
+
+    func testWireOffsetDedupeCombiningMarks() {
+        var turn = OrderedTurnParts()
+        turn.appendTextDelta("e\u{301}", now: 0, offset: 0)
+        turn.appendTextDelta("\u{301}!", now: 1, offset: 1)
+        XCTAssertEqual(turn.currentText, "e\u{301}!")
     }
 
 }

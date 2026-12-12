@@ -3,21 +3,9 @@ import OneDayDesign
 import SwiftData
 import SwiftUI
 
-// MARK: - 顶栏状态、按钮簇、中枢入口与对话内查找（Batch 5 #53 从 ChatView.swift 拆离）
+// MARK: - 顶栏、中枢入口与对话内查找
 
 extension ChatView {
-    /// 顶栏状态行（0.6.0 立；0.6.1 改短词；0.7.0 通道
-    /// 口径修正）：词由 OneDayCore.OverviewStatusLine
-    /// 对「桥快照＋Hermes 通道探活」双输入纯派生，只报
-    /// 可证事实短词（联系不上／待审批 N／在线）
-    var overviewStatusWord: String {
-        overviewStore?.statusLine ?? "联系不上"
-    }
-
-    var overviewBadgeCount: Int {
-        overviewStore?.badgeCount ?? 0
-    }
-
     /// D9：对话内查找栏（对标 iOS Messages）
     /// 字段行＝ExpandingSearchPill（2026-12-06 落码，
     /// Stringers morphing-search-filter-pill：无筛选，只留搜索钮＋×）。
@@ -38,11 +26,7 @@ extension ChatView {
                 )
 
                 if !findController.trimmedQuery.isEmpty {
-                    Text(
-                        findController.session.matches.isEmpty
-                            ? "无结果"
-                            : "\(findController.session.currentIndex + 1)/\(findController.session.matches.count)"
-                    )
+                    Text(findResultLabel)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.secondaryText)
                     .monospacedDigit()
@@ -123,6 +107,8 @@ extension ChatView {
         .padding(.horizontal, OneDayMetrics.pageGutter)
         .padding(.vertical, OneDayMetrics.spacingXS)
         .transition(.move(edge: .top).combined(with: .opacity))
+        .onChange(of: currentThreadID) { _, _ in closeFind() }
+        .onChange(of: appState.accountGeneration) { _, _ in closeFind() }
         .task(id: findController.query) {
             guard findController.isPresented else { return }
             guard findController.normalizedQuery != nil else {
@@ -130,7 +116,7 @@ extension ChatView {
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, findController.isDebouncing else { return }
             recomputeFind()
         }
     }
@@ -179,116 +165,18 @@ extension ChatView {
         }
     }
 
-    /// 顶带（§449；2026-11-27 用户亲令改版）：
-    /// 汉堡/查找/铃铛与居中身份区同带。
-    /// 2026-11-27 改版：右侧查找/铃铛两按钮收进同一胶囊容器
-    /// 2026-12-06 顶栏归位：切换钮与铃铛一度各回右侧独立玻璃圆盘。
-    /// 2026-12-07 先生原话恢复：一颗胶囊装两钮（主题切换＋铃铛，
-    /// 铃铛最右），胶囊共用一个玻璃容器，两钮不再各戴圆盘。
-    /// 左右按钮与头像顶缘由顶对齐容器直接对齐。
     var topBand: some View {
         MainTabHeader(onControlsHeightChange: reportTopBandHeight) {
             headerIdentityHero
         } trailing: {
-            headerRightCapsule
+            EmptyView()
         }
         .environment(appState)
+        // 顶栏由独立的 UIHostingController 托管，显式传入中枢使用的总览数据。
+        .environment(overviewStore)
     }
 
-    /// 右上胶囊（2026-12-07 恢复）：主题切换＋铃铛同住一颗玻璃
-    /// 胶囊；两钮只出图形与点按，玻璃容器由胶囊统一提供。
-    var headerRightCapsule: some View {
-        HStack(spacing: 0) {
-            themeToggleButton
-            bellButton
-        }
-        .glassEffect(.regular, in: Capsule())
-    }
-
-    /// 右钮：铃铛＋角标（角标＝未读通知＋待审批，总览桥聚合；2026-11-27 改版）
-    /// 2026-12-07：玻璃容器改由右上胶囊统一提供，本钮不再自带圆盘。
-    var bellButton: some View {
-        Button {
-            SheetCoordinator.shared.request(.notifications) { showNotifications = true }
-        } label: {
-            bellButtonLabel
-        }
-        .buttonStyle(.odPressable)
-        .accessibilityLabel(bellAccessibilityLabel)
-    }
-
-    /// 铃铛标（钮内图形＋角标，不含玻璃容器）。
-    var bellButtonLabel: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(systemName: "bell")
-                .font(.system(
-                    size: HeaderButtonSpec.glyphPointSize,
-                    weight: .regular
-                ))
-                .foregroundStyle(DesignTokens.primaryText)
-                .frame(
-                    width: HeaderButtonSpec.diameter,
-                    height: HeaderButtonSpec.diameter
-                )
-            if overviewBadgeCount > 0 {
-                Text("\(overviewBadgeCount)")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(DesignTokens.onAccent)
-                    .padding(.horizontal, OneDayMetrics.spacingXS)
-                    .frame(minWidth: 18, minHeight: 18)
-                    .background(DesignTokens.dangerFill, in: Capsule())
-                    .offset(x: 4, y: -4)
-                    .accessibilityHidden(true)
-            }
-        }
-        .contentShape(Circle())
-        .frame(
-            width: OneDayMetrics.minTapTarget,
-            height: OneDayMetrics.minTapTarget
-        )
-        .contentShape(Rectangle())
-    }
-
-    /// 铃铛无障碍文案（胶囊内钮与独立圆钮共用）。
-    var bellAccessibilityLabel: String {
-        overviewBadgeCount > 0
-            ? "通知，\(overviewBadgeCount) 条待处理"
-            : "通知"
-    }
-
-    /// 墨滴切换钮：点按触发墨滴破屏翻页；图标映当前外观（深色月／浅色日，
-    /// 与参考实现同口径）；中心经 inkDropRoot 坐标系量测，供墨滴原点。
-    /// 2026-12-07：与铃铛同住右上胶囊，玻璃由胶囊提供；墨滴原点随钮实测中心走。
-    var themeToggleButton: some View {
-        Button {
-            inkFlipController.requestFlip()
-        } label: {
-            Image(systemName: inkFlipController.isDarkNow ? "moon" : "sun.max")
-                .font(.system(size: HeaderButtonSpec.glyphPointSize, weight: .regular))
-                .foregroundStyle(DesignTokens.primaryText)
-                .frame(width: HeaderButtonSpec.diameter, height: HeaderButtonSpec.diameter)
-                .contentShape(Circle())
-                .onGeometryChange(for: CGPoint.self) { proxy in
-                    let frame = proxy.frame(in: .named("inkDropRoot"))
-                    return CGPoint(x: frame.midX, y: frame.midY)
-                } action: { _, center in
-                    inkFlipController.toggleOrigin = center
-                }
-        }
-        .buttonStyle(.odPressable)
-        .accessibilityLabel(
-            inkFlipController.isDarkNow
-                ? L10n.string("切换到浅色模式")
-                : L10n.string("切换到深色模式")
-        )
-        .accessibilityIdentifier("theme.toggle")
-    }
-
-    /// 居中身份区（§434）：大头像 67pt 居中＋名/状态身份胶囊
-    /// §名下状态行改造（2026-11-27）：传入活动短语与连接状态词
-    /// 活动短语优先 SSE 工具/思考写入；空时回落本轮相位
-    /// 人话（思考中 / 正在回复 / 同步中…），避免连环调
-    /// 工具时胶囊空白只剩底部三点
+    /// 顶栏只显示本对话的提交状态，处理过程由消息列表承载。
     var headerIdentityHero: some View {
         // 仅本轮在飞时展示名下状态；落定后短语/相位
         // 残留一律不进胶囊（治「回复完了还挂正在回复」）
@@ -328,11 +216,15 @@ extension ChatView {
             avatar: appState.agentAvatarImage,
             characterPresetID: appState.agentCharacterPresetID,
             avatarRevision: appState.agentProfileStore.revision,
+            pendingActionCount: appState.hubPendingActionCount,
             liveActivityPhrase: activity,
             thinkingStartedAt: thinkingStart,
             hubZoomNamespace: hubZoomNamespace,
             onOpenHub: { presentHub() },
-            onFindInConversation: { findController.open() },
+            onFindInConversation: {
+                cancelPendingScroll()
+                findController.open()
+            },
             onForkSession: currentThread?.serverSessionID != nil
                 ? { forkCurrentSession() }
                 : nil
@@ -344,6 +236,16 @@ extension ChatView {
 
     // MARK: - D9 对话内查找（§503 全件接线）
 
+    private var findResultLabel: String {
+        if findController.isDebouncing || (findController.huntToken != nil
+            && findController.huntToken == searchHuntToken) {
+            return L10n.string("搜索中")
+        }
+        let session = findController.session
+        if !session.matches.isEmpty { return "\(session.currentIndex + 1)/\(session.matches.count)" }
+        return L10n.string(findController.historyFailed ? "搜索失败" : "无结果")
+    }
+
     /// 执行查找（键盘「搜索」键）
     func performFind() {
         recomputeFind()
@@ -351,6 +253,9 @@ extension ChatView {
 
     /// 重算命中：计算委托给 Core ChatFind，状态与高亮生命周期归 findController
     func recomputeFind(allowHunt: Bool = true) {
+        guard findController.isPresented else { return }
+        findController.isDebouncing = false
+        if allowHunt, let token = findController.huntToken, acceptsFocusRequest(token) { return }
         guard let thread = currentThread,
               let query = findController.normalizedQuery
         else {
@@ -374,6 +279,9 @@ extension ChatView {
             }
             return
         }
+        cancelPendingScroll()
+        findController.huntToken = nil
+        findController.historyFailed = false
         let anchorPosition = topVisibleEntryID.flatMap { anchorID in
             stubs.firstIndex { $0.id == anchorID }
         }
@@ -404,6 +312,9 @@ extension ChatView {
     }
 
     func closeFind() {
+        if let token = findController.huntToken, searchHuntToken == token {
+            cancelSearchFocus()
+        }
         findController.close()
     }
 
@@ -413,17 +324,25 @@ extension ChatView {
         guard let sessionID = thread.serverSessionID,
               !sessionID.isEmpty
         else { return }
-        let huntKey = "\(thread.id.uuidString)|\(query)"
-        guard findController.huntedKey != huntKey else { return }
-        findController.huntedKey = huntKey
-        let threadID = thread.id
-        let token = UUID()
+        let token = beginFocusRequest(for: thread.id)
         findController.huntToken = token
         let folded = query.lowercased()
         Task { @MainActor in
+            @MainActor func isCurrent() -> Bool {
+                acceptsFocusRequest(token) && findController.huntToken == token
+                    && findController.isPresented && findController.normalizedQuery == query
+                    && thread.modelContext != nil && thread.serverSessionID == sessionID
+            }
+            var failed = false
+            defer {
+                if isCurrent() { findController.historyFailed = failed }
+                if findController.huntToken == token { findController.huntToken = nil }
+                if searchHuntToken == token { cancelSearchFocus() }
+            }
             var entries: [SessionTimelineEntry] = []
             var cursor: Int64?
             for _ in 0..<10 {
+                guard isCurrent() else { return }
                 let afterCursor = cursor
                 guard let page = try? await appState.performAdmin(
                     { client, config in
@@ -434,20 +353,16 @@ extension ChatView {
                         )
                     }
                 ) else {
+                    failed = true
                     if entries.isEmpty { return }
                     break
                 }
+                guard isCurrent() else { return }
                 entries.append(contentsOf: page.entries)
-                guard currentThreadID == threadID,
-                      findController.huntToken == token,
-                      let next = page.nextCursor, next != cursor
-                else { break }
+                guard let next = page.nextCursor, next != cursor else { break }
                 cursor = next
             }
-            guard currentThreadID == threadID,
-                  findController.huntToken == token,
-                  findController.normalizedQuery == query
-            else { return }
+            guard isCurrent() else { return }
             let direct = entries.first { entry in
                 entry.text?.lowercased().contains(folded) == true
             }?.rowID
@@ -456,10 +371,7 @@ extension ChatView {
                 directRowID: direct
             )
             for rowID in order {
-                guard currentThreadID == threadID,
-                      findController.huntToken == token,
-                      findController.normalizedQuery == query
-                else { return }
+                guard isCurrent() else { return }
                 guard let page = try? await appState.performAdmin(
                     { client, config in
                         try await client.sessionMessagesAround(
@@ -468,11 +380,18 @@ extension ChatView {
                             limit: AroundWindowHunt.pageLimit
                         )
                     }
-                ) else { continue }
+                ) else {
+                    failed = true
+                    continue
+                }
+                guard isCurrent() else { return }
                 guard page.messages.contains(where: { message in
                     message.content.lowercased().contains(folded)
                 }) else { continue }
                 insertHuntedWindow(page.messages, into: thread)
+                // 等 SwiftData 变更进入列表，收起查找或切会话后不再移动视口。
+                await Task.yield()
+                guard isCurrent() else { return }
                 recomputeFind(allowHunt: false)
                 return
             }

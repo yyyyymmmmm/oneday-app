@@ -145,6 +145,7 @@ public enum SessionTitleSanitizer: Sendable {
                 .trimmingCharacters(in: .whitespaces)
             let head = rest.prefix(32)
             if head.contains("OneDay") || head.contains("Hermes")
+                || head.contains("有天") || head.lowercased().hasPrefix("hodie")
                 || head.contains("一天") || head.contains("助手")
                 || head.contains("智能体") || head.contains("Agent")
                 || head.contains("点子") || head.contains("摘要")
@@ -154,7 +155,7 @@ public enum SessionTitleSanitizer: Sendable {
             }
         }
         // 「OneDay xxx宪法／生成器…」无「你是」前缀的壳标题
-        if trimmed.hasPrefix("OneDay") || lower.hasPrefix("oneday") {
+        if trimmed.hasPrefix("有天 ") || lower.hasPrefix("hodie ") || lower.hasPrefix("oneday") {
             if trimmed.contains("宪法")
                 || trimmed.contains("生成器")
                 || trimmed.contains("摘要")
@@ -166,6 +167,7 @@ public enum SessionTitleSanitizer: Sendable {
         return lower.hasPrefix("you are a ")
             || lower.hasPrefix("you are an ")
             || lower.hasPrefix("you are oneday")
+            || lower.hasPrefix("you are hodie")
             || lower.hasPrefix("you are hermes")
     }
 

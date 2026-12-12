@@ -2,7 +2,7 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 展示当前实例的记忆条目，用户修改通过 Hermes 学习节点接口落盘。
+/// Hermes 原生记忆与有天插件记忆分组呈现，各自使用所属接口。
 struct MemoryEntriesSection: View {
     @Environment(AppState.self) private var appState
     let store: MemoriesStore
@@ -63,7 +63,7 @@ struct MemoryEntriesSection: View {
                 set: { if !$0 { forgetTarget = nil } }
             ),
             title: "遗忘这条记忆？",
-            message: "确认后将从此 Hermes 实例删除这条记忆。",
+            message: "确认后将从对应数据源永久删除这条记忆。",
             actionTitle: "遗忘",
             isDestructive: true
         ) {
@@ -107,9 +107,21 @@ struct MemoryEntriesSection: View {
 
     @ViewBuilder
     private var readyContent: some View {
-        if store.hasProposalRows {
-            proposalsSection
+        Section {
+            if let name = store.profileName {
+                KeyValueRow("当前档案", value: name)
+            } else {
+                Text("无法确认当前档案，记忆暂时只读。")
+            }
+            if let message = store.nativeNotice { InlineError(message) }
+            if let message = store.pluginNotice { InlineError(message) }
+            if let message = store.notesOnDelete { InlineError(message) }
+            if store.lastRefreshFailed { InlineError("刷新失败，显示上次读取的记忆。") }
+        } footer: {
+            Text("Hermes 原生记忆由当前档案管理。通过右上角新增的记忆保存在有天插件中，供按需检索。")
         }
+        .listRowBackground(DesignTokens.rowBackground)
+        .listRowInsets(OneDayMetrics.settingsRowInsets)
         if store.entries.isEmpty {
             Section {
                 VStack(spacing: 6) {
@@ -119,7 +131,7 @@ struct MemoryEntriesSection: View {
                     Text("暂无记忆条目")
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
-                    Text("智能体会在对话中自动积累长期记忆，也可点右上角 + 手动添加。")
+                    Text("当前可读取的数据源中没有记忆。")
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                         .multilineTextAlignment(.center)
@@ -128,12 +140,6 @@ struct MemoryEntriesSection: View {
                 .padding(.vertical, OneDayMetrics.spacingL)
             } header: {
                 SettingsSectionHeader("记忆条目")
-            } footer: {
-                if store.memoryGateEnabled == false {
-                    Text("写入审批未启用，暂不能新增或修改记忆。")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -157,11 +163,10 @@ struct MemoryEntriesSection: View {
             } else {
                 ForEach(
                     Array(groups.enumerated()), id: \.offset
-                ) { index, group in
+                ) { _, group in
                     Section {
                         ForEach(group.entries) { entry in
-                            let writable = !store.hasPendingOperation(entry)
-                                && store.memoryGateEnabled != false
+                            let writable = store.writable(entry)
                             NavigationLink {
                                 MemoryEntryDetailView(store: store, entryID: entry.id)
                             } label: {
@@ -176,88 +181,13 @@ struct MemoryEntriesSection: View {
                             ])
                         }
                     } header: {
-                        SettingsSectionHeader(
-                            index == 0
-                                ? "记忆条目 · \(group.target.label)"
-                                : group.target.label
-                        )
+                        SettingsSectionHeader(group.title)
                     }
                     .listRowBackground(DesignTokens.rowBackground)
                     .listRowInsets(OneDayMetrics.settingsRowInsets)
                 }
             }
         }
-    }
-
-    private var proposalsSection: some View {
-        Section {
-            ForEach(store.proposals) { proposal in
-                proposalRow(proposal)
-            }
-            ForEach(store.externalPending) { record in
-                externalPendingRow(record)
-            }
-        } header: {
-            SettingsSectionHeader("待审批修改")
-        } footer: {
-            Text("批准或驳回在枢纽的审批区进行（聊天页点顶部胶囊打开）；批准后这里会刷新确认结果。")
-                .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
-        }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
-    }
-
-    private func proposalRow(_ proposal: MemoryProposal) -> some View {
-        HStack(spacing: OneDayMetrics.spacingSM) {
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                Text("\(proposal.operation.label) · \(proposal.target.label)")
-                    .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .lineLimit(1)
-                if let note = proposal.note {
-                    Text(note)
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(2)
-                }
-            }
-            Spacer(minLength: OneDayMetrics.spacingS)
-            statusChip(proposal.statusLabel)
-        }
-        .padding(.vertical, 6)
-        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-    }
-
-    private func externalPendingRow(_ record: WriteGateRecord) -> some View {
-        HStack(spacing: OneDayMetrics.spacingSM) {
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                Text(record.headline)
-                    .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .lineLimit(1)
-                Text("上次打开时提交的，还在等审批。")
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: OneDayMetrics.spacingS)
-            statusChip("待审批")
-        }
-        .padding(.vertical, 6)
-        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-    }
-
-    private func statusChip(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(DesignTokens.accent)
-            .padding(.horizontal, OneDayMetrics.spacingS)
-            .padding(.vertical, OneDayMetrics.stackGap)
-            .background(
-                DesignTokens.cardSurface,
-                in: Capsule()
-            )
     }
 
     /// 条目行：来源图标 + 清洗后的标签/值 + 时间
@@ -294,9 +224,6 @@ struct MemoryEntriesSection: View {
                 }
             }
             Spacer(minLength: OneDayMetrics.spacingS)
-            if store.hasPendingOperation(entry) {
-                statusChip("待审批")
-            }
         }
         .padding(.vertical, 6)
         .frame(minHeight: OneDayMetrics.settingsRowHeight)
@@ -304,10 +231,7 @@ struct MemoryEntriesSection: View {
     }
 }
 
-/// 记忆条目详情：全文＋来源＋文件时刻；动作只有
-/// 编辑与遗忘，两者都只发起待批（提交后明示去向），
-/// 批准后回读确认才算生效——详情内容永远以服务端
-/// 回读为准，不本地改字冒充已改。
+/// 详情与编辑操作始终绑定列表中选中的来源。
 struct MemoryEntryDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -332,7 +256,7 @@ struct MemoryEntryDetailView: View {
         }
         .navigationTitle("记忆详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: store.entry(id: entryID)) {
             await store.loadDetail(appState: appState, id: entryID)
         }
         .refreshable {
@@ -351,7 +275,7 @@ struct MemoryEntryDetailView: View {
         .confirmAlert(
             isPresented: $confirmingForget,
             title: "遗忘这条记忆？",
-            message: "确认后将从此 Hermes 实例删除这条记忆。",
+            message: "确认后将从对应数据源永久删除这条记忆。",
             actionTitle: "遗忘",
             isDestructive: true
         ) {
@@ -368,19 +292,9 @@ struct MemoryEntryDetailView: View {
 
     @ViewBuilder
     private func content(_ entry: BridgeMemoryEntry) -> some View {
-        let pending = store.hasPendingOperation(entry)
         List {
             metaGroup(entry)
             contentGroup(entry)
-            if pending {
-                Section {
-                    Text("这条记忆有一条修改正在待审批，批准前内容保持原样。")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.accent)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(OneDayMetrics.settingsRowInsets)
-            }
             if let note = store.notesOnDelete {
                 Section {
                     InlineError(note)
@@ -388,7 +302,7 @@ struct MemoryEntryDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             }
-            actionsGroup(entry, pending: pending)
+            actionsGroup(entry)
         }
         .settingsListLayout()
     }
@@ -397,7 +311,8 @@ struct MemoryEntryDetailView: View {
         Section {
             // 键值行走 KeyValueRow（台账 198 收敛
             // S5 嫌疑页查实：来源/更新时间两行同构造）
-            KeyValueRow("来源", value: entry.target.label)
+            KeyValueRow("来源", value: MemoriesStore.sourceLabel(for: entry))
+            KeyValueRow("类别", value: entry.target.label)
             if entry.updatedAt > 0 {
                 KeyValueRow("更新时间", value: AdminFormat.short(Date(timeIntervalSince1970: entry.updatedAt)))
             }
@@ -442,9 +357,9 @@ struct MemoryEntryDetailView: View {
     }
 
     private func actionsGroup(
-        _ entry: BridgeMemoryEntry, pending: Bool
+        _ entry: BridgeMemoryEntry
     ) -> some View {
-        let writable = !pending && store.memoryGateEnabled != false
+        let writable = store.writable(entry)
         return Section {
             VStack(spacing: OneDayMetrics.spacingS) {
                 Button {
@@ -464,8 +379,8 @@ struct MemoryEntryDetailView: View {
                 }
                 .buttonStyle(.odSecondary)
                 .disabled(!writable)
-                if store.memoryGateEnabled == false {
-                    Text("记忆写入审批未启用，暂时不能提交修改或遗忘。")
+                if !writable && !store.proposing {
+                    Text("暂时无法核实这条记忆的来源或档案，请下拉刷新。")
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -476,11 +391,7 @@ struct MemoryEntryDetailView: View {
     }
 }
 
-/// 记忆编辑器（新建/编辑共用）：字段件口径——新建
-/// 选目标（长期记忆/用户档案），编辑目标只读；正文
-/// TextEditor 全量编辑。提交只发起 propose：成功
-/// 即关表单、回列表看「待审批」状态，绝不在本地
-/// 把条目改成新内容冒充已生效。
+/// 新增仅写入插件数据库，编辑只能修改原始来源。
 struct MemoryEntryEditorView: View {
     enum Mode {
         case create
@@ -499,6 +410,14 @@ struct MemoryEntryEditorView: View {
     private var isEdit: Bool {
         if case .edit = mode { return true }
         return false
+    }
+
+    private var saveExplanation: String {
+        if case .edit(let entry, _) = mode, !MemoriesStore.isPlugin(entry) {
+            let filename = entry.target == .user ? "USER.md" : "MEMORY.md"
+            return "保存会更新当前档案的 Hermes 原生记忆文件 \(filename)。"
+        }
+        return L10n.string("保存到有天插件数据库，供按需检索。不会修改 Hermes 原生记忆文件，也不会自动加入每次对话。")
     }
 
     private var validationProblem: String? {
@@ -535,7 +454,7 @@ struct MemoryEntryEditorView: View {
                     SettingsSectionHeader("目标")
                 } footer: {
                     if isEdit {
-                        Text("目标文件不能改")
+                        Text("编辑会直接更新原始来源，不能切换类别。")
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -557,7 +476,7 @@ struct MemoryEntryEditorView: View {
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.danger)
                     } else {
-                        Text("保存后，新会话会读取更新的记忆。")
+                        Text(saveExplanation)
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -584,7 +503,7 @@ struct MemoryEntryEditorView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(DesignTokens.pageBackground)
-            .navigationTitle(isEdit ? "编辑记忆" : "新建记忆")
+            .navigationTitle(isEdit ? "编辑记忆" : "新建插件记忆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

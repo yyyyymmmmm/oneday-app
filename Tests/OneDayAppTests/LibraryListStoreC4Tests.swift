@@ -10,10 +10,7 @@ import XCTest
 /// ④对账结果与全量拉取逐项等价；
 /// ⑤结构——视图名单 @State 退役、删除路径不再
 ///   collect()（源码钉测）。
-/// 请求计数走假服务端：fetch 闭包计名单请求、
-/// perform 闭包计删除请求，与生产接线同形（视图
-/// 分别传 bridgeClient.fileLibrary 与 performAdmin
-/// 删除）。
+/// 使用与文件目录查询和删除相同的闭包接口，分别统计刷新和删除请求。
 @MainActor
 final class LibraryListStoreC4Tests: XCTestCase {
 
@@ -405,12 +402,19 @@ final class LibraryListStoreC4Tests: XCTestCase {
             src.contains("sharedLibraryListStore()"),
             "§369：名单应走 AppState 共享店"
         )
-        XCTAssertEqual(
-            src.components(separatedBy: "await collect()")
-                .count - 1,
-            5,
-            "允许的显式刷新为上传确认、菜单刷新、重试及两个显示模式的下拉刷新"
-        )
+        // 单列和双列都在 fileShelf 的 ScrollView 内，只有一个下拉刷新入口。
+        let compact = src.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let triggers = [
+            "if confirmed { appState.noteFileLibraryChanged() Task { await collect() }",
+            #"Button { Task { await collect() } } label: { Label( "刷新列表""#,
+            #"Button("重试") { Task { await collect() }"#,
+            ".refreshable { await collect() }"
+        ]
+        for trigger in triggers {
+            XCTAssertTrue(compact.contains(trigger), "资源库缺少刷新入口 \(trigger)")
+        }
+        XCTAssertEqual(compact.components(separatedBy: "await collect()").count - 1,
+                       triggers.count, "删除和切换显示模式无需额外刷新")
         XCTAssertEqual(
             src.components(separatedBy: "await collectIfNeeded()")
                 .count - 1,

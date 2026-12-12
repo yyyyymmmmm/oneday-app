@@ -24,6 +24,100 @@ final class AgentHubStoreTombstoneTests: XCTestCase {
         )
     }
 
+    func testChatStatusUsesLiveHandshakeInsteadOfMessagingGatewayOrProbe() {
+        typealias Connection = AgentHubStore.ChatConnection
+        func status(
+            signedIn: Bool = true, demo: Bool = false, open: Bool = false, ready: Bool = false,
+            unsupported: Bool = false, auth: Bool = false, prior: Bool = false,
+            failed: Bool = false, probe: ConnectionPhase = .online
+        ) -> Connection {
+            .resolve(
+                signedIn: signedIn, demo: demo, socketOpen: open, ready: ready,
+                sendUnsupported: unsupported, authIssue: auth, previouslyReady: prior,
+                dialFailed: failed, probe: probe
+            )
+        }
+        XCTAssertEqual(status(), .connecting)
+        XCTAssertEqual(status(open: true), .connecting)
+        XCTAssertEqual(status(ready: true), .connecting)
+        XCTAssertEqual(status(open: true, ready: true, probe: .offline), .connected)
+        XCTAssertEqual(status(open: true, unsupported: true), .unavailable)
+        XCTAssertEqual(status(unsupported: true, failed: true), .unavailable)
+        XCTAssertEqual(status(prior: true), .reconnecting)
+        XCTAssertEqual(status(failed: true), .reconnecting)
+        XCTAssertEqual(status(probe: .retrying), .reconnecting)
+        XCTAssertEqual(status(prior: true, failed: true, probe: .offline), .disconnected)
+        XCTAssertEqual(status(auth: true, prior: true), .disconnected)
+        XCTAssertEqual(status(signedIn: false, open: true, ready: true), .disconnected)
+        XCTAssertEqual(status(demo: true), .demo)
+    }
+
+    func testNonDemoScopeSkipsLocalApprovalAndTracksGatewayPrompts() async {
+        // 使用隔离的账本，同时按真实账号的 SessionScope 构建中枢。
+        let app = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let scope = SessionScope(appState: app, isDemo: false)
+        let store = scope.hubStore()
+        XCTAssertFalse(store.hasLocalApprovalSource)
+        XCTAssertEqual(store.approvalState, .ready([]))
+        store.onAnchorDataRefreshed = { XCTFail("不应触发本地审批刷新") }
+        await store.loadApproval(force: true)
+        await store.refreshApprovalForChat()
+        XCTAssertEqual(store.approvalState, .ready([]))
+        XCTAssertFalse(store.needsApproval)
+
+        app.installPromptHandlers()
+        var entry = RunLedgerEntry(
+            threadID: UUID().uuidString, sessionID: "main", runID: "run-1",
+            idempotencyKey: UUID().uuidString, userEntryID: UUID().uuidString, submittedAt: Date()
+        )
+        entry.executionGeneration = 3
+        app.runLedger.upsert(entry)
+        @MainActor func event(_ type: String, _ sequence: Int) {
+            app.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+                "session_id": "main", "admission_id": "run-1", "seq": sequence, "type": type,
+                "payload": ["prompt_id": "request-1", "execution_generation": 3, "choices": ["deny"]],
+            ]])
+        }
+        event("approval.request", 1)
+        XCTAssertTrue(store.needsApproval)
+        XCTAssertFalse(store.hasPendingApprovals)
+        await store.refreshApprovalForChat()
+        XCTAssertEqual(app.hubLiveToolApprovals.map(\.id), ["request-1"])
+        event("approval.settled", 2)
+        XCTAssertFalse(store.needsApproval)
+    }
+
+    func testDemoScopeRetainsInMemoryApprovals() async {
+        let app = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let store = SessionScope(appState: app, isDemo: true).hubStore()
+        XCTAssertTrue(store.hasLocalApprovalSource)
+        await store.loadApproval()
+        XCTAssertTrue(store.hasPendingApprovals)
+        XCTAssertTrue(app.hubLiveToolApprovals.isEmpty)
+    }
+
+    func testPendingApprovalRemainsVisibleWithoutMessagingStatus() async {
+        let appState = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let client = MockWriteGateClient()
+        let store = AgentHubStore(appState: appState, gateClient: client)
+        XCTAssertNil(store.serverStatus)
+        XCTAssertFalse(store.needsApproval)
+        client.gateStatusResponse = WriteGateStatus(
+            supported: true, memoryGateEnabled: false, skillsGateEnabled: true,
+            memoryCount: 0, skillsCount: 1
+        )
+        client.pendingListResponse = WriteGatePendingList(
+            records: [makeTestRecord(id: "approval-without-status")], supported: true
+        )
+        await store.loadApproval(force: true)
+        XCTAssertTrue(store.needsApproval)
+        XCTAssertNil(store.serverStatus)
+        XCTAssertEqual(store.chatConnection, .demo)
+        client.pendingListResponse = WriteGatePendingList(records: [], supported: true)
+        await store.loadApproval(force: true)
+        XCTAssertFalse(store.needsApproval)
+    }
+
     // MARK: - 裁决成功落墓碑 + 轮询带回被过滤
 
     func testDecideSuccessCreatesTombstoneAndRefreshFiltersRecord() async {

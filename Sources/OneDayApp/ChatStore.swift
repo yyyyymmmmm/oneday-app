@@ -201,7 +201,7 @@ final class ChatEntry {
     /// （可选＋默认 nil、SwiftData 轻量迁移）
     var echoKey: String? = nil
     /// §165（锚点包）：审批锚定标记——非 nil 即本条是
-    /// 按伴生时序关联（anchor）把一条 write-gate 记录
+    /// 按伴生时序关联（anchor）把一条历史审批记录
     /// 物化回其发起对话的锚定条目，值＝去重键（Core
     /// ApprovalAnchor.key，形态 wg:<子系统>:<记录id>）。
     /// 与回响同族纪律：不是任何一方的发言——呈现走锚
@@ -291,7 +291,8 @@ final class ChatEntry {
     var steerTargetRunID: String? = nil
 
     var startsChatTurn: Bool {
-        role == "user" && (steerTargetRunID == nil || turnPartRole == "requeuedSteer")
+        role == "user" && turnPartRole != "steer"
+            && (steerTargetRunID == nil || turnPartRole == "requeuedSteer")
             && (turnOwnerID == nil || turnOwnerID == id)
     }
     var answerRowKey: String? {
@@ -497,6 +498,7 @@ final class ChatEntry {
         _ state: ChatSendState, in context: ModelContext, save: Bool = true
     ) {
         sendStateRaw = state.rawValue
+        if state == .delivered { BusyModeStore.clearEntryMode(id) }
         switch state {
         case .failed:
             sendFailed = true
@@ -682,6 +684,26 @@ final class ChatEntry {
     /// 体为失效键；解码失败回空集同样入缓存。
     /// facet 摘要对每条远端文件路径逐趟读本属
     /// 性（entryFacetDigest），同属 H1 过路费
+    // 同一字段兼容旧 [String] 回执。暂存期持久记录待传数量，
+    // 防止重启后将暂存写失败误认成一条纯文本。
+    struct PendingFiles: Codable {
+        var remote: [String]
+        var count: Int
+    }
+
+    var pendingFileCount: Int {
+        guard let data = remoteFilePathsData else { return 0 }
+        return (try? JSONDecoder().decode(PendingFiles.self, from: data))?.count ?? 0
+    }
+
+    func setPendingFiles(_ count: Int, retaining paths: [String] = []) {
+        if count > 0 {
+            remoteFilePathsData = try? JSONEncoder().encode(PendingFiles(remote: paths, count: count))
+        } else {
+            remoteFilePathsData = paths.isEmpty ? nil : try? JSONEncoder().encode(paths)
+        }
+    }
+
     @Transient var remoteFilePathsCacheValue: [String]? = nil
     @Transient var remoteFilePathsCacheSource: Data? = nil
 
@@ -696,7 +718,7 @@ final class ChatEntry {
         if let remoteFilePathsData {
             resolved = (try? JSONDecoder().decode(
                 [String].self, from: remoteFilePathsData
-            )) ?? []
+            )) ?? (try? JSONDecoder().decode(PendingFiles.self, from: remoteFilePathsData))?.remote ?? []
         } else {
             resolved = []
         }

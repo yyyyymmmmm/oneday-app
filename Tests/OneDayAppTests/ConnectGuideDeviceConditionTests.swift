@@ -263,3 +263,100 @@ final class ConnectGuideDeviceConditionTests: XCTestCase {
             "notifAX baseH=\(baseFit) axH=\(axFit)"))
     }
 }
+
+
+/// 只验证协议、参数和本地策略，不触发真实授权、网络、定位或 EventKit 写入。
+@MainActor
+final class DeviceLeaseContractTests: XCTestCase {
+    private func request(
+        _ id: String = "0123456789abcdef0123456789abcdef",
+        device: String = "this-installation",
+        status: String = "waiting",
+        token: String? = nil,
+        action: String = "list"
+    ) throws -> DeviceLeaseRequest {
+        var body: [String: Any] = [
+            "request_id": id, "status": status, "tool": "calendar",
+            "installation": device, "params": ["action": action], "expires_at": 4_000_000_000.0
+        ]
+        if let token { body["claim_id"] = token }
+        return try JSONDecoder().decode(
+            DeviceLeaseRequest.self, from: JSONSerialization.data(withJSONObject: body))
+    }
+
+    func testOnlyExactClaimCanRun() throws {
+        let waiting = try request()
+        XCTAssertTrue(waiting.canClaim(on: "this-installation"))
+        XCTAssertFalse(waiting.canClaim(on: "different-device"))
+        XCTAssertFalse(waiting.canClaim(on: "this-installation", now: 4_000_000_000))
+        XCTAssertFalse(try request("../other").canClaim(on: "this-installation"))
+        let mine = try request(status: "claimed", token: "abcdef")
+        XCTAssertTrue(mine.confirms(waiting, token: "abcdef"))
+        XCTAssertFalse(mine.confirms(waiting, token: "different"))
+        XCTAssertFalse(try mine.confirms(request(device: "other"), token: "abcdef"))
+        XCTAssertFalse(try mine.confirms(request(action: "create"), token: "abcdef"))
+        XCTAssertFalse(waiting.confirms(waiting, token: "abcdef"))
+    }
+
+    func testSeparateWriteAndReadPermissions() {
+        let allowed: [DeviceSourceID: DevicePermissionState] = [
+            .calendar: .granted, .reminders: .denied, .location: .notDetermined
+        ]
+        XCTAssertEqual(DeviceGrant.available(permissions: allowed, enabled: { _ in false }), [])
+        XCTAssertEqual(DeviceGrant.available(permissions: allowed, enabled: { $0.hasSuffix("_write") }), [])
+        XCTAssertEqual(DeviceGrant.available(permissions: allowed, enabled: { !$0.hasSuffix("_write") }),
+                       ["calendar", "appearance"])
+        XCTAssertEqual(DeviceGrant.available(permissions: allowed, enabled: { _ in true }),
+                       ["calendar", "appearance", "calendar_write", "appearance_write"])
+    }
+
+    func testInvalidOrImplicitWritesAreRejected() throws {
+        for (tool, action) in [
+            ("calendar", "create"), ("calendar", "update"), ("reminders", "create"),
+            ("reminders", "complete"), ("appearance", "set")
+        ] {
+            let params: [String: JSONValue] = ["action": .string(action)]
+            XCTAssertNil(DeviceLeaseAction(tool: tool, params: params))
+            var valid = params
+            valid["idempotency_key"] = .string("unique")
+            let route = try XCTUnwrap(DeviceLeaseAction(tool: tool, params: valid))
+            XCTAssertEqual(route.grant, tool + "_write")
+            XCTAssertEqual(route.arguments["idempotencyKey"], .string("unique"))
+        }
+        XCTAssertNil(DeviceLeaseAction(tool: "appearance", params: ["mode": .string("dark")]))
+        XCTAssertNil(DeviceLeaseAction(tool: "appearance", params: ["mode": .string("dark"), "action": .string("get")]))
+        XCTAssertNil(DeviceLeaseAction(tool: "calendar", params: ["action": .string("delete")]))
+        XCTAssertNil(DeviceLeaseAction(tool: "calendar", params: ["action": .string("list"), "start": .string("x")]))
+        let calendar = try XCTUnwrap(DeviceLeaseAction(tool: "calendar", params: ["action": .string("list")]))
+        let window = try CalendarListWindow.parse(calendar.arguments)
+        XCTAssertEqual(Calendar.current.date(byAdding: .day, value: 1, to: window.start), window.end)
+        for action in ["current", "search_places", "geocode"] {
+            XCTAssertEqual(DeviceLeaseAction(tool: "location", params: ["action": .string(action)])?.name,
+                           "location_" + action)
+        }
+    }
+
+    func testLocationAgeAndIntent() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = ClientDeviceDataProvider.LocationData(
+            label: "样例", latitude: nil, longitude: nil, accuracyM: nil, fetchedAt: now)
+        XCTAssertTrue(location.contextLabel(at: now.addingTimeInterval(80))?.contains("非实时") == true)
+        XCTAssertNil(location.contextLabel(at: now.addingTimeInterval(901)))
+        XCTAssertNil(location.contextLabel(at: now.addingTimeInterval(-30)))
+        XCTAssertFalse(ClientDeviceContextInjector.detectIntent(in: "检查这里的本地会议提醒插件和过期清单").any)
+        XCTAssertTrue(ClientDeviceContextInjector.detectIntent(in: "我附近有地铁吗").location)
+        XCTAssertTrue(ClientDeviceContextInjector.detectIntent(in: "我今天有什么安排").calendar)
+        XCTAssertTrue(ClientDeviceContextInjector.detectIntent(in: "我的待办有哪些").reminders)
+    }
+
+    func testDashboardScopeNeverUsesStickyDefault() throws {
+        func scope(_ body: String) throws -> String? {
+            try JSONDecoder().decode(ActiveProfileResponse.self, from: Data(body.utf8)).dashboardProfile
+        }
+        XCTAssertEqual(try scope(#"{"active":"default","current":"personal"}"#), "personal")
+        XCTAssertEqual(try scope(#"{"active":"work","current":"default"}"#), "default")
+        XCTAssertNil(try scope(#"{"active":"default"}"#))
+        XCTAssertNil(try scope(#"{"current":"custom"}"#))
+        XCTAssertNil(try scope(#"{"current":"../default"}"#))
+    }
+}

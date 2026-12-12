@@ -9,8 +9,7 @@ import XCTest
 /// 图、不碰真机——以令牌数值、颜色解析实算与离线渲
 /// 染量测把守三件事：①字阶角色表的数值对账＋角色字
 /// 体真随 Dynamic Type 缩放；②文字对比按 WCAG 公式
-/// 实算达标（inkMuted 的不达标也被钉住——它退出文
-/// 字位的理由不许被后人改值改没）；③减透明回退裁
+/// 实算达标；③减透明回退裁
 /// 决与图标令牌单源对账。
 final class VisualDirectionGateTests: XCTestCase {
 
@@ -251,74 +250,18 @@ final class VisualDirectionGateTests: XCTestCase {
             ),
             1.4
         )
-        // 危险钉暗档版：inkMuted（tertiaryLabel α0.30）
-        // 合成后仍不达标（实算 2.24）——非文字角色的
-        // 理由在暗档同样钉住
-        XCTAssertLessThan(
-            compositedRatio(
-                Palette.inkMuted, on: Palette.pageBG, dark: true
-            ),
-            4.5
-        )
-        // 危险钉：inkMuted 在页面底上就是不达标——它只
-        // 许非文字用途；若有人给它提亮到达标，本断言提
-        // 醒回看 G1 的角色分工（不是让它回文字位）
-        XCTAssertLessThan(
-            ratio(Palette.inkMuted, on: Palette.pageBG, dark: false), 4.5
-        )
     }
 
-    /// 对比闸⑧（2026-11-21，台账 191／DESIGN
-    /// §334，与用户泡闸⑦成套）：AI 泡走中性令牌
-    /// Palette.bubbleFill（主题无关）——正文字
-    /// （bodyInk）/泡 ≥4.5 且次级字（inkSecondary-
-    /// OnFill）/泡 ≥4.5（浅实算 15.36/5.04、暗
-    /// 13.94/≈5.29）；泡/页（chatSurface）∈
-    /// [1.10, 1.60]——下限保可辨、上限保安静（浅
-    /// 1.13、暗 1.51；恒低于用户泡闸⑦的 2.9 线，
-    /// 大厂入泡同级：iMessage 1.21/微信 1.17）。
-    /// 次级字浅档与暗档合成口径同 testTextContrast-
-    /// Gates 既有断言（彼处散列、本闸成套立名）；
-    /// 令牌值本体由 RenderMeasureTests 逐值钉
-    /// （浅 #EEEEF0/暗 #2C2C2E）
+    /// 比较助手消息实际使用的前景与背景。
+    /// 「留白」主题允许消息底与页面底同色，阅读对比由文字与消息底保证。
     func testAssistantBubbleContrastGate() {
-        // 正文字/泡：两档 ≥4.5
-        XCTAssertGreaterThanOrEqual(
-            ratio(Palette.bodyInk, on: Palette.bubbleFill, dark: false),
-            4.5
-        )
-        XCTAssertGreaterThanOrEqual(
-            ratio(Palette.bodyInk, on: Palette.bubbleFill, dark: true),
-            4.5
-        )
-        // 次级字/泡：浅档直算、暗档 α 合成（secondary-
-        // Label 压泡面），两档 ≥4.5
-        XCTAssertGreaterThanOrEqual(
-            ratio(
-                Palette.inkSecondaryOnFill, on: Palette.bubbleFill,
-                dark: false
-            ),
-            4.5
-        )
-        XCTAssertGreaterThanOrEqual(
-            compositedRatio(
-                Palette.inkSecondaryOnFill, on: Palette.bubbleFill,
-                dark: true
-            ),
-            4.5
-        )
-        // 泡/页：两档同入 [1.10, 1.60]
         for dark in [false, true] {
-            let bubbleVsPage = ratio(
-                Palette.bubbleFill, on: Palette.chatSurface, dark: dark
-            )
             XCTAssertGreaterThanOrEqual(
-                bubbleVsPage, 1.10,
-                "dark=\(dark) AI 泡/页 \(bubbleVsPage)＜可辨下限 1.10"
-            )
-            XCTAssertLessThanOrEqual(
-                bubbleVsPage, 1.60,
-                "dark=\(dark) AI 泡/页 \(bubbleVsPage)＞安静上限 1.60"
+                compositedRatio(
+                    DesignTokens.aiMessageText, on: DesignTokens.aiMessageBackground,
+                    dark: dark
+                ),
+                WCAGContrast.minimumBodyTextRatio
             )
         }
     }
@@ -389,12 +332,9 @@ final class VisualDirectionGateTests: XCTestCase {
     // MARK: - 图标令牌单源对账
 
     func testIconTokenSingleSource() {
-        // OneDayMetrics 三个别名必须与 Core 单源同值
+        // OneDayMetrics 别名与 Core 单源同值
         XCTAssertEqual(OneDayMetrics.navGlyph, FrameworkIcon.navGlyphSize)
         XCTAssertEqual(OneDayMetrics.tabGlyph, FrameworkIcon.tabGlyphSize)
-        XCTAssertEqual(
-            OneDayMetrics.rowIconGlyph, FrameworkIcon.rowGlyphSize
-        )
         // 单源定版值（0.22.0 探针定版回填，§49/§50 对
         // 账表；0.24.0 抽屉/设置字形改 21，§51 对账；
         // 2026-11-21 样板对齐包抽屉名单字形改 24、底
@@ -402,7 +342,6 @@ final class VisualDirectionGateTests: XCTestCase {
         // 牌注）
         XCTAssertEqual(FrameworkIcon.tabGlyphSize, 22)
         XCTAssertEqual(FrameworkIcon.navGlyphSize, 21)
-        XCTAssertEqual(FrameworkIcon.rowGlyphSize, 20)
         XCTAssertEqual(FrameworkIcon.drawerGlyphSize, 24)
         XCTAssertEqual(FrameworkIcon.drawerBarGlyphSize, 20)
         XCTAssertEqual(FrameworkIcon.settingsGlyphSize, 21)

@@ -25,7 +25,7 @@ public enum HermesError: Error, Sendable {
     /// 假生成即此误伤）。发送提交段对此分型不判未
     /// 知、不进对账，直接折回待发巷等网络恢复续发
     case notSentOffline
-    /// 第一步 /health 非 200
+    /// 服务器连接检查失败
     case healthCheckFailed(status: Int)
     /// 第二步登录被拒：密码不对（401/403）
     case loginRejected
@@ -34,7 +34,7 @@ public enum HermesError: Error, Sendable {
     case loginRateLimited
     /// 第二步登录返回了非预期状态
     case loginFailed(status: Int)
-    /// 第三步 API 密钥被拒（401/403）
+    /// 服务端拒绝凭据（401/403）
     case apiKeyRejected
     /// 接口返回非预期状态（附接口名与状态码）
     case unexpectedStatus(endpoint: String, status: Int)
@@ -274,29 +274,6 @@ public enum HermesError: Error, Sendable {
         return false
     }
 
-    /// 提交回执是否不明（2026-12-02 回执对账审计第
-    /// 1 条补洞）：解码失败＝服务端已回 2xx、受理事
-    /// 实成立，只是回执体解不开；5xx（serverError/
-    /// unexpectedStatus）＝准入链路半途炸、run 可能
-    /// 已建成。两形都判不出 run 建没建成，只许作
-    /// 「结果未知」证据，不许作拒绝证据。发送提交
-    /// 分型（RunSubmitRetry.classify）单源消费；4xx
-    /// 与鉴权类不在此列——那是服务端明确拒绝
-    public var isSubmitReceiptUnclear: Bool {
-        switch self {
-        case .serverError(_, 503, "gateway_draining"):
-            // The gateway rejects this request before looking up its idempotency key.
-            return false
-        case .decodingFailed:
-            return true
-        case .serverError(_, let status, _),
-             .unexpectedStatus(_, let status):
-            return (500...599).contains(status)
-        default:
-            return false
-        }
-    }
-
     /// 是否朗读未开通（H2-a）：可用性精修的真值信号
     public var isSpeechProviderUnavailable: Bool {
         if case .speechProviderUnavailable = self { return true }
@@ -346,78 +323,6 @@ public enum HermesError: Error, Sendable {
             return .serverError(endpoint: endpoint, status: status, code: code)
         }
         return .unexpectedStatus(endpoint: endpoint, status: status)
-    }
-
-    /// 聊天/生成接口分层错误分类（严格区分「网关登录失效」与「模型/额度/上游密钥错误」）：
-    /// 先解析响应体中的结构化错误码与上游错误描述，再结合 HTTP 状态码判定：
-    /// 1. 余额/额度不足（402 或 insufficient_quota/billing_exhausted/credit/balance）→ .runBillingExhausted
-    /// 2. 模型不可用或服务商未配置（model_not_found/unknown_model/provider_not_configured）→ 对应结构化 serverError
-    /// 3. 上游模型服务商密钥错误（401/403 且正文指向 provider/upstream）→ upstream_auth_failed（绝不甩锅成登录失效）
-    /// 4. 限流 429 → .rateLimited
-    /// 5. 仅当确属 Hermes 网关自身鉴权拒绝的 401/403 → .apiKeyRejected
-    public static func fromChatHTTPResponse(
-        endpoint: String,
-        status: Int,
-        data: Data,
-        retryAfterSeconds: Double? = nil
-    ) -> HermesError {
-        let code = HermesErrorCodeCatalog.extractCode(from: data)?.lowercased() ?? ""
-        let detailText = HermesErrorCodeCatalog.extractMessage(from: data)?.lowercased() ?? ""
-        let combined = "\(code) \(detailText)"
-
-        // 1. 额度/余额不足优先（覆盖 HTTP 402 以及上游借 400/401/403/429 返回的欠费错误）
-        let billingKeywords = [
-            "insufficient_quota", "quota_exceeded", "billing_exhausted",
-            "insufficient_balance", "payment required", "out of credits",
-            "not enough credits", "credit balance", "exceeded your current quota",
-            "billing_hard_limit", "insufficient funds", "余额不足", "额度不足", "欠费",
-        ]
-        if status == 402 || billingKeywords.contains(where: { combined.contains($0) }) {
-            return .runBillingExhausted
-        }
-
-        // 2. 模型不存在 / 不可用 / 服务商未配置
-        let providerNotConfiguredKeywords = [
-            "provider_not_configured", "no provider configured", "missing provider",
-        ]
-        if providerNotConfiguredKeywords.contains(where: { combined.contains($0) }) {
-            return .serverError(endpoint: endpoint, status: status, code: "provider_not_configured")
-        }
-        let modelNotFoundKeywords = [
-            "model_not_found", "unknown_model", "invalid_model",
-            "model does not exist", "not a valid model", "unsupported model",
-            "no such model", "model is not available", "模型不存在", "模型不可用",
-        ]
-        if modelNotFoundKeywords.contains(where: { combined.contains($0) }) {
-            return .serverError(endpoint: endpoint, status: status, code: "model_not_found")
-        }
-
-        // 3. 429 限流
-        if status == 429 {
-            return .rateLimited(retryAfterSeconds: retryAfterSeconds)
-        }
-
-        // 4. 401 / 403 精细分流：区分上游模型商 API Key 失效 vs Hermes 自身网关登录失效
-        if status == 401 || status == 403 {
-            let upstreamAuthKeywords = [
-                "upstream", "provider", "openai", "anthropic", "openrouter",
-                "deepseek", "gemini", "google", "dashscope", "zhipu", "moonshot",
-                "minimax", "groq", "together", "fireworks", "mistral", "xai",
-                "incorrect api key", "invalid_api_key", "invalid x-api-key",
-                "authentication_error", "account is not active", "permission_error",
-            ]
-            if upstreamAuthKeywords.contains(where: { combined.contains($0) }) {
-                return .serverError(endpoint: endpoint, status: status, code: "upstream_auth_failed")
-            }
-            return .apiKeyRejected
-        }
-
-        return fromHTTPResponse(
-            endpoint: endpoint,
-            status: status,
-            data: data,
-            retryAfterSeconds: retryAfterSeconds
-        )
     }
 
     /// URLError → 失败分型（0.20.0）：分型表收进 Core

@@ -1,16 +1,6 @@
 import Foundation
 
-/// oneday-bridge 监测契约模型（0.12.0，P6 客户端先行）：
-/// 契约冻结于 oneday-design-review/monitor-bridge-
-/// contract-20261109.md——Hermes 本体无 monitor 实体、
-/// cron job 无指纹/结果字段，监测数据源须由桥扩展
-/// /monitors 才成立；本包按契约形状建客户端，桥未开
-/// 通时集合端点 404＝「监测数据源未开通」如实露。
-/// 字段口径与 goals/ideas 一致：时间 epoch 秒（float）、
-/// 错误体 {"error": 人话}、可选字段缺失按空收、不因
-/// 单字段漂移整表解码失败。本文件只放 DTO＋纯派生
-/// （状态分类/未读聚合/排序/差异行组装），网络与状态
-/// 在 App 层。
+/// 监测视图的数据和派生逻辑。MonitorsStore 复用中枢的 CronStore 任务列表。
 
 // MARK: - 监测 DTO
 

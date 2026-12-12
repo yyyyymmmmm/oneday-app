@@ -1,13 +1,7 @@
 import Foundation
 import OneDayCore
-import SwiftData
 
-/// 连接探活与通知状态持有（纯原生 Hermes 模式）：
-/// - 在线状态只直探官方 `/health`（带 3 次迟滞防抖与业务成功即时回写）；
-/// - 通知中心合并两源：工作区简报与服务端中枢通知
-///   账本（/api/notifications，动态/点子成功失败与
-///   审批待办同源，旧服无账本时优雅降级）；
-/// - 已彻底停用已废除的 `/api/overview-bridge/*` 私有轮询接口。
+/// 维护 Dashboard 在线状态和通知。业务请求成功或 /api/status 探活成功后更新可用状态。
 @MainActor
 @Observable
 final class OverviewBridgeStore {
@@ -20,6 +14,8 @@ final class OverviewBridgeStore {
     private var liveness = ConnectionLiveness()
     private var isRefreshing = false
     private var isLoadingNotifications = false
+    // The OneDay inbox is optional. Local read/delete receipts survive until it is available.
+    private var inboxUnavailable = false
 
     @ObservationIgnored private var archive: [OverviewNotification] = []
     @ObservationIgnored private var archiveLoaded = false
@@ -56,6 +52,7 @@ final class OverviewBridgeStore {
         liveness = ConnectionLiveness()
         archive = []
         archiveLoaded = false
+        inboxUnavailable = false
         hidden = []; pendingRead = []; pendingRemoval = []; receiptsNeedSync = false
     }
 
@@ -121,10 +118,6 @@ final class OverviewBridgeStore {
         )
     }
 
-    var badgeCount: Int {
-        OverviewBadge.count(snapshot: snapshot)
-    }
-
     func poll(appState: AppState) async {
         while !Task.isCancelled {
             await refresh(appState: appState)
@@ -167,7 +160,7 @@ final class OverviewBridgeStore {
         snapshot = OverviewSnapshot(
             hermesUp: hermesChannelUp ?? true,
             activeSessions: appState.sessionLedger.visibleSessions.count,
-            pendingApprovals: appState.hubLiveToolApprovals.count,
+            pendingApprovals: appState.hubPendingToolApprovals.count,
             unreadNotifications: unreadCount,
             generatedAt: SharedFormatterPool.shared.formatISO8601()
         )
@@ -242,13 +235,8 @@ final class OverviewBridgeStore {
         }
     }
 
-    func loadNotifications(
-        appState: AppState,
-        foregroundServerSessionID: String? = nil,
-        userSessionIDs: Set<String> = []
-    ) async {
+    func loadNotifications(appState: AppState) async {
         let scope = ServerStorageScope.shared.activeHash
-        notificationsFailed = false
         demoMode = appState.isDemo
         guard let sourceConfig = appState.config else {
             notifications = []
@@ -257,6 +245,7 @@ final class OverviewBridgeStore {
             return
         }
         if appState.isDemo {
+            notificationsFailed = false
             notifications = []
             notificationsLoaded = true
             return
@@ -301,11 +290,12 @@ final class OverviewBridgeStore {
                 )
             }
             briefingsOK = true
+        } catch let error as HermesError where OneDayPluginSetupStore.httpStatus(of: error) == 404 {
+            // The briefings directory is created on first use.
+            briefingsOK = true
         } catch {
             briefingsOK = false
         }
-        // 服务端账本：旧服无 /api/notifications 时只降级
-        // 为简报单源，不把通知页打成失败态
         var ledger: [OverviewNotification] = []
         var ledgerOK = false
         do {
@@ -315,6 +305,11 @@ final class OverviewBridgeStore {
             guard appState.config == sourceConfig else { return }
             ledger = response.notifications.map(\.overviewNotification)
             ledgerOK = true
+            inboxUnavailable = false
+        } catch let error as HermesError where OneDayPluginSetupStore.isRouteMissing(error) {
+            guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+            inboxUnavailable = true
+            receiptsNeedSync = false
         } catch {
             ledgerOK = false
         }
@@ -340,7 +335,12 @@ final class OverviewBridgeStore {
             byID[item.id] = merged
         }
         let ids = Set(byID.keys).union(archive.map(\.id))
-        let remote = await syncReceipts(appState: appState, lookup: Array(ids.prefix(600)))
+        let remote: InboxReceipts?
+        if ledgerOK && (!ids.isEmpty || !pendingRead.isEmpty || !pendingRemoval.isEmpty) {
+            remote = await syncReceipts(appState: appState, lookup: Array(ids.prefix(600)))
+        } else {
+            remote = nil
+        }
         guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
         let seen = Set(remote?.read ?? []).union(archive.filter(\.read).map(\.id)).union(pendingRead)
         for id in Set(remote?.read ?? []) { markArchiveRead(id: id) }
@@ -375,11 +375,13 @@ final class OverviewBridgeStore {
         guard !appState.isDemo else { return true }
         pendingRead.formUnion(pending)
         persistReceipts()
+        if inboxUnavailable { return true }
         return await syncReceipts(appState: appState) != nil
     }
 
     /// Event receipts only advance. Concurrent exchanges can acknowledge the same IDs safely.
     private func syncReceipts(appState: AppState, lookup: [String] = []) async -> InboxReceipts? {
+        guard !inboxUnavailable else { return nil }
         let scope = receiptKey
         let read = Array(pendingRead.prefix(600)), removed = Array(pendingRemoval.prefix(600))
         do {
@@ -454,13 +456,5 @@ final class OverviewBridgeStore {
         guard current.unreadNotifications != unread else { return }
         current.unreadNotifications = unread
         snapshot = current
-    }
-}
-
-@MainActor
-enum ChatSessionScope {
-    static func userSessionIDs(from context: ModelContext) -> Set<String> {
-        let threads = (try? context.fetch(FetchDescriptor<ChatThread>())) ?? []
-        return Set(threads.compactMap(\.serverSessionID).filter { !$0.isEmpty })
     }
 }

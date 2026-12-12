@@ -51,6 +51,16 @@ final class ChatRenderPlanKeyTests: XCTestCase {
         XCTAssertEqual(ordered.map(\.id), [a.id, steer.id, final.id, b.id, answerB.id])
     }
 
+    func testCorrectionsStayBeforeTheirAnswerAndQueuesStartAnotherTurn() {
+        let ids = (0..<8).map { _ in UUID() }
+        let result = ChatTimelineOrder.grouped(
+            [0, 1, 2, 3, 4, 5, 6, 7], id: { ids[$0] },
+            owner: { ids[$0 == 7 ? 4 : 0] }, startsTurn: { $0 == 0 || $0 == 4 },
+            isSteer: { [2, 5, 6].contains($0) }, isAnswer: { $0 == 3 || $0 == 7 }
+        )
+        XCTAssertEqual(result, [0, 1, 2, 5, 6, 3, 4, 7])
+    }
+
     func testBackfilledRowIDInvalidatesPlanWithoutChangingTimestamp() {
         let id = UUID()
         let pinned = ChatRenderPlanKey.EntryStub(id: id, hasToolCardData: false, createdAt: t0, serverRowID: 7)

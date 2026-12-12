@@ -10,13 +10,6 @@ enum BoxBridgeError: Error, Sendable, Equatable {
     case failed(String)
 }
 
-/// Box 客户端（A1 甩桥，MCP 直连）：
-///
-/// 原桥端点（已退役，不再调用）：
-/// - GET /api/box-bridge/status → box_status MCP 工具
-/// - POST /api/box-bridge/screenshot → screenshot MCP 工具
-/// - POST /api/box-bridge/act → computer_act / browser_navigate MCP 工具
-///
 /// 桌面操作使用当前 Hermes 实例的连接，以官方 MCP 客户端访问 Simular。
 final class BoxBridgeClient: @unchecked Sendable {
     init() {}

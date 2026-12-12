@@ -91,7 +91,7 @@ struct FeedbackDiagnosticSnapshot: Codable, Sendable, Equatable {
 
     var formattedPlainText: String {
         var lines: [String] = [
-            "App 版本：Hodie v\(appVersion) (\(buildNumber))",
+            "App 版本：\(OneDayVersionLabel.productName) v\(appVersion) (\(buildNumber))",
             "系统版本：\(iosVersion)",
             "设备型号：\(deviceModel)",
             "语言区域：\(localeIdentifier)",

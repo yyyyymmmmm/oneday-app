@@ -61,6 +61,7 @@ private let weekdayPresetOptions: [(value: String, title: String)] = [
 
 struct CronBlueprintPickerView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
 
     var onCreated: () -> Void = {}
@@ -85,28 +86,25 @@ struct CronBlueprintPickerView: View {
             List {
                 if isLoading && blueprints == nil {
                     Section {
-                        HStack(spacing: OneDayMetrics.spacingS) {
-                            ProgressView()
-                            Text("正在读取模板…")
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
+                        CronStatusRow.loading("正在读取模板…")
                     }
                     .listRowBackground(Color.clear)
                 } else if let errorMessage, blueprints == nil {
                     Section {
-                        InlineError(errorMessage)
+                        CronStatusRow.error(errorMessage)
                         Button("重试") { Task { await load() } }
-                            .buttonStyle(.odSecondary)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.accent)
                     }
                     .listRowBackground(Color.clear)
                 } else if blueprints?.isEmpty == true {
                     Section {
-                        ContentUnavailableView(
+                        ODEmptyState(
                             "暂无模板",
                             systemImage: "square.stack.3d.up.slash",
-                            description: Text("服务器没有返回可用模板，可以用「＋」空白新建。")
+                            description: "服务器没有返回可用模板，可以用「＋」空白新建。"
                         )
+                        .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
                     }
                     .listRowBackground(Color.clear)
                 } else {
@@ -125,18 +123,18 @@ struct CronBlueprintPickerView: View {
                         } header: {
                             SettingsSectionHeader(blueprintCategoryTitle(group.category))
                         }
-                        .listRowBackground(DesignTokens.rowBackground)
-                        .listRowInsets(OneDayMetrics.settingsRowInsets)
+                        .settingsSectionRows(settingsRowSurface)
                     }
                 }
                 if let errorMessage, blueprints != nil {
-                    Section { InlineError(errorMessage) }
+                    Section { CronStatusRow.error(errorMessage) }
+                        .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(OneDayMetrics.settingsSectionSpacing)
             .scrollContentBackground(.hidden)
-            .background(DesignTokens.pageBackground)
+            .background { ThemedPageBackground() }
             .navigationTitle("从模板新建")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -146,6 +144,8 @@ struct CronBlueprintPickerView: View {
             }
         }
         .fullscreenPopBridge()
+        .tint(DesignTokens.accent)
+        .presentationBackground(DesignTokens.pageBackground)
         .task { await load() }
     }
 
@@ -154,16 +154,16 @@ struct CronBlueprintPickerView: View {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
                 Text(blueprint.title)
                     .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                 if let scheduleHuman = blueprint.scheduleHuman, !scheduleHuman.isEmpty {
                     Text(scheduleHuman)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
                 if !blueprint.description.isEmpty {
                     Text(blueprint.description)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                         .lineLimit(2)
                 }
             }
@@ -192,6 +192,7 @@ struct CronBlueprintPickerView: View {
 
 struct CronBlueprintFormView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
 
     let blueprint: CronBlueprint
@@ -223,7 +224,7 @@ struct CronBlueprintFormView: View {
                 Section {
                     Text(blueprint.description)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -234,19 +235,18 @@ struct CronBlueprintFormView: View {
             } header: {
                 SettingsSectionHeader("填空")
             }
-            .listRowBackground(DesignTokens.rowBackground)
-            .listRowInsets(OneDayMetrics.settingsRowInsets)
+            .settingsSectionRows(settingsRowSurface)
             if let scheduleHuman = blueprint.scheduleHuman, !scheduleHuman.isEmpty {
                 Section {
                     Text("默认节奏：\(scheduleHuman)（按所填内容生成实际计划）")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 .listRowBackground(Color.clear)
             }
             if let errorMessage {
                 Section {
-                    InlineError(errorMessage)
+                    CronStatusRow.error(errorMessage)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -254,7 +254,7 @@ struct CronBlueprintFormView: View {
         .listStyle(.insetGrouped)
         .listSectionSpacing(OneDayMetrics.settingsSectionSpacing)
         .scrollContentBackground(.hidden)
-        .background(DesignTokens.pageBackground)
+        .background { ThemedPageBackground() }
         .navigationTitle(blueprint.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -275,12 +275,12 @@ struct CronBlueprintFormView: View {
                 if !field.help.isEmpty {
                     Text(field.help)
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
                 if field.optional {
                     Text("可不填")
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                 }
             }
         }
@@ -296,10 +296,10 @@ struct CronBlueprintFormView: View {
         VStack(alignment: .leading, spacing: OneDayMetrics.rowInnerGap) {
             Text(label)
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.settingsHint)
             content()
                 .font(.body)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.settingsText)
         }
         .padding(.vertical, OneDayMetrics.spacingSM)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -171,6 +171,13 @@ final class EventKitEngine: @unchecked Sendable {
                 "这是他人组织的日程，只能查看不能修改"
             )
         }
+        guard args.title != nil || args.start != nil || args.end != nil ||
+              args.location != nil || args.notes != nil else {
+            throw DeviceToolError.invalidArguments("请提供要修改的日程内容")
+        }
+        if let end = args.end, end <= (args.start ?? event.startDate) {
+            throw DeviceToolError.invalidArguments("结束时刻必须晚于开始时刻")
+        }
         if let title = args.title { event.title = title }
         if let start = args.start {
             // 只给开始时刻时整体平移、保持原时长
@@ -257,9 +264,11 @@ final class EventKitEngine: @unchecked Sendable {
             in
             let once = ResumeOnceBox(continuation)
             store.fetchReminders(matching: predicate) { reminders in
-                once.resume(
-                    returning: ReminderBox(reminders: reminders ?? [])
-                )
+                guard let reminders else {
+                    once.resume(throwing: DeviceToolError.failed("系统未返回提醒事项"))
+                    return
+                }
+                once.resume(returning: ReminderBox(reminders: reminders))
             }
             Task {
                 try? await Task.sleep(for: .seconds(20))
@@ -274,8 +283,11 @@ final class EventKitEngine: @unchecked Sendable {
     }
 
     func reminderItems() async -> [DeviceReminderItem] {
-        let all = (try? await fetchAllReminders()) ?? []
-        return all.map(Self.reminderItem)
+        (try? await readReminderItems()) ?? []
+    }
+
+    func readReminderItems() async throws -> [DeviceReminderItem] {
+        try await fetchAllReminders().map(Self.reminderItem)
     }
 
     static func reminderItem(_ reminder: EKReminder) -> DeviceReminderItem {
@@ -313,8 +325,8 @@ final class EventKitEngine: @unchecked Sendable {
 
     /// reminders_list 结果：只回未完成项＋计数（含今
     /// 日已完成数），不回已完成历史（设计档粒度）
-    func listRemindersResult() async -> JSONValue {
-        let all = (try? await fetchAllReminders()) ?? []
+    func listRemindersResult() async throws -> JSONValue {
+        let all = try await fetchAllReminders()
         let lists = store.calendars(for: .reminder)
         let todayStart = Calendar.current.startOfDay(for: Date())
         var groups: [[String: JSONValue]] = []
@@ -430,6 +442,9 @@ final class EventKitEngine: @unchecked Sendable {
         ) as? EKReminder else {
             throw DeviceToolError.failed("找不到该提醒（可能已被删除）")
         }
+        guard reminder.calendar.allowsContentModifications else {
+            throw DeviceToolError.updateNotAllowed("该清单不允许修改")
+        }
         if reminder.isCompleted != completed {
             reminder.isCompleted = completed
             reminder.completionDate = completed ? Date() : nil
@@ -443,7 +458,7 @@ final class EventKitEngine: @unchecked Sendable {
         }
         guard let saved = store.calendarItem(
             withIdentifier: id
-        ) as? EKReminder else {
+        ) as? EKReminder, saved.isCompleted == completed else {
             throw DeviceToolError.failed("更新后没能确认该提醒已保存，不报成功")
         }
         return (saved.calendarItemIdentifier, .object([

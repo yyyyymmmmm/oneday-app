@@ -23,6 +23,7 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
         case mimeType = "mime_type"
         case sha256
         case downloadURL = "download_url"
+        case catalogFile = "catalog_file"
     }
 
     public init(from decoder: Decoder) throws {
@@ -42,7 +43,7 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
             // 的宽容解码；字段类型抖动致解码失败时只
             // 丢本块（isValid 恒假、呈现层跳过），不
             // 打死信封里别的块
-            let part = (try? FilePart(from: container.superDecoder()))
+            let part = (try? FilePart(from: decoder))
                 ?? FilePart(fileID: "", fileName: "")
             self = .file(part)
         case "vault_request", "vreq":
@@ -79,6 +80,7 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
             try container.encodeIfPresent(part.mimeType, forKey: .mimeType)
             try container.encodeIfPresent(part.sha256, forKey: .sha256)
             try container.encodeIfPresent(part.downloadURL?.absoluteString, forKey: .downloadURL)
+            if part.isCatalogFile { try container.encode(true, forKey: .catalogFile) }
         case .vaultRequest(let id, let summary):
             try container.encode("vault_request", forKey: .type)
             try container.encode(id, forKey: .id)

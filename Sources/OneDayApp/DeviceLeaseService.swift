@@ -2,61 +2,88 @@ import Foundation
 import OneDayCore
 import OneDayDesign
 import SwiftUI
+import UIKit
 
-/// Device-tool plugin leases (phase 3 item 5, D2):
-/// grants live on the phone and default off — location,
-/// calendar and reminders reuse DevicePreferences
-/// agent-call switches; appearance has its own switch.
-/// The connect card enables a grant in place. While the
-/// app is foregrounded and connected, waiting leases are
-/// claimed and executed through the existing dispatcher;
-/// ungranted tools answer grant_required and are left
-/// waiting (the card is the way in), never silently run.
-/// Phone-away suspension/resume is the lease TTL itself;
-/// real-device resume remains to be verified on device.
+/// 只有本账号同意且系统权限依然有效的能力才能上报。
 enum DeviceGrant {
     static let tools = ["location", "calendar", "reminders", "appearance"]
+    static let writes = ["calendar_write", "reminders_write", "appearance_write"]
 
-    static func isGranted(_ tool: String) -> Bool {
-        switch tool {
-        case "location":
-            return DevicePreferences.agentCallEnabled(.location)
-        case "calendar":
-            return DevicePreferences.agentCallEnabled(.calendar)
-        case "reminders":
-            return DevicePreferences.agentCallEnabled(.reminders)
-        case "appearance":
-            return UserDefaults.standard.bool(
-                forKey: "device.agentCall.appearance")
-        default:
-            return false
+    static func available(
+        permissions: [DeviceSourceID: DevicePermissionState],
+        enabled: (String) -> Bool = DevicePreferences.grantEnabled
+    ) -> [String] {
+        let reads = tools.filter { tool in
+            if !enabled(tool) { return false }
+            if tool == "appearance" { return true }
+            guard let source = DeviceSourceID(rawValue: tool) else { return false }
+            return permissions[source]?.isUsable == true
+        }
+        return reads + writes.filter {
+            reads.contains(String($0.dropLast("_write".count))) && enabled($0)
         }
     }
 
-    static func setGranted(_ tool: String, _ on: Bool) {
-        switch tool {
-        case "location":
-            DevicePreferences.setAgentCallEnabled(.location, on)
-        case "calendar":
-            DevicePreferences.setAgentCallEnabled(.calendar, on)
-        case "reminders":
-            DevicePreferences.setAgentCallEnabled(.reminders, on)
-        case "appearance":
-            UserDefaults.standard.set(
-                on, forKey: "device.agentCall.appearance")
-        default:
-            break
-        }
+    @MainActor static var current: [String] {
+        available(permissions: DevicePermissions.currentStates())
     }
 
     static func label(_ tool: String) -> String {
         switch tool {
-        case "location": return L10n.string("位置")
-        case "calendar": return L10n.string("日历")
-        case "reminders": return L10n.string("提醒事项")
-        case "appearance": return L10n.string("外观")
+        case "location": return L10n.string("获取位置和搜索地点")
+        case "calendar": return L10n.string("读取日历")
+        case "reminders": return L10n.string("读取提醒事项")
+        case "appearance": return L10n.string("查看有天外观")
+        case "calendar_write": return L10n.string("允许新建和修改日程")
+        case "reminders_write": return L10n.string("允许新建和完成提醒")
+        case "appearance_write": return L10n.string("允许切换有天外观")
         default: return tool
         }
+    }
+}
+
+/// 插件参数和原生执行器的唯一映射。显式 action 决定读写，不从参数猜测。
+struct DeviceLeaseAction: Sendable {
+    let name: String
+    let grant: String
+    let arguments: [String: JSONValue]
+
+    init?(tool: String, params: [String: JSONValue]) {
+        var args = params
+        guard case .string(let action)? = args.removeValue(forKey: "action") else { return nil }
+        switch (tool, action) {
+        case ("location", "current"): name = "location_current"
+        case ("location", "search_places"): name = "location_search_places"
+        case ("location", "geocode"): name = "location_geocode"
+        case ("calendar", "list"):
+            name = "calendar_list_events"
+            guard (args["start"] == nil) == (args["end"] == nil) else { return nil }
+            if args["start"] == nil {
+                let calendar = Calendar.current
+                let start = calendar.startOfDay(for: Date())
+                guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
+                args["start"] = .string(DeviceISO8601.format(start))
+                args["end"] = .string(DeviceISO8601.format(end))
+            }
+        case ("calendar", "create"): name = "calendar_create_event"
+        case ("calendar", "update"): name = "calendar_update_event"
+        case ("reminders", "list"): name = "reminders_list"
+        case ("reminders", "create"): name = "reminders_create"
+        case ("reminders", "complete"): name = "reminders_complete"
+        case ("appearance", "get") where args.isEmpty: name = "appearance_get"
+        case ("appearance", "set"): name = "appearance_set"
+        default: return nil
+        }
+        if name == "appearance_set" || DeviceToolRegistry.spec(name)?.isWrite == true {
+            guard case .string(let key)? = args.removeValue(forKey: "idempotency_key"),
+                  !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  key.count <= 128, args["idempotencyKey"] == nil else { return nil }
+            grant = tool + "_write"
+            args["idempotencyKey"] = .string(key)
+        } else {
+            grant = tool
+        }
+        arguments = args
     }
 }
 
@@ -65,9 +92,32 @@ struct DeviceLeaseRequest: Decodable, Sendable {
     let tool: String
     let params: [String: JSONValue]
     let status: String
+    let installation: String
+    let claimID: String?
+    let expiresAt: TimeInterval
+    let result: [String: JSONValue]?
+
     enum CodingKeys: String, CodingKey {
-        case tool, params, status
+        case tool, params, status, installation, result
         case requestID = "request_id"
+        case claimID = "claim_id"
+        case expiresAt = "expires_at"
+    }
+
+    func canClaim(on device: String, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        installation == device && status == "waiting" && expiresAt > now
+            && requestID.utf8.count == 32
+            && requestID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    func matches(_ request: Self) -> Bool {
+        requestID == request.requestID && installation == request.installation
+            && tool == request.tool && params == request.params
+    }
+
+    func confirms(_ request: Self, token: String) -> Bool {
+        status == "claimed" && claimID == token && matches(request)
+            && expiresAt > Date().timeIntervalSince1970
     }
 }
 
@@ -77,35 +127,32 @@ struct DeviceLeaseList: Decodable, Sendable {
 
 extension HermesClient {
     func deviceLeaseRequests(
-        config: ServerConfig
+        config: ServerConfig, device: String, grants: [String]
     ) async throws -> [DeviceLeaseRequest] {
         let raw: DeviceLeaseList = try await getJSON(
-            config: config,
-            path: "/api/plugins/oneday/device/requests",
+            config: config, path: "/api/plugins/oneday/device/requests",
             endpoint: L10n.string("设备工具"),
-            query: [URLQueryItem(name: "status", value: "waiting")])
+            query: [
+                URLQueryItem(name: "status", value: "waiting"),
+                URLQueryItem(name: "installation", value: device),
+                URLQueryItem(name: "grants", value: grants.joined(separator: ","))
+            ])
         return raw.requests
     }
 
-    func deviceLeaseClaim(
-        config: ServerConfig, requestID: String
-    ) async throws {
-        try await sendJSON(
+    func sendDeviceLease(
+        config: ServerConfig, request: DeviceLeaseRequest,
+        token: String, result: [String: JSONValue]? = nil
+    ) async throws -> DeviceLeaseRequest {
+        var body: [String: JSONValue] = [
+            "installation": .string(request.installation), "claim_id": .string(token)
+        ]
+        if let result { body["result"] = .object(result) }
+        let action = result == nil ? "claim" : "result"
+        return try await sendJSONDecoding(
             config: config,
-            path: "/api/plugins/oneday/device/requests/\(requestID)/claim",
-            method: "POST",
-            endpoint: L10n.string("设备工具"), body: [:])
-    }
-
-    func deviceLeaseResult(
-        config: ServerConfig, requestID: String,
-        result: [String: JSONValue]
-    ) async throws {
-        try await sendJSON(
-            config: config,
-            path: "/api/plugins/oneday/device/requests/\(requestID)/result",
-            method: "POST",
-            endpoint: L10n.string("设备工具"), body: result)
+            path: "/api/plugins/oneday/device/requests/\(request.requestID)/\(action)",
+            method: "POST", endpoint: L10n.string("设备工具"), body: body)
     }
 }
 
@@ -116,12 +163,12 @@ final class DeviceLeasePoller {
 
     func start(appState: AppState) {
         self.appState = appState
+        appState.deviceSession.refreshPermissions()
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
-                let delay = await self?.tick() ?? 60
-                try? await Task.sleep(
-                    nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let delay = await self?.tick() else { return }
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
     }
@@ -131,170 +178,174 @@ final class DeviceLeasePoller {
         task = nil
     }
 
-    /// One poll round; returns seconds until the next.
-    /// Plugin absent (404) backs off a minute.
-    private func tick() async -> Double {
-        guard let appState, appState.config != nil,
-              !appState.isDemo
-        else { return 15 }
+    private func active(_ app: AppState, generation: UUID, device: String) -> Bool {
+        !Task.isCancelled && app.phase == .connected && app.config != nil && !app.isDemo
+            && app.accountGeneration == generation && DevicePreferences.deviceID == device
+            && UIApplication.shared.applicationState == .active
+    }
+
+    private func tick() async -> Int {
+        guard let app = appState, !app.isDemo, app.config != nil else { return 5 }
+        let generation = app.accountGeneration
+        let device = DevicePreferences.deviceID
+        guard active(app, generation: generation, device: device) else { return 5 }
+        let grants = DeviceGrant.current
         do {
-            let waiting = try await appState.performAdmin {
-                client, config in
-                guard let hermes = client as? HermesClient else {
-                    return [DeviceLeaseRequest]()
-                }
+            let waiting: [DeviceLeaseRequest] = try await app.performAdmin { client, config in
+                guard let hermes = client as? HermesClient else { throw CancellationError() }
                 return try await hermes.deviceLeaseRequests(
-                    config: config)
+                    config: config, device: device, grants: grants)
             }
-            for request in waiting {
-                await handle(request, appState: appState)
+            for request in waiting where request.canClaim(on: device) {
+                guard active(app, generation: generation, device: device) else { return 2 }
+                await handle(request, app: app, generation: generation)
             }
-            return waiting.isEmpty ? 10 : 2
-        } catch {
+            return waiting.isEmpty ? 5 : 1
+        } catch HermesError.unexpectedStatus(_, 404), HermesError.serverError(_, 404, _) {
             return 60
+        } catch {
+            return 10
         }
     }
 
-    private func handle(
-        _ request: DeviceLeaseRequest, appState: AppState
-    ) async {
-        guard DeviceGrant.isGranted(request.tool) else {
-            // Grant lives on the phone: leave the lease
-            // waiting; the connect card enables it in
-            // place and the next round picks it up.
-            return
-        }
+    private func handle(_ request: DeviceLeaseRequest, app: AppState, generation: UUID) async {
+        let token = UUID().uuidString.lowercased()
+        let claimed: DeviceLeaseRequest
         do {
-            try await appState.performAdmin { client, config in
-                guard let hermes = client as? HermesClient else {
-                    return
+            claimed = try await app.performAdmin { client, config in
+                guard let hermes = client as? HermesClient else { throw CancellationError() }
+                return try await hermes.sendDeviceLease(config: config, request: request, token: token)
+            }
+        } catch { return }
+        guard claimed.confirms(request, token: token),
+              active(app, generation: generation, device: request.installation) else { return }
+
+        let action = DeviceLeaseAction(tool: request.tool, params: request.params)
+        let outcome: [String: JSONValue]
+        if let action {
+            outcome = await execute(action, requestID: request.requestID, app: app)
+        } else {
+            outcome = failure("invalid_arguments")
+        }
+
+        // 只重送回执，绝不重跑写操作。异步读期间改账号或撤权时不回传数据。
+        for attempt in 0..<3 {
+            guard active(app, generation: generation, device: request.installation),
+                  claimed.expiresAt > Date().timeIntervalSince1970 else { return }
+            let revoked = action.map { !DeviceGrant.current.contains($0.grant) } ?? false
+            let payload = revoked ? failure("grant_required") : outcome
+            do {
+                let receipt: DeviceLeaseRequest = try await app.performAdmin { client, config in
+                    guard let hermes = client as? HermesClient else { throw CancellationError() }
+                    return try await hermes.sendDeviceLease(
+                        config: config, request: request, token: token, result: payload)
                 }
-                try await hermes.deviceLeaseClaim(
-                    config: config, requestID: request.requestID)
-            }
-        } catch {
-            return
-        }
-        let result = await execute(request, appState: appState)
-        try? await appState.performAdmin { client, config in
-            guard let hermes = client as? HermesClient else {
+                guard receipt.status == "done", receipt.matches(request),
+                      receipt.result == payload else { break }
+                if let action {
+                    app.deviceSession.recordLease(tool: action.name, errorCode: payload["error"]?.stringValue)
+                }
                 return
+            } catch is CancellationError {
+                return
+            } catch {
+                if attempt < 2 { try? await Task.sleep(for: .seconds(attempt + 1)) }
             }
-            try await hermes.deviceLeaseResult(
-                config: config, requestID: request.requestID,
-                result: result)
         }
+        if let action, active(app, generation: generation, device: request.installation) {
+            app.deviceSession.recordLease(tool: action.name, errorCode: "receipt_unconfirmed")
+        }
+    }
+
+    private func failure(_ code: String) -> [String: JSONValue] {
+        ["ok": .bool(false), "error": .string(code), "retryable": .bool(false)]
     }
 
     private func execute(
-        _ request: DeviceLeaseRequest, appState: AppState
+        _ action: DeviceLeaseAction, requestID: String, app: AppState
     ) async -> [String: JSONValue] {
-        if request.tool == "appearance" {
-            return executeAppearance(request.params)
-        }
-        let toolName: String
-        var arguments = request.params
-        switch request.tool {
-        case "location":
-            toolName = "location_current"
-        case "calendar":
-            toolName = "calendar_list_events"
-            if arguments["start"] == nil || arguments["end"] == nil {
-                let start = Calendar.current.startOfDay(for: Date())
-                let formatter = ISO8601DateFormatter()
-                arguments["start"] = .string(
-                    formatter.string(from: start))
-                arguments["end"] = .string(
-                    formatter.string(
-                        from: start.addingTimeInterval(86_400)))
-            }
-        case "reminders":
-            toolName = "reminders_list"
-        default:
-            return ["ok": .bool(false),
-                    "error": .string("unknown_tool")]
+        let permissions = DevicePermissions.currentStates()
+        let grants = DeviceGrant.available(permissions: permissions)
+        guard grants.contains(action.grant) else { return failure("grant_required") }
+        if action.name == "appearance_get" || action.name == "appearance_set" {
+            return executeAppearance(action)
         }
         let call = DeviceIncomingCall(
-            callId: request.requestID, tool: toolName,
-            arguments: arguments,
+            callId: requestID, tool: action.name, arguments: action.arguments,
             createdAt: Date().timeIntervalSince1970, kind: nil)
-        let outcome = await appState.deviceSession.dispatcher
-            .execute(
-                call: call,
-                permissions: DevicePermissions.currentStates(),
-                agentCallEnabled: [
-                    .location: DeviceGrant.isGranted("location"),
-                    .calendar: DeviceGrant.isGranted("calendar"),
-                    .reminders: DeviceGrant.isGranted("reminders"),
-                ])
+        let outcome = await app.deviceSession.dispatcher.execute(
+            call: call, permissions: permissions,
+            agentCallEnabled: Dictionary(uniqueKeysWithValues: DeviceSourceID.allCases.map {
+                ($0, grants.contains($0.rawValue))
+            }))
         if let result = outcome.result {
             return ["ok": .bool(true), "result": result]
         }
-        return ["ok": .bool(false),
-                "error": .string(
-                    outcome.error?.message ?? "device_unreachable"),
-                "retryable": .bool(true)]
+        return failure(outcome.error?.code ?? "device_unreachable")
     }
 
-    /// Appearance tool: read or set the appearance mode
-    /// (the set_appearance gap left by the retired
-    /// client-tool channel).
-    private func executeAppearance(
-        _ params: [String: JSONValue]
-    ) -> [String: JSONValue] {
+    private func executeAppearance(_ action: DeviceLeaseAction) -> [String: JSONValue] {
         let key = AppearanceStorageKeys.appearanceMode
-        if case .string(let mode)? = params["mode"] {
-            guard AppearanceMode(rawValue: mode) != nil else {
-                return ["ok": .bool(false),
-                        "error": .string("invalid_mode")]
-            }
+        if action.name == "appearance_set" {
+            guard case .string(let mode)? = action.arguments["mode"],
+                  AppearanceMode(rawValue: mode) != nil else { return failure("invalid_mode") }
             UserDefaults.standard.set(mode, forKey: key)
-            return ["ok": .bool(true),
-                    "result": .object(["mode": .string(mode)])]
+            guard UserDefaults.standard.string(forKey: key) == mode else { return failure("write_failed") }
         }
-        let current = UserDefaults.standard.string(forKey: key)
-            ?? AppearanceMode.system.rawValue
-        return ["ok": .bool(true),
-                "result": .object(["mode": .string(current)])]
+        let current = UserDefaults.standard.string(forKey: key) ?? AppearanceMode.system.rawValue
+        return ["ok": .bool(true), "result": .object(["mode": .string(current)])]
     }
 }
 
-/// Connect card: in-place grant switches for the four
-/// device tools (default off, grant lives on the phone).
 struct DeviceConnectCardView: View {
+    @Environment(AppState.self) private var appState
     @State private var revision = 0
+
+    private func binding(_ name: String) -> Binding<Bool> {
+        Binding(get: {
+            _ = revision
+            if let source = DeviceSourceID(rawValue: name) {
+                return appState.deviceSession.agentCallEnabled[source] == true
+            }
+            return DevicePreferences.grantEnabled(name)
+        }, set: { on in
+            if let source = DeviceSourceID(rawValue: name) {
+                let controller = appState.deviceSession
+                controller.setAgentCallEnabled(source, on)
+                if on && controller.permissions[source] == .notDetermined {
+                    Task { await controller.requestAccess(for: source) }
+                }
+            } else {
+                DevicePreferences.setGrant(name, on)
+            }
+            revision += 1
+        })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-            Text(L10n.string("允许智能体使用本机能力"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DesignTokens.primaryText)
+            Text("本机标识末尾 \(String(DevicePreferences.deviceID.suffix(8)))")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(DesignTokens.secondaryText)
             ForEach(DeviceGrant.tools, id: \.self) { tool in
-                Toggle(
-                    DeviceGrant.label(tool),
-                    isOn: Binding(
-                        get: {
-                            _ = revision
-                            return DeviceGrant.isGranted(tool)
-                        },
-                        set: { on in
-                            DeviceGrant.setGranted(tool, on)
-                            revision += 1
-                        }
-                    )
-                )
-                .font(.footnote)
+                let enabled = binding(tool)
+                Toggle(DeviceGrant.label(tool), isOn: enabled)
+                if enabled.wrappedValue {
+                    if let source = DeviceSourceID(rawValue: tool),
+                       appState.deviceSession.permissions[source]?.isUsable != true {
+                        Text("请先在上方的设备权限中允许访问。")
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    } else if DeviceGrant.writes.contains(tool + "_write") {
+                        Toggle(DeviceGrant.label(tool + "_write"), isOn: binding(tool + "_write"))
+                            .font(.footnote)
+                            .padding(.leading, OneDayMetrics.spacingSM)
+                    }
+                }
             }
-            Text(L10n.string(
-                "默认关闭。开启后智能体才能通过插件调用对应能力；系统权限仍由 iOS 把关。"))
+            Text("仅对当前账号生效。开启后，天天可在聊天中读取对应数据。修改操作需单独开启，关闭读取会一并关闭修改。")
                 .font(.caption)
                 .foregroundStyle(DesignTokens.secondaryText)
         }
-        .padding(OneDayMetrics.spacingSM)
-        .background(
-            DesignTokens.cardSurface,
-            in: RoundedRectangle(
-                cornerRadius: OneDayMetrics.radiusCard)
-        )
     }
 }

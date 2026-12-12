@@ -2,12 +2,7 @@ import XCTest
 import OneDayCore
 @testable import OneDayApp
 
-/// 附件暂存三分钉测（2026-12-12 逻辑总图⑤）：
-/// 暂存失败只认明确 session_read_only 才换 API
-/// 首轮，其余停泊同路——前提是拒绝码原样透出、
-/// 未知不冒充拒绝。本测钉 GatewaySyncClient 两
-/// 暂存口的三分形态，调用方分流在
-/// ChatView+SendAndOutbox 暂存段。
+/// 保留暂存拒绝码。只读会话不能重投，网络中断时保留待发状态。
 @MainActor
 final class AttachmentStageOutcomeTests: XCTestCase {
 
@@ -87,21 +82,22 @@ final class AttachmentStageOutcomeTests: XCTestCase {
     }
 }
 
-/// 首轮欠账单账钉测（内核1期）：欠账位记在
-/// TurnState 单账，pruneOwed 按 validIDs 整清残账、
-/// 活账保留。
-final class TurnStateOwedPruneTests: XCTestCase {
+final class PendingDeliveryMigrationTests: XCTestCase {
     @MainActor
-    func testPruneDropsDeadEntriesKeepsLive() {
-        let store = TurnStateStore(persisted: false)
-        let live = UUID()
-        let dead = UUID()
-        store.markFirstTurnOwed(live)
-        store.markFirstTurnOwed(dead)
-        XCTAssertTrue(store.owesFirstTurn(live))
-        XCTAssertTrue(store.owesFirstTurn(dead))
-        store.pruneOwed(validEntryIDs: [live.uuidString])
-        XCTAssertTrue(store.owesFirstTurn(live))
-        XCTAssertFalse(store.owesFirstTurn(dead))
+    func testUpgradeDoesNotResendUnverifiedDelivery() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = UUID()
+        let data = try JSONEncoder().encode(TurnState(phase: .queued))
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["firstTurnOwed"] = true
+        defaults.set(try JSONSerialization.data(withJSONObject: [id.uuidString: old]), forKey: "turnState.records")
+        let store = TurnStateStore(defaults: defaults)
+        XCTAssertEqual(store.state(for: id)?.phase, .queued)
+        XCTAssertTrue(BusyModeStore.hasUnverifiedPreviousDelivery(id, defaults: defaults))
+        BusyModeStore.clearEntryMode(id, defaults: defaults)
+        _ = TurnStateStore(defaults: defaults)
+        XCTAssertFalse(BusyModeStore.hasUnverifiedPreviousDelivery(id, defaults: defaults))
     }
 }

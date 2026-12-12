@@ -5,6 +5,8 @@ import SwiftUI
 /// 通知设置（iOS 26 极简标准：线性无色图标 + 极简标题 + 触感反馈）
 struct NotificationSettingsView: View {
     @Environment(AppState.self) private var appState
+    @AppStorage(ReplyNotificationPreferences.key)
+    private var replyMode: ReplyNotificationMode = .backgroundOnly
     @AppStorage("notify.category.approval.enabled")
     private var approvalEnabled = true
     @AppStorage("notify.category.runCompleted.enabled")
@@ -19,6 +21,31 @@ struct NotificationSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                Picker(selection: $replyMode) {
+                    ForEach(ReplyNotificationMode.allCases, id: \.self) { mode in
+                        Text(mode.label()).tag(mode)
+                    }
+                } label: {
+                    HStack(spacing: OneDayMetrics.spacingSM) {
+                        SettingsRowIcon(symbol: "bubble.left")
+                        Text(L10n.string("回复完成通知"))
+                            .font(.rowTitleL)
+                            .foregroundStyle(DesignTokens.primaryText)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                .accessibilityLabel(L10n.string("回复完成通知"))
+                .accessibilityValue(replyMode.label())
+                .accessibilityIdentifier("notifications.replyMode")
+                .odSensoryFeedback(.selection, trigger: replyMode)
+            } header: {
+                SettingsSectionHeader(L10n.string("聊天"))
+            }
+            .listRowBackground(DesignTokens.rowBackground)
+            .listRowInsets(OneDayMetrics.settingsRowInsets)
+
             Section {
                 categoryToggle(
                     category: .approval,

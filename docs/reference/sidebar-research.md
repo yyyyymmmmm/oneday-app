@@ -1,7 +1,8 @@
 # OneDay 侧边栏调研笔记（2026-11-09，0.3.6 依据）
 
-用户令：侧边栏找成熟项目借鉴、先调研。本文档为调研
-收敛稿：参照结构 → 逐项借/不借 → OneDay 侧栏规格 v2。
+> 历史调研备忘。现行抽屉结构见 [DrawerView.swift](../../Sources/OneDayApp/DrawerView.swift)，时间分组见 [SidebarGrouping.swift](../../Sources/OneDayCore/SidebarGrouping.swift)。
+
+本文记录 0.3.6 阶段的侧边栏调研、取舍和当时的规格。
 
 ## 一手与二手来源
 

@@ -1,19 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// write-gate 桥记忆条目契约模型（0.13.0，P7 客户端
-/// 先行）：契约冻结于 oneday-design-review/memory-
-/// bridge-contract-20261109.md——Hermes 本体无条目级
-/// API（只有状态/计数）、write-gate 桥无拟写发起面，
-/// 条目读与 propose 暂存须由桥在 /api/write-gate 下
-/// 新增 /memories 路由组才成立；本包按契约形状建
-/// 客户端，端点 404＝「记忆条目尚未开通」如实露。
-/// 审批裁决与待批/已决读取走桥已上线现成面，不重造。
-/// 口径：时间 epoch 秒（float）；id 内容寻址；列表
-/// 不带全文（沿「列表不带大正文」纪律）；条目正文
-/// 不写日志、不进 Demo 数据。本文件只放 DTO＋纯
-/// 派生（摘要/分组/过滤/提案落定判定），网络与状态
-/// 在 App 层。
+/// Local memory and proposal models. Approval of a live tool request is
+/// handled by the session that owns the request, independently of this view.
 
 // MARK: - 条目来源（target）
 

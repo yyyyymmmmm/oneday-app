@@ -620,3 +620,419 @@ final class HubPresentationProbeTests: XCTestCase {
         add(attachment)
     }
 }
+
+
+/// Explicit opt-in, existing account only. Never sends a prompt or modifies
+/// data. Run on a connected, idle device with the production launch path.
+final class ConnectedAccountChecks: XCTestCase {
+    /// Real account, read only. Do not attach UI trees, profile names, addresses or screenshots.
+    func testHodieReleaseOnDevice() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+
+        func text(_ prefix: String, identifier: String = "") -> XCUIElement {
+            let predicate = identifier.isEmpty
+                ? NSPredicate(format: "label BEGINSWITH %@", prefix)
+                : NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", identifier, prefix)
+            return app.descendants(matching: .any).matching(predicate).firstMatch
+        }
+        func button(_ labels: [String]) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        }
+        // Short upward drags avoid clicking switches or the deployment action. Never tap by
+        // an absolute position or use a generic first button if a navigation label is missing.
+        func reveal(_ element: XCUIElement, attempts: Int = 7) -> Bool {
+            for i in 0...attempts {
+                if element.exists && element.isHittable { return true }
+                if i == attempts { break }
+                let window = app.windows.firstMatch
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.77))
+                    .press(forDuration: 0.08, thenDragTo:
+                        window.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.46)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            return false
+        }
+
+        let drawer = app.buttons["drawer.open"].firstMatch
+        let settings = button(["设置", "Settings"])
+        if !settings.exists || !settings.isHittable {
+            guard drawer.waitForExistence(timeout: 20), drawer.isHittable else {
+                return XCTFail("Expected a signed-in chat screen.")
+            }
+            drawer.tap()
+        }
+        guard settings.waitForExistence(timeout: 10), settings.isHittable else {
+            return XCTFail("Settings entry unavailable.")
+        }
+        settings.tap()
+        let close = button(["关闭设置", "Close Settings"])
+        guard close.waitForExistence(timeout: 10) else { return XCTFail("Settings did not appear.") }
+        let developer = button(["开发者", "Developer", "Developer Tools"])
+        guard reveal(developer) else { return XCTFail("Developer menu unavailable.") }
+        developer.tap()
+        let center = button(["部署中心", "Deployment Center"])
+        _ = center.waitForExistence(timeout: 5)
+        guard reveal(center, attempts: 3) else { return XCTFail("Deployment Center unavailable.") }
+        center.tap()
+        let details = text("文件与校验", identifier: "hodie.deployment.checksum")
+        guard details.waitForExistence(timeout: 90) else { return XCTFail("Release check did not complete.") }
+        let github = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@", #".*GitHub\s*·\s*v[0-9]+(\.[0-9]+)+.*"#)
+        ).firstMatch
+        XCTAssertTrue(github.exists, "Missing official release version.")
+        let profile = text("当前档案", identifier: "hodie.deployment.profile")
+        XCTAssertTrue(profile.waitForExistence(timeout: 50), "Hermes did not confirm the current profile.")
+        XCTAssertFalse(text("请先连接 Hermes").exists)
+        XCTAssertFalse(text("本地包 ·").exists)
+        XCTAssertTrue(text("有天插件").waitForExistence(timeout: 5))
+        guard reveal(details, attempts: 2) else { return XCTFail("Release details unavailable.") }
+        details.tap()
+        XCTAssertTrue(text("已核对清单、大小与 SHA-256").waitForExistence(timeout: 8))
+        let digest = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@", "[a-fA-F0-9]{64}")
+        ).firstMatch
+        XCTAssertTrue(digest.waitForExistence(timeout: 4) || reveal(digest, attempts: 2))
+        guard details.exists && details.isHittable else { return XCTFail("Release disclosure missing.") }
+        details.tap()
+
+        XCTAssertTrue(text("安装范围").waitForExistence(timeout: 4) || reveal(text("安装范围"), attempts: 3), "Missing install scope.")
+        let plugin = text("安装或启用有天插件", identifier: "hodie.deployment.plugin")
+        XCTAssertTrue(reveal(plugin, attempts: 2), "Missing optional plugin.")
+        let semanticVersion = #"v[0-9]+\.[0-9]+\.[0-9]+"#
+        let pluginVersion = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", semanticVersion)).firstMatch
+        let pluginLabel = plugin.label + " " + (plugin.value as? String ?? "")
+        XCTAssertTrue(pluginLabel.range(of: semanticVersion, options: .regularExpression) != nil
+                      || pluginVersion.exists, "Missing bundled plugin version.")
+        XCTAssertTrue(text("部署模式").exists)
+        XCTAssertTrue(text("技能包").exists || reveal(text("技能包"), attempts: 2))
+        XCTAssertTrue(text("提示词与模板").exists || reveal(text("提示词与模板"), attempts: 2))
+        let jobs = text("定时任务 · 已选", identifier: "hodie.deployment.jobs")
+        guard reveal(jobs), jobs.label.contains("定时任务") else { return XCTFail("Optional jobs unavailable.") }
+        XCTAssertTrue(jobs.label.range(of: #"[0-9]+/[1-9][0-9]*"#, options: .regularExpression) != nil)
+        jobs.tap()
+        let daily = text("工作日早报")
+        XCTAssertTrue(daily.waitForExistence(timeout: 5) || reveal(daily, attempts: 2))
+        XCTAssertTrue(reveal(text("已有同名任务会保留"), attempts: 4))
+        XCTAssertFalse(text("确认部署到当前 Hermes 档案？").exists)
+        print("HODIE_RELEASE_CHECK manifest=verified profile=connected plugin=versioned scope=visible scheduledTasks=optional")
+        // Leave the production app in chat. Only use known navigation controls.
+        for _ in 0..<2 {
+            let back = app.navigationBars.buttons["BackButton"].firstMatch
+            guard back.waitForExistence(timeout: 4), back.isHittable else { break }
+            back.tap()
+        }
+        if close.waitForExistence(timeout: 4), close.isHittable {
+            close.tap()
+            if close.waitForNonExistence(timeout: 5), settings.exists, settings.isHittable {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+            }
+        }
+        #endif
+    }
+
+
+    /// Use the existing account. Never select a notification, mark it read, or change a preference.
+    func testConnectedHubMessagesAndReplySettings() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        MessageHistoryNavigation.check(in: app, requireConnection: true)
+
+        let drawer = app.buttons["drawer.open"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let settings = app.buttons.matching(NSPredicate(format: "label IN %@", ["设置", "Settings"])).firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["关闭设置", "Close Settings"])).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["回复时发送"].firstMatch.exists)
+        let row = app.buttons.matching(NSPredicate(format: "label IN %@", ["通知", "Notifications"])).firstMatch
+        for _ in 0..<8 {
+            if row.exists && row.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(row.exists && row.isHittable)
+        row.tap()
+        let reply = app.descendants(matching: .any)["notifications.replyMode"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        XCTAssertTrue(reply.isHittable)
+        let bar = app.navigationBars.matching(NSPredicate(format: "identifier IN %@", ["通知", "Notifications"])).firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        bar.buttons.firstMatch.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        // The open drawer hides the chat accessibility tree. Tap only its exposed closing strip.
+        if settings.waitForExistence(timeout: 3), settings.isHittable {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5))
+        #endif
+    }
+
+    func testConnectedHubOnDevice() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let identity = app.buttons["topbar.identityCapsule"].firstMatch
+        XCTAssertTrue(identity.waitForExistence(timeout: 20))
+        let passive = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label IN %@",
+            "历史未同步完", "本地历史同步中", ["已引导当前回复", "已加入本轮", "已排队"]
+        ))
+        XCTAssertFalse(passive.firstMatch.exists)
+        identity.tap()
+        let close = app.buttons["hub.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        defer { if close.isHittable { close.tap() } }
+        let status = app.descendants(matching: .any)["hub.connectionStatus"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        let connected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "已连接", "Connected"), object: status
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 15), .completed)
+        XCTAssertFalse(app.staticTexts["网关已停止"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["已受理"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "旧版活动记录")).firstMatch.exists)
+        let schedules = app.descendants(matching: .any)["hub.cron.loaded"].firstMatch
+        let loading = app.descendants(matching: .any)["hub.cron.loading"].firstMatch
+        XCTAssertTrue(schedules.waitForExistence(timeout: 10))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        identity.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertFalse(loading.exists)
+        XCTAssertTrue(schedules.exists)
+        let audit = app.buttons["hub.segment.audit"].firstMatch
+        XCTAssertTrue(audit.waitForExistence(timeout: 6))
+        audit.tap()
+        let pending = app.descendants(matching: .any)["hub.approval.pending"].firstMatch
+        let empty = app.staticTexts["当前没有待你确认的工具审批"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 8) || pending.exists)
+        XCTAssertFalse(app.staticTexts["配对列表未能更新，请下拉重试。"].firstMatch.exists)
+        let work = app.buttons["hub.segment.work"].firstMatch
+        if work.isHittable { work.tap() }
+        #endif
+    }
+
+    func testExistingProcessReopensAtSameHeight() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 15))
+        let viewport = app.descendants(matching: .any)["chat.turnSteps.viewport"].firstMatch
+        let candidates = app.buttons.matching(identifier: "chat.turnSteps")
+        func visibleHeader() -> XCUIElement? {
+            let visible = app.frame
+            return candidates.allElementsBoundByIndex.first {
+                $0.exists && $0.frame.minY > visible.minY + 158 && $0.frame.maxY < visible.midY + 68 && $0.isHittable
+            }
+        }
+        for _ in 0..<9 {
+            if visibleHeader() != nil { break }
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.39))
+                .press(forDuration: 0.08, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)),
+                       withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        guard let header = visibleHeader() else { throw XCTSkip("No process row in recent history.") }
+        guard !viewport.exists else { throw XCTSkip("User is already reading another process.") }
+        let y = header.frame.minY
+        header.tap()
+        XCTAssertTrue(viewport.waitForExistence(timeout: 5))
+        let firstSize = viewport.frame.size
+        XCTAssertGreaterThan(firstSize.height, 0)
+        let drift = abs(header.frame.minY - y)
+        header.tap()
+        XCTAssertTrue(viewport.waitForNonExistence(timeout: 4))
+        header.tap()
+        XCTAssertTrue(viewport.waitForExistence(timeout: 5))
+        let secondSize = viewport.frame.size
+        header.tap()
+        XCTAssertTrue(viewport.waitForNonExistence(timeout: 4))
+        print("OD_GEOMETRY width=\(firstSize.width) height=\(firstSize.height) reopened=\(secondSize.height) shift=\(drift)")
+        XCTAssertEqual(firstSize.width, secondSize.width, accuracy: 1)
+        XCTAssertEqual(firstSize.height, secondSize.height, accuracy: 1)
+        XCTAssertLessThanOrEqual(drift, 3)
+        #endif
+    }
+
+    /// Exercise the real UIKit gesture recognizers. No fixture, prompts or content export.
+    func testExistingProcessScrollOwnership() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 15))
+        let viewport = app.descendants(matching: .any)["chat.turnSteps.viewport"].firstMatch
+        guard !viewport.exists else { throw XCTSkip("User is already reading a process.") }
+        let frame = app.frame
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x / frame.width, dy: y / frame.height))
+        }
+        func drag(_ x: CGFloat, _ from: CGFloat, _ to: CGFloat) {
+            point(x, from).press(forDuration: 0.06, thenDragTo: point(x, to),
+                                 withVelocity: XCUIGestureVelocity(rawValue: 420), thenHoldForDuration: 0.24)
+        }
+        let headers = app.buttons.matching(identifier: "chat.turnSteps")
+        // A short process hands off the drag to the list. Momentum can still
+        // change its position after a frame is sampled. Find the open button
+        // again instead of tapping a projected coordinate on the chat.
+        func closeProcess() {
+            let open = headers.matching(NSPredicate(
+                format: "value IN %@", ["已展开", "已展開", "Expanded", "Développé", "Déplié"]
+            )).firstMatch
+            guard open.waitForExistence(timeout: 3), open.isHittable else {
+                XCTFail("Cannot locate the expanded process header")
+                return
+            }
+            open.tap()
+            XCTAssertTrue(viewport.waitForNonExistence(timeout: 4))
+        }
+        var movedList = false
+        for _ in 0..<18 {
+            let candidates = headers.allElementsBoundByIndex.compactMap { header -> CGRect? in
+                guard header.exists else { return nil }
+                let rect = header.frame
+                guard rect.minY > 150, rect.maxY < frame.height * 0.60, header.isHittable else { return nil }
+                return rect
+            }
+            for rect in candidates {
+                point(rect.midX, rect.midY).tap()
+                XCTAssertTrue(viewport.waitForExistence(timeout: 3))
+                let box = viewport.frame
+                let text = viewport.staticTexts.firstMatch
+                let before = text.exists ? text.frame.minY : nil
+                let y = box.midY
+                if box.height < 112 && !movedList {
+                    drag(box.midX, y, y + 76)
+                    let delta = viewport.frame.minY - box.minY
+                    print("OD_SHORT height=\(box.height) list=\(delta)")
+                    XCTAssertGreaterThan(delta, 12)
+                    movedList = true
+                    closeProcess()
+                    break
+                }
+                if box.height >= 145, let before {
+                    drag(box.midX, y + 52, y - 52)
+                    let outerShift = viewport.frame.minY - box.minY
+                    let innerShift = before - text.frame.minY + outerShift
+                    print("OD_DRAG height=\(box.height) list=\(outerShift) content=\(innerShift)")
+                    if abs(outerShift) < 4 {
+                        XCTAssertGreaterThan(innerShift, 1)
+                        drag(box.midX, y - 52, y + 52)
+                        XCTAssertLessThan(text.frame.minY.distance(to: before).magnitude, innerShift)
+                        XCTAssertEqual(viewport.frame.minY, box.minY, accuracy: 4)
+                        closeProcess()
+                        return
+                    }
+                    closeProcess()
+                    continue
+                }
+                closeProcess()
+            }
+            drag(frame.midX, frame.height * 0.29, frame.height * 0.59)
+        }
+        throw XCTSkip("No overflowing process verified in recent history.")
+        #endif
+    }
+
+    /// Requires separate opt-in because this sends one message to the user's own Hermes.
+    func testConnectedForegroundReply() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_SEND_CONNECTED_GREETING"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let field = app.textViews["composerField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        let send = app.buttons["发送"].firstMatch
+        guard !send.exists, field.isHittable, (field.value as? String ?? "").isEmpty,
+              !app.buttons["停止生成"].firstMatch.exists else {
+            throw XCTSkip("The composer must be idle and empty.")
+        }
+        field.tap()
+        app.typeText("你好")
+        XCTAssertEqual(field.value as? String, "你好")
+        XCTAssertTrue(send.waitForExistence(timeout: 6))
+        send.tap()
+        let status = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", ["chat.awaitingResponse", "chat.liveActivityLabel", "chat.liveThinkingDisclosure"]
+        )).firstMatch
+        let receipt = app.descendants(matching: .any)["chat.deliveryReceipt"].firstMatch
+        let delivered = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND label == %@", "已送达"), object: receipt
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [delivered], timeout: 12), .completed)
+        let visible = status.waitForExistence(timeout: 10)
+        print("OD_GREETING processing=\(visible) receipt=true")
+        XCTAssertTrue(receipt.waitForNonExistence(timeout: 7))
+        if visible { XCTAssertTrue(status.waitForNonExistence(timeout: 90)) }
+        XCTAssertFalse(app.staticTexts["发送失败"].firstMatch.exists)
+        #endif
+    }
+
+    /// Secondary opt-in. Tap Send twice to guide an active reply, then verify the transcript.
+    func testConnectedCorrectionDuringResponse() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_SEND_CONNECTED_CORRECTION"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let field = app.textViews["composerField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        let send = app.buttons["发送"].firstMatch
+        let stop = app.buttons["停止生成"].firstMatch
+        guard !send.exists, field.isHittable, (field.value as? String ?? "").isEmpty, !stop.exists else {
+            throw XCTSkip("The composer must be idle and empty.")
+        }
+        let question = "你能帮我做哪些事？不用调用工具，分五点介绍。"
+        field.tap()
+        app.typeText(question)
+        XCTAssertEqual(field.value as? String, question)
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 6))
+        guard (field.value as? String ?? "").isEmpty else { return XCTFail("Draft not cleared") }
+        let correction = "改成只说一句。"
+        app.typeText(correction)
+        XCTAssertEqual(field.value as? String, correction)
+        let steer = app.buttons["引导当前回复"].firstMatch
+        if steer.waitForExistence(timeout: 2) {
+            steer.tap()
+            print("OD_CORRECTION tapped")
+            XCTAssertTrue(stop.waitForNonExistence(timeout: 90))
+        } else {
+            for _ in correction { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+            throw XCTSkip("No eligible running turn when the correction was ready.")
+        }
+        #endif
+    }
+}

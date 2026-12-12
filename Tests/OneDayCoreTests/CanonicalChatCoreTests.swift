@@ -2,6 +2,91 @@ import XCTest
 @testable import OneDayCore
 
 final class CanonicalChatCoreTests: XCTestCase {
+    func testNegativeTerminalSignalsWinOverGenericComplete() throws {
+        let cases: [([String: Any], RunStatusKind)] = [
+            (["status": "failed"], .failed), (["status": "interrupted"], .interrupted),
+            (["partial": true], .failed), (["completed": false], .failed),
+            (["outcome": "partial"], .failed), (["cancelled": true, "partial": true], .cancelled),
+            (["outcome": "canceled"], .cancelled), (["status": "completed"], .completed),
+        ]
+        for (fields, expected) in cases {
+            let payload = fields.merging(["status": "completed"]) { value, _ in value }
+            let admission = try XCTUnwrap(CanonicalAdmission.parse(payload))
+            XCTAssertEqual(admission.terminalKind(), expected)
+            let event = try XCTUnwrap(CanonicalEventParser.parse(["method": "event", "params": [
+                "type": "message.complete", "session_id": "sid", "payload": payload,
+            ]]))
+            guard case .terminal(let kind, _) = event.envelope?.event else { return XCTFail() }
+            XCTAssertEqual(kind, expected)
+        }
+        let hidden = try XCTUnwrap(CanonicalAdmission.parse(["status": "terminal", "result": [
+            "phase": "analysis", "final_response": "hidden", "completed": false, "error": "hidden",
+        ]]))
+        XCTAssertEqual(hidden.terminalKind(), .failed)
+        XCTAssertNil(hidden.resultText)
+        XCTAssertNil(hidden.errorText)
+    }
+
+    func testHiddenToolsNeverProvideReasoningOrPlainText() throws {
+        for type in ["tool.start", "tool.progress", "tool.complete"] {
+            let event = try XCTUnwrap(CanonicalEventParser.parse(["method": "event", "params": [
+                "type": type, "session_id": "s", "payload": ["phase": "analysis",
+                    "name": "_thinking", "delta": "private", "preview": "private", "summary": "private"],
+            ]]))
+            guard case .other = event.envelope?.event else { return XCTFail(type) }
+        }
+    }
+
+    func testCanonicalPromptEventsKeepGenerationIdentityAndWithdrawal() throws {
+        func frame(_ type: String, _ payload: [String: Any]) -> CanonicalLiveEvent? {
+            CanonicalEventParser.parse(["method": "event", "params": [
+                "session_id": "s", "admission_id": "run", "execution_generation": 7,
+                "type": type, "seq": 51, "payload": payload,
+            ]])
+        }
+        let approval = try XCTUnwrap(frame("approval.request", [
+            "prompt_id": "approve", "command": "example", "choices": ["once", "deny"],
+        ]))
+        guard case .approvalRequest(let prompt) = approval.envelope?.event else { return XCTFail() }
+        XCTAssertEqual(prompt.executionGeneration, 7)
+        XCTAssertEqual(prompt.requestID, "approve")
+        XCTAssertEqual(prompt.choices, ["once", "deny"])
+        XCTAssertNil(prompt.serverRequestID)
+        XCTAssertNil(frame("approval.request", ["prompt_id": "other", "execution_generation": 6]))
+        XCTAssertEqual(frame("approval.settled", ["prompt_id": "approve"])?.envelope?.event,
+                       .approvalResponded(requestID: "approve", choice: nil))
+        let question = try XCTUnwrap(frame("clarify.request", [
+            "prompt_id": "q", "question": "哪几个？", "choices": ["一", "二", "三", "四"], "multi_select": true,
+        ]))
+        guard case .clarifyRequest(let ask) = question.envelope?.event else { return XCTFail() }
+        XCTAssertEqual(ask.answer(selected: ["四", "一"], text: " 其他 "), #"["一","四","其他"]"#)
+        XCTAssertNil(ask.answer(selected: [], text: " "))
+        XCTAssertEqual(frame("clarify.settled", ["prompt_id": "q"])?.settledPromptID, "q")
+        XCTAssertNil(frame("clarify.settled", [:]))
+        XCTAssertEqual(frame("request.cancel", ["method": "clarify", "id": "srq-1"])?.cancelledRequestMethod, "clarify")
+        XCTAssertNil(frame("request.cancel", ["method": "sudo", "id": "srq-1"]))
+    }
+
+    func testMissingPromptSnapshotIsNotAnEmptyAuthoritativeList() throws {
+        XCTAssertNil(CanonicalSessionSnapshot.parse([:]).prompts)
+        XCTAssertNil(CanonicalSessionSnapshot.parse(["prompts": [["kind": "approval"]]]).prompts)
+        XCTAssertEqual(CanonicalSessionSnapshot.parse(["prompts": []]).prompts, [])
+        let snapshot = CanonicalSessionSnapshot.parse([
+            "session_id": "s", "execution_generation": 3,
+            "prompts": [["kind": "approval", "prompt_id": "a", "choices": ["deny"]]],
+            "open_requests": [["id": "srq", "method": "clarify", "params": [
+                "session_id": "s", "answers": ["q1": NSNull(), "q2": "done"],
+                "questions": [["qid": "q1", "question": "1"], ["qid": "q2", "question": "2"],
+                              ["qid": "q3", "question": "3"]],
+            ]]],
+        ])
+        XCTAssertEqual(snapshot.prompts?.first?.generation, 3)
+        let bare = try XCTUnwrap(snapshot.openRequests?.first)
+        XCTAssertEqual(bare.prompts.count, 1)
+        guard case .clarify(let question) = bare.prompts.first else { return XCTFail() }
+        XCTAssertEqual(question.serverRequestID, "srq")
+        XCTAssertEqual(question.requestID, "q3")
+    }
     func testSubmitWireHasNoBusyModeAndCarriesSubmissionID() {
         let p = CanonicalWire.params(.submit, sessionID: "s1",
             submissionID: "cm-1", text: "hi",
@@ -9,10 +94,12 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertEqual(p["submission_id"] as? String, "cm-1")
         XCTAssertNil(p["busy_mode"])
         XCTAssertEqual((p["attachments"] as? [[String: Any]])?.first?["path"] as? String, "/tmp/a.png")
-        XCTAssertEqual(CanonicalWire.defaultBusyMode, .steer)
-        XCTAssertEqual(CanonicalWire.verb(forBusy: .queue), .submit)
-        XCTAssertEqual(CanonicalWire.verb(forBusy: .steer), .steer)
-        XCTAssertEqual(CanonicalWire.verb(forBusy: .interrupt), .interrupt)
+        XCTAssertEqual(BusyInputMode.allCases, [.steer, .queue])
+        XCTAssertEqual(BusyInputMode.default, .steer)
+        XCTAssertEqual(CanonicalVerb.submit.rawValue, "prompt.submit")
+        XCTAssertEqual(CanonicalVerb.redirect.rawValue, "session.redirect")
+        XCTAssertEqual(CanonicalVerb.interrupt.rawValue, "session.interrupt")
+        XCTAssertNil(BusyInputMode(rawValue: "interrupt"))
     }
     func testAdmissionThreeWayPresentation() {
         let bound = CanonicalAdmission.parse(["admission_id": "a1", "status": "started",
@@ -24,6 +111,19 @@ final class CanonicalChatCoreTests: XCTestCase {
         let queued = CanonicalAdmission.parse(["status": "queued", "queue_held": true])!
         XCTAssertEqual(queued.presentation, .acceptedUnbound)
         XCTAssertTrue(queued.queueHeld)
+    }
+    func testUnidentifiedOrContradictoryAdmissionsCannotBind() {
+        XCTAssertNil(CanonicalAdmission.parse(["admission_id": "a"]))
+        XCTAssertNil(CanonicalAdmission.parse([
+            "status": "terminal", "user_row_id": 2, "result": ["persisted_turn": ["user_row_id": 1]],
+        ]))
+        XCTAssertNil(CanonicalAdmission.parse([
+            "status": "terminal", "submission_id": "x", "result": ["persisted_turn": ["submission_id": "y"]],
+        ]))
+        XCTAssertNil(CanonicalEventParser.parse(["method": "event", "params": [
+            "type": "reasoning.delta", "session_id": "s", "admission_id": "a",
+            "payload": ["admission_id": "b", "text": "其他会话"],
+        ]]))
     }
     func testFailureMappingProvenVsUnknown() {
         XCTAssertTrue(CanonicalFailure.provesNotAccepted(code: "queue_full"))
@@ -75,6 +175,16 @@ final class CanonicalChatCoreTests: XCTestCase {
                     "payload": payload,
                 ],
             ])
+        }
+        XCTAssertEqual(parse("thinking.delta", ["text": "等待服务商"])?.envelope?.event,
+                       .other(name: "thinking.delta"))
+        XCTAssertEqual(parse("reasoning.available", ["text": "摘要"])?.envelope?.event,
+                       .reasoningAvailable("摘要"))
+        for name in ["message.delta", "message.interim", "reasoning.delta", "reasoning.available"] {
+            XCTAssertEqual(parse(name, ["text": "隐藏", "display_kind": "hidden"])?.envelope?.event,
+                           .other(name: name))
+            XCTAssertEqual(parse(name, ["text": "隐藏", "phase": "analysis"])?.envelope?.event,
+                           .other(name: name))
         }
         let delta = parse("message.delta", ["text": "hi"])
         XCTAssertEqual(delta?.admissionID, "a1")
@@ -296,10 +406,7 @@ final class CanonicalChatCoreTests: XCTestCase {
 
 }
 
-/// steer 未知停泊对账钉测（派活双跑批）：回执丢失后
-/// 续投前 transcript 对账三分——已吸收认账、证明未
-/// 吸收放行、判不清停泊；旧口径未知落排队 submit
-/// 是同一句跑两遍的双跑口
+/// 回执未知只核对历史，不把空闲当作未投递证明。
 final class SteerUnknownReconcileTests: XCTestCase {
     private let created = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -314,13 +421,25 @@ final class SteerUnknownReconcileTests: XCTestCase {
     }
 
     func testAbsorbedSteerRowSettlesWithoutResend() {
-        // 服务端标记包装正文：contains 认账，不求全等
+        // 服务端包装不计入用户正文。
         let decision = SteerUnknownReconcile.decision(
             messages: [steerRow("[steer] 先看日志再改", at: 5)],
             text: "先看日志再改",
             entryCreatedAt: created, targetBusy: true
         )
         XCTAssertEqual(decision, .absorbed)
+    }
+
+    func testWrappedSteerMustMatchExactlyOnce() {
+        let matching = steerRow("[OUT-OF-BAND USER MESSAGE — intro]\n继续\n[/OUT-OF-BAND USER MESSAGE]", at: 2)
+        func decision(_ rows: [SessionMessage]) -> SteerUnknownReconcile.Decision {
+            SteerUnknownReconcile.decision(
+                messages: rows, text: "继续", entryCreatedAt: created, targetBusy: false)
+        }
+        XCTAssertEqual(decision([matching]), .absorbed)
+        XCTAssertEqual(decision([matching, matching]), .unconfirmed)
+        XCTAssertEqual(decision([steerRow("先不要继续", at: 2)]), .unconfirmed)
+        XCTAssertEqual(decision([steerRow("继续", at: -2)]), .unconfirmed)
     }
 
     func testOldIdenticalSteerRowDoesNotClaim() {
@@ -330,16 +449,16 @@ final class SteerUnknownReconcileTests: XCTestCase {
             text: "继续",
             entryCreatedAt: created, targetBusy: false
         )
-        XCTAssertEqual(decision, .notAbsorbed)
+        XCTAssertEqual(decision, .unconfirmed)
     }
 
-    func testNoRowAndTargetIdleProvesNotAbsorbed() {
+    func testNoRowAndTargetIdleDoesNotProveNonDelivery() {
         let decision = SteerUnknownReconcile.decision(
             messages: [],
             text: "先看日志再改",
             entryCreatedAt: created, targetBusy: false
         )
-        XCTAssertEqual(decision, .notAbsorbed)
+        XCTAssertEqual(decision, .unconfirmed)
     }
 
     func testNoRowWhileBusyParks() {
@@ -353,13 +472,13 @@ final class SteerUnknownReconcileTests: XCTestCase {
         XCTAssertEqual(decision, .park)
     }
 
-    func testFetchFailureParks() {
+    func testFetchFailureAfterTurnEndsRemainsUnconfirmed() {
         let decision = SteerUnknownReconcile.decision(
             messages: nil,
             text: "先看日志再改",
             entryCreatedAt: created, targetBusy: false
         )
-        XCTAssertEqual(decision, .park)
+        XCTAssertEqual(decision, .unconfirmed)
     }
 
     func testPlainUserRowIsNotSteerEvidence() {
@@ -372,6 +491,6 @@ final class SteerUnknownReconcileTests: XCTestCase {
             text: "先看日志再改",
             entryCreatedAt: created, targetBusy: false
         )
-        XCTAssertEqual(decision, .notAbsorbed)
+        XCTAssertEqual(decision, .unconfirmed)
     }
 }

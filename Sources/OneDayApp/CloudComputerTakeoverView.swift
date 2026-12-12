@@ -20,10 +20,6 @@ struct CloudComputerChatPreviewCard: View {
     @State private var store = BoxBridgeStore()
     @State private var previewExpanded = false
 
-    /// 行高合成器同账（a11y H2 折叠默认高）：内距 12 + 头行 36 + 内距 12 ＝ 60；
-    /// 展开态（预览 180）由视图自布局，不计入本常量。
-    static let cardHeight: CGFloat = 12 + 36 + 12
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -67,12 +63,8 @@ struct CloudComputerChatPreviewCard: View {
             }
 
             if previewExpanded {
-            previewPane
-                .frame(height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(DesignTokens.separator, lineWidth: 0.5)
+                CloudComputerPreviewPane {
+                    previewPane
                 }
             }
         }
@@ -113,33 +105,48 @@ struct CloudComputerChatPreviewCard: View {
 
     @ViewBuilder
     private var previewPane: some View {
+        if let data = store.screenshot?.imageData,
+           let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+        } else {
+            VStack(spacing: 8) {
+                if store.screenshotLoading {
+                    ProgressView().tint(DesignTokens.onAccent)
+                } else {
+                    Image(systemName: "desktopcomputer")
+                        .font(DesignTokens.titleText.weight(.light))
+                        .foregroundStyle(DesignTokens.onAccent.opacity(0.85))
+                }
+                Text(
+                    store.status?.isRunning == false
+                        ? "休眠中 · 点接管唤醒"
+                        : "加载桌面预览…"
+                )
+                .font(.caption)
+                .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
+            }
+        }
+    }
+}
+
+/// 云电脑截图和占位内容共用的预览区域。
+struct CloudComputerPreviewPane<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
         ZStack {
             Color(white: 0.09)
-            if let data = store.screenshot?.imageData,
-               let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-            } else {
-                VStack(spacing: 8) {
-                    if store.screenshotLoading {
-                        ProgressView().tint(DesignTokens.onAccent)
-                    } else {
-                        Image(systemName: "desktopcomputer")
-                            .font(DesignTokens.titleText.weight(.light))
-                            .foregroundStyle(DesignTokens.onAccent.opacity(0.85))
-                    }
-                    Text(
-                        store.status?.isRunning == false
-                            ? "休眠中 · 点接管唤醒"
-                            : "加载桌面预览…"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
-                }
-            }
+            content
+        }
+        .frame(height: 180)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DesignTokens.separator, lineWidth: 0.5)
         }
     }
 }
@@ -215,6 +222,7 @@ struct CloudComputerTakeoverSheet: View {
             }
         }
         .interactiveDismissDisabled(true)
+        .onChange(of: ConnectionsStore.account(appState)) { _, _ in dismiss() }
         .statusBarHidden(isLandscape)
         .onAppear {
             store.takeover = true
@@ -399,25 +407,27 @@ struct CloudComputerTakeoverSheet: View {
             }
             .accessibilityLabel(isLandscape ? "切回竖屏" : "切换横屏")
 
-            Button {
-                handBack()
-            } label: {
-                HStack(spacing: 4) {
-                    if handingBack {
-                        ProgressView().tint(DesignTokens.onAccent).controlSize(.mini)
-                    } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption.weight(.bold))
+            if onHandBackToAI != nil || onHandBackWithContext != nil {
+                Button {
+                    handBack()
+                } label: {
+                    HStack(spacing: 4) {
+                        if handingBack {
+                            ProgressView().tint(DesignTokens.onAccent).controlSize(.mini)
+                        } else {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                        }
+                        Text(handingBack ? "交还中" : "交还给天天")
+                            .font(.caption.weight(.semibold))
                     }
-                    Text(handingBack ? "交还中" : "交还给 AI")
-                        .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(DesignTokens.success, in: Capsule())
                 }
-                .foregroundStyle(DesignTokens.onAccent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(DesignTokens.success, in: Capsule())
+                .disabled(handingBack)
             }
-            .disabled(handingBack)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -740,10 +750,12 @@ struct CloudComputerTakeoverSheet: View {
     }
 
     private func handBack() {
-        guard !handingBack else { return }
+        guard !handingBack, onHandBackToAI != nil || onHandBackWithContext != nil,
+              let owner = ConnectionsStore.account(appState) else { return }
         handingBack = true
         Task { @MainActor in
             let summary = await store.prepareHandbackSummary(appState: appState)
+            guard owner == ConnectionsStore.account(appState), store.takeover else { handingBack = false; return }
             store.takeover = false
             appState.boxTakeoverActive = false
             if isLandscape {
@@ -752,6 +764,7 @@ struct CloudComputerTakeoverSheet: View {
             handingBack = false
             dismiss()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                guard owner == ConnectionsStore.account(appState) else { return }
                 if let onHandBackWithContext {
                     onHandBackWithContext(summary)
                 } else {

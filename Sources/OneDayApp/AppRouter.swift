@@ -81,8 +81,6 @@ enum SettingsRoute: Hashable {
     case usage
     case gateway
     case logs
-    /// （0.33.1 退役：原 .writeGateKey 桥钥匙粘贴页路由随
-    /// 设置页「桥钥匙」整节删除，用户只持 Hermes 登录密钥）
     /// 0.2.1：运维四模块并入设置「智能体」组，路由复用 AgentRoute
     case agent(AgentRoute)
     /// 0.2.1：外观（主题）
@@ -396,6 +394,7 @@ final class AppRouter {
     /// Requested 同式。枢纽 sheet 本体长在聊天页（胶囊
     /// 入口同处），不在抽屉另立第二份承载
     var hubOpenRequested = false
+    var hubMessagesRequested = false
     /// 聊天抽屉开合的语义状态（0.2.2 立；0.4.5 改口径，
     /// §30）：壳层 ContentView 是执行者（覆盖式动画与跟手
     /// 状态在壳层），任何视图想开/关抽屉只写这里、壳层
@@ -545,6 +544,7 @@ final class AppRouter {
         pendingOpenChannelID = nil
         channelViewingOrigin = nil
         cronCreateRequested = false
+        hubMessagesRequested = false
         hubDestinationRequest = nil
         hubApprovalFocusID = nil
         monitorDeepLink = nil

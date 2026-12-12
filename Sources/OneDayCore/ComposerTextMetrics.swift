@@ -77,15 +77,19 @@ public enum ComposerTextMetrics {
     /// 视图工厂：以显式 TextKit-1 栈（Storage＋Layout-
     /// Manager＋Container）构造 UITextView 并施加统一几
     /// 何——视图排版栈与 lineCount 的量测栈同类同参
-    public static func makeTextView() -> UITextView {
+    @MainActor public static func makeTextView() -> UITextView {
+        makeTextView { UITextView(frame: .zero, textContainer: $0) }
+    }
+
+    @MainActor public static func makeTextView<View: UITextView>(
+        create: @MainActor (NSTextContainer) -> View
+    ) -> View {
         let storage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         let container = NSTextContainer()
         storage.addLayoutManager(layoutManager)
         layoutManager.addTextContainer(container)
-        let textView = UITextView(
-            frame: .zero, textContainer: container
-        )
+        let textView = create(container)
         applyGeometry(to: textView)
         return textView
     }

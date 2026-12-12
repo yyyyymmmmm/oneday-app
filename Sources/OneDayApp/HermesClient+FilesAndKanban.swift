@@ -6,31 +6,11 @@ import os
 // MARK: - HermesClient 反应、工作区文件与 Kanban 域（#37 模块化拆分）
 
 extension HermesClient {
-    // MARK: - 路由探针与消息反应（纯原生 Hermes 适配）
-
-    func routeProbe(
-        config: ServerConfig, apiKey: String?, path: String
-    ) async -> RouteProbeResult? {
-        var request = URLRequest(url: config.endpoint(path))
-        request.timeoutInterval = 15
-        // 面校验（S7）：探针路径任意，Bearer 只许打
-        // 网关面，dashboard 面纯 cookie 探
-        if let bearer = Self.gatewayBearer(apiKey, path: path) {
-            request.setValue(
-                "Bearer \(bearer)", forHTTPHeaderField: "Authorization"
-            )
-        }
-        guard let (data, http) = try? await dataRequest(request)
-        else { return nil }
-        return RouteProbeResult(
-            status: http.statusCode,
-            errorCode: Self.gatewayErrorCode(from: data)
-        )
-    }
+    // MARK: - Dashboard 消息反应
 
     /// 纯原生消息反应：持久化至工作区 `oneday/reactions/<sessionID>.json`（原生 `/api/files` 读写，多端同步）
     func setReaction(
-        config: ServerConfig, apiKey: String,
+        config: ServerConfig,
         sessionID: String, rowID: Int, emoji: String
     ) async throws -> ReactionUpdate {
         try await updateNativeReaction(
@@ -39,7 +19,7 @@ extension HermesClient {
     }
 
     func clearReaction(
-        config: ServerConfig, apiKey: String,
+        config: ServerConfig,
         sessionID: String, rowID: Int
     ) async throws -> ReactionUpdate {
         try await updateNativeReaction(
@@ -55,10 +35,13 @@ extension HermesClient {
         let relPath = "oneday/reactions/\(String(safeSession)).json"
         let fullPath = root.isEmpty ? relPath : "\(root)/\(relPath)"
 
-        var table: [String: [MessageReaction]] = [:]
-        if let existing = try? await fileData(config: config, path: fullPath),
-           let decoded = try? JSONDecoder().decode([String: [MessageReaction]].self, from: existing) {
-            table = decoded
+        var table: [String: [MessageReaction]]
+        do {
+            let existing = try await fileData(config: config, path: fullPath, revalidate: true)
+            table = try JSONDecoder().decode([String: [MessageReaction]].self, from: existing)
+        } catch HermesError.unexpectedStatus(_, 404) {
+            // 首次反应才允许新建。读取失败或损坏时不能覆盖整个会话的已有反应。
+            table = [:]
         }
 
         let key = String(rowID)
@@ -72,12 +55,9 @@ extension HermesClient {
             table[key] = updated
         }
 
-        if let data = try? JSONEncoder().encode(table) {
-            let dataURL = "data:application/json;base64,\(data.base64EncodedString())"
-            try? await uploadFile(
-                config: config, path: fullPath, dataURL: dataURL, overwrite: true
-            )
-        }
+        let data = try JSONEncoder().encode(table)
+        let dataURL = "data:application/json;base64,\(data.base64EncodedString())"
+        try await uploadFile(config: config, path: fullPath, dataURL: dataURL, overwrite: true)
         return ReactionUpdate(rowID: Double(rowID), reactions: updated)
     }
 

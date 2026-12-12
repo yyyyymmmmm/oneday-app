@@ -5,7 +5,7 @@
 docs/lifecycle-acceptance-checklist.md 人工勾选，
 本脚本查清单齐全性，不冒充真机已验。
 用法: python3 Scripts/ci/release_gate.py [--strict]
---strict: RowBuilder 未接线 App 也判红（合 main 前用）。
+--strict: 流式或落定消息未接入 ChatRowBuilder 时判红（合 main 前用）。
 """
 import re
 import sys
@@ -54,20 +54,48 @@ for pat in fake_pats:
                     fails.append(f"假动作硬编码 {pat} @ {f.relative_to(ROOT)}")
 print("OK 假动作硬编码扫描完成")
 
-# 4 单一 RowBuilder 接线（呈现三套逻辑病根）
-app_hits = sum(read(str(p.relative_to(ROOT))).count("CanonicalRowBuilder")
-               for p in (ROOT / "Sources/OneDayApp").rglob("*.swift"))
-if app_hits == 0:
-    msg = "CanonicalRowBuilder App 零接线：直播/历史/落定仍三套呈现"
+# 4 只统计行构建调用，排除注释和 isSilentTool 等辅助函数。
+phases = set()
+for p in (ROOT / "Sources/OneDayApp").rglob("*.swift"):
+    source = re.sub(r"/\*.*?\*/|//[^\n]*", "", read(p), flags=re.S)
+    phases.update(re.findall(
+        r"\bChatRowBuilder\s*\.\s*rows\s*\([^)]*?\bphase\s*:\s*\.(live|settled)\b",
+        source,
+    ))
+missing_phases = sorted({"live", "settled"} - phases)
+if missing_phases:
+    msg = f"App 缺少 ChatRowBuilder.rows 调用阶段 {missing_phases}"
     (fails if STRICT else warns).append(msg)
 else:
-    print(f"OK RowBuilder App 接线 {app_hits} 处")
+    print("OK ChatRowBuilder.rows 已接入流式和落定消息")
 
 # 5 文档僵尸：引用已删路径
 for dead in ("Scripts/hermes-inbox", "DeviceSyncStore", "GrantsSettingsSection"):
     for f in (ROOT / "docs").rglob("*.md"):
         if dead in f.read_text(encoding="utf-8", errors="replace"):
             warns.append(f"文档引用已删 {dead} @ {f.relative_to(ROOT)}")
+
+# 6 新消息只能通过受理与回执协议提交。升级读取本地待核对记录不属于网络请求。
+# 只扫描正式代码，避免误报 MCP、房间成员等其他服务的入口。
+retired_chat = re.compile(
+    r'/(?:v1/(?:runs|chat/completions|approvals|oneday/deliveries)|api/(?:oneday-bridge|overview-bridge|box-bridge|write-gate|chat/file-upload))\b'
+    r'|["\x27](?:client\.capabilities|session\.activate|api_first_turn)["\x27]'
+    r'|\b(?:APIFirstTurn|BusyModeStore\.setBadge|BusyInputMode\.interrupt|FileLibraryPage|GrantsListResponse|GrantRevokeRequest|DeliveryImageVariant)\b'
+)
+retired_paths = []
+for folder in ("Sources", "plugin"):
+    for file in (ROOT / folder).rglob("*"):
+        if file.suffix not in (".swift", ".py") or file.name.startswith("test_") or file.stem.endswith(("_test", "Tests")):
+            continue
+        for number, line in enumerate(read(file).splitlines(), 1):
+            if line.lstrip().startswith(("//", "#", "*")):
+                continue
+            if retired_chat.search(line):
+                retired_paths.append(f"{file.relative_to(ROOT)}:{number}")
+if retired_paths:
+    fails.append("检测到已退役的聊天或交付接口 " + ", ".join(retired_paths))
+else:
+    print("OK 未检出已退役的聊天、审核和交付入口")
 
 for w in warns:
     print(f"WARN {w}")

@@ -1,6 +1,6 @@
 name: oneday
-version: "0.2.0"
-description: "OneDay product surface: inbox receipts, analytics estimate, avatar, file library, sealed push, feed, ideas, activity, card fence, memory CRUD, device lease. Dashboard routes under /api/plugins/oneday/."
+version: "0.3.0"
+description: "有天 · Hodie. App memories, computer inventory, phone actions, files, feed, ideas and push receipts."
 provides_tools:
   - oneday_push_send
   - oneday_feed_publish
@@ -14,6 +14,14 @@ provides_tools:
   - oneday_memory_save
   - oneday_deliver_file
   - oneday_feed_brief
+  - oneday_computers
+  - oneday_device_list
+  - oneday_device_status
+  - oneday_memory_delete
+  - oneday_idea_save
+  - oneday_ideas_list
+  - oneday_files_list
+  - oneday_feed_brief_update
 provides_hooks:
   - on_session_start
   - on_session_end

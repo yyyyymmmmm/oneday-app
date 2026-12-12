@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "product": "Hodie",
+  "version": "4.2",
+  "file": "hodie-kit-cn-v4.2.zip",
+  "size": 360966,
+  "sha256": "949129c0faec06d9b46e9fcaadf04147aa95d7e1eb45cb2ec7035024bce75687",
+  "plugin": {
+    "id": "oneday",
+    "version": "0.3.0"
+  },
+  "skills": 35,
+  "coreSkills": 3,
+  "scheduledTasks": 4
+}

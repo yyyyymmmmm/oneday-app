@@ -359,12 +359,4 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             throw mapError(error)
         }
     }
-
-    // MARK: - 交付
-
-    func delivery(
-        config: ServerConfig, id: String
-    ) async throws -> BridgeDelivery {
-        throw OneDayBridgeError.recordGone
-    }
 }

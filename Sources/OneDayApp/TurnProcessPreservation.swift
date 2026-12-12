@@ -2,13 +2,194 @@ import Foundation
 import OneDayCore
 import SwiftData
 
-/// 思考/工具过程保留单点（2026-12-12 思考整层）：
-/// 失败轮、手动停止、状态落定、API 首轮、落定无正文
-/// 只有工具——五路共用同一插入/挂载口径，照 HQ
-/// complete status=error / Stop 本地落定：已产出的
-/// thought 与工具步保留呈现，失败/停止标记另挂，
-/// 不许因终局形态把过程整轮冲掉。
+/// 同一轮的过程、临时保存和最终入库使用相同的部件顺序。
 enum TurnProcessPreservation {
+    /// Only user-facing summaries may cross a thread switch. A hidden delta
+    /// can contribute elapsed time but its text must never be stored.
+    struct Thought {
+        var text: String?
+        var seconds: Double?
+
+        init(text: String? = nil, seconds: Double? = nil) {
+            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.text = trimmed?.isEmpty == false ? trimmed : nil
+            self.seconds = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        }
+
+        mutating func append(_ other: Thought) {
+            if let next = other.text {
+                text = text.map { $0 + "\n\n" + next } ?? next
+            }
+            if let value = other.seconds { seconds = (seconds ?? 0) + value }
+        }
+    }
+
+    /// A summary belongs immediately before the next tool, file or text.
+    /// A trailing summary has its own invisible carrier until the next event.
+    struct Checkpoint {
+        var thought = Thought()
+        var card: ToolCard?
+        var file: FilePart?
+        var text: String?
+
+        static func capture(_ parts: [TurnPart], now: TimeInterval) -> [Checkpoint] {
+            var rows: [Checkpoint] = []
+            var pending = Thought()
+            for part in parts {
+                var row = Checkpoint(thought: pending)
+                switch part.kind {
+                case .thinking:
+                    let elapsed = part.endedAt != nil || part.isOpen ? part.elapsedSeconds(now: now) : nil
+                    pending.append(Thought(text: part.awaitingReasoningPreview ? nil : part.text, seconds: elapsed))
+                    continue
+                case .tool, .interactive:
+                    guard let card = part.toolCard else { continue }
+                    row.card = card
+                case .file:
+                    guard let file = part.file else { continue }
+                    row.file = file
+                case .narration, .final:
+                    guard !part.text.isEmpty else { continue }
+                    row.text = part.text
+                }
+                rows.append(row)
+                pending = Thought()
+            }
+            if pending.text != nil || pending.seconds != nil { rows.append(Checkpoint(thought: pending)) }
+            return rows
+        }
+
+        static func saved(in thread: ChatThread, ownerID: String) -> [ChatEntry] {
+            thread.entries.filter {
+                $0.turnOwnerID?.uuidString == ownerID && $0.turnPartRole?.hasPrefix("partial") == true
+            }.sorted { $0.createdAt < $1.createdAt }
+        }
+
+        @MainActor
+        static func restore(_ entries: [ChatEntry]) -> [OrderedTurnRestoreItem] {
+            var items: [OrderedTurnRestoreItem] = []
+            var index = 0
+            for entry in entries.sorted(by: { $0.createdAt < $1.createdAt }) {
+                if entry.reasoning?.isEmpty == false || entry.reasoningSeconds != nil {
+                    items.append(.thinking(entry.reasoning ?? "", seconds: entry.reasoningSeconds))
+                }
+                if entry.role == "tool", let card = entry.toolCard {
+                    items.append(.tool(card, interactive: ChatView.isUserFacingInteractiveToolCard(card)))
+                } else if entry.turnPartRole == "partialFile" {
+                    for block in MessageBlockCodec.decodeEnvelope(entry.content) ?? [] {
+                        if case .file(let file) = block { items.append(.file(file)) }
+                    }
+                } else if entry.role == "assistant", !entry.content.isEmpty {
+                    items.append(.text(segmentIndex: index, text: entry.content))
+                    index += 1
+                }
+            }
+            return items
+        }
+
+        @MainActor
+        static func write(_ rows: [Checkpoint], thread: ChatThread, ownerID: UUID,
+                          context: ModelContext, date: Date = Date()) -> [UUID] {
+            guard !rows.isEmpty, thread.entries.contains(where: { $0.id == ownerID && $0.role == "user" }) else { return [] }
+            var ids: [UUID] = []
+            var lastText: ChatEntry?
+            for row in rows {
+                let content: String
+                if let file = row.file {
+                    guard let encoded = MessageBlockCodec.encode([.file(file)]) else { continue }
+                    content = encoded
+                } else {
+                    content = row.text ?? ""
+                }
+                let item = ChatEntry(role: row.card == nil ? "assistant" : "tool",
+                                     content: content, thread: thread, toolCard: row.card)
+                item.reasoning = row.thought.text
+                item.reasoningSeconds = row.thought.seconds
+                item.createdAt = date.addingTimeInterval(Double(ids.count) * 0.001)
+                item.turnOwnerID = ownerID
+                if row.card != nil { item.turnPartRole = "partialTool" }
+                else if row.file != nil { item.turnPartRole = "partialFile" }
+                else if row.text != nil {
+                    item.turnPartRole = "partialText"
+                    lastText = item
+                } else { item.turnPartRole = "partialThought" }
+                context.insert(item)
+                ids.append(item.id)
+            }
+            lastText?.turnPartRole = "partialAnswer"
+            if !ids.isEmpty { thread.updatedAt = date }
+            return ids
+        }
+    }
+
+    /// A terminal snapshot can contain only a single combined summary. Keep
+    /// a split only if the corresponding tool identities and text agree.
+    struct Placement {
+        var byToolID: [String: Thought] = [:]
+        var remaining: Thought
+
+        init(summary: String?, seconds: Double?, observed: [Checkpoint], settled: SettledRunTurn) {
+            var before = [String: Thought]()
+            var pending = Thought()
+            var total = Thought()
+            for item in observed {
+                total.append(item.thought)
+                pending.append(item.thought)
+                if let id = item.card?.id, !id.isEmpty {
+                    before[id] = pending
+                    pending = Thought()
+                }
+            }
+            let duration = seconds ?? total.seconds
+            remaining = Thought(text: summary, seconds: duration)
+            guard !settled.toolCards.isEmpty else { return }
+            for card in settled.toolCards {
+                let recorded = before[card.id]
+                var next = recorded ?? Thought()
+                if let serverText = settled.reasoningByToolID[card.id] {
+                    next = Thought(text: serverText, seconds: recorded?.seconds)
+                }
+                if let prefix = next.text {
+                    guard let whole = remaining.text else { break }
+                    if whole == prefix {
+                        remaining.text = nil
+                    } else if whole.hasPrefix(prefix + "\n\n") {
+                        remaining.text = String(whole.dropFirst(prefix.count + 2))
+                    } else {
+                        // No reliable boundary for this summary. Leave it intact.
+                        break
+                    }
+                } else if next.seconds == nil {
+                    continue
+                }
+                if let elapsed = next.seconds, let value = remaining.seconds {
+                    remaining.seconds = value > elapsed ? value - elapsed : nil
+                }
+                byToolID[card.id] = next
+            }
+        }
+
+        /// Populate matched tools first. If a tool was already imported with a
+        /// different owner, preserve any unplaced text on this turn instead.
+        mutating func bind(to thread: ChatThread, ownerID: UUID?, cards: [ToolCard]) {
+            guard let ownerID, !byToolID.isEmpty else { return }
+            var unmatched = Thought()
+            let tools = thread.entries.filter { $0.turnOwnerID == ownerID && $0.role == "tool" }
+            for card in cards {
+                guard let value = byToolID.removeValue(forKey: card.id) else { continue }
+                guard let item = tools.first(where: { $0.toolCard?.id == card.id }),
+                      item.reasoning == nil || item.reasoning == value.text else {
+                    unmatched.append(value)
+                    continue
+                }
+                item.reasoning = value.text
+                item.reasoningSeconds = item.reasoningSeconds ?? value.seconds
+            }
+            unmatched.append(remaining)
+            remaining = unmatched
+        }
+    }
+
     /// 半截条目原地晋升为正式条目（失败/中断且服务端
     /// 段无过程可替换时，半截是唯一副本）。返回是否
     /// 有条目被晋升。
@@ -20,7 +201,7 @@ enum TurnProcessPreservation {
         for row in thread.entries
         where row.turnOwnerID?.uuidString == ownerID {
             switch row.turnPartRole {
-            case "partialText":
+            case "partialText", "partialThought":
                 row.turnPartRole = "narration"
                 promoted = true
             case "partialAnswer":
@@ -76,8 +257,9 @@ enum TurnProcessPreservation {
         switch (settled?.isEmpty == false ? settled : nil,
                 partial?.isEmpty == false ? partial : nil) {
         case let (settled?, partial?):
-            return settled.contains(partial)
-                ? settled : partial + "\n\n" + settled
+            if settled.contains(partial) { return settled }
+            if partial.hasSuffix(settled) { return partial }
+            return partial + "\n\n" + settled
         case let (settled?, nil):
             return settled
         case let (nil, partial?):
@@ -100,6 +282,7 @@ enum TurnProcessPreservation {
         ownerID: UUID?,
         candidates: [ChatEntry] = [],
         carrierRole: String = "narration",
+        includeTools: Bool = true,
         date: Date = Date(),
         context: ModelContext
     ) {
@@ -116,6 +299,7 @@ enum TurnProcessPreservation {
                     && !candidateIDs.contains($0.id)
             }
         }
+        if !includeTools { pool.removeAll { $0.role == "tool" } }
         if pool.contains(where: {
             ($0.reasoning?.trimmingCharacters(
                 in: .whitespacesAndNewlines
@@ -156,6 +340,7 @@ enum TurnProcessPreservation {
         textRowIDs: [Int?] = [],
         reasoning: String?,
         reasoningSeconds: Double? = nil,
+        placement: Placement? = nil,
         baseDate: Date = Date(),
         context: ModelContext
     ) {
@@ -208,10 +393,14 @@ enum TurnProcessPreservation {
                 ? "answer" : "narration"
             entry.serverRowID = rowID
         }
+        var ordered = placement
+        let split = ordered?.byToolID.isEmpty == false
+        ordered?.bind(to: thread, ownerID: ownerID, cards: toolCards)
+        let remainder = ordered?.remaining ?? Thought(text: reasoning, seconds: reasoningSeconds)
         attachReasoning(
-            reasoning, seconds: reasoningSeconds,
+            remainder.text, seconds: remainder.seconds,
             thread: thread, ownerID: ownerID,
-            date: nextDate(nil), context: context
+            includeTools: !split, date: nextDate(nil), context: context
         )
         thread.updatedAt = Date()
     }

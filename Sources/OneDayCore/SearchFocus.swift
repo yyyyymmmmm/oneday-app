@@ -6,8 +6,8 @@ import Foundation
 /// 实样）——落到哪条只能在本地线程里按摘要回找：
 /// 摘要按空白归一后取最长连续段（服务端摘要可能
 /// 带省略号截断）作针，在同角色条目的归一正文里
-/// 做包含匹配，首个命中即目标；摘要太短（<4 字）
-/// 或无命中 → nil，调用方如实落空（会话照常打开
+/// 做包含匹配。三字中文或截断的短摘要要求唯一命中。
+/// 信息不足或无命中时返回 nil（会话照常打开
 /// 落底，不假装定位成功——与 OB「滚动失败保留现
 /// 位置、聊天照常显示」同口径）。
 public enum SearchTargetResolution {
@@ -24,8 +24,7 @@ public enum SearchTargetResolution {
         }
     }
 
-    /// 针的最短可用长度（归一后计）：整段摘要低于
-    /// 此数不匹配（太短必误中）
+    /// 通常至少四字。仅为三个连续汉字开放唯一匹配。
     public static let minimumNeedleLength = 4
     /// 分段取针的段长下限：省略号分段后，长段优先
     /// 作针；全段皆短于此数才退回整段
@@ -39,9 +38,7 @@ public enum SearchTargetResolution {
             .joined(separator: " ")
     }
 
-    /// 取针：按省略号（…/...）分段取最长段；最长
-    /// 段仍短于 segmentNeedleLength 时用整段归一摘
-    /// 要；最终针短于 minimumNeedleLength → nil
+    /// 省略号包裹的单段直接取正文。多段时优先取足够长的连续段。
     public static func needle(fromSnippet snippet: String) -> String? {
         let whole = normalized(snippet)
         let segments = whole
@@ -51,20 +48,22 @@ public enum SearchTargetResolution {
             .filter { !$0.isEmpty }
         let longest = segments.max(by: { $0.count < $1.count })
         let candidate: String
-        if let longest, longest.count >= segmentNeedleLength {
+        if let longest, segments.count == 1 || longest.count >= segmentNeedleLength {
             candidate = longest
         } else {
             candidate = whole
         }
-        guard candidate.count >= minimumNeedleLength
+        if candidate.count >= minimumNeedleLength { return candidate }
+        guard candidate.count == 3,
+              candidate.unicodeScalars.allSatisfy({ $0.properties.isUnifiedIdeograph })
         else { return nil }
         return candidate
     }
 
     /// 解析目标条目：role 为服务端命中角色（"user"
     /// /"assistant"）时只在同角色条目里找；role 缺
-    /// 失或未知值则全集找。首个正文包含针的条目即
-    /// 目标（同文重复时取最早一条，确定性口径）
+    /// 失或未知值则全集找。需要唯一命中时在此范围内消歧，
+    /// 其他情况仍取最早一条。
     public static func targetEntryID(
         entries: [EntryStub], snippet: String?,
         role: String?
@@ -75,12 +74,15 @@ public enum SearchTargetResolution {
         let scoped = (role == "user" || role == "assistant")
             ? entries.filter { $0.role == role }
             : entries
-        for entry in scoped {
-            if normalized(entry.content).contains(needle) {
-                return entry.id
-            }
+        let requireUnique = needle.count < minimumNeedleLength
+            || (needle.count < segmentNeedleLength && normalized(snippet) != needle)
+        var match: UUID?
+        for entry in scoped where normalized(entry.content).contains(needle) {
+            if !requireUnique { return entry.id }
+            if match != nil { return nil }
+            match = entry.id
         }
-        return nil
+        return match
     }
 }
 

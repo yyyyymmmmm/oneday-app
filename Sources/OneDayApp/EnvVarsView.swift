@@ -77,13 +77,9 @@ struct EnvVarsView: View {
                     }
                 }
             } else if let errorMessage {
-                Section {
-                    InlineError(errorMessage)
-                    Button("重新加载") { Task { await load() } }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.accent)
+                SettingsReloadErrorSection(message: errorMessage) {
+                    Task { await load() }
                 }
-                .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             } else {
                 Section {

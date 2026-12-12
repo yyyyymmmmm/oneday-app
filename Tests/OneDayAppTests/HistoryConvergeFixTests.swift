@@ -23,6 +23,137 @@ final class HistoryConvergeFixTests: XCTestCase {
         return container
     }
 
+    func testRunSessionFollowsMainBindingAndRejectsReboundOrDeletedSideChat() throws {
+        let context = try makeContainer().mainContext
+        let state = AppState(client: DemoHermesClient(), demoMode: .connected)
+        let main = ChatThread(title: "主聊")
+        let side = ChatThread(title: "旁聊")
+        context.insert(main)
+        context.insert(side)
+        try context.save()
+        let primary = "oneday-main-binding"
+        state.sessionLedger.designateMainThread(main.id)
+        state.sessionLedger.setMainServerSessionID(primary)
+        XCTAssertTrue(state.ownsRunSession(primary, thread: main, context: context))
+        XCTAssertFalse(state.ownsRunSession(primary, thread: side, context: context))
+        main.serverSessionID = primary
+        side.serverSessionID = "first-side"
+        XCTAssertTrue(state.ownsRunSession("first-side", thread: side, context: context))
+        side.serverSessionID = "second-side"
+        XCTAssertFalse(state.ownsRunSession("first-side", thread: side, context: context))
+        XCTAssertTrue(state.ownsRunSession("second-side", thread: side, context: context))
+        state.sessionLedger.setMainServerSessionID("oneday-main-next")
+        XCTAssertFalse(state.ownsRunSession(primary, thread: main, context: context))
+        context.delete(side)
+        XCTAssertFalse(state.ownsRunSession("second-side", thread: side, context: context))
+    }
+
+    func testOldTranscriptCannotClearNewSessionLedgerOrWriteIntoReboundThread() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "会话")
+        thread.serverSessionID = "new-session"
+        context.insert(thread)
+        try context.save()
+        let script = RunsScript()
+        script.messages = [SessionMessage(id: 1, role: "user", content: "旧问题"),
+                           SessionMessage(id: 2, role: "assistant", content: "旧回答")]
+        let state = AppState(client: ScriptedRunsClient(recorder: CatalogCallRecorder(), runs: script), demoMode: .connected)
+        let old = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "old-session", runID: "old",
+            idempotencyKey: "old-key", userEntryID: UUID().uuidString, submittedAt: Date())
+        let new = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "new-session", runID: "new",
+            idempotencyKey: "new-key", userEntryID: UUID().uuidString, submittedAt: Date())
+        state.runLedger.upsert(old)
+        state.runLedger.upsert(new)
+        let settled = await state.settleRunFromTranscriptAtAppLevel(
+            thread: thread, entry: old, statusHint: nil, context: context)
+        XCTAssertFalse(settled)
+        XCTAssertTrue(thread.entries.isEmpty)
+        XCTAssertEqual(Set(state.runLedger.entries(forThreadID: thread.id).compactMap(\.runID)), ["old", "new"])
+    }
+
+    func testTailIgnoresOldResponseAfterSessionRebind() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "当前会话")
+        thread.serverSessionID = "first"
+        context.insert(thread)
+        let kept = ChatEntry(role: "assistant", content: "保留", thread: thread)
+        kept.serverRowID = 1
+        context.insert(kept)
+        try context.save()
+        var client = ScriptedSessionsClient()
+        client.scriptedMessagePages["first|0"] = [
+            SessionMessage(id: 1, role: "assistant", content: "已隐藏", displayKind: "hidden"),
+            SessionMessage(id: 2, role: "assistant", content: "上一会话的回答")
+        ]
+        client.beforeMessagePageResponse = { _, _ in thread.serverSessionID = "second" }
+        let state = AppState(client: client, demoMode: .connected)
+        let changed = await SessionHistoryBackfiller(appState: state).syncTail(thread: thread, context: context)
+        XCTAssertEqual(thread.serverSessionID, "second")
+        XCTAssertEqual(changed, 0)
+        XCTAssertEqual(thread.entries.map(\.content), ["保留"])
+    }
+
+    func testBackfillFailureCannotSetPendingOnReboundThread() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "重绑")
+        thread.serverSessionID = "old"
+        thread.historyUnsynced = true
+        context.insert(thread)
+        try context.save()
+        var client = ScriptedSessionsClient()
+        client.beforeMessagePageResponse = { _, _ in
+            thread.serverSessionID = "new"
+            thread.historyUnsynced = false
+            thread.historyLoadedCount = 7
+        }
+        let state = AppState(client: client, demoMode: .connected)
+        let outcome = await SessionHistoryBackfiller(appState: state).backfill(thread: thread, context: context)
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(thread.serverSessionID, "new")
+        XCTAssertFalse(thread.historyUnsynced)
+        XCTAssertEqual(thread.historyLoadedCount, 7)
+    }
+
+    func testDeletedThreadRejectsLateHistoryPage() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "已删除")
+        thread.serverSessionID = "removed"
+        context.insert(thread)
+        try context.save()
+        var client = ScriptedSessionsClient()
+        client.scriptedMessagePages["removed|0"] = [SessionMessage(id: 1, role: "assistant", content: "迟到的回复")]
+        client.beforeMessagePageResponse = { _, _ in context.delete(thread) }
+        let state = AppState(client: client, demoMode: .connected)
+        let changed = await SessionHistoryBackfiller(appState: state).syncTail(thread: thread, context: context)
+        XCTAssertEqual(changed, 0)
+        try context.save()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ChatThread>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ChatEntry>()).isEmpty)
+    }
+
+    func testBackfillSharesServerRowsWithConcurrentTailAndKeepsSeparateRepeats() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "重叠历史")
+        thread.serverSessionID = "overlap"
+        context.insert(thread)
+        try context.save()
+        var client = ScriptedSessionsClient()
+        let page = [
+            SessionMessage(id: 1, role: "user", content: "复述"),
+            SessionMessage(id: 2, role: "assistant", content: "重复"),
+            SessionMessage(id: 3, role: "assistant", content: "重复")
+        ]
+        client.scriptedMessagePages["overlap|0"] = page
+        client.beforeMessagePageResponse = { _, _ in
+            SessionHistoryInserter.insert(messages: Array(page.prefix(2)), into: thread, context: context)
+        }
+        let state = AppState(client: client, demoMode: .connected)
+        let outcome = await SessionHistoryBackfiller(appState: state).backfill(thread: thread, context: context)
+        XCTAssertEqual(outcome, .complete)
+        SessionHistoryInserter.insert(messages: page, into: thread, context: context)
+        XCTAssertEqual(thread.entries.compactMap(\.serverRowID).sorted(), [1, 2, 3])
+    }
+
     func testTailSyncNeverMaterializesHiddenHistoryAsBubbles() async throws {
         let context = try makeContainer().mainContext
         let thread = ChatThread(title: "历史同步")
@@ -375,12 +506,11 @@ final class HistorySegmentsAppTests: XCTestCase {
         XCTAssertEqual(narration.serverRowID, 11)
         XCTAssertEqual(narration.content, "我先查一下天气")
         XCTAssertEqual(final.serverRowID, 14)
-        // 思考聚合回填首段，终条段不重复
-        XCTAssertEqual(
-            narration.reasoning,
-            "先想第一步\n\n再想第二步\n\n最后想第三步"
-        )
-        XCTAssertNil(final.reasoning)
+        // 工具前的摘要随对应工具回补，工具后的摘要归最后一条答复。
+        XCTAssertNil(narration.reasoning)
+        XCTAssertEqual(items.first(where: { $0.toolCard?.id == "call-1" })?.reasoning,
+                       "先想第一步\n\n再想第二步")
+        XCTAssertEqual(final.reasoning, "最后想第三步")
 
         // 回补过滤（行号＋指纹）：已绑段不重复落盘
         let knownRowIDs = Set(
@@ -424,10 +554,13 @@ final class HistorySegmentsAppTests: XCTestCase {
         XCTAssertEqual(
             sorted.map(\.serverRowID), [10, 11, nil, 14]
         )
-        XCTAssertEqual(
-            sorted[1].reasoning,
-            "先想第一步\n\n再想第二步\n\n最后想第三步"
-        )
-        XCTAssertNil(sorted[3].reasoning)
+        XCTAssertNil(sorted[1].reasoning)
+        XCTAssertEqual(sorted[2].reasoning, "先想第一步\n\n再想第二步")
+        XCTAssertEqual(sorted[3].reasoning, "最后想第三步")
+        let summary = try XCTUnwrap(ChatView.settledTurnSteps([
+            .entry(sorted[0]), .entry(sorted[1]), .traceGroup([sorted[2]]), .entry(sorted[3])
+        ]).values.first)
+        XCTAssertEqual(summary.steps.filter { $0.kind == .thought }.map(\.text),
+                       ["先想第一步\n\n再想第二步", "最后想第三步"])
     }
 }

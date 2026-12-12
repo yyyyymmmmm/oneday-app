@@ -136,5 +136,13 @@ public enum SymbolMotionRegistry {
             status: .registered,
             reduceMotion: "系统符号过渡自理（平台行为）"
         ),
+        SymbolMotionSite(
+            id: "SM-14",
+            file: "Sources/OneDayApp/ProcessInlineView.swift",
+            component: "思考过程中的工具步骤图标单次脉动",
+            kind: .stateIndicator,
+            status: .registered,
+            reduceMotion: "Reduce Motion 时不传入脉动步骤标识"
+        ),
     ]
 }

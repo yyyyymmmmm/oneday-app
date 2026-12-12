@@ -39,12 +39,7 @@ final class SelfCheckSummaryStore {
     }
 }
 
-/// 连接自检编排（DESIGN §357）：一轮约 8 个只读 GET
-/// 并发取数、逐项隔离——一项失败只落该项的失败分
-/// 型，不拖整面；结论合成走 Core 纯函数
-/// SelfCheckReportBuilder，本层只管取数与
-/// HermesError → SelfCheckFailure 的映射。服务端零
-/// 写请求；整轮结论落留痕供设置行副题读
+/// 自检与聊天共用 Dashboard 身份，登录页只检查公共状态。
 @MainActor
 @Observable
 /// §416 新鲜度普查豁免：自检面——显式触发汇总，无读触发全量拉取（判定表见 DESIGN §416）
@@ -61,50 +56,32 @@ final class ConnectionSelfCheckStore {
     /// 跑一轮自检（重入不双跑：首入/下拉/按钮三路同源）
     func run(
         client: HermesClientProtocol, config: ServerConfig,
-        apiKey: String?
+        validateSession: (@MainActor () async throws -> Void)? = nil
     ) async {
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
 
-        async let healthFetch = Self.fetch {
-            try await client.health(config: config)
-        }
         async let statusFetch = Self.fetch {
             try await client.status(config: config)
         }
-
-        // 纯官方 Hermes 模式：仅探测官方原生四面（health / status / capabilities / healthDetailed），
-        // 不再探测已废除的私有补丁路由（/v1/approvals、/v1/grants、/v1/reactions）。
-        let capabilitiesFetch: SelfCheckFetch<CapabilitiesResponse>
-        let detailedFetch: SelfCheckFetch<HealthDetailedResponse>
-        if let apiKey {
-            async let capsFetch = Self.fetch {
-                try await client.capabilities(
-                    config: config, apiKey: apiKey
-                )
+        let credential: SelfCheckFetch<Void>
+        if let validateSession {
+            do {
+                try await validateSession()
+                credential = .success(())
+            } catch is CancellationError {
+                return
+            } catch {
+                credential = .failure(Self.classify(error))
             }
-            async let detFetch = Self.fetch {
-                try await client.healthDetailed(
-                    config: config, apiKey: apiKey
-                )
-            }
-            capabilitiesFetch = await capsFetch
-            detailedFetch = await detFetch
         } else {
-            capabilitiesFetch = .failure(.missingCredentials)
-            detailedFetch = .failure(.missingCredentials)
+            credential = .notAttempted
         }
-
-        let built = SelfCheckReportBuilder.build(
-            health: await healthFetch,
-            capabilities: capabilitiesFetch,
-            detailed: detailedFetch,
-            status: await statusFetch,
-            approvals: .failure(.httpStatus(404)),
-            grants: .failure(.httpStatus(404)),
-            reactionsProbe: nil,
-            checkedAt: Date()
+        let status = await statusFetch
+        guard !Task.isCancelled else { return }
+        let built = SelfCheckReportBuilder.dashboard(
+            status: status, credential: credential, checkedAt: Date()
         )
         report = built
         summaryStore.save(SelfCheckSummary(
@@ -112,8 +89,6 @@ final class ConnectionSelfCheckStore {
             word: built.overallWord, warnCount: built.warnCount
         ))
     }
-
-    /// 纯原生 Hermes 模式下已停用旧伴生 `/v1/reactions/*` 路由探针
 
     /// 取数一口：成败收成 SelfCheckFetch，失败按
     /// HermesError 分型（与呈现层共用同一口径）
@@ -127,15 +102,13 @@ final class ConnectionSelfCheckStore {
         }
     }
 
-    /// HermesError → 自检失败分型：密钥被拒单列（呈
-    /// 现给「密钥」行）、带码错误连码（投影不可用等
-    /// 专属分型在 Core 合成处认码）、其余归传输失败
     nonisolated static func classify(_ error: Error) -> SelfCheckFailure {
         guard let error = error as? HermesError else {
             return .unreachable
         }
         switch error {
-        case .apiKeyRejected, .loginRejected:
+        case .apiKeyRejected, .loginRejected, .sessionExpired,
+             .unexpectedStatus(_, 401), .serverError(_, 401, _):
             return .unauthorized
         case .healthCheckFailed(let status),
              .unexpectedStatus(_, let status),

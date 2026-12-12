@@ -1,12 +1,25 @@
-import os, sys, tempfile, unittest
+import asyncio, importlib.util, io, json, os, re, sys, tempfile, unittest
+from unittest.mock import patch
+import uuid
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ["ONEDAY_PLUGIN_DATA_DIR"] = tempfile.mkdtemp()
-os.environ["ONEDAY_FILES_ROOT"] = tempfile.mkdtemp()
+_root = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(_root.cleanup)
+profile = Path(_root.name).resolve()
+env = patch.dict(os.environ, {"HERMES_HOME": str(profile),
+    "ONEDAY_PLUGIN_DATA_DIR": str(profile / "plugin-data"),
+    "ONEDAY_FILES_ROOT": str(profile / "files"), "ONEDAY_PUSH_SEAL_KEY": "",
+    "ONEDAY_PUSH_RELAY_URL": "", "ONEDAY_SESSIONS_DB": ""})
+env.start()
+unittest.addModuleCleanup(env.stop)
+(profile / "workspace").mkdir()
+(profile / "files").mkdir()
 import core
 
 class CoreTest(unittest.TestCase):
-    def setUp(self): self.db = core.connect()
+    def setUp(self):
+        self.db = core.connect()
+        self.addCleanup(self.db.close)
     def test_aes256_known_vector(self):
         out = core._aes256_block(bytes(range(32)),
             bytes.fromhex("00112233445566778899aabbccddeeff"))
@@ -21,9 +34,8 @@ class CoreTest(unittest.TestCase):
     def test_context_operations_bound(self):
         ctx = core.context()
         self.assertEqual(ctx["notFoundSemantics"], "pluginRequired")
-        self.assertEqual(ctx["pluginVersion"], "0.2.0")
-        self.assertEqual(ctx["identifier"],
-                         "yyyyymmmmm/oneday-app/plugin/oneday")
+        self.assertEqual(ctx["pluginVersion"], "0.3.0")
+        self.assertEqual(ctx["identifier"], "oneday")
         self.assertEqual(ctx["minAppVersion"], core.MIN_APP_VERSION)
         self.assertEqual(ctx["recommendedAppVersion"],
                          core.RECOMMENDED_APP_VERSION)
@@ -31,7 +43,7 @@ class CoreTest(unittest.TestCase):
         self.assertFalse(set(ctx["features"]) & set(ctx["unavailable"]))
         # plugin.yaml / dashboard manifest versions stay in sync with core.
         base = Path(__file__).resolve().parent.parent
-        self.assertIn('version: "0.2.0"', (base / "plugin.yaml").read_text())
+        self.assertIn('version: "0.3.0"', (base / "plugin.yaml").read_text())
         import json as _json
         manifest = _json.loads((base / "dashboard/manifest.json").read_text())
         self.assertEqual(manifest["version"], core.PLUGIN_VERSION)
@@ -103,7 +115,7 @@ class CoreTest(unittest.TestCase):
         finally:
             del os.environ["ONEDAY_SESSIONS_DB"]
 
-if __name__ == "__main__": unittest.main()
+
 
 class PluginApiImportTest(unittest.TestCase):
     def test_router_registers_all_operations(self):
@@ -126,19 +138,42 @@ class PluginApiImportTest(unittest.TestCase):
             {"__init__": lambda s, code, msg="": setattr(s, "code", code)})
         responses = types.ModuleType("fastapi.responses")
         responses.FileResponse = object
-        responses.JSONResponse = object
-        responses.StreamingResponse = object
         fastapi.responses = responses
-        sys.modules["fastapi"] = fastapi
-        sys.modules["fastapi.responses"] = responses
+        modules = patch.dict(sys.modules, {"fastapi": fastapi, "fastapi.responses": responses})
+        modules.start()
+        self.addCleanup(modules.stop)
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "plugin_api", Path(__file__).resolve().parent.parent
             / "dashboard" / "plugin_api.py")
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        self.assertEqual(len(routes), 37)
+        self.assertEqual(len(routes), 41)
+        status = asyncio.run(mod.status())
+        self.assertEqual(status["version"], core.PLUGIN_VERSION)
+        self.assertEqual(len(status["tools"]), 20)
+        self.assertEqual(status["device_protocol"], 2)
+        self.assertIn(("POST", "/computers/ssh-target"), routes)
+        with patch.object(mod.ssh_storage, "_home", return_value=profile):
+            with self.assertRaises(fastapi.HTTPException) as e:
+                asyncio.run(mod.save_key({"profile_home": "other"}))
+            self.assertEqual(e.exception.code, 409)
+        device, claim = uuid.uuid4().hex, uuid.uuid4().hex
+        self.assertEqual(asyncio.run(mod.device_list(device, "calendar")), {"requests": []})
+        self.addCleanup(mod.db().close)
+        req = mod.phase3.device_request_create(mod.db(), "calendar", {"installation":device})
+        body = {"installation":device, "claim_id":claim}
+        claimed = asyncio.run(mod.device_claim(req["request_id"], body))
+        self.assertEqual(claimed["claim_id"], claim)
+        with self.assertRaises(fastapi.HTTPException) as e:
+            asyncio.run(mod.device_claim(req["request_id"], body))
+        self.assertEqual(e.exception.code, 409)
+        done = asyncio.run(mod.device_result(req["request_id"], {**body, "result":{"ok":True}}))
+        self.assertEqual(done["status"], "done")
+        self.assertNotIn("claim_id", done)
+        self.assertEqual(len(set(routes)), len(routes))
         self.assertIn(("GET", "/context"), routes)
-        self.assertIn(("POST", "/sessions/{session_id}/chat/stream"), routes)
+        # Session writes belong to the host gateway.
+        self.assertFalse(any(path.startswith("/sessions/") for _, path in routes))
         # 整删的零调用/重复路由不许回潮
         for gone in (("GET", "/files"),
                      ("GET", "/push/devices/{installation}"),
@@ -154,6 +189,8 @@ class PluginApiImportTest(unittest.TestCase):
                      ("POST", "/ideas/{iid}/dismiss")):
             self.assertNotIn(gone, routes)
         ops = core.context()["operations"]
+        self.assertNotIn("sessions", core.context()["features"])
+        self.assertFalse(any(op.startswith("sessions.") for op in ops))
         for gone_op in ("files.list", "push.status", "push.send",
                         "activity.list", "cards.validate",
                         "memory.import", "device.create", "device.get",
@@ -167,15 +204,18 @@ import feed_ideas  # noqa: E402
 class FeedIdeasTest(unittest.TestCase):
     def test_feed_ideas_roundtrip(self):
         db = core.connect()
+        self.addCleanup(db.close)
         u = feed_ideas.feed_publish(db, {"title": "t", "body_md": "see https://a.example/x",
             "sources": [{"title": "A", "url": "https://a.example/x"},
                         {"url": "https://invented.example/y"}]})
         assert [s["url"] for s in u["sources"]] == ["https://a.example/x"]  # invented dropped
         assert feed_ideas.feed_status(db)["manual_idea_capture"] is True
-        # generating 真值：regenerate 受理后 True、发布后 False
+        # An intent is not a scheduler receipt.
         assert feed_ideas.feed_status(db)["generating"] is False
-        feed_ideas.feed_regenerate(db)
-        assert feed_ideas.feed_status(db)["generating"] is True
+        retry = feed_ideas.feed_regenerate(db)
+        assert retry["status"] == "not_triggered"
+        assert retry["canonical"]["method"] == "prompt.submit"
+        assert feed_ideas.feed_status(db)["generating"] is False
         feed_ideas.feed_publish(db, {"title": "t2", "body_md": "b"})
         assert feed_ideas.feed_status(db)["generating"] is False
         feed_ideas.feed_love(db, u["id"], True); feed_ideas.feed_seen(db, u["id"])
@@ -211,6 +251,7 @@ class FeedIdeasTest(unittest.TestCase):
 class Phase3Test(unittest.TestCase):
     def setUp(self):
         self.db = core.connect()
+        self.addCleanup(self.db.close)
         import phase3
         self.p3 = phase3
     def test_card_fence_validation(self):
@@ -247,22 +288,71 @@ class Phase3Test(unittest.TestCase):
         self.p3.memory_delete(self.db, e["id"])
         self.assertIsNone(self.p3.memory_get(self.db, e["id"]))
     def test_device_lease_wait_claim_result_idempotent(self):
-        req = self.p3.device_request_create(self.db, "location", {})
+        dev, other, claim, bad = [uuid.uuid4().hex for _ in range(4)]
+        p, db = self.p3, self.db
+        for d in (dev, other):
+            p.device_request_list(db, d, ["location"])
+        with self.assertRaisesRegex(ValueError, "choose_installation"):
+            p.device_request_create(db, "location", {})
+        req = p.device_request_create(db, "location", {"installation":dev})
+        rid = req["request_id"]
         self.assertEqual(req["status"], "waiting")
-        claimed = self.p3.device_request_claim(
-            self.db, req["request_id"])
+        self.assertEqual(p.device_request_list(db, other, ["location"])["requests"], [])
+        self.assertIsNone(p.device_request_claim(db, rid, other, claim))
+        claimed = p.device_request_claim(db, rid, dev, claim)
         self.assertEqual(claimed["status"], "claimed")
-        done = self.p3.device_request_result(
-            self.db, req["request_id"], {"lat": 1})
-        again = self.p3.device_request_result(
-            self.db, req["request_id"], {"lat": 2})
-        self.assertEqual(done["result"], {"lat": 1})
-        self.assertEqual(again["result"], {"lat": 1})
+        self.assertIsNone(p.device_request_claim(db, rid, dev, bad))
+        self.assertIsNone(p.device_request_result(db, rid, dev, bad, {"ok": True}))
+        self.assertIsNone(p.device_request_result(db, rid, other, claim, {"ok": True}))
+        done = p.device_request_result(db, rid, dev, claim, {"ok": True, "lat": 1})
+        again = p.device_request_result(db, rid, dev, claim, {"ok": True, "lat": 2})
+        self.assertEqual(done["result"], {"ok": True, "lat": 1})
+        self.assertEqual(again["result"], done["result"])
         with self.assertRaises(ValueError):
-            self.p3.device_request_create(self.db, "camera", {})
+            p.device_request_create(db, "camera", {})
+
+    def test_grants_and_write_idempotency(self):
+        dev, claim = uuid.uuid4().hex, uuid.uuid4().hex
+        p, db = self.p3, self.db
+        p.device_request_list(db, dev, ["reminders"])
+        create = {"installation": dev, "action": "create", "title": "tea",
+                  "idempotency_key": "take-tea", "confirm": True}
+        with self.assertRaisesRegex(ValueError, "grant_required"):
+            p.device_request_create(db, "reminders", create)
+        p.device_request_list(db, dev, ["reminders_write"])
+        for key in ("idempotency_key", "confirm", "title"):
+            with self.assertRaises(ValueError):
+                p.device_request_create(db, "reminders", {k:v for k,v in create.items() if k!=key})
+        req = p.device_request_create(db, "reminders", create)
+        self.assertEqual(p.device_request_create(db, "reminders", create), req)
+        with self.assertRaisesRegex(ValueError, "idempotency_key_conflict"):
+            p.device_request_create(db, "reminders", {**create, "title":"other"})
+        self.assertNotIn("confirm", req["params"])
+        self.assertEqual(p.device_request_list(db, dev, [])["requests"], [])
+        rid = req["request_id"]
+        self.assertIsNone(p.device_request_claim(db, rid, dev, claim))
+        self.assertFalse(p.device_request_get(db, rid)["result"]["ok"])
+
+    def test_interval_geocoding_and_expiry(self):
+        dev = uuid.uuid4().hex
+        p, db = self.p3, self.db
+        p.device_request_list(db, dev, ["calendar", "location"])
+        start = "2026-12-12T10:00:00+08:00"
+        for end in ("2026-12-31T04:00:00Z", start, "2026-12-12", "tomorrow"):
+            with self.assertRaises(ValueError):
+                p.device_request_create(db, "calendar", {"installation":dev, "start":start, "end":end})
+        with self.assertRaises(ValueError):
+            p.device_request_create(db, "location", {"installation":dev, "action":"geocode", "latitude":31})
+        req = p.device_request_create(db, "location",
+                {"installation":dev, "action":"geocode", "address":"杭州"})
+        with patch.object(p.time, "time", return_value=req["expires_at"]+1):
+            self.assertIsNone(p.device_request_claim(db, req["request_id"], dev, uuid.uuid4().hex))
+            self.assertEqual(p.device_request_get(db, req["request_id"])["status"], "expired")
 
 class Route3ProducerTest(unittest.TestCase):
-    def setUp(self): self.db = core.connect()
+    def setUp(self):
+        self.db = core.connect()
+        self.addCleanup(self.db.close)
     def test_avatar_intent_builds_full_state(self):
         state = core.avatar_put(self.db, {"kind": "preset", "preset_id": "cat"})
         self.assertEqual(state["items"][0]["presetId"], "cat")
@@ -282,7 +372,7 @@ class Route3ProducerTest(unittest.TestCase):
         self.db.commit()
         self.assertEqual(core.avatar_get(self.db)["items"][0]["presetId"], "dog")
     def test_deliver_file_registers_catalog_and_notification(self):
-        src = Path(tempfile.mkdtemp()) / "report.txt"
+        src = profile / "workspace" / "report.txt"
         src.write_text("delivered-bytes")
         out = core.deliver_file(self.db, str(src))
         self.assertTrue(out["delivered"])
@@ -311,84 +401,10 @@ class Route3ProducerTest(unittest.TestCase):
         self.assertFalse(out["sent"]); self.assertTrue(out["recorded"])
         self.assertEqual(core.list_notifications(self.db)["unread"], before + 1)
 
-class FirstTurnTest(unittest.TestCase):
-    def setUp(self): self.db = core.connect()
-    def test_claim_lifecycle(self):
-        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
-                         ("claimed", None))
-        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
-                         ("running", None))
-        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "other"),
-                         ("conflict", None))
-        core.first_turn_finish(self.db, "sub-1", "pong")
-        self.assertEqual(core.first_turn_claim(self.db, "sub-1", "oneday-side-x"),
-                         ("completed", "pong"))
-    def test_unknown_claim_parks_never_releases(self):
-        core.first_turn_claim(self.db, "sub-2", "oneday-main-y")
-        core.first_turn_unknown(self.db, "sub-2")
-        # 同键只对账：恒 unknown，永不重新 claimed 跑第二遍
-        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "oneday-main-y"),
-                         ("unknown", None))
-        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "other"),
-                         ("conflict", None))
-        # 泵迟到落终文后同键回放
-        core.first_turn_finish(self.db, "sub-2", "late-pong")
-        self.assertEqual(core.first_turn_claim(self.db, "sub-2", "oneday-main-y"),
-                         ("completed", "late-pong"))
-    def test_lease_expiry_marks_unknown_not_released(self):
-        import time as _t
-        core.first_turn_claim(self.db, "sub-3", "oneday-main-z")
-        self.db.execute(
-            "UPDATE api_first_turns SET updated_at=? WHERE submission_id='sub-3'",
-            (_t.time() - core.FIRST_TURN_LEASE_SECONDS - 1,))
-        self.db.commit()
-        self.assertEqual(core.first_turn_claim(self.db, "sub-3", "oneday-main-z"),
-                         ("unknown", None))
-        row = self.db.execute(
-            "SELECT status FROM api_first_turns WHERE submission_id='sub-3'"
-        ).fetchone()
-        self.assertEqual(row["status"], "unknown")
-    def test_claim_atomic_across_connections(self):
-        import sqlite3, threading
-        path = str(Path(tempfile.mkdtemp()) / "claim.db")
-        seed = sqlite3.connect(path); seed.row_factory = sqlite3.Row
-        seed.execute("CREATE TABLE api_first_turns(submission_id TEXT "
-                     "PRIMARY KEY, session_id TEXT, status TEXT, "
-                     "content TEXT, created_at REAL, updated_at REAL)")
-        seed.commit(); seed.close()
-        results = []
-        def claim():
-            conn = sqlite3.connect(path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            results.append(core.first_turn_claim(conn, "sub-race", "s1")[0])
-            conn.close()
-        threads = [threading.Thread(target=claim) for _ in range(8)]
-        for th in threads: th.start()
-        for th in threads: th.join()
-        self.assertEqual(sorted(results), ["claimed"] + ["running"] * 7)
-    def test_gateway_target_reads_profile_env(self):
-        home = Path(tempfile.mkdtemp())
-        (home / ".env").write_text("API_SERVER_KEY=profile-secret\n")
-        old = {k: os.environ.get(k) for k in
-               ("HERMES_HOME", "ONEDAY_GATEWAY_API_KEY", "ONEDAY_GATEWAY_API_URL",
-                "API_SERVER_PORT", "API_SERVER_KEY")}
-        try:
-            os.environ["HERMES_HOME"] = str(home)
-            for k in ("ONEDAY_GATEWAY_API_KEY", "ONEDAY_GATEWAY_API_URL",
-                      "API_SERVER_PORT"):
-                os.environ.pop(k, None)
-            os.environ["API_SERVER_KEY"] = "stale-container-env"
-            base, key = core.gateway_api_target()
-            self.assertEqual(base, "http://127.0.0.1:8642")
-            self.assertEqual(key, "profile-secret")
-        finally:
-            for k, v in old.items():
-                if v is None: os.environ.pop(k, None)
-                else: os.environ[k] = v
-
-
 class SweepDeleteTest(unittest.TestCase):
-    def setUp(self): self.db = core.connect()
+    def setUp(self):
+        self.db = core.connect()
+        self.addCleanup(self.db.close)
     def test_notifications_no_read_at_unread_via_receipts(self):
         cols = {r[1] for r in self.db.execute(
             "PRAGMA table_info(notifications)")}
@@ -409,34 +425,134 @@ class SweepDeleteTest(unittest.TestCase):
                      "oneday_memory_list", "oneday_memory_save",
                      "oneday_deliver_file", "oneday_feed_brief"):
             self.assertIn(f"- {tool}", yaml_text)
-    def test_ensure_named_job_failure_not_swallowed(self):
-        import importlib.util, types
-        base = Path(__file__).resolve().parent.parent
-        pkg = types.ModuleType("oneday_pkg")
-        pkg.__path__ = [str(base)]
-        sys.modules["oneday_pkg"] = pkg
-        for name in ("core", "feed_ideas", "phase3"):
-            spec = importlib.util.spec_from_file_location(
-                f"oneday_pkg.{name}", base / f"{name}.py")
-            mod = importlib.util.module_from_spec(spec)
-            sys.modules[f"oneday_pkg.{name}"] = mod
-            spec.loader.exec_module(mod)
-            setattr(pkg, name, mod)
-        spec = importlib.util.spec_from_file_location(
-            "oneday_pkg.__init__", base / "__init__.py")
-        init = importlib.util.module_from_spec(spec)
-        sys.modules["oneday_pkg.__init__"] = init
-        spec.loader.exec_module(init)
-        cron = types.ModuleType("cron")
-        cron_api = types.ModuleType("cron.plugin_api")
-        def boom(*a, **k): raise RuntimeError("cron down")
-        cron_api.ensure_named_job = boom
-        cron.plugin_api = cron_api
-        sys.modules["cron"] = cron
-        sys.modules["cron.plugin_api"] = cron_api
+
+class HodieContracts(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.home = Path(root.name).resolve()
+        env = patch.dict(os.environ, {"HERMES_HOME":str(self.home),
+            "ONEDAY_FILES_ROOT":"", "ONEDAY_PLUGIN_DATA_DIR":""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.db = core.connect()
+        self.addCleanup(self.db.close)
+
+    def test_computers_are_whitelisted_and_profile_scoped(self):
+        base = self.home / "workspace" / "oneday"
+        base.mkdir(parents=True)
+        private = "secret.example.org"
+        record = {"id":"vps_ssh-123", "provider":"vps_ssh", "name":"书房", "configured":True,
+                  "host":private, "meta":{"username":private, "password":private}}
+        inventory = base / "computers.json"
+        inventory.write_text(json.dumps([record, {"provider":"invalid", "id":"bad"}]))
+        current = base / "computer-selection.json"
+        current.write_text(json.dumps({"selected_id":record["id"], "version":1}))
+        result = core.computers()
+        self.assertEqual(result["configured_count"], 2)
+        self.assertEqual(result["configured_external_count"], 1)
+        self.assertEqual(result["selected_id"], record["id"])
+        self.assertNotIn(private, json.dumps(result))
+        self.assertEqual(set(result["computers"][1]),
+            {"name", "id", "provider", "configured", "selected", "capabilities"})
+        current.write_text('{"selected_id":"gone"}')
+        self.assertIsNone(core.computers()["selected_id"])
+        with patch.dict(os.environ, {"HERMES_HOME":str(self.home/"other")}):
+            self.assertEqual(len(core.computers()["computers"]), 1)
+        current.unlink()
+        current.symlink_to(inventory)
+        self.assertFalse(core.computers()["ok"])
+
+    def test_private_delivery_refused(self):
+        root = self.home / "workspace"
+        root.mkdir()
+        key = self.home / "vault" / "private"
+        key.parent.mkdir()
+        key.write_text("synthetic")
+        (root/"alias").symlink_to(key)
+        (root/"fake").write_text("-----BEGIN OPENSSH PRIVATE KEY-----")
+        for path in (str(key), "../vault/private", "alias", "fake"):
+            self.assertFalse(core.deliver_file(self.db, path)["delivered"])
+
+    def test_push_relay_receipts_and_single_target(self):
+        import base64
+        key = bytes(range(32))
+        for installation in ("phone-a", "phone-b"):
+            core.push_register(self.db, installation, {"device_token":"synthetic"})
+        self.assertFalse(core.push_send(self.db, "title", "secret")["recorded"])
+        self.assertFalse(core.push_send(self.db, "title", "secret", "other")["recorded"])
+        def relay(request, timeout):
+            packet = json.loads(request.data)
+            self.assertEqual(packet["installation"], "phone-b")
+            self.assertNotIn(b"secret", request.data)
+            payload = json.loads(core.aes_gcm_open(key, packet["envelope"], b"phone-b"))
+            if request.full_url.endswith("/register"):
+                self.assertEqual(payload["device_token"], "synthetic")
+                value = {"registered": True}
+            else:
+                self.assertEqual(payload["body"], "secret")
+                value = {"status":"delivered"}
+            result = io.BytesIO(json.dumps(value).encode())
+            result.status = 200
+            return result
+        with patch.dict(os.environ, {"ONEDAY_PUSH_RELAY_URL":"https://relay.invalid",
+                    "ONEDAY_PUSH_SEAL_KEY":base64.b64encode(key).decode()}), \
+             patch.object(core.urllib.request, "urlopen", side_effect=relay) as mock:
+            result = core.push_send(self.db, "title", "secret", "phone-b")
+            self.assertTrue(result["sent"])
+            self.assertFalse(result["delivery_confirmed"])
+            self.assertEqual(mock.call_count, 2)
+
+    def test_register_new_tools(self):
+        base = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("hodie_test", base/"__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        sys.modules["hodie_test"] = plugin
+        self.addCleanup(sys.modules.pop, "hodie_test")
+        spec.loader.exec_module(plugin)
+        tools, hooks = {}, []
         class Ctx:
-            def register_tool(self, **kw): pass
-            def register_hook(self, *a): pass
-        with self.assertLogs(init.log, level="ERROR") as logs:
-            init.register(Ctx())
-        self.assertTrue(any("ensure_named_job" in m for m in logs.output))
+            def register_tool(self, **kw):
+                tools[kw["name"]] = kw
+            def register_hook(self, name, handler):
+                hooks.append(name)
+        plugin.register(Ctx())
+        declared = set(re.findall(r"- (oneday_\w+)", (base / "plugin.yaml").read_text()))
+        self.assertEqual(set(tools), declared)
+        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(hooks), 4)
+        self.assertNotIn("ensure_named_job", (base / "__init__.py").read_text())
+
+        def call(name, **args):
+            raw = tools["oneday_" + name]["handler"](args)
+            self.assertIsInstance(raw, str)
+            return json.loads(raw)
+        idea = call("idea_save", title="写书", request_id="seed")
+        self.assertIsNone(idea["expires_at"])
+        self.assertEqual(idea["source"], "manual")
+        self.assertIsNotNone(call("idea_propose", title="做甜品")["expires_at"])
+        self.assertFalse(call("idea_propose", title="做甜品", source="manual")["ok"])
+        self.assertEqual(len(call("ideas_list")["ideas"]), 2)
+        entry = call("memory_save", content="喜欢喝茶")
+        self.assertFalse(call("memory_delete", id=entry["id"], confirm=False)["ok"])
+        self.assertTrue(call("memory_delete", id=entry["id"], confirm=True)["deleted"])
+        self.assertEqual(call("memory_list")["entries"], [])
+        text = "每天看技术新闻"
+        self.assertFalse(call("feed_brief_update", text=text)["ok"])
+        self.assertTrue(call("feed_brief_update", text=text, confirm=True)["changed"])
+        self.assertEqual(call("feed_brief")["text"], text)
+        (self.home / "workspace").mkdir()
+        (self.home / "workspace" / "file.md").write_text("ok")
+        file = call("deliver_file", path="file.md")
+        self.assertEqual(call("files_list")["data"][0]["file_id"], file["sha256"])
+        self.assertNotIn(str(self.home), str(call("files_list")))
+        fid = file["sha256"]
+        rel = f"deliveries/{fid}/file.md"
+        self.assertIsNone(core.catalog_download(self.db, "other", fid))
+        self.assertEqual(core.catalog_download(self.db, rel, fid).read_text(), "ok")
+        core.catalog_hide(self.db, fid)
+        self.assertIsNone(core.catalog_download(self.db, rel, fid))
+
+
+if __name__ == "__main__":
+    unittest.main()

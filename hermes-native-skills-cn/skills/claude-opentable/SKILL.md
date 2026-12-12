@@ -1,14 +1,14 @@
 ---
-name: Muse-餐厅订位
+name: 餐厅订位
 description: 在OpenTable查餐厅空位并订位、改期、取消，点名订餐厅时用。
 ---
 
-# Muse-餐厅订位（OpenTable）
+# 餐厅订位（OpenTable）
 
 ## 触发边界
 - 适用：点名餐厅的查位、订位、改期、取消、订位查询；餐厅体验活动的预订。
-- 不适用：只找餐厅做推荐（→ `Muse-地点搜索`）；订位以外的整趟规划（→ `Muse-旅行规划`）。
-- 进入前先读 `Muse-预订总台` 主文件与 `references/categories.md` 的餐厅小节；呈现按预订总台 `references/presentation.md`。
+- 不适用：只找餐厅做推荐（→ `调研与地点搜索`）；订位以外的整趟规划（→ `旅行规划`）。
+- 进入前先读 `预订总台` 主文件与 `references/categories.md` 的餐厅小节；呈现按预订总台 `references/presentation.md`。
 
 ## 依赖与开通条件
 - **Hermes 没有 OpenTable 官方连接器**。默认路径：浏览器打开 OpenTable 官网或餐厅自己的官方订位链接完成查位与订位（规范见预订总台 `references/browser-booking.md`）。

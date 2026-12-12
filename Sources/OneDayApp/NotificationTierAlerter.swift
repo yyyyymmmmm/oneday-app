@@ -63,7 +63,7 @@ enum NotificationTierAlerter {
             else { continue }
             let content = UNMutableNotificationContent()
             content.title = item.title
-            content.body = directive.category == .feedback ? L10n.string("打开通知查看团队回复。") : NotificationSummary.presentation(
+            content.body = directive.category == .feedback ? L10n.string("前往中枢的消息记录查看团队回复。") : NotificationSummary.presentation(
                 kind: item.kind, title: item.title, body: item.body
             ).summary
             content.threadIdentifier =

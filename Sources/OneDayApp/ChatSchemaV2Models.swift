@@ -196,7 +196,7 @@ extension ChatSchemaV2 {
         /// （可选＋默认 nil、SwiftData 轻量迁移）
         var echoKey: String? = nil
         /// §165（锚点包）：审批锚定标记——非 nil 即本条是
-        /// 按伴生时序关联（anchor）把一条 write-gate 记录
+        /// 按伴生时序关联（anchor）把一条历史审批记录
         /// 物化回其发起对话的锚定条目，值＝去重键（Core
         /// ApprovalAnchor.key，形态 wg:<子系统>:<记录id>）。
         /// 与回响同族纪律：不是任何一方的发言——呈现走锚

@@ -184,7 +184,7 @@ enum FeedbackService {
         omittedDiagnosticFilenames: [String] = []
     ) -> String {
         var sections: [String] = [
-            "【Hodie 反馈】\(category.title)",
+            "【\(L10n.string("有天反馈"))】\(category.title)",
             "",
             message.trimmingCharacters(in: .whitespacesAndNewlines),
         ]

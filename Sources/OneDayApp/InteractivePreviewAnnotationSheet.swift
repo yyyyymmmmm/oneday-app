@@ -51,7 +51,7 @@ struct InteractivePreviewAnnotationSheet: View {
             .card{background:\(PaletteCSS.hex(DesignTokens.pageBackground, dark: false));border-radius:16px;padding:20px;box-shadow:0 4px 16px rgba(0,0,0,.06)}
             h2{margin-top:0}p{color:\(PaletteCSS.hex(DesignTokens.secondaryText, dark: false));line-height:1.6}
             @media (prefers-color-scheme: dark){body{color:\(PaletteCSS.hex(DesignTokens.primaryText, dark: true));background:\(PaletteCSS.hex(DesignTokens.pageBackground, dark: true))}.card{background:\(PaletteCSS.hex(DesignTokens.pageBackground, dark: true))}p{color:\(PaletteCSS.hex(DesignTokens.secondaryText, dark: true))}}</style></head>
-            <body><div class="card"><h2>OneDay 交互预览与批注</h2>
+            <body><div class="card"><h2>\(L10n.string("有天交互预览与批注"))</h2>
             <p>可在顶部输入预览地址，或直接预览对话中生成的 HTML/页面产物。切换到「落点批注」后点击画布任意位置添加修改批注，一键发回 Hermes 迭代。</p></div></body></html>
             """
         )

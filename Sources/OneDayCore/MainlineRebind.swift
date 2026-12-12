@@ -1,0 +1,103 @@
+import Foundation
+
+/// 主线误切存量改绑判定（2026-12-12）：345 把主线误切
+/// local-* canonical 新会话，原 oneday-main-*（有历史、
+/// 本可续写）还躺在服务端。启动/登录对账：现任绑定是
+/// local-* 且服务端恰有一条 oneday-main-* 有历史者，
+/// 改绑回原主线；多候选不乱绑（明说待裁）；零候选不
+/// 动现任。纯判定，落账在 App 层同拍完成。
+public enum MainlineRebindDirective: Sendable, Equatable {
+    case notMisrouted
+    case noCandidate
+    case rebind(sessionID: String, messageCount: Int)
+    case ambiguous(candidateCount: Int)
+
+    public static func directive(
+        currentSessionID: String?,
+        candidates: [(id: String, messageCount: Int?)],
+        excludedIDs: Set<String> = []
+    ) -> MainlineRebindDirective {
+        guard let currentSessionID,
+              currentSessionID.hasPrefix("local-")
+        else { return .notMisrouted }
+        let pool = candidates.filter {
+            $0.id.hasPrefix("oneday-main-")
+                && $0.id != currentSessionID
+                && !excludedIDs.contains($0.id)
+                && ($0.messageCount ?? 0) > 0
+        }
+        switch pool.count {
+        case 0: return .noCandidate
+        case 1:
+            return .rebind(
+                sessionID: pool[0].id,
+                messageCount: pool[0].messageCount ?? 0)
+        default:
+            return .ambiguous(candidateCount: pool.count)
+        }
+    }
+}
+
+/// 改绑后呈现/回补判定（2026-12-12 紧急排查）：
+/// 354 改绑成功、服务端回复落库，先生仍报不行——
+/// 病根在呈现侧三处口径：①回补置位拿服务端条数
+/// 与本地条目数比大小，本地含 local-* 时代工具/
+/// 待发条目，本地 ≥ 服务端时永不回补原主线历史；
+/// ②线程绑定对齐以主线线程在 @Query 最近 200 条
+/// 内为条件，账本已改、线程仍旧时发送走账本 id
+/// （服务端落库）、尾对账/回补读线程旧 id（回复
+/// 不呈现），且改绑只跑一轮、错过永不自愈；③尾
+/// 对账水位取全线程最大行号，混排（local-* 时代
+/// 大行号＋原主线旧行）时旧行被水位挡在尾页外。
+/// 本判定单点收口：改绑/对齐即无条件欠一轮全量
+/// 回补（分页拉尽、指纹幂等），尾对账在回补未齐
+/// 时不带水位拉最新页。
+public enum MainlineRebindPresentation {
+    /// 改绑/认领后是否欠历史回补：服务端有历史即
+    /// 欠，与本地条目数无关（两边口径不同、不可比）
+    public static func historyBackfillOwed(
+        serverMessageCount: Int
+    ) -> Bool {
+        serverMessageCount > 0
+    }
+
+    /// 线程绑定是否须向账本钦定 id 对齐：账本 id
+    /// 已知且与线程绑定不等即对齐（无条件、不看
+    /// 线程是否在最近名单内——取线程走按 id 直查）
+    public static func bindingAlignmentOwed(
+        ledgerSessionID: String?,
+        threadSessionID: String?
+    ) -> Bool {
+        guard let ledgerSessionID, !ledgerSessionID.isEmpty
+        else { return false }
+        return threadSessionID != ledgerSessionID
+    }
+
+    /// 本会话历史是否还没被一轮全量回补验证过：
+    /// 已验证标记与现任会话不等即欠一轮——覆盖
+    /// 354 已改绑但回补被条数门挡掉的存量（账本
+    /// 与线程都已对齐、只剩历史没补，靠此自愈；
+    /// 验证过后不再每启全拉）
+    public static func historyVerificationOwed(
+        verifiedSessionID: String?,
+        currentSessionID: String?
+    ) -> Bool {
+        guard let currentSessionID, !currentSessionID.isEmpty
+        else { return false }
+        return verifiedSessionID != currentSessionID
+    }
+
+    /// 尾对账 after_row_id 水位：待修复（未钉桩/
+    /// 待核验）或历史回补未齐时不带水位拉最新页
+    /// ——混排线程的最大行号可能来自另一会话时代，
+    /// 带水位会把原主线行与新回复挡在尾页外；回补
+    /// 拉齐后水位才恢复增量语义
+    public static func tailAfterRowID(
+        pinnedRowIDs: [Int],
+        hasPendingRepair: Bool,
+        historyUnsynced: Bool
+    ) -> Int? {
+        if hasPendingRepair || historyUnsynced { return nil }
+        return pinnedRowIDs.max()
+    }
+}

@@ -11,16 +11,7 @@ enum BoxFilesError: Error, Sendable, Equatable {
     case failed(String)
 }
 
-/// Box 文件客户端（A1 甩桥，MCP 直连）：
-///
-/// 原桥端点（已退役）：
-/// - GET /api/box-bridge/files → list_dir MCP 工具
-/// - GET /api/box-bridge/files/read → read_file MCP 工具
-///
-/// 公开 API 不变（list/fileData 签名保持），内部改为直连
-/// Box MCP。文件路径为相对 /workspace 的相对路径（"" 为根）。
-///
-/// list_dir 返回纯文本（对齐 box_bridge.py:476-596）：
+/// 通过 MCP 的 list_dir 和 read_file 读取工作区文件，根目录对应空路径。
 /// 格式 `<path>:\n` + 每行 `name/` 或 `name  (N bytes)`
 final class BoxFilesClient: @unchecked Sendable {
     init() {}

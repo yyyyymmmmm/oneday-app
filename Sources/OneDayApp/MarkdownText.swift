@@ -57,6 +57,32 @@ private final class MarkdownParsedDocumentCache: @unchecked Sendable {
 /// 块／列表（嵌套＋任务清单）／表格（横滑）／分割线／
 /// 内联图片（base64 data URL、https URL、服务端路径）。
 struct MarkdownText: View {
+    // SelectableInlineText creates attributed UIKit text and does not inherit
+    // SwiftUI's foregroundStyle. Resolve text and supporting marks together.
+    enum TextSurface {
+        case message, page, pageHint, settings
+
+        var text: Color {
+            switch self {
+            case .message: return DesignTokens.aiMessageText
+            case .page: return DesignTokens.pageText
+            case .pageHint: return DesignTokens.pageHint
+            case .settings: return DesignTokens.settingsText
+            }
+        }
+
+        var hint: Color {
+            switch self {
+            case .message: return DesignTokens.secondaryText
+            case .page, .pageHint: return DesignTokens.pageHint
+            case .settings: return DesignTokens.settingsHint
+            }
+        }
+
+        var cell: Color { self == .message ? DesignTokens.primaryText : text }
+    }
+
+    let textSurface: TextSurface
     let content: String
     let showsInlineImages: Bool
     let onSelectionChange: ((Bool) -> Void)?
@@ -71,6 +97,7 @@ struct MarkdownText: View {
 
     init(
         _ content: String,
+        textSurface: TextSurface = .message,
         showsInlineImages: Bool = true,
         onSelectionChange: ((Bool) -> Void)? = nil,
         segmentProducts: [Int: NSAttributedString]? = nil,
@@ -79,6 +106,7 @@ struct MarkdownText: View {
         searchIsCurrentMatch: Bool = false,
         onOpenImageGallery: ((ImageViewerSession) -> Void)? = nil
     ) {
+        self.textSurface = textSurface
         self.content = content
         self.showsInlineImages = showsInlineImages
         self.onSelectionChange = onSelectionChange
@@ -200,7 +228,8 @@ struct MarkdownText: View {
         return SelectableInlineText(
             paragraphs: Self.proseParagraphs(paragraphs),
             textStyle: .body,
-            foreground: DesignTokens.aiMessageText,
+            foreground: textSurface.text,
+            dimmedForeground: textSurface.hint,
             onSelectionChange: onSelectionChange,
             allowsDirectSelection: allowsDirectSelection,
             prebuiltAttributed: product,
@@ -393,7 +422,7 @@ struct MarkdownText: View {
     ) -> some View {
         HStack(alignment: .top, spacing: OneDayMetrics.spacingS) {
             RoundedRectangle(cornerRadius: 1.5)
-                .fill(DesignTokens.tertiaryText)
+                .fill(textSurface == .message ? DesignTokens.tertiaryText : textSurface.hint.opacity(0.6))
                 .frame(width: 3)
             // §149：整块合一走单个可选文本（逐行一
             // 段：depth 缩进走段级 headIndent、行间
@@ -402,7 +431,8 @@ struct MarkdownText: View {
             SelectableInlineText(
                 paragraphs: Self.quoteParagraphs(lines),
                 textStyle: .body,
-                foreground: DesignTokens.secondaryText,
+                foreground: textSurface.hint,
+                dimmedForeground: textSurface.hint,
                 onSelectionChange: onSelectionChange,
                 allowsDirectSelection: allowsDirectSelection,
                 prebuiltAttributed: product,
@@ -442,7 +472,8 @@ struct MarkdownText: View {
                     SelectableInlineText(
                         paragraphs: [.markdown(item.text)],
                         textStyle: .body,
-                        foreground: DesignTokens.primaryText,
+                        foreground: textSurface.cell,
+                        dimmedForeground: textSurface.hint,
                         onSelectionChange: onSelectionChange,
                         allowsDirectSelection: allowsDirectSelection,
                         searchHighlightQuery: searchHighlightQuery,
@@ -475,16 +506,16 @@ struct MarkdownText: View {
             )
             .font(.footnote)
             .foregroundStyle(
-                checked ? DesignTokens.success : DesignTokens.secondaryText
+                checked ? DesignTokens.success : textSurface.hint
             )
         case .ordered(let number):
             Text("\(number).")
                 .font(.callout)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(textSurface.hint)
         case .bullet:
             Text(item.level == 0 ? "•" : (item.level == 1 ? "◦" : "▪"))
                 .font(.callout)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(textSurface.hint)
         }
     }
 
@@ -561,7 +592,7 @@ struct MarkdownText: View {
                             strongFont: .callout.weight(.bold)
                         )
                         .font(.callout)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(textSurface.cell)
                         // §149 次档（DESIGN §149.3 第
                         // 3 条）：单元格留 SwiftUI
                         // Text＋可选——整格菜单（iOS
@@ -597,7 +628,7 @@ struct MarkdownText: View {
                                 strongFont: .callout.weight(.bold)
                             )
                             .font(.callout)
-                            .foregroundStyle(DesignTokens.primaryText)
+                            .foregroundStyle(textSurface.cell)
                             .textSelection(.enabled)
                             .frame(
                                 width: columnWidths[column],
@@ -655,14 +686,14 @@ struct MarkdownText: View {
                             Text(entry.label)
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(
-                                    DesignTokens.secondaryText
+                                    textSurface.hint
                                 )
                             inline(
                                 entry.value,
                                 strongFont: .callout.weight(.bold)
                             )
                             .font(.callout)
-                            .foregroundStyle(DesignTokens.primaryText)
+                            .foregroundStyle(textSurface.cell)
                             .textSelection(.enabled)
                         }
                     }

@@ -103,13 +103,9 @@ final class AuthSweepLineATests: XCTestCase {
     func testGatewayBearerSurfaceGuard() {
         XCTAssertNil(HermesClient.gatewayBearer("k", path: "/api/plugins/oneday/feed"))
         XCTAssertNil(HermesClient.gatewayBearer("k", path: "/api/sessions"))
-        XCTAssertEqual(
-            HermesClient.gatewayBearer("k", path: "/api/sessions", gatewaySurface: true),
-            "k"
-        )
-        XCTAssertEqual(HermesClient.gatewayBearer("k", path: "/v1/models"), "k")
+        XCTAssertEqual(HermesClient.gatewayBearer("k", path: "/v1/toolsets"), "k")
         XCTAssertEqual(HermesClient.gatewayBearer("k", path: "/health/detailed"), "k")
-        XCTAssertNil(HermesClient.gatewayBearer("", path: "/v1/models"))
-        XCTAssertNil(HermesClient.gatewayBearer(nil, path: "/v1/models"))
+        XCTAssertNil(HermesClient.gatewayBearer("", path: "/v1/toolsets"))
+        XCTAssertNil(HermesClient.gatewayBearer(nil, path: "/v1/toolsets"))
     }
 }

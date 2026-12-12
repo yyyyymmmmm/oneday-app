@@ -79,14 +79,22 @@ final class QuickDeployDeployConfigTests: XCTestCase {
         XCTAssertNil(package.deployConfig)
     }
 
-    func testPackageParseToleratesMalformedDeployConfig() throws {
+    func testPackageRejectsMalformedDeployConfigBeforeAnyWrite() throws {
         let archive = Self.makeStoredZip(entries: [
             ("skills/claude-demo/SKILL.md", "name: 演示技能\n正文"),
             ("config-templates/deploy-config.json", "{broken json"),
         ])
-        let package = try QuickDeployKitPackage.parse(archiveData: archive, sourceName: "test.zip")
-        XCTAssertNil(package.deployConfig)
-        XCTAssertEqual(package.skills.count, 1)
+        XCTAssertThrowsError(try QuickDeployKitPackage.parse(archiveData: archive, sourceName: "test.zip"))
+    }
+
+    func testPackageRejectsTraversalAndCaseCollisions() throws {
+        for path in ["../outside", "/outside", "skills/../config", "skills\\demo", "SKILLS/CLAUDE-DEMO/SKILL.md"] {
+            let archive = Self.makeStoredZip(entries: [
+                ("skills/claude-demo/SKILL.md", "name: demo"),
+                (path, "invalid")
+            ])
+            XCTAssertThrowsError(try MinimalZipReader.extractFiles(from: archive), path)
+        }
     }
 
     // MARK: - 三档决策

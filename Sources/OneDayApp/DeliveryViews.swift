@@ -95,24 +95,8 @@ struct AsyncDecodedImageFillView: View {
     }
 }
 
-/// 助手侧登记交付项（§146，规格 delivery-registry-
-/// spec-20261111 §7 消费契约）：正文标记只是号，
-/// 呈现以登记端点回读的 meta 为唯一依据。状态机：
-/// - meta 未到（在查/网络类查失败）：不显——不露
-///   标记原文、不占位造假卡（与 §136 未确证不出
-///   图同口径）；查失败不落账，下次渲染重查；
-/// - 查无此号（404）：标记按纯文本原样显示——
-///   规格 §4.2/§7.3，查不到就是一行符号文本，
-///   不成卡、不拼路径；
-/// - status=gone：一行安静文本「<文件名>（文件
-///   已删除）」，不可点；
-/// - status=stale：照常渲染、不加警示（文件被
-///   更新不是错误，规格 §7.3）；
-/// - kind=image：§130 定高卡出图（登记快照
-///   thumb→cover 递进，无快照回落原图管线）；
-/// - 其余 kind：§125 白卡形态的封面卡（cover
-///   有则封面区＋名＋类型·大小；无 cover 走 §32
-///   客户端管线回落，再无落 C8 图标行）。
+/// Catalog parts use authenticated tickets. Messages with a verified
+/// workspace path reuse the same image and file views as ordinary attachments.
 struct AssistantDeliveryItem: View {
     @Environment(AppState.self) private var appState
 
@@ -125,13 +109,12 @@ struct AssistantDeliveryItem: View {
     ///落点 as structured file parts). Nil退分享表.
     var onPreviewFile: ((URL, String) -> Void)? = nil
 
-    /// 查无此号的降级文案：路径 id 本身对用户有
-    /// 信息量、原样显示；登记号（dlv_）与 catalog
-    /// SHA 是机器号，露原文零信息量——只说人话，
-    /// 绝不把裸 SHA 摆进气泡。行高合成同源此文案。
+    /// 显示可读的文件路径。文件标识不可用时显示原因，行高测量共用同一文案。
     static func notFoundText(for id: String) -> String {
-        if BridgeDelivery.isValidID(id)
-            || BridgeDelivery.isCatalogSHAID(id) {
+        if BridgeDelivery.isValidID(id) {
+            return L10n.string("此历史附件暂不可用")
+        }
+        if BridgeDelivery.isCatalogSHAID(id) {
             return L10n.string("附件已不在服务器上")
         }
         return id
@@ -239,173 +222,33 @@ struct AssistantDeliveryItem: View {
                     { url in handler(url, part.fileName) }
                 }
             )
-        } else if meta.kind == "image" {
-            DeliveryImageView(meta: meta, client: client) {
-                onOpenImage(meta)
+        } else if let path = DeliveryResourceClient.workspacePath(for: meta) {
+            if meta.kind == "image" {
+                ServerRemoteImage(path: path) { onOpenImage(meta) }
+                    .id(path)
+            } else {
+                DeliveryFileCard(meta: meta, path: path, client: client) { onOpenFile(meta) }
             }
         } else {
-            DeliveryFileCard(meta: meta, client: client) {
-                onOpenFile(meta)
-            }
+            Text(Self.notFoundText(for: meta.id))
+                .font(.callout)
+                .foregroundStyle(DesignTokens.secondaryText)
         }
     }
 }
 
-/// 登记图片的内联出图（§146）：卡形走 §130 定
-/// 高卡（卡宽先按 meta 实测宽高算、图未到版式已
-/// 定）；图源走登记快照递进——thumb（360）先
-/// 到先显、cover（1080）到后换上；登记时无快
-/// 照（cover 两档皆 false）或快照都取不到时，
-/// 回落 §130 既有原图管线（ServerRemoteImage，
-/// 自带占位/失败态）。点开/无障碍与 §136 图片
-/// 行同口径（宿主回 ChatView 的查看器入口）。
-struct DeliveryImageView: View {
-    @Environment(AppState.self) private var appState
-
-    let meta: BridgeDelivery
-    let client: DeliveryResourceClient
-    let onOpen: () -> Void
-
-    @State private var thumb: UIImage?
-    @State private var cover: UIImage?
-    @State private var snapshotsSettled = false
-
-    private var hasSnapshots: Bool {
-        meta.cover.thumb || meta.cover.cover
-    }
-
-    private var displayImage: UIImage? { cover ?? thumb }
-
-    var body: some View {
-        // §379：原「点按手势＋自研按压修饰」迁原生
-        // Button＋.odPressable（清点 #22 整件退役）；
-        // 无障碍语义改由真 Button 承载
-        Button {
-            onOpen()
-        } label: {
-            Group {
-                if !hasSnapshots
-                    || (snapshotsSettled && displayImage == nil) {
-                    // 无快照/快照全取不到：原图管线兜底
-                    ServerRemoteImage(path: meta.path)
-                } else if let displayImage {
-                    let sizingBase = meta.imagePixelSize
-                        ?? displayImage.size
-                    let cardSize = ChatImageSizing.cardSize(
-                        for: sizingBase
-                    )
-                    let fittedSize = ChatImageSizing.fittedSize(
-                        for: displayImage.size,
-                        in: cardSize
-                    )
-                    ZStack {
-                        Image(uiImage: displayImage)
-                            .resizable()
-                            .frame(
-                                width: fittedSize.width,
-                                height: fittedSize.height
-                            )
-                    }
-                    .frame(
-                        width: cardSize.width,
-                        height: cardSize.height
-                    )
-                    .background(
-                        DesignTokens.cardSurface,
-                        in: RoundedRectangle(
-                            cornerRadius: OneDayMetrics.radiusCard
-                        )
-                    )
-                    .clipShape(
-                        RoundedRectangle(
-                            cornerRadius: OneDayMetrics.radiusCard
-                        )
-                    )
-                } else {
-                    // 快照在路上：§130 占位卡同高，不跳动
-                    RoundedRectangle(
-                        cornerRadius: OneDayMetrics.radiusCard
-                    )
-                    .fill(DesignTokens.cardSurface)
-                    .frame(
-                        width: ChatImageSizing.placeholderCardSize.width,
-                        height: ChatImageSizing.placeholderCardSize.height
-                    )
-                    .overlay { ProgressView() }
-                }
-            }
-        }
-        .buttonStyle(.odPressable)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            A11yText.imageLabel(fileName: meta.name)
-        )
-        .accessibilityHint(L10n.string("查看大图"))
-        .task(id: meta.id) { await loadSnapshots() }
-    }
-
-    private func loadSnapshots() async {
-        if hasSnapshots {
-            if meta.cover.thumb, thumb == nil {
-                let key = "delivery:\(meta.id):thumb"
-                if let cached = AsyncImageDecoder.shared.cachedImage(forKey: key, maxPixelSize: 480) {
-                    thumb = cached
-                } else if let data = await DeliveryStore.shared.image(
-                    id: meta.id, variant: .thumb,
-                    client: client, appState: appState
-                ) {
-                    thumb = await AsyncImageDecoder.shared.decode(
-                        data: data, cacheKey: key, maxPixelSize: 480
-                    )
-                }
-            }
-            if meta.cover.cover, cover == nil {
-                let key = "delivery:\(meta.id):cover"
-                if let cached = AsyncImageDecoder.shared.cachedImage(forKey: key, maxPixelSize: 960) {
-                    cover = cached
-                } else if let data = await DeliveryStore.shared.image(
-                    id: meta.id, variant: .cover,
-                    client: client, appState: appState
-                ) {
-                    cover = await AsyncImageDecoder.shared.decode(
-                        data: data, cacheKey: key, maxPixelSize: 960
-                    )
-                }
-            }
-        }
-        if thumb == nil, cover == nil {
-            let key = "delivery:\(meta.id):content"
-            if let cached = AsyncImageDecoder.shared.cachedImage(forKey: key, maxPixelSize: 960) {
-                cover = cached
-            } else if let data = await DeliveryStore.shared.content(
-                id: meta.id, client: client, appState: appState
-            ) {
-                cover = await AsyncImageDecoder.shared.decode(
-                    data: data, cacheKey: key, maxPixelSize: 960
-                )
-            }
-        }
-        snapshotsSettled = true
-    }
-}
-
-/// 登记文件卡（§146；§452.3 换代）：登记封面在
-/// 册＝成品块（气泡灰容器＋228 预览区＋元行，Muse
-/// 聊天块式，取代 §125 白卡＋§407 的 148 封面）；
-/// 不在册＝微信式文件卡（FileChip 同组件）。大小
-/// 是登记时端点实测的真值（meta.size）。点开落点
-/// 由宿主给（§452.6 聊天两路：QL 直达／兜底页）。
+/// Workspace covers use the existing local thumbnail cache and the authenticated file reader.
 struct DeliveryFileCard: View {
     @Environment(AppState.self) private var appState
 
     let meta: BridgeDelivery
+    let path: String
     let client: DeliveryResourceClient
     let onOpen: () -> Void
 
     @State private var coverImage: UIImage?
     @State private var webPreviewHTML: String?
-    /// 封面取数已穷尽（快照＋管线皆空）——占位面自
-    /// 此落类型图标、不再挂菊花（§407 口径续）
+    /// 无法生成封面时显示文件类型图标。
     @State private var coverSettled = false
     @State private var shareItem: FileShareItem?
     @State private var deletePending = false
@@ -423,7 +266,7 @@ struct DeliveryFileCard: View {
     /// 名称口径推导——与 FileChip 的合成条目同法
     private var entry: WorkspaceFileEntry {
         WorkspaceFileEntry(
-            name: meta.name, path: meta.path, isDirectory: false,
+            name: meta.name, path: path, isDirectory: false,
             size: meta.size, mtime: nil, mimeType: meta.mime
         )
     }
@@ -437,7 +280,7 @@ struct DeliveryFileCard: View {
         if meta.cover.cover || isWebArtifact {
             blockBody
         } else {
-            FileChip(path: meta.path, onOpen: onOpen)
+            FileChip(path: path, onOpen: onOpen)
         }
     }
 
@@ -471,7 +314,13 @@ struct DeliveryFileCard: View {
                 .buttonStyle(.odPressable)
                 if !actions.isEmpty {
                     Menu {
-                        actionItems
+                        ForEach(actions, id: \.self) { action in
+                            Button(role: action == .delete ? .destructive : nil) {
+                                perform(action)
+                            } label: {
+                                Label(action.label, systemImage: action.systemImage)
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: FrameworkIcon.cardGlyphSize, weight: .semibold))
@@ -585,67 +434,12 @@ struct DeliveryFileCard: View {
             return
         }
 
-        // 非网页类交付物：沿用登记封面与后台异步降采样解码管线
-        guard meta.cover.cover, coverImage == nil,
-              !coverSettled
-        else { return }
-        let coverKey = "delivery-file-cover:\(meta.id)"
-        if let cached = AsyncImageDecoder.shared.cachedImage(forKey: coverKey, maxPixelSize: 720) {
-            coverImage = cached
-            coverSettled = true
-            return
+        guard meta.cover.cover, coverImage == nil, !coverSettled, client.isCurrent else { return }
+        defer { coverSettled = true }
+        let image = await FileThumbnailStore.shared.thumbnail(for: entry, targetPixelSize: 720) {
+            await DeliveryStore.shared.content(id: meta.id, client: client, appState: appState)
         }
-        if let data = await DeliveryStore.shared.image(
-            id: meta.id, variant: .cover,
-            client: client, appState: appState
-        ),
-           let image = await AsyncImageDecoder.shared.decode(
-               data: data, cacheKey: coverKey, maxPixelSize: 720
-           ) {
-            coverImage = image
-            coverSettled = true
-            return
-        }
-        if let bytes = await DeliveryStore.shared.content(
-            id: meta.id, client: client, appState: appState
-        ) {
-            coverImage = await FileThumbnailStore.shared.thumbnail(
-                for: entry, targetPixelSize: 720
-            ) { bytes }
-            coverSettled = true
-            return
-        }
-        coverImage = await FileThumbnailStore.shared.thumbnail(
-            for: entry, targetPixelSize: 720
-        ) {
-            try? await appState.performAdmin { client, config in
-                try await client.fileData(
-                    config: config, path: meta.path
-                )
-            }
-        }
-        coverSettled = true
-    }
-
-    // MARK: 块菜单动作（与 FileChip 长按菜单同源同处理）
-
-    @ViewBuilder
-    private var actionItems: some View {
-        ForEach(actions, id: \.self) { action in
-            if action == .delete {
-                Button(role: .destructive) {
-                    deletePending = true
-                } label: {
-                    Label(action.label, systemImage: action.systemImage)
-                }
-            } else {
-                Button {
-                    perform(action)
-                } label: {
-                    Label(action.label, systemImage: action.systemImage)
-                }
-            }
-        }
+        if client.isCurrent { coverImage = image }
     }
 
     private func perform(_ action: FileItemAction) {
@@ -667,12 +461,15 @@ struct DeliveryFileCard: View {
     }
 
     private func fetchBytes() async throws -> Data {
-        try await appState.performAdmin {
+        guard client.isCurrent else { throw CancellationError() }
+        let data = try await appState.performAdmin {
             client, config in
             try await client.fileData(
-                config: config, path: meta.path
+                config: config, path: path
             )
         }
+        guard client.isCurrent else { throw CancellationError() }
+        return data
     }
 
     private func copyText() async {
@@ -741,28 +538,31 @@ struct DeliveryFileCard: View {
     }
 
     private func deleteFile() async {
+        guard client.isCurrent else { return }
         do {
             try await appState.performAdmin { client, config in
                 try await client.deleteFile(
-                    config: config, path: meta.path,
+                    config: config, path: path,
                     recursive: false
                 )
             }
             // 回读核对（本仓纪律：删除以列表无此项为准）
-            let parent = (meta.path as NSString)
+            let parent = (path as NSString)
                 .deletingLastPathComponent
-            let listing = try? await appState.performAdmin {
+            guard client.isCurrent else { return }
+            let listing = try await appState.performAdmin {
                 client, config in
                 try await client.files(config: config, path: parent)
             }
-            if listing?.entries.contains(
-                where: { $0.path == meta.path }
+            guard client.isCurrent else { return }
+            if listing.entries.contains(
+                where: { $0.path == path }
             ) == true {
                 notice = "删除未生效，「\(meta.name)」仍在服务器上。"
                 Haptics.warning()
             } else {
-                FileMetadataStore.shared.forget(path: meta.path)
-                FilePinStore.shared.removed(path: meta.path)
+                FileMetadataStore.shared.forget(path: path)
+                FilePinStore.shared.removed(path: path)
                 notice = "已删除「\(meta.name)」。"
             }
         } catch {

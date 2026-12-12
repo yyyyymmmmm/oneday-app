@@ -12,6 +12,7 @@ struct MemoryView: View {
 
 private struct AccountMemoryView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @State private var status: MemoryStatus?
     @State private var errorMessage: String?
     @State private var isLoading = false
@@ -30,14 +31,18 @@ private struct AccountMemoryView: View {
                         .settingsListLayout().navigationTitle("经验沉淀")
                         .refreshable { await learningStore.load(appState: appState) }
                 } label: { Label("经验沉淀", systemImage: "lightbulb") }
-            }.foregroundStyle(DesignTokens.primaryText)
+            }
+            .foregroundStyle(DesignTokens.settingsText)
+            .listRowBackground(settingsRowSurface)
             Section {
                 Button { showMemoryAdvancedSheet = true } label: {
-                    Label("高级管理", systemImage: "slider.horizontal.3").foregroundStyle(DesignTokens.primaryText)
+                    Label("高级管理", systemImage: "slider.horizontal.3").foregroundStyle(DesignTokens.settingsText)
                 }
             }
+            .listRowBackground(settingsRowSurface)
         }
         .settingsListLayout()
+        .tint(DesignTokens.accent)
         .navigationTitle("记忆")
         .modifier(SettingsDetailTitle())
         .appToast($toast)
@@ -80,6 +85,7 @@ private struct AccountMemoryView: View {
 /// 记忆高级管理：提供方、内置文件、四层记忆与重置，与主列表分离以减轻首屏负担。
 struct MemoryAdvancedView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @Environment(\.dismiss) private var dismiss
 
     @Binding var status: MemoryStatus?
@@ -104,7 +110,7 @@ struct MemoryAdvancedView: View {
                         Button("重试") { Task { await reload() } }
                             .foregroundStyle(DesignTokens.accent)
                     }
-                    .listRowBackground(DesignTokens.rowBackground)
+                    .listRowBackground(settingsRowSurface)
                 } else {
                     Section {
                         ListSkeletonPlaceholder(rows: 4, showsAvatar: false)
@@ -115,6 +121,7 @@ struct MemoryAdvancedView: View {
                 LayeredMemorySection()
             }
             .settingsListLayout()
+            .tint(DesignTokens.accent)
             .navigationTitle("高级管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -186,7 +193,7 @@ struct MemoryAdvancedView: View {
                 SettingsRowIcon(symbol: "internaldrive")
                 Text("内置记忆")
                     .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                 Spacer()
                 if builtinActive {
                     SettingsStatusPill(text: "使用中", tone: .healthy)
@@ -206,12 +213,12 @@ struct MemoryAdvancedView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(provider.name)
                                 .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
+                                .foregroundStyle(DesignTokens.settingsText)
                             if let desc = provider.description, !desc.isEmpty,
                                ServerLabels.isChineseText(desc) {
                                 Text(desc)
                                     .font(.footnote)
-                                    .foregroundStyle(DesignTokens.secondaryText)
+                                    .foregroundStyle(DesignTokens.settingsHint)
                                     .lineLimit(1)
                             }
                         }
@@ -226,7 +233,7 @@ struct MemoryAdvancedView: View {
         } header: {
             SettingsSectionHeader("记忆提供方")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
@@ -240,14 +247,14 @@ struct MemoryAdvancedView: View {
         Section {
             SettingsValueRow(
                 symbol: "doc.text",
-                tint: DesignTokens.systemIndigo,
+                tint: DesignTokens.accent,
                 title: "MEMORY（长期记忆）",
                 value: status.builtinFiles["memory"].map { AdminFormat.count($0) } ?? "—",
                 monospaced: true
             )
             SettingsValueRow(
                 symbol: "person.text.rectangle",
-                tint: DesignTokens.systemTeal,
+                tint: DesignTokens.accent,
                 title: "USER（用户档案）",
                 value: status.builtinFiles["user"].map { AdminFormat.count($0) } ?? "—",
                 monospaced: true
@@ -255,7 +262,7 @@ struct MemoryAdvancedView: View {
         } header: {
             SettingsSectionHeader("内置记忆文件")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
@@ -275,7 +282,7 @@ struct MemoryAdvancedView: View {
                     )
             }
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
@@ -297,6 +304,7 @@ struct MemoryAdvancedView: View {
 /// 记忆提供方配置页：字段表单（GET …/config 的 fields 驱动）＋切换当前提供方
 struct MemoryProviderConfigView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     let provider: MemoryStatus.MemoryProvider
     let isActive: Bool
 
@@ -324,7 +332,7 @@ struct MemoryProviderConfigView: View {
                 Section {
                     Text("该提供方没有可配置项。")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -337,6 +345,7 @@ struct MemoryProviderConfigView: View {
             }
         }
         .settingsListLayout()
+        .tint(DesignTokens.accent)
         .navigationTitle(provider.name)
         .navigationBarTitleDisplayMode(.inline)
         .appToast($toast)
@@ -354,7 +363,7 @@ struct MemoryProviderConfigView: View {
         } header: {
             SettingsSectionHeader("状态")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
         if !isActive {
             Section {
@@ -378,7 +387,7 @@ struct MemoryProviderConfigView: View {
         } header: {
             SettingsSectionHeader("配置")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
         Section {
             Button(isSaving ? "保存中…" : "保存配置") {

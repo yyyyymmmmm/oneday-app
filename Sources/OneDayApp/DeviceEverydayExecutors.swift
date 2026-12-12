@@ -67,7 +67,11 @@ final class LocationEngine: @unchecked Sendable {
     /// 管理器经协调者强持有、delegate 弱引用链不断）
     private func fetchFix() async throws -> LocationFix {
         let coordinator = LocationFetchCoordinator()
-        return try await coordinator.fetch(timeoutSeconds: 20)
+        let fix = try await coordinator.fetch(timeoutSeconds: 15)
+        try Task.checkCancellation()
+        guard fix.horizontalAccuracy >= 0, (-5...60).contains(Date().timeIntervalSince(fix.timestamp))
+        else { throw DeviceToolError.failed("暂时取不到有效的新定位") }
+        return fix
     }
 
     /// 坐标 → 地名/地址（尽力而为：查不到不拖垮定
@@ -84,6 +88,7 @@ final class LocationEngine: @unchecked Sendable {
               let mark = placemarks.first
         else { return [:] }
         var fields: [String: JSONValue] = [:]
+        if let city = mark.locality, !city.isEmpty { fields["city"] = .string(city) }
         if let name = mark.name, !name.isEmpty {
             fields["placeName"] = .string(name)
         }
@@ -121,8 +126,12 @@ final class LocationEngine: @unchecked Sendable {
         ) {
             result[key] = value
         }
+        try Task.checkCancellation()
+        guard Date().timeIntervalSince(fix.timestamp) <= 60 else {
+            throw DeviceToolError.failed("定位已过期，请重新获取")
+        }
         result["humanSummary"] = .string(
-            "当前位置已现读（精度约 "
+            "最近一次定位（精度约 "
                 + "\(Int(fix.horizontalAccuracy.rounded())) 米）"
         )
         return .object(result)

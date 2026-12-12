@@ -13,8 +13,8 @@ public enum CanonicalVerb: String, Sendable {
     case resumeQueue = "prompt.resume_queue"
     case replaceQueued = "prompt.replace_queued"
     case steerQueued = "prompt.steer_queued"
-    case steer = "session.steer"
     case redirect = "session.redirect"
+    case steer = "session.steer"
     case interrupt = "session.interrupt"
     case imageAttachBytes = "image.attach_bytes"
     case fileAttach = "file.attach"
@@ -66,16 +66,6 @@ public enum CanonicalWire {
         return p
     }
 
-    /// Busy verbs are chosen by the user, never encoded on submit.
-    /// Default busy mode is steer (interrupt is too heavy as a default).
-    public static let defaultBusyMode: BusyInputMode = .steer
-    public static func verb(forBusy mode: BusyInputMode) -> CanonicalVerb {
-        switch mode {
-        case .queue: return .submit
-        case .steer: return .steer
-        case .interrupt: return .interrupt
-        }
-    }
 }
 
 public enum AdmissionStatus: String, Equatable, Sendable {
@@ -129,8 +119,7 @@ public struct CanonicalAdmission: Equatable, Sendable {
     }
 
     public static func parse(_ dict: [String: Any]) -> CanonicalAdmission? {
-        let raw = (dict["status"] as? String)
-            ?? (dict["admission_status"] as? String) ?? "queued"
+        guard let raw = dict["status"] as? String, !raw.isEmpty else { return nil }
         let status: AdmissionStatus
         switch raw.lowercased() {
         case "queued", "pending": status = .queued
@@ -138,7 +127,7 @@ public struct CanonicalAdmission: Equatable, Sendable {
         case "cancelled", "canceled": status = .cancelled
         case "steered": status = .steered
         case "terminal", "completed", "complete",
-             "failed", "error", "interrupted":
+             "failed", "error", "interrupted", "partial", "incomplete":
             status = .terminal
         default:
             // 未知状态词不许冒充终局（旧口径 default
@@ -148,27 +137,47 @@ public struct CanonicalAdmission: Equatable, Sendable {
             status = .unknown
         }
         let result = dict["result"] as? [String: Any]
-        let outcome = dict["outcome"] as? String
+        // A prompt.receipt with include_result carries the committed turn
+        // inside the saved result even if message.complete was lost.
+        let persisted = result?["persisted_turn"] as? [String: Any]
+        func rowID(_ value: Any?) -> String? {
+            (value as? String) ?? (value as? NSNumber)?.stringValue
+        }
+        let row = rowID(dict["user_row_id"])
+        let committedRow = rowID(persisted?["user_row_id"])
+        let submission = dict["submission_id"] as? String
+        let committedSubmission = persisted?["submission_id"] as? String
+        if let row, let committedRow, row != committedRow { return nil }
+        if let submission, let committedSubmission, submission != committedSubmission { return nil }
+        let outcome = (dict["outcome"] as? String)?.lowercased()
+        let statuses = [raw.lowercased(), outcome ?? "", (result?["status"] as? String)?.lowercased() ?? ""]
+        func flag(_ key: String) -> Bool {
+            dict[key] as? Bool == true || result?[key] as? Bool == true
+        }
+        let cancelled = flag("cancelled") || flag("canceled")
+            || statuses.contains { ["cancelled", "canceled"].contains($0) }
+        let hidden = [dict, result ?? [:]].contains {
+            $0["display_kind"] as? String == "hidden" || $0["phase"] as? String == "analysis"
+        }
         let resolvedStatus: AdmissionStatus =
-            outcome == "cancelled" && status == .terminal
+            cancelled && status == .terminal
                 ? .cancelled : status
         return CanonicalAdmission(
             admissionID: dict["admission_id"] as? String,
-            submissionID: dict["submission_id"] as? String,
+            submissionID: submission ?? committedSubmission,
             status: resolvedStatus,
-            userRowID: (dict["user_row_id"] as? String)
-                ?? (dict["user_row_id"] as? NSNumber).map { "\($0)" },
+            userRowID: row ?? committedRow,
             generation: (dict["execution_generation"] as? NSNumber)?.intValue
                 ?? (dict["generation"] as? NSNumber)?.intValue,
             queueHeld: dict["queue_held"] as? Bool ?? false,
             outcome: outcome,
             sequence: (dict["sequence"] as? NSNumber)?.intValue,
-            resultText: result?["final_response"] as? String
-                ?? dict["output"] as? String,
-            errorText: result?["error"] as? String
-                ?? dict["error"] as? String,
-            resultFailed: result?["failed"] as? Bool ?? false,
-            resultInterrupted: result?["interrupted"] as? Bool ?? false)
+            resultText: hidden ? nil : (result?["final_response"] as? String ?? dict["output"] as? String),
+            errorText: hidden ? nil : (result?["error"] as? String ?? dict["error"] as? String),
+            resultFailed: flag("failed") || flag("partial") || dict["completed"] as? Bool == false
+                || result?["completed"] as? Bool == false
+                || statuses.contains { ["error", "failed", "partial", "incomplete"].contains($0) },
+            resultInterrupted: flag("interrupted") || statuses.contains("interrupted"))
     }
 }
 
@@ -220,6 +229,85 @@ public enum CanonicalFailure {
 
 
 
+/// Two different contracts share the same cards. Only a bare JSON-RPC request
+/// carries a serverRequestID. A canonical prompt is fenced by its generation.
+public enum CanonicalPendingPrompt: Sendable, Equatable {
+    case approval(RunApprovalPrompt)
+    case clarify(RunClarifyPrompt)
+
+    public var generation: Int? {
+        switch self {
+        case .approval(let prompt): prompt.executionGeneration
+        case .clarify(let prompt): prompt.executionGeneration
+        }
+    }
+
+    public static func parse(_ payload: [String: Any], kind: String? = nil,
+                             generation: Int? = nil, serverRequestID: String? = nil)
+        -> CanonicalPendingPrompt? {
+        let gen = (payload["execution_generation"] as? NSNumber)?.intValue ?? generation
+        if let generation, gen != generation { return nil }
+        switch kind ?? payload["kind"] as? String {
+        case "approval":
+            guard let id = (payload["prompt_id"] ?? payload["request_id"]) as? String, !id.isEmpty
+            else { return nil }
+            let choices = (payload["choices"] as? [String] ?? ["once", "deny"]).filter {
+                switch $0 {
+                case "once", "deny": return true
+                case "session": return payload["smart_denied"] as? Bool != true && payload["allow_session"] as? Bool != false
+                case "always": return payload["smart_denied"] as? Bool != true && payload["allow_permanent"] as? Bool != false
+                default: return false
+                }
+            }
+            guard !choices.isEmpty else { return nil }
+            let command = (payload["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? payload["path"] as? String ?? payload["host"] as? String ?? ""
+            let description = (payload["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? payload["risk"] as? String ?? "需要你确认执行此操作"
+            return .approval(RunApprovalPrompt(
+                requestID: id, command: command, description: description,
+                choices: choices, executionGeneration: gen, serverRequestID: serverRequestID))
+        case "clarify":
+            guard let id = (payload["prompt_id"] ?? payload["qid"] ?? payload["request_id"]) as? String,
+                  !id.isEmpty, let question = payload["question"] as? String,
+                  !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .clarify(RunClarifyPrompt(
+                requestID: id, question: question, options: payload["choices"] as? [String] ?? [],
+                executionGeneration: gen, serverRequestID: serverRequestID,
+                multiSelect: payload["multi_select"] as? Bool))
+        default: return nil
+        }
+    }
+}
+
+/// The outer JSON-RPC id is distinct from a tool request_id or an individual qid.
+public struct GatewayOpenRequest: Equatable, Sendable {
+    public var sessionID: String
+    public var admissionID: String?
+    public var id: String?
+    public var prompts: [CanonicalPendingPrompt]
+
+    public static func parse(_ root: [String: Any]) -> GatewayOpenRequest? {
+        guard let (method, session, params) = CanonicalEventParser.parseServerRequest(root),
+              !session.isEmpty, params["owner"] as? String == nil else { return nil }
+        let id = root["id"] as? String
+        guard root["id"] == nil || (id?.isEmpty == false) else { return nil }
+        let gen = (params["execution_generation"] as? NSNumber)?.intValue
+        let locked = params["answers"] as? [String: Any] ?? [:]
+        let inputs = method == "clarify" ? params["questions"] as? [[String: Any]] ?? [params] : [params]
+        var prompts: [CanonicalPendingPrompt] = []
+        for input in inputs {
+            // A null value is an already locked skip.
+            if let qid = input["qid"] as? String, locked.keys.contains(qid) { continue }
+            guard let prompt = CanonicalPendingPrompt.parse(
+                input, kind: method, generation: gen, serverRequestID: id) else { return nil }
+            prompts.append(prompt)
+        }
+        return GatewayOpenRequest(sessionID: session, admissionID: params["admission_id"] as? String,
+                                  id: id, prompts: prompts)
+    }
+}
+
 /// One canonical live frame, parsed once for the event
 /// reducer (内核 1 期同入口；影子 segment fold 已整删）。
 /// Wire shape (upstream contracts/events.py + phase-0 capture):
@@ -236,6 +324,8 @@ public struct CanonicalLiveEvent: Sendable {
     public var completeStatus: String?
     public var running: Bool?
     public var userRowID: String?
+    public var settledPromptID: String?
+    public var cancelledRequestMethod: String?
     public var isTerminal: Bool {
         type == "message.complete"
             || (type == "session.info" && running == false)
@@ -252,11 +342,13 @@ public enum CanonicalEventParser {
         else { return nil }
         let payload = params["payload"] as? [String: Any] ?? [:]
         func str(_ key: String) -> String? { payload[key] as? String }
+        let admission = params["admission_id"] as? String
+        let payloadAdmission = payload["admission_id"] as? String
+        if let admission, let payloadAdmission, admission != payloadAdmission { return nil }
         var event = CanonicalLiveEvent(
             type: type, sessionID: sessionID,
             seq: (params["seq"] as? NSNumber)?.intValue,
-            admissionID: params["admission_id"] as? String
-                ?? payload["admission_id"] as? String,
+            admissionID: admission ?? payloadAdmission,
             generation: (params["execution_generation"] as? NSNumber)?.intValue,
             envelope: nil,
             completeText: nil, completeStatus: nil,
@@ -264,8 +356,41 @@ public enum CanonicalEventParser {
         func envelope(_ e: RunStreamEvent) {
             event.envelope = RunEventEnvelope(seq: event.seq, event: e)
         }
+        let hidden = str("display_kind") == "hidden" || str("phase") == "analysis"
+        if hidden, type == "message.interim" || type.hasPrefix("reasoning.") || type.hasPrefix("tool.") {
+            envelope(.other(name: type))
+            return event
+        }
         switch type {
+        case "approval.request", "clarify.request":
+            let kind = type == "approval.request" ? "approval" : "clarify"
+            guard let prompt = CanonicalPendingPrompt.parse(payload, kind: kind, generation: event.generation)
+            else { return nil }
+            event.generation = prompt.generation
+            switch prompt {
+            case .approval(let value): envelope(.approvalRequest(value))
+            case .clarify(let value): envelope(.clarifyRequest(value))
+            }
+        case "approval.settled", "clarify.settled", "approval.responded", "clarify.responded", "request.cancel":
+            let cancel = type == "request.cancel"
+            guard let id = cancel ? str("id") : (str("prompt_id") ?? str("request_id")), !id.isEmpty
+            else { return nil }
+            if let gen = (payload["execution_generation"] as? NSNumber)?.intValue {
+                guard event.generation == nil || event.generation == gen else { return nil }
+                event.generation = gen
+            }
+            event.settledPromptID = id
+            if cancel {
+                guard let method = str("method"), ["approval", "clarify"].contains(method) else { return nil }
+                event.cancelledRequestMethod = method
+            }
+            if type.hasPrefix("approval.") || event.cancelledRequestMethod == "approval" {
+                envelope(.approvalResponded(requestID: id, choice: cancel ? nil : str("choice")))
+            } else {
+                envelope(.clarifyResponded)
+            }
         case "message.start":
+            event.userRowID = str("user_row_id") ?? (payload["user_row_id"] as? NSNumber)?.stringValue
             envelope(.other(name: type))
         case "message.delta":
             if str("display_kind") == "hidden"
@@ -292,25 +417,37 @@ public enum CanonicalEventParser {
             envelope(payload["already_streamed"] as? Bool == true
                 ? .interimBoundary : .interim(text))
         case "message.complete":
-            let text = str("text")
+            let text = hidden ? nil : str("text")
             event.completeText = text
-            event.completeStatus = str("status")
-                ?? str("outcome")
-                ?? (payload["error"] != nil ? "error" : "complete")
-            if let persisted = payload["persisted_turn"] as? [String: Any] {
-                event.userRowID = (persisted["user_row_id"] as? NSNumber)
-                    .map { "\($0.intValue)" }
+            let status = (str("status") ?? "complete").lowercased()
+            let statuses = [status, str("outcome")?.lowercased() ?? ""]
+            let kind: RunStatusKind
+            if payload["cancelled"] as? Bool == true || payload["canceled"] as? Bool == true
+                || statuses.contains(where: { ["cancelled", "canceled"].contains($0) }) {
+                kind = .cancelled
+                event.completeStatus = "cancelled"
+            } else if payload["interrupted"] as? Bool == true || statuses.contains("interrupted") {
+                kind = .interrupted
+                event.completeStatus = "interrupted"
+            } else if payload["partial"] as? Bool == true || payload["failed"] as? Bool == true
+                || payload["completed"] as? Bool == false || !(str("error") ?? "").isEmpty
+                || payload["error"] is [String: Any]
+                || statuses.contains(where: { ["error", "failed", "partial", "incomplete"].contains($0) }) {
+                kind = .failed
+                event.completeStatus = "failed"
+            } else {
+                kind = .completed
+                event.completeStatus = status
             }
-            let kind: RunStatusKind = switch event.completeStatus {
-            case "interrupted": .interrupted
-            case "cancelled", "canceled": .cancelled
-            case "error", "failed": .failed
-            default: .completed
+            if let persisted = payload["persisted_turn"] as? [String: Any] {
+                event.userRowID = persisted["user_row_id"] as? String
+                    ?? (persisted["user_row_id"] as? NSNumber)?.stringValue
             }
             envelope(.terminal(kind: kind, output: text))
-        case "reasoning.delta", "thinking.delta":
-            // 真服每步首尾发空 thinking.delta：空帧
-            // 不许触发「思考中」短语与思考计时起点
+        case "thinking.delta":
+            // Hermes sends transient waits and spinner updates through this channel.
+            envelope(.other(name: type))
+        case "reasoning.delta":
             let text = str("text") ?? ""
             if text.isEmpty {
                 envelope(.other(name: type))
@@ -324,9 +461,17 @@ public enum CanonicalEventParser {
             } else {
                 envelope(.reasoningAvailable(text))
             }
+        case "tool.progress":
+            let name = str("tool_name") ?? str("name") ?? ""
+            let progress = str("delta") ?? str("preview") ?? ""
+            if name == "_thinking", !progress.isEmpty {
+                envelope(.reasoningAvailable(progress))
+            } else {
+                envelope(.other(name: type))
+            }
         case "tool.start":
             let id = str("tool_id") ?? ""
-            let name = str("name") ?? ""
+            let name = str("name") ?? str("tool_name") ?? ""
             let preview = str("context") ?? str("preview") ?? ""
             envelope(.toolStarted(id: id, name: name, preview: preview))
         case "tool.complete":
@@ -346,7 +491,7 @@ public enum CanonicalEventParser {
             envelope(.other(name: type))
         case "error":
             event.completeStatus = "error"
-            event.completeText = str("message") ?? str("text")
+            event.completeText = hidden ? nil : str("message") ?? str("text")
             envelope(.terminal(kind: .failed, output: event.completeText))
         default:
             envelope(.other(name: type))
@@ -354,9 +499,7 @@ public enum CanonicalEventParser {
         return event
     }
 
-    /// Server→client request frame (approval / clarify): the answer
-    /// goes back as approval.respond / clarify.respond RPCs fenced
-    /// by execution_generation, not as a socket reply.
+    /// The outer request id is retained separately by GatewayOpenRequest.
     public static func parseServerRequest(
         _ root: [String: Any]
     ) -> (method: String, sessionID: String, params: [String: Any])? {
@@ -414,6 +557,7 @@ public struct CanonicalPendingAdmission: Equatable, Sendable {
     public var controls: [String]
     public var sequence: Int?
     public var generation: Int?
+    public var steering: Bool = false
     public static func parse(_ dict: [String: Any])
         -> CanonicalPendingAdmission? {
         guard let admissionID = dict["admission_id"] as? String
@@ -436,7 +580,8 @@ public struct CanonicalPendingAdmission: Equatable, Sendable {
             controls: dict["controls"] as? [String] ?? [],
             sequence: (dict["sequence"] as? NSNumber)?.intValue,
             generation: (dict["execution_generation"] as? NSNumber)?
-                .intValue)
+                .intValue,
+            steering: dict["steering"] as? Bool ?? false)
     }
 }
 
@@ -450,9 +595,15 @@ public struct CanonicalSessionSnapshot: Equatable, Sendable {
     public var queueHeld: Bool
     public var lastSequence: Int?
     public var pending: [CanonicalPendingAdmission]
+    /// nil means this server did not provide a complete list. [] actively retires old cards.
+    public var prompts: [CanonicalPendingPrompt]?
+    public var openRequests: [GatewayOpenRequest]?
     public static func parse(_ dict: [String: Any])
         -> CanonicalSessionSnapshot {
-        CanonicalSessionSnapshot(
+        let generation = (dict["execution_generation"] as? NSNumber)?.intValue
+        let raw = dict["prompts"] as? [[String: Any]]
+        let prompts = raw?.compactMap { CanonicalPendingPrompt.parse($0, generation: generation) }
+        return CanonicalSessionSnapshot(
             runtimeID: dict["session_id"] as? String,
             storedID: dict["stored_session_id"] as? String,
             generation: (dict["execution_generation"] as? NSNumber)?
@@ -462,7 +613,9 @@ public struct CanonicalSessionSnapshot: Equatable, Sendable {
             lastSequence: (dict["last_sequence"] as? NSNumber)?
                 .intValue,
             pending: (dict["pending"] as? [[String: Any]] ?? [])
-                .compactMap(CanonicalPendingAdmission.parse))
+                .compactMap(CanonicalPendingAdmission.parse),
+            prompts: prompts?.count == raw?.count ? prompts : nil,
+            openRequests: (dict["open_requests"] as? [[String: Any]])?.compactMap(GatewayOpenRequest.parse))
     }
     /// Pending entry for a ledger row, by admission id first and
     /// by submission key (input_id) when the receipt was lost.

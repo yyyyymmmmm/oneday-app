@@ -3,8 +3,8 @@ import CryptoKit
 import FoundationModels
 import OneDayCore
 
-/// Rebuilds activity receipts from Hermes session history and updates local runs
-/// as their events arrive. Receipts are persisted per account for offline display.
+/// Records execution evidence from this device and merges optional Dashboard
+/// activity records. Chat history is never scanned to invent activity.
 @MainActor
 @Observable
 final class LedgerStore {
@@ -15,12 +15,6 @@ final class LedgerStore {
     private(set) var detail: LedgerItem?
     private(set) var detailLoading = false
     private(set) var detailGone = false
-    /// 线程详情回执（真步序列）与它对应的条目 id：
-    /// 换条目即作废防串用；拉不到时为 nil＋itemID
-    /// 照记（＝已试过、走回落），视图据此分流
-    private(set) var threadDetail: LedgerThreadDetail?
-    private(set) var threadDetailItemID: String?
-
     struct TaskReceipt: Codable {
         var id: String
         var session: String
@@ -42,7 +36,12 @@ final class LedgerStore {
         var deliveredFiles: [String]?
         var interaction: String?
         var hasDeliverable: Bool?
-        var isTask: Bool { !stepIDs.isEmpty || savedSteps?.isEmpty == false || hasDeliverable == true || interaction != nil }
+        var isTask: Bool {
+            if hasDeliverable == true || interaction != nil { return true }
+            guard let steps = savedSteps, !steps.isEmpty else { return !stepIDs.isEmpty }
+            // Older archives may contain synthetic reasoning cards.
+            return steps.contains { $0.toolName != "_thinking" }
+        }
 
         /// 列表从回执投影；动作行的状态只读对应工具结果。
         func eventRows() -> [LedgerItem] {
@@ -78,9 +77,10 @@ final class LedgerStore {
                 steps.first(where: { $0.id == latestActionID }) ?? steps.last
         }
 
-        var item: LedgerItem { presentedItem(waitingForApproval: false) }
+        var item: LedgerItem { presentedItem(waitingFor: nil) }
 
-        func presentedItem(waitingForApproval: Bool) -> LedgerItem {
+        func presentedItem(waitingFor action: PendingAction?) -> LedgerItem {
+            let waiting = status == "running" ? action : nil
             // 回复列出能力或选项时，取实际小标题组成概览，避免整段问答进入活动页。
             let labels = result.split(separator: "\n").compactMap { line -> String? in
                 let row = line.trimmingCharacters(in: .whitespaces)
@@ -100,9 +100,9 @@ final class LedgerStore {
                 (labels.count > 1 ? labels.prefix(8).joined(separator: "、") + "。" : nil)
             return LedgerItem(id: id, kind: .run, source: .app, title: title,
                 titleSource: aiTitle == nil ? "activity" : "local_llm",
-                titleHuman: title, summary: waitingForApproval && status == "running" ? L10n.string("需要批准") :
+                titleHuman: title, summary: waiting?.title ??
                     (currentStep.map { $0.status == .running || $0.contentLine.isEmpty ? $0.title : $0.contentLine } ?? outcome),
-                status: status == "running" && waitingForApproval ? .blockedApproval : LedgerStatus(rawValue: status),
+                status: waiting == .approval ? .blockedApproval : LedgerStatus(rawValue: status),
                 startedAt: started, endedAt: status == "running" ? nil : ended,
                 lastEvidenceAt: ended, origin: "task_receipt",
                 link: LedgerLink(kind: "session", targetId: session), counts: ["toolCalls": stepIDs.count],
@@ -117,7 +117,10 @@ final class LedgerStore {
     private let accountID: String?
     private let nativePreferred: Bool
     private(set) var nativeCursor: String?
-    private var legacyConfirmed = false
+    enum ActivityScope: Equatable {
+        case checking, local, dashboard
+    }
+    private(set) var activityScope: ActivityScope = .checking
     private var nativeCacheFile: URL?
     private var detailRequest = UUID()
     private(set) var detailIssue: String?
@@ -131,17 +134,18 @@ final class LedgerStore {
         var details: [String: NativeCachedDetail]
     }
     private var nativeCache: NativeCache?
-    var usesServerHistory: Bool { nativePreferred && !legacyConfirmed }
-    var usesLegacyHistory: Bool { nativePreferred && legacyConfirmed }
-    var archivedItems: [LedgerItem] {
-        guard usesServerHistory else { return [] }
-        let activeRunIDs = Set(items.compactMap(\.runId))
-        return LedgerMerge.sorted(receipts.values.filter { receipt in
-            guard receipt.isTask, !receipt.item.status.isActive else { return false }
-            guard let runID = receipt.run else { return true }
-            return !activeRunIDs.contains(runID)
-        }.map(\.item))
+    var usesServerHistory: Bool { activityScope == .dashboard }
+
+    var emptyActivityMessage: String? {
+        guard loadState == .ready, syncIssue == nil, items.allSatisfy(\.isInternalSystemTask), pendingTurns.isEmpty else { return nil }
+        if nativeCursor != nil { return L10n.string("这一页没有活动记录，可载入更早的活动。") }
+        switch activityScope {
+        case .local: return L10n.string("本机暂无活动记录。使用工具或交付文件后，记录会出现在这里。")
+        case .dashboard: return L10n.string("暂无近期活动。使用工具、请求确认或交付文件时，会在这里留下记录。")
+        case .checking: return nil
+        }
     }
+
     private(set) var nativeEvents: [String: [ActivityRunEvent]] = [:]
 
     private let runLedger: RunLedgerStore?
@@ -151,38 +155,86 @@ final class LedgerStore {
         self.accountID = accountID
         self.runLedger = runLedger
         self.nativePreferred = nativePreferred
+        activityScope = nativePreferred ? .checking : .local
     }
 
-    /// Entries awaiting execution evidence are visible while pending, but never enter activity history.
-    var pendingTurns: [RunLedgerEntry] {
-        if usesServerHistory { return [] }
-        return (runLedger?.entries ?? []).filter {
-            receipts[Self.localTurnItem(from: $0).id] == nil
+    // The chat outbox and admission IDs are transport state. Only an
+    // explicit prompt or queue hold needs a separate action in the hub.
+    enum PendingAction: Equatable {
+        case approval, clarification, heldQueue
+
+        init?(_ entry: RunLedgerEntry) {
+            if !entry.pendingApprovals.isEmpty { self = .approval }
+            else if !entry.clarifications.isEmpty { self = .clarification }
+            else if entry.queueHeld { self = .heldQueue }
+            else { return nil }
         }
-            .sorted { $0.submittedAt > $1.submittedAt }
+
+        var title: String {
+            switch self {
+            case .approval: return L10n.string("需要批准")
+            case .clarification: return L10n.string("等待你答复")
+            case .heldQueue: return L10n.string("队列已暂停")
+            }
+        }
     }
 
-    private var waitingRunIDs: Set<String> {
-        Set((runLedger?.entries ?? []).compactMap { $0.pendingApprovals.isEmpty ? nil : $0.runID })
+    struct PendingTurn: Identifiable {
+        let entry: RunLedgerEntry
+        let action: PendingAction
+        var id: String { "\(entry.threadID):\(entry.userEntryID)" }
+    }
+
+    var pendingTurns: [PendingTurn] {
+        (runLedger?.entries ?? []).compactMap { entry -> PendingTurn? in
+            guard let action = PendingAction(entry), !entry.sessionID.isEmpty else { return nil }
+            // A local task row already presents this action. Plugin activity
+            // is session-level and cannot stand in for a specific request.
+            let localID = Self.localTurnID(entry)
+            if receipts[localID]?.status == "running", items.contains(where: { $0.id == localID }) { return nil }
+            return PendingTurn(entry: entry, action: action)
+        }.sorted { $0.entry.submittedAt > $1.entry.submittedAt }
+    }
+
+    private var waitingActions: [String: PendingAction] {
+        var actions: [String: PendingAction] = [:]
+        for entry in runLedger?.entries ?? [] {
+            if let action = PendingAction(entry) { actions[Self.localTurnID(entry)] = action }
+        }
+        return actions
     }
 
     func receiptItem(id: String) -> LedgerItem? {
-        guard let receipt = receipts[id] else { return nil }
-        return receipt.presentedItem(waitingForApproval: receipt.run.map(waitingRunIDs.contains) ?? false)
+        receipts[id]?.presentedItem(waitingFor: waitingActions[id])
     }
 
     private var projectedTasks: [LedgerItem] {
-        let waiting = waitingRunIDs
-        guard !waiting.isEmpty else { return items }
+        let actions = waitingActions
+        guard !actions.isEmpty else { return items }
         return items.map { item in
-            guard let run = item.runId, waiting.contains(run), let receipt = receipts[item.id] else { return item }
-            return receipt.presentedItem(waitingForApproval: true)
+            guard let action = actions[item.id], let receipt = receipts[item.id] else { return item }
+            return receipt.presentedItem(waitingFor: action)
+        }
+    }
+
+    // Older plugins can group ordinary chat hooks as category "tool" with
+    // zero tool calls. Do not invent a task for those synthetic records.
+    static func activityItems(_ records: [ActivityRunRecord]) -> [LedgerItem] {
+        records.compactMap { record in
+            let names = ((record.toolNames ?? []) + [record.toolName].compactMap { $0 })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let hasTool = names.isEmpty ? record.toolCount > 0 : names.contains { $0 != "_thinking" }
+            let work = hasTool || record.fileCount > 0 || record.approvalCount > 0
+            let mayBeChat = ["", "chat", "message", "tool"].contains(record.category.lowercased())
+            guard !mayBeChat || work
+                || record.status == "waiting_for_approval" || record.status == "blocked_approval"
+            else { return nil }
+            return record.item
         }
     }
 
     private var receiptKey = ""
     private var receiptFile: URL?
-    private var sessionVersions: [String: String] = [:]
     private var summarizing = Set<String>()
 
     func openArchive(_ config: ServerConfig) {
@@ -191,7 +243,7 @@ final class LedgerStore {
         let key = config.username?.isEmpty != false ? accountID.map { "taskReceipts.v2." + $0 } ?? legacyKey : legacyKey
         guard key != receiptKey else { return }
         receiptKey = key
-        legacyConfirmed = false
+        activityScope = nativePreferred ? .checking : .local
         nativeEvents = [:]
         nativeCursor = nil
         nativeCache = nil
@@ -199,7 +251,7 @@ final class LedgerStore {
         detail = nil
         detailIssue = nil
         detailGone = false
-        sessionVersions = [:]
+        detailLoading = false
         syncIssue = nil
         loadState = .loading
         liveSteps = [:]
@@ -215,17 +267,46 @@ final class LedgerStore {
             if let file = nativeCacheFile, let data = try? Data(contentsOf: file) {
                 nativeCache = try? JSONDecoder().decode(NativeCache.self, from: data)
             }
-            items = nativeCache?.records.map(\.item) ?? []
+            if nativeCache != nil { activityScope = .dashboard }
             nativeCursor = nativeCache?.cursor
-            if nativeCache != nil || !archivedItems.isEmpty { loadState = .ready }
-        } else {
-            if Self.reconcileArchive(&receipts) { saveArchive() }
-            items = LedgerMerge.sorted(receipts.values.filter(\.isTask).map(\.item))
-            if !items.isEmpty { loadState = .ready }
         }
+        if Self.reconcileArchive(&receipts) { saveArchive() }
+        rebuildItems()
+        if nativeCache != nil || !items.isEmpty { loadState = .ready }
     }
 
-    /// Match history to the live run only with identity evidence from the same session.
+    /// A run ID alone does not identify a task across different sessions.
+    private struct RunIdentity: Hashable {
+        let session: String
+        let run: String
+    }
+    private var remoteRuns: Set<RunIdentity> = []
+
+    private func hasRemoteRecord(_ receipt: TaskReceipt) -> Bool {
+        guard let run = receipt.run else { return false }
+        return remoteRuns.contains(RunIdentity(session: receipt.session, run: run))
+    }
+
+    private func rebuildItems() {
+        let remote = Self.activityItems(nativeCache?.records ?? [])
+        remoteRuns = Set(remote.compactMap { item in
+            guard let session = item.sessionId, let run = item.runId else { return nil }
+            return RunIdentity(session: session, run: run)
+        })
+        let local = receipts.values.filter { $0.isTask && !hasRemoteRecord($0) }
+        items = LedgerMerge.sorted(remote + local.map(\.item))
+    }
+
+    private func publish(_ receipt: TaskReceipt) {
+        receipts[receipt.id] = receipt
+        if !hasRemoteRecord(receipt) {
+            items = LedgerMerge.sorted(items.filter { $0.id != receipt.id } + [receipt.item])
+        }
+        loadState = .ready
+        saveArchive()
+    }
+
+    /// Keep previously stored receipts while removing provable local duplicates.
     static func reconcileArchive(_ records: inout [String: TaskReceipt]) -> Bool {
         let live = Dictionary(grouping: records.values.filter { $0.run != nil }, by: \.session)
         var changed = false
@@ -287,8 +368,7 @@ final class LedgerStore {
             }
         }
         openArchive(config)
-        guard !usesServerHistory else { return }
-        let id = Self.localTurnItem(from: entry).id
+        let id = Self.localTurnID(entry)
         if let seq = envelope.seq, let last = receipts[id]?.lastProgressSequence, seq <= last { return }
         let key = callID.isEmpty ? envelope.seq.map { "live-\($0)" } : callID
         guard let key else { return }
@@ -302,10 +382,10 @@ final class LedgerStore {
     func noteStep(_ card: ToolCard, entry: RunLedgerEntry, config: ServerConfig,
                   sequence: Int? = nil, timestamp: Double? = nil, childSession: String? = nil, uncertain: Bool = false) {
         openArchive(config)
-        guard !usesServerHistory else { return }
-        let item = Self.localTurnItem(from: entry)
-        var records = liveSteps[item.id] ?? receipts[item.id]?.savedSteps ?? []
-        if let prior = receipts[item.id], prior.status != "running" { return }
+        guard card.toolName != "_thinking" else { return }
+        let id = Self.localTurnID(entry)
+        var records = liveSteps[id] ?? receipts[id]?.savedSteps ?? []
+        if let prior = receipts[id], prior.status != "running" { return }
         let index = records.firstIndex { $0.id == card.id }
         if let index, records[index].endedAt != nil, card.result == nil { return }
         let now = timestamp ?? Date().timeIntervalSince1970
@@ -314,18 +394,18 @@ final class LedgerStore {
             startedAt: started, endedAt: card.result == nil ? nil : (index.flatMap { records[$0].endedAt } ?? now)).withUnconfirmedResult(uncertain)
         if let index, records[index] == record { return }
         if let index { records[index] = record } else { records.append(record) }
-        liveSteps[item.id] = records
+        liveSteps[id] = records
         noteAction(nil, entry: entry, config: config, latestStep: card.id, sequence: sequence, evidenceAt: now)
     }
 
     /// 第一项执行证据到达时立条，重放和终态共同使用同一 run 身份。
     func noteAction(_ action: String?, entry: RunLedgerEntry, config: ServerConfig, latestStep: String? = nil, sequence: Int? = nil, evidenceAt: Double? = nil) {
         openArchive(config)
-        guard !usesServerHistory else { return }
-        let item = Self.localTurnItem(from: entry)
-        var receipt = receipts[item.id] ?? TaskReceipt(id: item.id, session: entry.sessionID,
+        let id = Self.localTurnID(entry)
+        let started = entry.submittedAt.timeIntervalSince1970
+        var receipt = receipts[id] ?? TaskReceipt(id: id, session: entry.sessionID,
             run: entry.runID, request: String((entry.userText ?? "").prefix(400)),
-            result: "", status: "running", started: item.startedAt, ended: item.startedAt, stepIDs: [])
+            result: "", status: "running", started: started, ended: started, stepIDs: [])
         guard receipt.status == "running" else { return }
         if let action {
             if receipt.interaction == action { return }
@@ -334,39 +414,34 @@ final class LedgerStore {
         receipt.latestActionID = latestStep ?? receipt.latestActionID
         receipt.lastProgressSequence = sequence ?? receipt.lastProgressSequence
         receipt.ended = max(receipt.ended, evidenceAt ?? Date().timeIntervalSince1970)
-        if let steps = liveSteps[item.id] {
+        if let steps = liveSteps[id] {
             receipt.savedSteps = steps
             receipt.stepIDs = steps.map(\.id)
         }
-        loadState = .ready
-        receipts[item.id] = receipt
-        items = LedgerMerge.sorted(items.filter { $0.id != item.id } + [receipt.item])
-        saveArchive()
+        guard receipt.isTask else { return }
+        publish(receipt)
     }
 
     func archiveTermination(_ entry: RunLedgerEntry, status: LedgerStatus, config: ServerConfig) {
         openArchive(config)
-        guard !usesServerHistory else { return }
-        let id = Self.localTurnItem(from: entry).id
+        let id = Self.localTurnID(entry)
         guard var receipt = receipts[id], receipt.status == "running" else { return }
         receipt.status = status.rawValue
         receipt.ended = Date().timeIntervalSince1970
-        receipts[id] = receipt
         liveSteps.removeValue(forKey: id)
-        items = LedgerMerge.sorted(items.filter { $0.id != id } + [receipt.item])
-        saveArchive()
+        publish(receipt)
     }
 
     func archive(_ entry: RunLedgerEntry, settled: SettledRunTurn, status: LedgerStatus, config: ServerConfig) {
         openArchive(config)
-        guard !usesServerHistory else { return }
-        let id = Self.localTurnItem(from: entry).id
+        let id = Self.localTurnID(entry)
         var receipt = TaskReceipt(id: id, session: entry.sessionID, run: entry.runID,
             anchor: settled.userRowID, request: String((entry.userText ?? "").prefix(400)),
             result: String((settled.failureText ?? settled.finalTexts.last ?? settled.finalText ?? "").prefix(1200)),
             status: status.rawValue, started: entry.submittedAt.timeIntervalSince1970,
-            ended: Date().timeIntervalSince1970, stepIDs: settled.toolCards.map(\.id),
-            savedSteps: settled.toolCards.enumerated().map { index, card in
+            ended: Date().timeIntervalSince1970, stepIDs: settled.toolCards.filter { $0.toolName != "_thinking" }.map(\.id),
+            savedSteps: settled.toolCards.enumerated().compactMap { index, card in
+                guard card.toolName != "_thinking" else { return nil }
                 let live = (liveSteps[id] ?? receipts[id]?.savedSteps)?.first { $0.id == card.id }
                 return ActivityStepFactory.record(from: card, sessionID: entry.sessionID,
                     startedAt: live?.startedAt ?? (settled.toolCardDates.indices.contains(index) ? settled.toolCardDates[index]?.timeIntervalSince1970 : nil),
@@ -421,14 +496,12 @@ final class LedgerStore {
             items.removeAll { $0.id == historicalID }
         }
         liveSteps.removeValue(forKey: id)
-        receipts[id] = receipt
-        items = LedgerMerge.sorted(items.filter { $0.id != id } + [receipt.item])
-        saveArchive()
+        publish(receipt)
         summarize(receipt)
     }
 
     func summarize(_ receipt: TaskReceipt) {
-        guard !usesServerHistory, receipt.aiOutcome == nil, !receipt.result.isEmpty,
+        guard receipt.aiOutcome == nil, !receipt.result.isEmpty,
               SystemLanguageModel.default.availability == .available,
               summarizing.insert(receipt.id).inserted else { return }
         let key = receiptKey
@@ -438,7 +511,7 @@ final class LedgerStore {
             guard let response = try? await model.respond(
                 to: "用户请求：\(receipt.request)\n实际回执：\(receipt.result)\n最终状态：\(receipt.status)\n已记录步骤：\(receipt.savedSteps?.suffix(15).map { "\($0.status.rawValue) · \($0.contentLine)" }.joined(separator: "\n") ?? "")",
                 generating: ActivityReceiptCopy.self
-            ), !usesServerHistory, key == receiptKey, var latest = receipts[receipt.id],
+            ), key == receiptKey, var latest = receipts[receipt.id],
                latest.request == receipt.request, latest.stepIDs == receipt.stepIDs,
                latest.status == receipt.status, latest.result == receipt.result else { return }
             latest.aiTitle = String(response.content.title.prefix(32))
@@ -457,8 +530,8 @@ final class LedgerStore {
     func displayServerNow(at date: Date) -> Double { date.timeIntervalSince1970 }
 
     var allItems: [LedgerItem] {
-        if usesServerHistory { return items }
-        return LedgerMerge.sorted(projectedTasks + receipts.values.filter(\.isTask).flatMap { $0.eventRows() })
+        let events = receipts.values.filter { $0.isTask && !hasRemoteRecord($0) }.flatMap { $0.eventRows() }
+        return LedgerMerge.sorted(projectedTasks + events)
     }
 
     func eventStep(for item: LedgerItem) -> ActivityStepRecord? {
@@ -481,7 +554,33 @@ final class LedgerStore {
 
     // MARK: - 加载
 
-    /// Fetch the instance activity log. Older gateways support session-history reconstruction.
+    /// Only a missing optional plugin can limit the list to this device.
+    /// A route advertised by a working plugin must not silently fail.
+    private static func missingRoute(_ error: Error) -> Bool {
+        switch error as? HermesError {
+        case .serverError(_, 404, _), .unexpectedStatus(_, 404),
+             .serverError(_, 405, _), .unexpectedStatus(_, 405): return true
+        default: return false
+        }
+    }
+
+    private static func firstPage(client: HermesClientProtocol, config: ServerConfig) async throws -> ActivityRunPage? {
+        do {
+            return try await client.activityRuns(config: config, cursor: nil)
+        } catch let routeError where missingRoute(routeError) {
+            try Task.checkCancellation()
+            let context: OneDayPluginContext
+            do {
+                context = try await client.oneDayPluginContext(config: config)
+            } catch where missingRoute(error) {
+                return nil
+            }
+            guard let features = context.features, !features.contains("activity"),
+                  context.unavailable?["activity"] == nil else { throw routeError }
+            return nil
+        }
+    }
+
     func load(appState: AppState) async {
         guard !loadInFlight, !Task.isCancelled else { return }
         guard let config = appState.config else {
@@ -490,151 +589,54 @@ final class LedgerStore {
         }
         let owner = appState.accountGeneration
         openArchive(config)
-        loadInFlight = true
-        var archiveChanged = false
-        defer {
-            loadInFlight = false
-            if archiveChanged, owner == appState.accountGeneration, appState.config == config {
-                saveArchive()
-                items = LedgerMerge.sorted(receipts.values.filter(\.isTask).map(\.item))
-                if !items.isEmpty { loadState = .ready }
-            }
-        }
-        if nativePreferred {
-            do {
-                let capability = appState.cachedCapabilities(for: config.baseString)
-                if let capability, capability.featureFlag("activity_runs") == false {
-                    throw HermesError.unexpectedStatus(endpoint: "activity", status: 404)
-                }
-                let page = try await appState.performAdmin { client, config in
-                    try await client.activityRuns(config: config, cursor: nil)
-                }
-                guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
-                legacyConfirmed = false
-                let previous = nativeCache
-                var records = page.items
-                var cursor = page.nextCursor
-                // Preserve previously requested older pages only when the server's newest page overlaps them.
-                if page.nextCursor != nil, let previous, let last = page.items.last,
-                   let position = previous.records.firstIndex(where: { $0.runID == last.runID }) {
-                    records += previous.records.suffix(from: position + 1)
-                    cursor = previous.cursor
-                }
-                let ids = Set(records.map(\.runID))
-                nativeCache = NativeCache(records: records, cursor: cursor, details: (previous?.details ?? [:]).filter { ids.contains($0.key) })
-                applyNativeCache()
-                return
-            } catch {
-                guard owner == appState.accountGeneration, appState.config == config, !Self.isCancelled(error) else { return }
-                let unsupported: Bool
-                switch error as? HermesError {
-                case .serverError(_, 404, _), .unexpectedStatus(_, 404),
-                     .serverError(_, 405, _), .unexpectedStatus(_, 405): unsupported = true
-                default: unsupported = false
-                }
-                let capability = appState.cachedCapabilities(for: config.baseString)
-                let explicitlyUnsupported = capability?.featureFlag("activity_runs") == false
-                if (!unsupported || nativeCache != nil) && !explicitlyUnsupported {
-                    let message = Self.authenticationMessage(error) ?? L10n.string("活动记录暂未同步。请检查服务器连接后重试。")
-                    syncIssue = message
-                    loadState = nativeCache != nil || !archivedItems.isEmpty ? .ready : .failed(message)
-                    return
-                }
-                guard explicitlyUnsupported || unsupported else {
-                    let message = Self.authenticationMessage(error) ?? L10n.string("活动记录暂未同步。")
-                    syncIssue = message
-                    loadState = nativeCache != nil || !archivedItems.isEmpty ? .ready : .failed(message)
-                    return
-                }
-                legacyConfirmed = true
-            }
-        }
-        items = LedgerMerge.sorted(receipts.values.filter(\.isTask).map(\.item))
-        if !items.isEmpty { loadState = .ready }
-        do {
-            let page = try await appState.performAdmin { client, config in
-                try await client.serverSessions(config: config, limit: 30, includeChildren: false)
-            }
-            // 标题员/短语员会话自带可用标题，标题补齐
-            // 口径轮不到它们——先无条件补首条消息，
-            // 下方辅助会话识别才有据（287 件一）
-            await appState.sessionTitles.ensureFirstMessages(
-                for: page.sessions.filter {
-                    $0.id.hasPrefix("run_")
-                },
-                appState: appState, budget: 20
-            )
-            guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
-            var sessionReadError: Error?
-            for session in page.sessions where !Self.isCronSession(session) {
-                guard !session.isInternalHelperSession(firstUserMessage: appState.sessionTitles.firstUserMessages[session.id]) else { continue }
-                let version = "\(session.messageCount ?? -1)|\(session.endedAt ?? 0)|\(session.lastActivityDescription ?? "")"
-                if sessionVersions[session.id] == version, session.messageCount != nil,
-                   !appState.runLedger.entries.contains(where: { $0.sessionID == session.id }) { continue }
-                guard !Task.isCancelled else { return }
-                let messages: [SessionMessage]
-                do {
-                    messages = try await appState.performAdmin { client, config in
-                        try await client.sessionMessages(config: config, id: session.id)
-                    }
-                } catch {
-                    guard owner == appState.accountGeneration, appState.config == config,
-                          !Self.isCancelled(error) else { return }
-                    sessionReadError = sessionReadError ?? error
-                    continue
-                }
-                guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
-                let anchors = messages.indices.filter { messages[$0].role == "user" }
-                for (index, start) in anchors.enumerated() {
-                    let question = messages[start]
-                    guard let anchor = Int(exactly: question.id), anchor > 0,
-                          let startTime = question.date?.timeIntervalSince1970,
-                          !receipts.values.contains(where: { $0.session == session.id && $0.anchor == anchor && $0.run != nil })
-                    else { continue }
-                    let end = index + 1 < anchors.count ? anchors[index + 1] : messages.endIndex
-                    let turn = Array(messages[start..<end])
-                    let id = "turn:\(session.id):row:\(anchor)"
-                    if appState.runLedger.entries.contains(where: {
-                        $0.sessionID == session.id && $0.userText == question.content
-                            && abs($0.submittedAt.timeIntervalSince1970 - startTime) < 600
-                    }) { continue }
-                    guard let receipt = Self.historicalReceipt(turn, sessionID: session.id, previous: receipts[id]) else { continue }
-                    receipts[id] = receipt
-                    archiveChanged = true
-                }
-                sessionVersions[session.id] = version
-            }
-            guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
-            if Self.reconcileArchive(&receipts) { archiveChanged = true }
-            if archiveChanged {
-                saveArchive()
-                archiveChanged = false
-            }
-            items = LedgerMerge.sorted(receipts.values.filter(\.isTask).map(\.item))
-            for receipt in receipts.values.filter({ $0.isTask && $0.aiOutcome == nil }).sorted(by: { $0.started > $1.started }).prefix(2) {
-                summarize(receipt)
-            }
-            syncIssue = sessionReadError.map { error in
-                Self.authenticationMessage(error)
-                    ?? L10n.string("部分活动记录暂未同步，稍后会自动重试。")
-            }
+        guard nativePreferred else {
             loadState = .ready
-        } catch {
-            guard owner == appState.accountGeneration, appState.config == config,
-                  !Self.isCancelled(error) else { return }
-            let authenticationMessage = Self.authenticationMessage(error)
-            if items.isEmpty {
-                syncIssue = nil
-                loadState = .failed(authenticationMessage ?? L10n.string("暂时无法读取 Hermes 会话，请稍后重试。"))
-            } else {
-                syncIssue = authenticationMessage ?? L10n.string("正在显示上次同步的记录，稍后会自动重试。")
+            return
+        }
+        loadInFlight = true
+        defer { loadInFlight = false }
+        do {
+            let response = try await appState.performAdmin { client, config in
+                try await Self.firstPage(client: client, config: config)
             }
+            guard owner == appState.accountGeneration, appState.config == config, !Task.isCancelled else { return }
+            guard let page = response else {
+                // A previously working service disappeared. Its cached records
+                // remain useful offline, but they are no longer current.
+                if nativeCache != nil {
+                    syncIssue = L10n.string("服务器活动记录暂不可用，当前显示本机记录和上次同步的内容。")
+                    nativeCursor = nil
+                } else {
+                    activityScope = .local
+                    syncIssue = nil
+                }
+                loadState = .ready
+                return
+            }
+            let previous = nativeCache
+            var records = page.items
+            var cursor = page.nextCursor
+            // Preserve previously requested older pages only when the server's newest page overlaps them.
+            if page.nextCursor != nil, let previous, let last = page.items.last,
+               let position = previous.records.firstIndex(where: { $0.runID == last.runID }) {
+                records += previous.records.suffix(from: position + 1)
+                cursor = previous.cursor
+            }
+            let ids = Set(records.map(\.runID))
+            nativeCache = NativeCache(records: records, cursor: cursor, details: (previous?.details ?? [:]).filter { ids.contains($0.key) })
+            applyNativeCache()
+        } catch {
+            guard owner == appState.accountGeneration, appState.config == config, !Self.isCancelled(error) else { return }
+            let message = Self.authenticationMessage(error) ?? L10n.string("活动记录暂未同步。请检查服务器连接后重试。")
+            syncIssue = message
+            loadState = items.isEmpty && pendingTurns.isEmpty ? .failed(message) : .ready
         }
     }
 
     private func applyNativeCache() {
         guard let cache = nativeCache else { return }
-        items = cache.records.map(\.item)
+        activityScope = .dashboard
+        rebuildItems()
         nativeCursor = cache.cursor
         syncIssue = nil
         loadState = .ready
@@ -684,83 +686,17 @@ final class LedgerStore {
         return error.category == .authentication ? error.userMessage : nil
     }
 
-    /// 服务端会话是否定时任务本体：source 原文判定
-    /// （与副题来源标签 sessionSourceLabel 同表口径）
-    /// Reconstruct a turn only when the transcript contains evidence of work by the assistant.
-    static func historicalReceipt(_ turn: [SessionMessage], sessionID: String, previous: TaskReceipt? = nil) -> TaskReceipt? {
-        guard let question = turn.first, question.role == "user", let anchor = Int(exactly: question.id),
-              anchor > 0, let started = question.date?.timeIntervalSince1970 else { return nil }
-        let assistant = turn.filter { $0.role == "assistant" && $0.displayKind != "hidden" }
-        let delivered = assistant.flatMap(\.attachments)
-        let interaction = assistant.contains { $0.options != nil } ? "提供了选项" :
-            (assistant.contains { $0.vaultRequest != nil } ? "请求凭据确认" : nil)
-        let steps = ActivityStepFactory.records(from: turn, sessionID: sessionID)
-        guard !steps.isEmpty || !delivered.isEmpty || interaction != nil else { return nil }
-        let result = String((assistant.last { !$0.content.isEmpty }?.content ?? "").prefix(1200))
-        let status: LedgerStatus = assistant.last?.displayKind == "failed_turn" ? .failed : .other("已记录")
-        let keepCopy = previous?.result == result && previous?.savedSteps == steps && previous?.status == status.rawValue
-        return TaskReceipt(id: "turn:\(sessionID):row:\(anchor)", session: sessionID, run: nil,
-            anchor: anchor, request: String(question.content.prefix(400)), result: result, status: status.rawValue,
-            started: started, ended: turn.compactMap(\.date).last?.timeIntervalSince1970 ?? started,
-            stepIDs: steps.map(\.id), savedSteps: steps, aiOutcome: keepCopy ? previous?.aiOutcome : nil,
-            aiTitle: keepCopy ? previous?.aiTitle : nil, aiSummary: keepCopy ? previous?.aiSummary : nil,
-            deliveredFiles: delivered.map(\.name), interaction: interaction, hasDeliverable: !delivered.isEmpty)
+    private static func localTurnID(_ entry: RunLedgerEntry) -> String {
+        "turn:\(entry.sessionID):run:\(entry.runID ?? entry.idempotencyKey)"
     }
 
-    static func isCronSession(_ session: ServerSession) -> Bool {
-        switch session.source?.lowercased() {
-        case "cron", "cron_job", "scheduler":
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// 本地未落定轮的本轮行（287 件一）：任务一发出
-    /// 就立起来——标题用用户消息摘句、进行中挂本
-    /// 行、时刻取本轮时刻；桥 turn 条目到达后按
-    /// runId 让位（见 load 并入段）
-    private static func localTurnItem(
-        from entry: RunLedgerEntry
-    ) -> LedgerItem {
-        let rawText = entry.userText?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let title = ServerSession.contentSummaryTitle(rawText)
-            ?? (rawText.isEmpty
-                ? L10n.string("正在进行的任务")
-                : String(rawText.prefix(40)))
-        let started = entry.submittedAt.timeIntervalSince1970
-        return LedgerItem(
-            id: "turn:\(entry.sessionID):run:\(entry.runID ?? entry.idempotencyKey)",
-            kind: .run,
-            source: .app,
-            title: title,
-            titleSource: "user_excerpt",
-            titleHuman: title,
-            summary: nil,
-            status: .running,
-            startedAt: started,
-            endedAt: nil,
-            lastEvidenceAt: started,
-            origin: "local_run",
-            link: LedgerLink(kind: "session", targetId: entry.sessionID),
-            counts: [:],
-            failReason: nil,
-            evidenceLagging: false,
-            lastSeq: 0,
-            sessionId: entry.sessionID,
-            runId: entry.runID,
-            correctedBy: nil,
-            history: []
-        )
-    }
-
-    /// 可见轮询（每 15 秒轻量刷新一次官方会话列表）
+    /// 页面可见时刷新活动列表。未启用插件时只响应本机事件和手动刷新。
     func runVisibleLoop(appState: AppState) async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(15))
             if Task.isCancelled { break }
-            await load(appState: appState)
+            // Manual refresh and reopening the page still detect a newly installed plugin.
+            if activityScope != .local || syncIssue != nil { await load(appState: appState) }
         }
     }
 

@@ -10,95 +10,65 @@
 
 **Hodie is an open-source Muse: a personal AI companion that lives on your own [Hermes](https://github.com/NousResearch/hermes-agent) server.**
 
-Hodie is a native iOS app that runs on **stock Hermes (pinned release tag, currently v1.0.2) plus the OneDay plugin** in this repo (`plugin/oneday`) — no Hermes patches, no custom image. The assistant inside is **Tiantian （天天）** — it remembers every “one day I will…” you have ever said, and helps you turn someday into today. **One Day is Today.**
+Hodie is a native iOS app that runs on **stock Hermes (see the pinned tag in [Compose](backend/compose.yaml)) plus the Hodie plugin** in this repo (`plugin/oneday`) — no Hermes patches, no custom image. The assistant inside is **Tiantian （天天）** — it remembers every “one day I will…” you have ever said, and helps you turn someday into today. **One Day is Today.**
 
 The brand mark is a blue geometric ring — a circle left open, like an unfinished “one day…”, with a single dot beside the gap: the full stop. The product character is **一日伴 (Day Companion)**, a felt character with a sun disk on the chest, used for avatars and empty states, not the app icon. Brand story and brand rights: [`BRAND.md`](BRAND.md).
 
-> **Status:** 1.0.19, build 354. OneDay plugin 0.2.0. MIT. Issues, PRs, and co-maintainers welcome.
-
-## Screenshots
-
-<p>
-  <img src="docs/shots/login.jpg" width="250" alt="Password sign-in and offline demo">
-  <img src="docs/shots/home.jpg" width="250" alt="Chat with Tiantian and conversation starters">
-  <img src="docs/shots/settings.jpg" width="250" alt="Monthly token usage, estimated cost and connectors">
-</p>
-
-From left to right: connect to Hermes or try the demo, continue a conversation with Tiantian, and check monthly token usage or manage connections in Settings.
+> App version and build are defined in [Project.swift](Project.swift). See the [Hodie plugin](plugin/oneday/README.md) for compatibility.
 
 ## What it does
 
-- **Streaming chat that thinks out loud** — interleaved narration bubbles and tool rows while the agent works; a live “thinking” row with a rolling summary title, elapsed time, and tap-to-expand reasoning; settled turns collapse to a one-line `已思考（用时 X）· N 步` header with a server-written summary inside.
-- **Main chat + side chats** — one main conversation, side chats grouped by time in the drawer; feed （动态）, ideas （点子）, goals, and a file library as first-class pages.
-- **Hub** — tap the avatar for approvals and the activity ledger.
-- **Password sign-in** — stock Hermes dashboard basic auth plus a one-time WS ticket; the app never silently takes the gateway key (see *Server contract*).
-- **Quick Deploy kit** — bundled Chinese skills / templates / cron (`hermes-native-skills-cn/`, 16 core skills, 46 on demand) installable in-app.
+- **Streaming chat** shows text, tool work and a collapsible process row. Expanded steps follow new content until you scroll up to read.
+- **Main and side chats** keep their own conversation history. Send eligible text during a reply to guide it. Long-press Send to queue the next turn instead.
+- **Hub** shows approvals and work with evidence such as tool calls or delivered files. Ordinary greetings stay in chat.
+- **Dashboard sign-in** uses the same HTTPS address and credentials as your Hermes Dashboard. Personal Team builds support chat without APNs remote notifications.
+- **Deployment Center** retrieves the [Hodie archive and manifest](Distribution/Hodie/) from GitHub. Choose plugins, skills, templates and schedules in the app.
 - BYO models & providers, voice dictation, on-device connectors with per-dataset privacy switches, alternate app icons, iOS 26 Liquid Glass, EN / 简 / 繁 / FR.
 
 ## Architecture
 
-```
-┌──────────────────────────── Hodie (this repo; engineering codename OneDay) ────────────────────────────┐
-│ Sources/OneDayApp     SwiftUI app: connect, chat, hub, feed/ideas, files,  │
-│                       settings, appearance                                  │
-│ Sources/OneDayCore    API models, SSE/run events, transport, kit parser    │
-│ Sources/OneDayDesign  design tokens & shared components (values = tokens)  │
-│ Sources/OneDayWidgets widgets                                               │
-│ App/Resources         asset catalogs + hermes-kit-cn zip                    │
-│ hermes-native-skills-cn/  deployment-kit mother files (skills, prompts)     │
-└──────────────────────────────────┬─────────────────────────────────────────┘
-                                   │ HTTPS: dashboard session + gateway API
-┌──────────────────────────────────▼─────────────────────────────────────────┐
-│ Hermes server (self-hosted) — gateway :8642, dashboard :9119               │
-│ agent turns · sessions · tools · cron (stock Hermes, unpatched)            │
-│ OneDay plugin (/api/plugins/oneday/…): feed · ideas · inbox · memory · …   │
-└────────────────────────────────────────────────────────────────────────────┘
-```
-
-Chat rendering is segment-based: narration, tool calls, and the final answer seal into ordered segments as the turn streams, so history and live view share one ordering. Design decisions are recorded as numbered sections in [`docs/DESIGN-V4.md`](docs/DESIGN-V4.md) and cited from code comments.
+| Component | Responsibility |
+|---|---|
+| `Sources/OneDayApp` | Login, outbox, chat, Hub, settings and native message layout |
+| `Sources/OneDayCore` | Session Authority events, receipts, busy-send policy and row projection |
+| `Sources/OneDayDesign` and `Sources/OneDayWidgets` | Shared UI and widgets |
+| `hermes-native-skills-cn` and `plugin/oneday` | Sources for the Hodie deployment kit |
 
 ## Server contract
 
-OneDay runs on **official stock Hermes, pinned to a release tag (currently v1.0.2), plus one OneDay plugin** (`plugin/oneday`, identifier `yyyyymmmmm/oneday-app/plugin/oneday`). No Hermes source changes, no patches, no custom image; every OneDay product surface lives in the plugin namespace `/api/plugins/oneday/…`. Each user has a private instance and data volume. [Backend setup](backend/README.md)
+Sign in to the [Hermes Dashboard](backend/README.md). The app obtains a one-time ticket and opens `/api/ws`. After `gateway.ready` confirms Session Authority and `client.hello` succeeds, the app can create or resume a session. Ordinary sends use `prompt.submit` and recover with `prompt.receipt`. Eligible corrections use `session.redirect`.
 
-The full surface is in [`docs/API-SURFACE.md`](docs/API-SURFACE.md); the load-bearing contracts:
+The Hodie plugin adds feed, ideas, inbox, activity, memory and other features under `/api/plugins/oneday/`. Its `context` route advertises availability. Core chat runs directly through the Dashboard.
 
-- **Auth** — stock dashboard basic auth plus a one-time WS ticket. The app never silently takes the gateway key; the gateway Bearer is only a user-supplied key.
-- **Chat** — upstream canonical WS (`/api/ws`, `submission_id` idempotency, native steer/stop/resolve-unknown verbs); the app keeps the outbox/ledger/unknown-state handling and only swaps the delivery port.
-- **Capability preflight** — `GET /api/plugins/oneday/context` returns `pluginVersion`, `identifier`, the `minAppVersion` / `recommendedAppVersion` / `compatibleHermes` gate, `features`, and `unavailable` reason codes. A 404 means the plugin is not installed/enabled: the app offers in-app installation instead of failing silently.
-- **Feed, ideas, inbox, memory, activity** — OneDay plugin surfaces (plugin_db SQLite, native cron + plugin tools for generation). The client is a renderer plus actions.
+[Interface map](docs/API-SURFACE.md) · [Chat turn contract](docs/chat-turn-contract.md) · [Rendering](docs/spec/03-segmentation.md)
 
 ## Quick start
 
-1. Deploy stock Hermes (pinned tag) using the [backend setup guide](backend/README.md), then install the OneDay plugin — one command on the host, or let the app install it for you after first connect:
+1. Deploy stock Hermes using the [backend setup guide](backend/README.md).
 
-```sh
-hermes plugins install yyyyymmmmm/oneday-app/plugin/oneday --enable
-curl -fsS https://YOUR_HOST/health
-```
 2. Build Hodie:
 
 ```sh
 tuist install && tuist generate   # Xcode 26 + Tuist; scheme OneDayApp
 ```
 
-3. Choose **Password login**, enter the server URL and dashboard credentials, then connect. Choose the demo on the login screen to explore without a server.
-4. Optional: **Settings → search for 部署包** for the CN kit.
+3. Enter the Dashboard HTTPS address and credentials. Choose the demo to explore without a server.
+4. Optional: **Settings → 部署中心** for the CN kit.
 
 **Full path:** [Getting started](docs/getting-started.md) · [Deploy](docs/deploy.md)
 
 ## Building & releasing
 
-- **Per package: merge + build, ship.** A package is merged, built (Debug/Release), packaged as an unsigned IPA, and verified against the IPA itself (version/build, alternate icons, permission strings, binary marker) before delivery. The full test suite runs on a regular cadence, not as a per-package gate.
+- Verify the installed build against the [device checklist](docs/lifecycle-acceptance-checklist.md). Record the signing configuration when testing notifications.
 - Version lives in `Project.swift` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`, mirrored into Info.plist values) — bump in its own commit.
-- Release checklist, real-device acceptance, and the known build traps (Tuist plist corruption, never restoring `Derived/` between generate and packaging, counting tests from xcresult bundles) are in [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md). Rollback: [`docs/release-rollback-runbook.md`](docs/release-rollback-runbook.md).
+- Release checklist, real-device acceptance, and checks for generated Info.plist metadata and test results are in [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md). Rollback: [`docs/release-rollback-runbook.md`](docs/release-rollback-runbook.md).
 
 ## Branch discipline
 
 - `main` is the only long-lived branch; it always builds.
 - Work happens on short-lived `work/<topic>` branches in separate git worktrees — **one writer per branch**, parallel lines never share a worktree.
 - Merge to `main` only on green build; delete the branch and its worktree after merging. No branch outlives its package.
-- Hermes itself is never patched: server-side OneDay features land in the plugin (`plugin/oneday`); upgrades move the pinned stock tag and re-run the parity audit.
+- Hermes itself is never patched: server-side Hodie features land in the plugin (`plugin/oneday`); upgrades move the pinned stock tag and re-run the parity audit.
 
 ## Documentation
 
@@ -109,7 +79,7 @@ tuist install && tuist generate   # Xcode 26 + Tuist; scheme OneDayApp
 | [Deploy](docs/deploy.md) | Hermes + App + Quick Deploy kit |
 | [API surface](docs/API-SURFACE.md) | Client ↔ Hermes contracts |
 | [Maintenance](docs/MAINTENANCE.md) | Release checklist, acceptance, build traps |
-| [Release / rollback](docs/release-rollback-runbook.md) | Flags, IPA, server rollback |
+| [Release / rollback](docs/release-rollback-runbook.md) | Recovery, IPA and server rollback |
 | [Privacy](docs/PRIVACY-POLICY.md) · [Agreement](docs/USER-AGREEMENT.md) | Legal (ZH) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build for contributors |
 | [hermes-native-skills-cn/](hermes-native-skills-cn/) | Kit source + [5-min ZH quickstart](hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) |

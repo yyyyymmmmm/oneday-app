@@ -1,28 +1,14 @@
-# iOS 远程通知（sealed 信封口径）
+# iOS 远程通知
 
-登记与发送端都在 OneDay 插件（`plugin/oneday/`），官方原装 Hermes 不打补丁。
-登记路由：`PUT/DELETE /api/plugins/oneday/push/devices/{installation_uuid}`
-（插件 SQLite 存储，DELETE 撤销并清令牌）。回执 `sender_available` 按真实
-配置返回：relay 与封缄钥匙都配齐才为 `true`，否则 `false` 且
-`delivery_status` 给原因码（`relay_not_configured` / `seal_key_missing`），
-不再有硬编码桩。
+**个人签名构建不启用 APNs 远程通知。** 聊天、前台重连和历史核对使用 Dashboard 会话。仅验证聊天时无需准备推送证书或部署中继。
 
-## Sealed 信封与 relay 契约
+## 带推送权限的构建
 
-- 插件发送时把 `{title, body}` 用 AES-256-GCM 封缄（钥匙
-  `ONEDAY_PUSH_SEAL_KEY`，base64 的 32 字节；AAD = installation id），
-  信封格式 `{v:1, alg:"AES-256-GCM", nonce, ciphertext, tag}`（base64）。
-- 插件只把信封交给自营 relay：`POST {ONEDAY_PUSH_RELAY_URL}/v1/push`，
-  体 `{installation, envelope}`。relay 只见密文，看不到标题/正文。
-- APNs 钥匙集中在 relay；relay 持 installation→device token 映射与封缄
-  钥匙的解封端，解封后组 APNs payload 投递。Apple 与 relay 之间只有
-  占位/密文口径以 relay 实现为准，插件侧不直连 APNs、不持 APNs 钥匙。
-- 发送端只有插件内工具 `oneday_push_send`（无 REST 发送路由）。
+签名需要支持 Push Notifications。`ONEDAY_APNS_ENTITLEMENTS` 指定授权文件，`ONEDAY_APNS_ENVIRONMENT` 与签名中的 `aps-environment` 保持一致。客户端优先读取描述文件，发行包无描述文件时读取 `OneDayAPNSEnvironment`。
 
-客户端登记时机、付费签名构建的 Push Notifications 能力与
-`ONEDAY_APNS_ENTITLEMENTS` / `ONEDAY_APNS_ENVIRONMENT` 设置不变（见 git
-历史旧版说明）；向插件登记成功只说明服务器已保存设备记录。
+1. App 通过 Dashboard 登录，使用 `PUT /api/plugins/oneday/push/devices/{installation_uuid}` 登记设备。注销使用同一路径的 `DELETE`。登记记录只说明服务器已保存设备信息。
+2. 插件检查 `ONEDAY_PUSH_RELAY_URL` 和 `ONEDAY_PUSH_SEAL_KEY`。缺少配置时返回 `relay_not_configured` 或 `seal_key_missing`。
+3. 插件使用 AES-256-GCM 封装发往中继的数据。密钥配置值为 32 字节密钥的 Base64 编码，附加认证数据为安装标识。中继通过 `/v1/register` 接收登记，通过 `/v1/push` 接收推送，并在中继进程内解密。
+4. [中继](../relay/README.md)把载荷交给 `ONEDAY_APNS_SENDER_CMD`。未配置发送程序时返回 503。发送程序返回成功和手机锁屏收到通知需要分别验证。
 
-relay 本体已建（`relay/relay.py`，stdlib，封缄登记/投递、APNs 发送经 `ONEDAY_APNS_SENDER_CMD` 外接、未配时 503 明说不假送达，单测绿）。
-未验证明说：真机 APNs 送达（锁屏可达、relay 只见密文的线上实证）待真机
-验收，本期只有插件侧封缄/解封与登记的单测证据，不冒充已送达。
+实现见 [PushRegistrationStore](../Sources/OneDayApp/PushRegistrationStore.swift)、[插件](../plugin/oneday/core.py) 与[中继](../relay/relay.py)。

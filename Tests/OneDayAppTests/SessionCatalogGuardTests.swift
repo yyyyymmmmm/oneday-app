@@ -438,10 +438,6 @@ final class SessionMessageFetchRecorder: @unchecked Sendable {
 }
 
 struct ScriptedSessionsClient: HermesClientProtocol {
-    func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
     /// 页脚本（键＝"archived|offset"）：只 serverSessionsPage
     /// 查它，其余方法恒抛 unreachable（与 FailingHermesClient
     /// 同口径）。本桩由 FailingHermesClient 机械变换生成——
@@ -488,6 +484,8 @@ struct ScriptedSessionsClient: HermesClientProtocol {
     /// 消息拉取计数器（§331）：在场时分页/全量调用
     /// 各计一次，缺席不计数
     var messageFetchRecorder: SessionMessageFetchRecorder?
+    /// 在消息页返回前模拟本地线程被删除、改绑或被另一条同步链更新。
+    var beforeMessagePageResponse: (@MainActor @Sendable (String, Int) -> Void)?
 
     func health(config: ServerConfig) async throws -> HealthResponse {
         if let scriptedHealth { return scriptedHealth }
@@ -514,20 +512,7 @@ struct ScriptedSessionsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func models(config: ServerConfig, apiKey: String) async throws -> [String] {
-        if let scriptedModels { return scriptedModels }
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func capabilities(config: ServerConfig, apiKey: String) async throws -> CapabilitiesResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func settingsRegistry(config: ServerConfig) async throws -> SettingsRegistryResponse {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func healthDetailed(config: ServerConfig, apiKey: String) async throws -> HealthDetailedResponse {
         throw HermesError.unreachable("离线桩")
     }
 
@@ -699,16 +684,6 @@ struct ScriptedSessionsClient: HermesClientProtocol {
         )
     }
 
-    func updateServerSessionModel(config: ServerConfig, id: String, model: String) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
-    func updateServerSessionModel(
-        config: ServerConfig, apiKey: String?, id: String, model: String
-    ) async throws {
-        throw HermesError.unreachable("离线桩")
-    }
-
     func sessionMessages(config: ServerConfig, id: String) async throws -> [SessionMessage] {
         messageFetchRecorder?.recordFull()
         if let messages = scriptedFullMessages[id] { return messages }
@@ -720,6 +695,7 @@ struct ScriptedSessionsClient: HermesClientProtocol {
         afterRowID: Int?
     ) async throws -> [SessionMessage] {
         messageFetchRecorder?.recordPage()
+        await beforeMessagePageResponse?(id, offset)
         let key = "\(id)|\(offset)"
         if let error = scriptedMessagePageErrors[key] { throw error }
         if let messages = scriptedMessagePages[key] { return messages }
@@ -989,10 +965,6 @@ struct ScriptedSessionsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func routeProbe(config: ServerConfig, apiKey: String?, path: String) async -> RouteProbeResult? {
-        nil
-    }
-
     func pairingList(config: ServerConfig) async throws -> PairingListResponse {
         throw HermesError.unreachable("离线桩")
     }
@@ -1040,11 +1012,11 @@ struct ScriptedSessionsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func setReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
+    func setReaction(config: ServerConfig, sessionID: String, rowID: Int, emoji: String) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 
-    func clearReaction(config: ServerConfig, apiKey: String, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
+    func clearReaction(config: ServerConfig, sessionID: String, rowID: Int) async throws -> ReactionUpdate {
         throw HermesError.unreachable("离线桩")
     }
 

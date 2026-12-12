@@ -11,6 +11,66 @@ import SwiftData
 /// 具卡 role="tool" 不进发送上下文（send 组装只
 /// 取 user/assistant 正文）。
 enum SessionHistoryInserter {
+    /// One instance belongs to one thread/import walk. Call IDs can recur
+    /// across turns. Old tools without owners are read in place, never edited.
+    final class ToolTurnIndex {
+        private var userByRow: [Int: UUID] = [:]
+        private var userDates: [Date: Set<UUID>] = [:]
+        private var calls: [UUID: Set<String>] = [:]
+        private var ownerless: [String: Set<Date>] = [:]
+
+        init(_ entries: [ChatEntry]) {
+            for entry in entries {
+                if entry.startsChatTurn {
+                    registerUser(entry)
+                } else if entry.role == "tool", let id = entry.toolCard?.id,
+                          entry.turnPartRole?.hasPrefix("partial") != true {
+                    if let owner = entry.turnOwnerID {
+                        calls[owner, default: []].insert(id)
+                    } else {
+                        ownerless[id, default: []].insert(entry.createdAt)
+                    }
+                }
+            }
+        }
+
+        func registerUser(_ user: ChatEntry) {
+            guard user.startsChatTurn else { return }
+            if let row = user.serverRowID { userByRow[row] = user.id }
+            userDates[user.createdAt, default: []].insert(user.id)
+        }
+
+        private func owner(at date: Date) -> UUID? {
+            guard let boundary = userDates.keys.filter({ $0 <= date }).max(),
+                  let ids = userDates[boundary], ids.count == 1 else { return nil }
+            return ids.first
+        }
+
+        func owner(for item: SessionHistoryImport.RichItem, pageOwner: UUID?) -> UUID? {
+            if let row = item.toolTurnRowID { return userByRow[row] }
+            if let pageOwner { return pageOwner }
+            // A page can begin halfway through a turn.
+            if let source = item.toolSourceRowID,
+               let userRow = userByRow.keys.filter({ $0 < source }).max() {
+                return userByRow[userRow]
+            }
+            return item.date.flatMap { owner(at: $0) }
+        }
+
+        func userID(row: Int) -> UUID? { userByRow[row] }
+
+        func admit(_ card: ToolCard, ownerID: UUID?, date: Date?) -> Bool {
+            guard !card.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+            guard let ownerID else {
+                // With no reliable boundary match only the exact timestamp.
+                guard let date else { return true }
+                return ownerless[card.id, default: []].insert(date).inserted
+            }
+            guard calls[ownerID, default: []].insert(card.id).inserted else { return false }
+            return ownerless[card.id]?.contains(where: { owner(at: $0) == ownerID }) != true
+        }
+    }
+
     /// 同一线程的 user 服务端行号唯一。优先保留本机发送对象及其草稿/发件箱身份。
     static func repairUserImageRows(in thread: ChatThread, context: ModelContext) {
         var rows: [Int: ChatEntry] = [:]
@@ -40,8 +100,12 @@ enum SessionHistoryInserter {
     }
 
     /// 先按行号合并最新版本，再处理正文、附件与选项；已缓存的普通气泡也服从 hidden。
+    @MainActor
     static func visiblePage(_ messages: [SessionMessage], thread: ChatThread, context: ModelContext) -> [SessionMessage] {
         let visible = SessionHistoryImport.visibleTranscript(messages)
+        // Bind inline file metadata before rendering the same page, including
+        // searches and reconnects. Do not enqueue an unowned cross-account task.
+        DeliveryStore.shared.ingest(visible.flatMap(\.attachments))
         let hidden = hiddenRowIDs(messages: messages, visible: visible)
         if deleteHiddenEntries(
             hidden, entries: thread.entries, context: context
@@ -81,18 +145,12 @@ enum SessionHistoryInserter {
     }
 
     /// 首次导入同样先执行可见性规则。
-    @discardableResult
+    @MainActor @discardableResult
     static func insert(
         messages: [SessionMessage], into thread: ChatThread,
         context: ModelContext
     ) -> Int {
         let visible = visiblePage(messages, thread: thread, context: context)
-        let attachments = visible.flatMap(\.attachments)
-        if !attachments.isEmpty {
-            Task { @MainActor in
-                DeliveryStore.shared.ingest(attachments)
-            }
-        }
         return insert(
             items: SessionHistoryImport.richItems(from: visible),
             into: thread, context: context
@@ -105,29 +163,41 @@ enum SessionHistoryInserter {
     static func insert(
         items: [SessionHistoryImport.RichItem],
         into thread: ChatThread, context: ModelContext,
-        knownUserRowIDs: Set<Int>? = nil
+        knownRowIDs: Set<Int>? = nil
     ) -> Int {
         insertReturningEntries(
             items: items, into: thread, context: context,
-            knownUserRowIDs: knownUserRowIDs
+            knownRowIDs: knownRowIDs
         ).count
     }
 
     /// 同上并返回新落条目（分页回补跨页维护本地快
     /// 照/索引，不再每页重读 thread.entries 关系）。
-    /// knownUserRowIDs：调用方已维护的 user 行号集，
+    /// knownRowIDs：调用方已维护的消息行号集，
     /// 免每页全表扫一遍判重；缺席时现场组装（旧口
     /// 径）
     @discardableResult
     static func insertReturningEntries(
         items: [SessionHistoryImport.RichItem],
         into thread: ChatThread, context: ModelContext,
-        knownUserRowIDs: Set<Int>? = nil
+        knownRowIDs: Set<Int>? = nil,
+        toolIndex: ToolTurnIndex? = nil
     ) -> [ChatEntry] {
-        var knownUsers = knownUserRowIDs ?? Set(thread.entries.compactMap { $0.role == "user" ? $0.serverRowID : nil })
+        let tools = items.contains(where: { $0.toolCard != nil })
+            ? (toolIndex ?? ToolTurnIndex(thread.entries)) : toolIndex
+        var pageOwner: UUID?
+        var knownRows = knownRowIDs ?? Set(thread.entries.compactMap(\.serverRowID))
         var inserted: [ChatEntry] = []
         for item in items {
-            if item.role == "user", let id = item.serverRowID, !knownUsers.insert(id).inserted { continue }
+            if let id = item.serverRowID, !knownRows.insert(id).inserted {
+                if item.role == "user", !item.isSteer { pageOwner = tools?.userID(row: id) }
+                continue
+            }
+            var ownerID: UUID?
+            if let card = item.toolCard, let tools {
+                ownerID = tools.owner(for: item, pageOwner: pageOwner)
+                guard tools.admit(card, ownerID: ownerID, date: item.date) else { continue }
+            }
             let chatEntry = ChatEntry(
                 role: item.role, content: item.content,
                 thread: thread, sourceQuote: item.sourceQuote,
@@ -143,6 +213,14 @@ enum SessionHistoryInserter {
             // 与真源镜像随条目出生即在位，呈现构建时
             // 同步已知、无异步补钉翻转）
             chatEntry.serverRowID = item.serverRowID
+            if item.isSteer { chatEntry.turnPartRole = "steer" }
+            if item.toolCard != nil {
+                chatEntry.turnOwnerID = ownerID
+                chatEntry.turnPartRole = "tool"
+            } else if chatEntry.startsChatTurn {
+                tools?.registerUser(chatEntry)
+                pageOwner = chatEntry.id
+            }
             // 收敛包（P3-1）：引用槽位随落盘回填——
             // 正文已是拆净的干净正文，引用走槽位呈
             // 现，不再把线格式原文直写 content
@@ -523,6 +601,33 @@ enum HistoryPullOutcome: Equatable {
     case failed
 }
 
+/// 请求只属于发起时的账号、模型上下文和服务器会话。切换前台线程不影响
+/// 仍然有效的后台回补，退出账号、删除线程或重新绑定会话则丢弃在途结果。
+@MainActor
+struct SessionHistoryTarget {
+    private let account: UUID
+    private let appState: AppState
+    private let thread: ChatThread
+    private let context: ModelContext
+    let sessionID: String
+
+    init?(appState: AppState, thread: ChatThread, context: ModelContext) {
+        guard !Task.isCancelled, appState.config != nil, thread.modelContext === context,
+              !thread.isDeleted, let sessionID = thread.serverSessionID,
+              !sessionID.isEmpty else { return nil }
+        self.account = appState.accountGeneration
+        self.appState = appState
+        self.thread = thread
+        self.context = context
+        self.sessionID = sessionID
+    }
+
+    var isCurrent: Bool {
+        !Task.isCancelled && appState.accountGeneration == account && appState.config != nil
+            && thread.modelContext === context && !thread.isDeleted && thread.serverSessionID == sessionID
+    }
+}
+
 /// 服务端历史后台回补（根治版包 2，DESIGN §331）：
 /// §190 大厂对位——历史是渐进补齐的后台义务、不
 /// 是打开/发送的前置（Muse／ChatGPT 同形态：
@@ -544,9 +649,6 @@ final class SessionHistoryBackfiller {
         self.appState = appState
     }
 
-    /// 回补一轮。调用方负责触发时机与防重入（同一
-    /// 线程同时只许一轮）；本函数只管拉与落
-    @discardableResult
     /// 选择框播种收尾（§441）：候选行已落本地线
     /// 程且其后无 user 条目才入覆盖层——服务端是
     /// 唯一真源，本机只持瞬态呈现；线程尾位已变
@@ -593,25 +695,24 @@ final class SessionHistoryBackfiller {
         )
     }
 
+    @discardableResult
     func backfill(
         thread: ChatThread, context: ModelContext
     ) async -> HistoryPullOutcome {
-        guard let sessionID = thread.serverSessionID,
-              !sessionID.isEmpty,
-              !SideChatLink.isMergeBucket(sessionID),
-              appState.config != nil
-        else { return .failed }
+        guard let target = SessionHistoryTarget(appState: appState, thread: thread, context: context),
+              !SideChatLink.isMergeBucket(target.sessionID) else { return .failed }
+        let sessionID = target.sessionID
         // 分母先行：回读会话行刷新服务端总数（失败
         // 不拦拉取——总数未知时以分页拉尽判齐）
-        if let session = try? await appState.performAdmin(
+        let session = try? await appState.performAdmin(
             { client, config in
                 try await client.serverSession(
                     config: config, id: sessionID
                 )
             }
-        ) {
-            thread.historyServerCount = session.messageCount ?? 0
-        }
+        )
+        guard target.isCurrent else { return .failed }
+        if let session { thread.historyServerCount = session.messageCount ?? 0 }
         // 5b 走查与增量索引：/messages 无向后游标
         // （口径见 Core HistoryPageWalk 注），offset
         // 翻页的终止/重复页判定收口走查状态机；本地
@@ -625,13 +726,13 @@ final class SessionHistoryBackfiller {
         var localEntries = thread.entries
         var fingerprintCounts: [HistoryFingerprint: Int] = [:]
         var knownRowIDs: Set<Int> = []
-        var knownUserRowIDs: Set<Int> = []
         var unpinnedAssistants: [ChatEntry] = []
+        var toolIndex: SessionHistoryInserter.ToolTurnIndex?
         func rebuildIndex() {
+            toolIndex = nil
             localEntries = thread.entries
             fingerprintCounts = [:]
             knownRowIDs = []
-            knownUserRowIDs = []
             unpinnedAssistants = []
             for entry in localEntries {
                 fingerprintCounts[
@@ -640,9 +741,6 @@ final class SessionHistoryBackfiller {
                 ] += 1
                 if let rowID = entry.serverRowID {
                     knownRowIDs.insert(rowID)
-                    if entry.role == "user" {
-                        knownUserRowIDs.insert(rowID)
-                    }
                 } else if entry.role == "assistant",
                           entry.toolCard == nil,
                           !entry.isSystemAnchored,
@@ -690,6 +788,9 @@ final class SessionHistoryBackfiller {
                     )
                 )
             }.value
+            guard target.isCurrent else { return }
+            // 网络和解析期间，尾同步或实时落定可能已写入同一页。
+            if thread.entries.count != localEntries.count { rebuildIndex() }
             seedCandidate = prep.seed
             let items = prep.items
             // hidden 删除是稀有路：删了就重建索引
@@ -713,7 +814,7 @@ final class SessionHistoryBackfiller {
             for item in items where item.role == "user" {
                 if let rowID = item.serverRowID,
                    newlyPinned.contains(rowID) {
-                    knownUserRowIDs.insert(rowID)
+                    toolIndex = nil
                 }
             }
             // 历史成段二期：指纹含时刻秒，兜底落定
@@ -778,11 +879,14 @@ final class SessionHistoryBackfiller {
                 else { return true }
                 return !knownRowIDs.contains(rowID)
             }
+            if toolIndex == nil, unseen.contains(where: { $0.toolCard != nil }) {
+                toolIndex = SessionHistoryInserter.ToolTurnIndex(localEntries)
+            }
             let inserted = SessionHistoryInserter
                 .insertReturningEntries(
                     items: unseen, into: thread,
                     context: context,
-                    knownUserRowIDs: knownUserRowIDs
+                    knownRowIDs: knownRowIDs, toolIndex: toolIndex
                 )
             localEntries.append(contentsOf: inserted)
             // 索引只增实落条目（批内同行被 insert 判
@@ -794,9 +898,6 @@ final class SessionHistoryBackfiller {
                 ] += 1
                 if let rowID = entry.serverRowID {
                     knownRowIDs.insert(rowID)
-                    if entry.role == "user" {
-                        knownUserRowIDs.insert(rowID)
-                    }
                 }
             }
             pagesIngested += 1
@@ -835,6 +936,7 @@ final class SessionHistoryBackfiller {
             )
         }
         while true {
+            guard target.isCurrent else { return .failed }
             let page: [SessionMessage]
             do {
                 page = try await appState.performAdmin { client, config in
@@ -845,6 +947,7 @@ final class SessionHistoryBackfiller {
                     )
                 }
             } catch {
+                guard target.isCurrent else { return .failed }
                 // 台账 117：分页契约被拒（400 invalid_
                 // pagination）先降级全量——服务端分页
                 // 口径漂移不许让历史回补整轮瘫痪
@@ -858,6 +961,7 @@ final class SessionHistoryBackfiller {
                            )
                        }
                    ) {
+                    guard target.isCurrent else { return .failed }
                     paginationFallbackUsed = true
                     _ = walk.accept(
                         pageIDs: full.map(\.id),
@@ -867,12 +971,14 @@ final class SessionHistoryBackfiller {
                     await ingest(full)
                     break
                 }
+                guard target.isCurrent else { return .failed }
                 // 降级口径：已落部分保留、未同步标记
                 // 在位，整段失败呈现就此退役（§331）
                 thread.historyUnsynced = true
                 finalizeRound()
                 return walk.uniqueCount > 0 ? .partial : .failed
             }
+            guard target.isCurrent else { return .failed }
             // 重复页先判后落：整页已见的页不重复入
             // 库（去重本会全滤掉，但对账/收敛/保存的
             // 全表账照付）——走查终止、按未拉齐收尾
@@ -894,12 +1000,13 @@ final class SessionHistoryBackfiller {
                 // walkStuck 使收尾判 partial 不冒充齐
                 walkStuck = true
             }
-            if walkExhausted { break }
+            if walkExhausted || walkStuck { break }
         }
         // 拉齐判据：唯一处理量对齐已知总数；总数未
         // 知时以短页拉尽为准。重复页卡死且未对齐＝
         // partial（保持未同步、下轮再对账），不许
         // 按页长累加冒充拉齐
+        guard target.isCurrent else { return .failed }
         let complete = thread.historyServerCount > 0
             ? walk.uniqueCount >= thread.historyServerCount
             : walkExhausted && !walkStuck
@@ -921,11 +1028,9 @@ final class SessionHistoryBackfiller {
     func syncTail(
         thread: ChatThread, context: ModelContext, limit: Int = 20
     ) async -> Int {
-        guard let sessionID = thread.serverSessionID,
-              !sessionID.isEmpty,
-              !SideChatLink.isMergeBucket(sessionID),
-              appState.config != nil
-        else { return 0 }
+        guard let target = SessionHistoryTarget(appState: appState, thread: thread, context: context),
+              !SideChatLink.isMergeBucket(target.sessionID) else { return 0 }
+        let sessionID = target.sessionID
 
         let unverifiedStore = UnverifiedEntryStore.shared
         let hasPendingRepair = thread.entries.contains { entry in
@@ -955,6 +1060,7 @@ final class SessionHistoryBackfiller {
                 )
             }
         } catch {
+            guard target.isCurrent else { return 0 }
             if let hermesError = error as? HermesError,
                hermesError.isPaginationRejected,
                let full = try? await appState.performAdmin({ client, config in
@@ -967,7 +1073,7 @@ final class SessionHistoryBackfiller {
                 return 0
             }
         }
-        guard !page.isEmpty else { return 0 }
+        guard target.isCurrent, !page.isEmpty else { return 0 }
         let ordered = SessionHistoryPagePlanner.chronological(SessionHistoryInserter.visiblePage(page, thread: thread, context: context))
         let seedCandidate = OptionsCardLogic.seedCandidate(in: ordered)
         let items = SessionHistoryImport.richItems(from: ordered)

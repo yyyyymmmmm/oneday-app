@@ -997,8 +997,7 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
         }
     }
 
-    /// 277：Cloud 云电脑卡——单行形态，标题折行
-    /// 是唯一变量（长题 3 行实证）
+    /// 云电脑折叠卡首屏按图标与两行标题的较大值预留高度。
     func testCloudCardFitsComposer() {
         let composer = makeComposer(
             ledger: ChatRowStateLedger()
@@ -1028,25 +1027,15 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
             let expected = composer.cloudCardHeight(
                 parsed, width: contentW
             )
-            XCTAssertEqual(
-                expected, CloudComputerChatPreviewCard.cardHeight,
-                accuracy: 0.5,
-                "Cloud卡·\(form.0)：合成高须对齐 CloudComputerChatPreviewCard.cardHeight"
-            )
-            let fitted = fit(
-                AnyView(
-                    CloudComputerActionCardView(
-                        card: parsed
-                    ) { }
-                    .environment(AppState())
-                    .environment(\.dynamicTypeSize, .large)
+            // 默认折叠，只显示浏览器摘要，点击预览才增加桌面高度。
+            assertFit(
+                "Cloud卡·\(form.0)",
+                view: AnyView(
+                    CloudComputerActionCardView(card: parsed) { }
+                        .environment(AppState())
+                        .environment(\.dynamicTypeSize, .large)
                 ),
-                width: contentW
-            )
-            XCTAssertGreaterThan(fitted, 280, "Cloud卡·\(form.0)：渲染高度有效")
-            XCTAssertLessThanOrEqual(
-                fitted, expected + 1.0,
-                "Cloud卡·\(form.0)：拟合高 \(fitted) 不得溢出预留高 \(expected)"
+                width: contentW, expected: expected
             )
             if form.0 == "短题短详情" {
                 assertRouting(
@@ -1274,8 +1263,9 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
         let path = "/opt/data/cache/images/pic-185.png"
         let entry = ChatEntry(
             role: "assistant",
-            content: "图在下面：\nMEDIA:\(path)",
-            thread: nil
+            // 远端图片现由 remoteImagePaths 给图卡。纯文本中的旧标记只走文件探测。
+            content: "图在下面：",
+            thread: nil, remoteImagePaths: [path]
         )
         var unverifiedFacets = ChatNativeRowFacets()
         unverifiedFacets.fileExistences = [:]
@@ -1301,6 +1291,7 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
         let hMissing = missing.entryHeight(
             entry, dividerText: nil
         )
+        XCTAssertGreaterThanOrEqual(hExists, ChatImageSizing.cardHeight)
         XCTAssertEqual(
             hUnverified, hExists, accuracy: 0.5,
             "未定态行高须＝确证存在态（占位不翻转），"
@@ -1511,6 +1502,28 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
         ]
     }
 
+    // 每轮 14 个条目。terminal 与检索回告合入同一过程行，审批锚点仍占历史行。
+    private let cycleCount = 3
+    private let rowsPerCycle = 13
+
+    private func checkGaps(
+        in vc: ChatRootViewController,
+        frame: (Int) throws -> CGRect
+    ) throws {
+        let processPrefix = ChatRowBuilder.processKey(token: "")
+        XCTAssertEqual(vc.testSnapshotKeyOrder.filter { $0.hasPrefix(processPrefix) }.count, cycleCount)
+        for cycle in 0..<cycleCount {
+            // 用户与回答、跨卡片使用轮间距，连续正文使用组内距。
+            for offset in [0, 2, 4, 5, 7, 11] {
+                let index = cycle * rowsPerCycle + offset
+                let gap = try frame(index + 1).minY - frame(index).maxY
+                let expected = (offset == 4 || offset == 5)
+                    ? OneDayMetrics.chatGroupGap : OneDayMetrics.chatTurnGap
+                XCTAssertEqual(gap, expected, accuracy: 2, "行 \(index) 间距不符")
+            }
+        }
+    }
+
     private func assembleSeededPage(
         entryCount: inout Int
     ) throws {
@@ -1528,7 +1541,7 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
         let thread = ChatThread(title: "主线")
         context.insert(thread)
         var total = 0
-        for cycle in 0..<3 {
+        for cycle in 0..<cycleCount {
             for entry in facetEntries(
                 thread: thread, cycle: cycle
             ) {
@@ -1543,6 +1556,7 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
             client: DemoHermesClient(), demoMode: .connected
         )
         appState.router.drawerThreadSelection = thread.id
+        appState.chatProcessVisibility = .init(showReasoning: true, showToolProgress: true)
         let host = UIHostingController(
             rootView: ChatView(overviewStore: nil)
                 .environment(appState)
@@ -1684,17 +1698,8 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
         }
         var entryCount = 0
         try assembleSeededPage(entryCount: &entryCount)
-        // 行集口径（清扫改钉，2026-11-30）：审批条
-        // 目已移出聊天列表、固定于输入栏上方审批坞
-        // （2026-11-24 定版），每轮 1 条共 3 条不占
-        // 列表行、审批区行亦不占行；回告条目以
-        // trace-group 行在列（键序实测对账）
-        // 2026-12-05 口径更新（测试口径更新线）：思
-        // 考呈现二修后思考块移出气泡——带思考的条目
-        // 落定后多一行过程摘要行，每轮 +1 共 +3，
-        // 与审批出列 −3 相抵（306 树实跑对账：期望
-        // 39、实测 42）
-        let expectedSections = entryCount - 3 + 3
+        XCTAssertEqual(entryCount, 14 * cycleCount)
+        let expectedSections = cycleCount * rowsPerCycle
 
         var controller: ChatRootViewController?
         let mounted = waitUntil {
@@ -1782,28 +1787,7 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
                 "行 \(index) 帧高须＝采用高（布局零修正）"
             )
         }
-        // 间隙抽样（2026-12-05 口径更新）：现行原生
-        // 列表间隙双令牌——同组连排 chatGroupGap、
-        // 轮间 chatTurnGap；旧「24＝spacingL」口径随
-        // 旧装配退役。抽样点按 42 行新行序逐点对位
-        // （306 树实跑：组内点 5/33 实测 4、轮间点
-        // 0/13/20 实测 10）
-        let gapExpectations: [Int: CGFloat] = [
-            0: OneDayMetrics.chatTurnGap,
-            5: OneDayMetrics.chatGroupGap,
-            13: OneDayMetrics.chatTurnGap,
-            20: OneDayMetrics.chatTurnGap,
-            33: OneDayMetrics.chatGroupGap,
-            expectedSections - 2: OneDayMetrics.chatTurnGap,
-        ]
-        for index in [0, 5, 13, 20, 33, expectedSections - 2] {
-            let gap = try frame(at: index + 1).minY
-                - frame(at: index).maxY
-            XCTAssertEqual(
-                gap, gapExpectations[index] ?? OneDayMetrics.chatTurnGap, accuracy: 2.0,
-                "行 \(index) 的组内／组间间距错误，实测 \(gap)"
-            )
-        }
+        try checkGaps(in: vc, frame: frame(at:))
 
         // 连续小步滚动（断言窗）：自底向顶、再回
         // 底（≈40pt 一步、每 5 步部分 drain 一
@@ -1892,9 +1876,8 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
         }
         var entryCount = 0
         try assembleSeededPage(entryCount: &entryCount)
-        // 行集口径同主例改钉：审批出列 −3、思考摘
-        // 要行 +3（2026-12-05 口径更新，同主例注）
-        let expectedRows = entryCount - 3 + 3
+        XCTAssertEqual(entryCount, 14 * cycleCount)
+        let expectedRows = cycleCount * rowsPerCycle
 
         var controller: ChatRootViewController?
         let mounted = waitUntil {
@@ -1974,24 +1957,7 @@ final class ChatNativeRowHeightProductionChainTests: XCTestCase {
                 "行 \(index) 帧高须＝采用高（单 section 布局零修正）"
             )
         }
-        // 间隙抽样口径同主例（2026-12-05 更新）：
-        // 组内 chatGroupGap、轮间 chatTurnGap
-        let gapExpectations: [Int: CGFloat] = [
-            0: OneDayMetrics.chatTurnGap,
-            5: OneDayMetrics.chatGroupGap,
-            13: OneDayMetrics.chatTurnGap,
-            20: OneDayMetrics.chatTurnGap,
-            33: OneDayMetrics.chatGroupGap,
-            expectedRows - 2: OneDayMetrics.chatTurnGap,
-        ]
-        for index in [0, 5, 13, 20, 33, expectedRows - 2] {
-            let gap = try frame(at: index + 1).minY
-                - frame(at: index).maxY
-            XCTAssertEqual(
-                gap, gapExpectations[index] ?? OneDayMetrics.chatTurnGap, accuracy: 2.0,
-                "行 \(index) 的组内／组间间距错误，实测 \(gap)"
-            )
-        }
+        try checkGaps(in: vc, frame: frame(at:))
 
         let steadySize = cv.contentSize
         let passesBefore = vc.testSectionProviderCallCount

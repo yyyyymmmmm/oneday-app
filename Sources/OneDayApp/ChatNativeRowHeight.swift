@@ -349,49 +349,31 @@ struct ChatNativeRowHeightComposer {
             + CGFloat(lines - 1) * step
     }
 
-    /// 直播过程区限高（2026-12-06 DeepSeek 同式）：
-    /// 约四行脚注——思考原文再长也在区内贴底滚动，
-    /// 行高取 min(自然高, 本值)；落定折叠不受限
-    var liveProcessMaxHeight: CGFloat {
-        swiftLineHeight(plainFont(.footnote)) * 4
-    }
-
-    /// 过程原地展开区高（2026-12-05 DeepSeek 式）：
-    /// 与 ProcessInlineContentView 几何逐项同源——
-    /// 头行下 spacingXS 由行构造点加，本式只算展开
-    /// 区本体（左竖线＋灰字分段）。摘要就绪时节数
-    /// 组替思考原文、工具步同列在后，与呈现同判。
-    /// 超 150pt 封顶（2026-12-06 块内滚动，量测与
-    /// 视图同 cap，托管回报纠到同一实测高）。
-    /// 托管尺寸回报随后纠到实测高，本式管首帧不跳。
-    /// thoughtAsPlaceholder：直播占位口径——思考步
-    /// 只按一行占位量高（与步块占位渲染同口径），
-    /// 思考原文再长也不改展开区行高；落定调用不传
+    /// 预估和托管共用字号、可见高度及列宽，避免展开后跳动。
     func processInlineContentHeight(
-        steps: [ProcessInlineStep],
-        thoughtAsPlaceholder: Bool = false
+        steps: [ProcessInlineStep], viewportHeight: CGFloat = 0
     ) -> CGFloat {
         let textWidth = contentWidth
             - OneDayMetrics.bubblePaddingH
-            - OneDayMetrics.spacingSM - 1
+            - OneDayMetrics.spacingSM - ProcessInlineMetrics.latestGutter
         func paragraphHeight(
             _ text: String, width: CGFloat, semibold: Bool = false
         ) -> CGFloat {
             let measured = semibold
                 ? weightedHeight(
-                    text, .footnote, .semibold, width: width
+                    text, .subheadline, .semibold, width: width
                 )
-                : plainHeight(text, .footnote, width: width)
+                : plainHeight(text, .subheadline, width: width)
             let font = semibold
-                ? weightedFont(.footnote, .semibold)
-                : plainFont(.footnote)
+                ? weightedFont(.subheadline, .semibold)
+                : plainFont(.subheadline)
             let lines = max(
                 1,
-                Int((measured / spec(.footnote)).rounded())
+                Int((measured / spec(.subheadline)).rounded())
             )
             return swiftTextHeight(
                 measured: measured,
-                stepStyle: .footnote,
+                stepStyle: .subheadline,
                 firstLineFont: font
             ) + CGFloat(lines - 1) * 2
         }
@@ -408,7 +390,7 @@ struct ChatNativeRowHeightComposer {
             let paragraphs = ProcessInlineStepBlock
                 .paragraphs(text)
             guard !paragraphs.isEmpty else {
-                return swiftLineHeight(plainFont(.footnote))
+                return swiftLineHeight(plainFont(.subheadline))
             }
             return paragraphs.reduce(0) {
                 $0 + paragraphHeight($1, width: width)
@@ -422,10 +404,10 @@ struct ChatNativeRowHeightComposer {
                 - OneDayMetrics.spacingS
             var height = swiftTextHeight(
                 measured: plainHeight(
-                    step.text, .footnote, width: innerWidth
+                    step.text, .subheadline, width: innerWidth
                 ),
-                stepStyle: .footnote,
-                firstLineFont: plainFont(.footnote)
+                stepStyle: .subheadline,
+                firstLineFont: plainFont(.subheadline)
             )
             if let detail = step.detail, !detail.isEmpty {
                 let measured = plainHeight(
@@ -450,27 +432,19 @@ struct ChatNativeRowHeightComposer {
             for step in steps {
                 switch step.kind {
                 case .thought:
-                    // 直播占位口径只占一行；落定（原文/
-                    // 摘要替身）仍按全文量高
-                    blocks.append(
-                        thoughtAsPlaceholder
-                            ? swiftLineHeight(plainFont(.footnote))
-                            : thoughtHeight(step.text, indented: true)
-                    )
+                    blocks.append(thoughtHeight(step.text, indented: true))
                 case .progress:
                     blocks.append(progressHeight(step))
                 }
             }
         }
-        // 与视图同 cap：展开区可见高上限 150pt（参
-        // 考 App 实测），超了块内滚动，量测不许再长。
         return min(
             ceil(
                 blocks.reduce(0, +)
                     + OneDayMetrics.spacingM
                     * CGFloat(max(blocks.count - 1, 0))
             ),
-            ProcessInlineContentView.maxVisibleHeight
+            ProcessInlineMetrics.limit(viewport: viewportHeight, lineHeight: plainFont(.subheadline).lineHeight)
         )
     }
 
@@ -872,18 +846,6 @@ struct ChatNativeRowHeightComposer {
         }
     }
 
-    /// 回告卡量测工单（同形；卡面是纯值输入、无
-    /// facet）
-    @MainActor
-    func makeReportMeasureJob(
-        _ item: OverviewNotification,
-        memoKey: String, rowKey: String
-    ) -> ChatNativeRowMeasureJob {
-        makeJob(memoKey: memoKey, rowKey: rowKey) {
-            $0.reportCardHeightUncached(item)
-        }
-    }
-
     /// 工单骨架：环境按本适配器原值带走，后台以
     /// 量测台形态（facets 唯一输入）重建核心执行
     /// 核心闭包——工单内容自此不可变
@@ -986,23 +948,6 @@ struct ChatNativeRowHeightComposer {
         revision.addText(card.result)
         revision.addFlag(card.resultFailed)
         revision.addText(card.arguments)
-        return revisionDigest(revision)
-    }
-
-    /// 回告卡结构化摘要（同 cardDigest 口径）：
-    /// 字段集＝OverviewNotification 全字段
-    private static func reportDigest(
-        _ item: OverviewNotification
-    ) -> String {
-        var revision = ChatNativeRowRevision()
-        revision.addText(item.id)
-        revision.addText(item.kind)
-        revision.addText(item.title)
-        revision.addText(item.body)
-        revision.addText(item.createdAt)
-        revision.addFlag(item.read)
-        revision.addText(item.refId)
-        revision.addText(item.changeId)
         return revisionDigest(revision)
     }
 
@@ -1142,15 +1087,6 @@ struct ChatNativeRowHeightComposer {
         return facets.localImageDecoded.indices
             .contains(index)
             && facets.localImageDecoded[index]
-    }
-
-    private func facetBusyBadge(
-        for entryID: UUID
-    ) -> String? {
-        if ledger != nil {
-            return BusyModeStore.badge(for: entryID)?.rawValue
-        }
-        return facets.busyBadges[entryID]
     }
 
     private func facetFailureKind(
@@ -1346,9 +1282,6 @@ struct ChatNativeRowHeightComposer {
                 parts.append(
                     "sf\(facetFailureKind(for: entry.id).rawValue)"
                 )
-            }
-            if let badge = facetBusyBadge(for: entry.id) {
-                parts.append("bb\(badge)")
             }
             if !entry.allImageDatas.isEmpty {
                 // 本地图行：任一解出即出卡（与合成
@@ -1828,11 +1761,7 @@ struct ChatNativeRowHeightComposer {
 
     // MARK: - 交付项
 
-    /// AssistantDeliveryItem 高（DeliveryViews 状
-    /// 态机同判）：meta 未到/失败＝紧凑卡片 64pt
-    /// （不再用 0 或 190 造成空白或隐身）、查无＝
-    /// 登记号 .callout、gone＝一行 .callout、
-    /// image＝§130 定高卡 190、其余＝封面卡
+    /// 按 AssistantDeliveryItem 实际呈现的占位、不可用提示、文件卡或图片卡测量。
     func deliveryItemHeight(id: String) -> CGFloat {
         switch facetDeliveryMeta(id) {
         case nil, .failed:
@@ -1856,6 +1785,9 @@ struct ChatNativeRowHeightComposer {
                 // （下载进度条出现时行高 provisional
                 // 纠偏，与结构化 file part 同口径）
                 return 64
+            }
+            guard DeliveryResourceClient.workspacePath(for: meta) != nil else {
+                return plainHeight(AssistantDeliveryItem.notFoundText(for: id), .callout, width: contentWidth)
             }
             if meta.kind == "image" {
                 return ChatImageSizing.cardHeight
@@ -1972,17 +1904,14 @@ struct ChatNativeRowHeightComposer {
         _ card: ToolCard, width: CGFloat
     ) -> CGFloat {
         var fields: [CGFloat] = []
-        if let arguments = card.arguments,
-           !arguments.isEmpty {
+        // 详情初次打开，参数默认仍然折叠，显示摘要与独立的“查看全部参数”按钮。
+        if !card.summary.isEmpty {
             fields.append(toolDetailFieldHeight(
-                text: Self.prettyArguments(arguments),
-                monospaced: true, width: width
+                text: card.summary, monospaced: false, width: width
             ))
-        } else if !card.summary.isEmpty {
-            fields.append(toolDetailFieldHeight(
-                text: card.summary,
-                monospaced: false, width: width
-            ))
+        }
+        if let arguments = card.arguments, !arguments.isEmpty {
+            fields.append(swiftLineHeight(weightedFont(.caption1, .medium)))
         }
         let resultText = card.result.map {
             ToolResultUnwrap.isMeaningless($0)
@@ -2000,29 +1929,8 @@ struct ChatNativeRowHeightComposer {
         return total
     }
 
-    /// 参数详情排版（ToolCardView.prettyArguments
-    /// 同式复刻：JSON 美化、解不出原文）
-    private static func prettyArguments(
-        _ raw: String
-    ) -> String {
-        guard let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization
-                .jsonObject(with: data),
-              let pretty = try? JSONSerialization.data(
-                withJSONObject: object,
-                options: [.prettyPrinted, .sortedKeys,
-                          .withoutEscapingSlashes]
-              ),
-              let text = String(
-                data: pretty, encoding: .utf8
-              )
-        else { return raw }
-        return text
-    }
-
-
     /// ToolCardView 高：plain（组内嵌）无自家内
-    /// 距、独立卡内距 15；展开＋spacingS＋发丝线
+    /// 距、独立卡内距 12；展开＋spacingS＋发丝线
     /// 1＋spacingS＋详情区。
     /// 活动线分支（2026-11-20 结构归位·对话页，
     /// 与 ToolCardView.usesLineForm 同口径）：独
@@ -2048,11 +1956,11 @@ struct ChatNativeRowHeightComposer {
             return total
         }
         var total = toolCardRowHeight(card)
-        if !plain { total += 30 }
+        if !plain { total += 24 }
         if expanded {
             total += OneDayMetrics.spacingS * 2 + 1
             total += toolCardDetailHeight(
-                card, width: width - (plain ? 0 : 30)
+                card, width: width - (plain ? 0 : 24)
             )
         }
         return total
@@ -2411,7 +2319,7 @@ struct ChatNativeRowHeightComposer {
     /// 高＋顶距 1, 问题 subheadline medium 折行
     /// 高)（问文宽＝内宽−图标宽−spacingS）；选项
     /// 列行间 6——每项＝选项文 subheadline 折行
-    /// 高＋纵内距 18（文宽＝内宽−项内距 24−
+    /// 高＋纵内距 18，至少 44（文宽＝内宽−项内距 24−
     /// spacingS−箭头符号宽）
     func clarifyCardHeight(
         _ prompt: ClarifyPromptCard, width: CGFloat
@@ -2444,7 +2352,7 @@ struct ChatNativeRowHeightComposer {
                 - OneDayMetrics.spacingS - arrowWidth
             var choicesHeight: CGFloat = 0
             for choice in prompt.choices {
-                choicesHeight += swiftTextHeight(
+                let labelHeight = swiftTextHeight(
                     measured: plainHeight(
                         choice, .subheadline,
                         width: choiceTextWidth
@@ -2452,6 +2360,7 @@ struct ChatNativeRowHeightComposer {
                     stepStyle: .subheadline,
                     firstLineFont: plainFont(.subheadline)
                 ) + 18
+                choicesHeight += max(OneDayMetrics.minTapTarget, labelHeight)
             }
             if prompt.choices.count > 1 {
                 choicesHeight += 6
@@ -2497,16 +2406,20 @@ struct ChatNativeRowHeightComposer {
         return total
     }
 
-    /// CloudComputerActionCardView 高：与
-    /// CloudComputerChatPreviewCard.cardHeight 同账
-    /// （头 + 180 预览；需要接管时再加通栏按钮）
+    // 浏览器卡默认折叠。标题和副标题合计可高于图标，尤其在大字号下。
+    private var collapsedCloudCardHeight: CGFloat {
+        let labels = swiftLineHeight(weightedFont(.body, .semibold))
+            + 2 + swiftLineHeight(plainFont(.subheadline))
+        return 24 + max(36, labels)
+    }
+
     func cloudCardHeight(
         _ card: CloudComputerActionCard, width: CGFloat
     ) -> CGFloat {
         _ = width
         _ = card
         // a11y H2 折叠：卡面默认收起为 60pt 单行，接管钮行内，展开态由视图自布局
-        return CloudComputerChatPreviewCard.cardHeight
+        return collapsedCloudCardHeight
     }
 
     /// CodeExecutionCardView 高（277 逐值复刻，
@@ -2624,7 +2537,7 @@ struct ChatNativeRowHeightComposer {
     /// 签 caption semibold 一行＋行间 4＋控件
     /// （文本＝subheadline 行＋20、密码＝行＋16、
     /// 开关＝定高 28、菜单＝34.33，两常数见上注）；
-    /// 钮行＝footnote 行＋纵内距 16
+    /// 钮行＝footnote 行＋纵内距 16，至少 44
     func elicitationCardHeight(
         _ prompt: MCPElicitationPrompt, width: CGFloat
     ) -> CGFloat {
@@ -2688,7 +2601,7 @@ struct ChatNativeRowHeightComposer {
                 * CGFloat(prompt.fields.count - 1)
         }
         total += 10 + fieldsHeight + 10
-            + swiftLineHeight(plainFont(.footnote)) + 16
+            + max(OneDayMetrics.minTapTarget, swiftLineHeight(plainFont(.footnote)) + 16)
         return total
     }
 
@@ -2754,13 +2667,13 @@ struct ChatNativeRowHeightComposer {
         )
     }
 
-    /// ToolCardGroupView 高：内距 15＋组头行 36；
+    /// ToolCardGroupView 高：内距 12＋组头行 36；
     /// 展开＋顶距 spacingS＋逐卡 plain 高＋卡间
     /// 分隔（发丝线 1＋纵内距 spacingS×2）
     func toolGroupHeightUncached(
         cards: [ToolCard], groupKey: String
     ) -> CGFloat {
-        var total = 30 + max(
+        var total = 24 + max(
             36,
             swiftLineHeight(
                 weightedFont(.subheadline, .medium)
@@ -2781,7 +2694,7 @@ struct ChatNativeRowHeightComposer {
             )
             total += toolCardHeightUncached(
                 card: card,
-                width: contentWidth - 30,
+                width: contentWidth - 24,
                 expanded: facetExpansionOverride(
                     for: cardKey
                 ) ?? false,
@@ -3160,51 +3073,6 @@ struct ChatNativeRowHeightComposer {
         )
         return contentHeight
             + OneDayMetrics.spacingXS * 2
-    }
-
-    // MARK: - 回告卡
-
-    /// 回告卡高（reportCard）：内距 spacingM 全
-    /// 周；左图标 15＋文字列（标题 subheadline
-    /// 折行＋正文 footnote ≤3 行、行间 spacing-
-    /// Micro）＋右关闭钮 44；文字列宽＝内容宽−
-    /// 内距−图标−两处 spacingS−钮 44
-    func reportCardHeight(
-        _ item: OverviewNotification
-    ) -> CGFloat {
-        rowMemo(reportMemoKey(item)) {
-            reportCardHeightUncached(item)
-        }
-    }
-
-    /// 回告卡备忘键（§330/§331 共用单点）
-    func reportMemoKey(
-        _ item: OverviewNotification
-    ) -> String {
-        "rc|\(item.id)"
-            + "|\(Self.reportDigest(item))"
-            + "|\(environmentFingerprint)"
-    }
-
-    func reportCardHeightUncached(
-        _ item: OverviewNotification
-    ) -> CGFloat {
-        let textWidth = contentWidth
-            - OneDayMetrics.spacingM * 2
-            - 15 - OneDayMetrics.spacingS * 2
-            - OneDayMetrics.minTapTarget
-        var column = plainHeight(
-            item.title, .subheadline, width: textWidth
-        )
-        if !item.body.isEmpty {
-            column += OneDayMetrics.spacingMicro
-                + plainHeight(
-                    item.body, .footnote,
-                    width: textWidth, lineLimit: 3
-                )
-        }
-        return OneDayMetrics.spacingM * 2
-            + max(OneDayMetrics.minTapTarget, column)
     }
 
     // MARK: - 空态族
@@ -3794,9 +3662,9 @@ struct ChatNativeRowHeightComposer {
                     + OneDayMetrics.bubblePaddingV * 2
             )
         }
-        let fileNames = entry.remoteFilePaths.isEmpty ? entry.pendingFileNames : entry.remoteFilePaths.map {
+        let fileNames = entry.remoteFilePaths.map {
             FileLineAnchor.split(pathWithAnchor: $0).path
-        }
+        } + entry.pendingFileNames
         if !fileNames.isEmpty {
             let chips = fileNames.reduce(CGFloat.zero) { height, path in
                 if FileSendAssembly.catalogPart(for: path) != nil { return height + FilePartCardView.estimatedHeight }
@@ -3827,12 +3695,6 @@ struct ChatNativeRowHeightComposer {
             slots.append(
                 OneDayMetrics.spacingMicro
                     + max(textHeight, resendHeight)
-            )
-        }
-        if facetBusyBadge(for: entry.id) != nil {
-            slots.append(
-                OneDayMetrics.spacingMicro
-                    + swiftLineHeight(plainFont(.caption1))
             )
         }
         var total: CGFloat = 0
@@ -3912,6 +3774,9 @@ struct ChatNativeRowHeightComposer {
         }
         // 卡片围栏槽：file 卡带 delivery_id 按登记
         // 交付项计高，其余按围栏卡估算
+        for _ in scans.envelopeFiles ?? [] {
+            slots.append(FilePartCardView.estimatedHeight)
+        }
         for card in scans.cards {
             if let deliveryID = card.deliveryID {
                 slots.append(
@@ -3930,7 +3795,7 @@ struct ChatNativeRowHeightComposer {
             slots.append(CGFloat(input.estimatedHeight))
         }
         for _ in scans.cloudComputer.targets {
-            slots.append(CloudComputerChatPreviewCard.cardHeight)
+            slots.append(collapsedCloudCardHeight)
         }
         if let wholePathRef {
             if FileRefDetector.isImagePath(
@@ -3945,13 +3810,14 @@ struct ChatNativeRowHeightComposer {
         }
         if !displayText.isEmpty
             || (inlineImages.isEmpty
+                && scans.envelopeFiles == nil
                 && scans.cards.isEmpty
                 && scans.cloudComputer.targets.isEmpty
                 && wholePathRef == nil) {
             let padding = OneDayMetrics.bubblePaddingV * 2 + 2
             slots.append(ceil(markdownHeight(displayText)) + padding)
         }
-        let fileRefs = FileRefDetector
+        let fileRefs = scans.envelopeFiles != nil ? [] : FileRefDetector
             .detectStandaloneAnchored(
                 in: entry.content,
                 excluding: entry.remoteImagePaths

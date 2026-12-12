@@ -9,6 +9,8 @@ public struct AssistantTextScans: Equatable, Sendable {
     /// 正文：引用标注与合法卡片围栏摘除后
     public let text: String
     public let cards: [CardFence]
+    /// nil 表示普通消息。结构化文件消息的正文和文件必须在同一遍解析。
+    public let envelopeFiles: [FilePart]?
     public let cloudComputer: CloudComputerMarkerSplit
     public let inlineCandidates: [FileRefDetector.InlineImageRef]
     /// detectStandaloneAnchored 的路径集（出现序去重）
@@ -24,13 +26,15 @@ public struct AssistantTextScans: Equatable, Sendable {
         cards: [CardFence],
         cloudComputer: CloudComputerMarkerSplit = CloudComputerMarkerSplit(text: "", targets: []),
         inlineCandidates: [FileRefDetector.InlineImageRef],
-        standalonePaths: [String]
+        standalonePaths: [String],
+        envelopeFiles: [FilePart]? = nil
     ) {
         self.text = text
         self.cards = cards
         self.cloudComputer = cloudComputer
         self.inlineCandidates = inlineCandidates
         self.standalonePaths = standalonePaths
+        self.envelopeFiles = envelopeFiles
     }
 }
 
@@ -79,6 +83,25 @@ public enum EntryScanMemo {
             + "|\(content.count)|\(contentHash(content))"
             + "|\(contentHash(remoteImagePaths.joined(separator: "\u{1}")))"
         return scansBox.value(for: key) {
+            if content.first(where: { !$0.isWhitespace }) == "{",
+               let blocks = MessageBlockCodec.decodeEnvelope(content),
+               blocks.contains(where: { if case .file = $0 { return true }; return false }) {
+                var seen = Set<String>()
+                var text: [String] = []
+                var files: [FilePart] = []
+                for block in blocks {
+                    switch block {
+                    case .text(let value): text.append(value)
+                    case .file(let part) where part.isValid:
+                        if seen.insert(part.fileID).inserted { files.append(part) }
+                    default: break
+                    }
+                }
+                let body = text.joined(separator: "\n\n")
+                return AssistantTextScans(
+                    text: files.isEmpty && body.isEmpty ? "文件暂时无法显示" : body,
+                    cards: [], inlineCandidates: [], standalonePaths: [], envelopeFiles: files)
+            }
             // 链首预处理：引用标注先剥，下游扫描与
             // 全部呈现只见剥后正文
             let citation = CitationMarker.strip(in: content)

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - WS 连接层 + 增量同步 + 恢复/staged 纯逻辑（一期第 3/4/6 条）
 //
-// 依据：上游 canonical authority 契约（client.capabilities / client.hello /
+// 依据：上游 canonical authority 契约（client.hello /
 // session.events.since / sessions.changed，tui_gateway/contracts/
 // canonical_hello.py、liveness.py、canonical_sessions.py、events.py）与
 // 零期真实例实抓帧形（phase0-ready.md）。本文件只放可单测的纯判定：
@@ -282,6 +282,7 @@ public struct GatewayHelloResult: Equatable, Sendable {
     public var clientActivity: Bool
     public var windows: [GatewayReplayWindow]
     public var openRequestIDs: [String]
+    public var openRequests: [GatewayOpenRequest]? = nil
 
     public static func parse(result: [String: Any]) -> GatewayHelloResult? {
         guard let caps = result["capabilities_result"] as? [String: Any]
@@ -309,7 +310,8 @@ public struct GatewayHelloResult: Equatable, Sendable {
             deviceBridge: caps["device_bridge"] as? Bool ?? false,
             clientActivity: caps["client_activity"] as? Bool ?? false,
             windows: windows,
-            openRequestIDs: openIDs
+            openRequestIDs: openIDs,
+            openRequests: (result["open_requests"] as? [[String: Any]])?.compactMap(GatewayOpenRequest.parse)
         )
     }
 }
@@ -344,11 +346,12 @@ public enum GatewayReplayEvaluator {
         }
         let heldSeq = watermark?.seq ?? 0
         let heldEpoch = watermark?.epoch ?? ""
-        if window.truncated || window.snapshotRequired
-            || (!heldEpoch.isEmpty && !window.epoch.isEmpty
-                && heldEpoch != window.epoch) {
+        let changedEpoch = !heldEpoch.isEmpty && !window.epoch.isEmpty
+            && heldEpoch != window.epoch
+        if window.truncated || window.snapshotRequired || changedEpoch {
+            // 新 epoch 中的序号可以从 1 重新开始。
             return .snapshotRequired(
-                resetWatermark: max(window.latestSeq, heldSeq),
+                resetWatermark: changedEpoch ? window.latestSeq : max(window.latestSeq, heldSeq),
                 epoch: window.epoch
             )
         }
@@ -561,12 +564,8 @@ public enum GatewayBackgroundPolicy {
 
 // MARK: - 握手帧拼装
 
-/// 每 socket 必发两帧（流水线连发、只等 hello 回帧）：
-/// ①client.capabilities——不发则 approval/clarify 等
-/// server→client 请求被服务端 fail-fast（官方 breaking）；
-/// ②client.hello——能力+水位单往返，拿回放窗与
-/// open_requests。hello 被拒（-32601，无 authority 的
-/// 旧后端）时同 socket 已有 capabilities，不重拨。
+/// 收到 Session Authority 的 gateway.ready 后，首个请求必须是
+/// client.hello。能力声明和回放水位随同一请求提交，成功后方可发送。
 public enum GatewayHandshake {
     public static func capabilitiesParams(
         appVersion: String

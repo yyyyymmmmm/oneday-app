@@ -256,41 +256,6 @@ final class LedgerModelsTests: XCTestCase {
         XCTAssertEqual(item.history[1].note, "对账落定")
     }
 
-    // MARK: - 上报体编码
-
-    func testReportRequestEncoding() throws {
-        let request = LedgerReportRequest(
-            runId: "r-1", sessionId: "s-1", startedAt: 100,
-            titleSeed: "第一行", terminal: "failed",
-            endedAt: 200, failCategory: "超时",
-            failExcerpt: "等太久"
-        )
-        let data = try JSONEncoder().encode(request)
-        let object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: data) as? [String: Any]
-        )
-        XCTAssertEqual(object["runId"] as? String, "r-1")
-        XCTAssertEqual(object["terminal"] as? String, "failed")
-        let reason = try XCTUnwrap(
-            object["failReason"] as? [String: Any]
-        )
-        XCTAssertEqual(reason["category"] as? String, "超时")
-        XCTAssertEqual(reason["excerpt"] as? String, "等太久")
-
-        let heartbeat = LedgerReportRequest(
-            runId: "r-2", stillRunning: true
-        )
-        let heartData = try JSONEncoder().encode(heartbeat)
-        let heartObject = try XCTUnwrap(
-            JSONSerialization.jsonObject(
-                with: heartData
-            ) as? [String: Any]
-        )
-        XCTAssertEqual(heartObject["stillRunning"] as? Bool, true)
-        XCTAssertNil(heartObject["failReason"])
-        XCTAssertNil(heartObject["terminal"])
-    }
-
     // MARK: - 时刻归一
 
     func testLedgerTimeNormalize() {

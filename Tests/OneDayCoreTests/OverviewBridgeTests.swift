@@ -217,17 +217,6 @@ final class OverviewBridgeTests: XCTestCase {
         XCTAssertTrue(response.ok)
     }
 
-    private func snapshot(
-        hermesUp: Bool = true, active: Int = 0,
-        pending: Int = 0, unread: Int = 0
-    ) -> OverviewSnapshot {
-        OverviewSnapshot(
-            hermesUp: hermesUp, activeSessions: active,
-            pendingApprovals: pending, unreadNotifications: unread,
-            generatedAt: "2026-11-09T06:50:00Z"
-        )
-    }
-
     // 0.6.1 短词口径：胶囊状态行只放可证事实短词
     // （联系不上／待审批 N／在线），整句不许回胶囊。
     // 0.7.0 通道口径修正（用户 16:05 真机截图坐实）：
@@ -378,20 +367,23 @@ final class OverviewBridgeTests: XCTestCase {
         )
     }
 
-    func testBadgeAggregatesUnreadAndPending() {
-        XCTAssertEqual(
-            OverviewBadge.count(snapshot: snapshot(pending: 3, unread: 4)), 7
-        )
-        XCTAssertEqual(OverviewBadge.count(snapshot: snapshot()), 0)
+    func testPendingActionsAreUniqueAndScopedToRunAndSession() {
+        func request(_ session: String, _ run: String) -> ExecApprovalRecord {
+            ExecApprovalRecord(requestID: "a", runID: run, sessionID: session, choices: ["once"])
+        }
+        let main = request("main", "1"), side = request("side", "1"), later = request("main", "2")
+        let pending = HubPendingActions.approvals(live: [main, side, side, later], decided: [main])
+        XCTAssertEqual(pending, [side, later])
+        XCTAssertEqual(HubPendingActions.count(approvals: pending, reviewIDs: ["task", "task"]), 3)
     }
 
-    func testBadgeIsZeroWhenUnreachable() {
-        XCTAssertEqual(OverviewBadge.count(snapshot: nil), 0)
-    }
-
-    func testBadgeClampsNegativeInputs() {
-        XCTAssertEqual(
-            OverviewBadge.count(snapshot: snapshot(pending: -2, unread: -1)), 0
-        )
+    func testPendingActionsExcludeInformationalAndResolvedRequests() {
+        let pending = [
+            ExecApprovalRecord(requestID: "old", choices: ["once"], status: "approved"),
+            ExecApprovalRecord(requestID: "missing", answerable: false, choices: ["once"]),
+            ExecApprovalRecord(requestID: "view-only", choices: [])
+        ]
+        XCTAssertEqual(HubPendingActions.count(approvals: pending, reviewIDs: []), 0)
+        XCTAssertEqual(HubPendingActions.count(approvals: [], reviewIDs: ["review"]), 1)
     }
 }

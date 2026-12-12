@@ -1,4 +1,6 @@
 import XCTest
+import OneDayCore
+@testable import OneDayApp
 
 /// §449.9 源码钉（2026-11-24 用户令「工具活动进胶
 /// 囊、不进流」）：聊天流内不再实例化工具卡视图；
@@ -18,6 +20,7 @@ final class HubActivity449Tests: XCTestCase {
         return try String(contentsOf: srcURL, encoding: .utf8)
     }
 
+    @MainActor
     func testChatStreamNoLongerInstantiatesToolCards() throws {
         // #37 模块化拆分后 ChatView 分布在多个文件，合并读取
         let mainChat = try source("Sources/OneDayApp/ChatView.swift")
@@ -31,22 +34,24 @@ final class HubActivity449Tests: XCTestCase {
             chat.contains("ToolCardView("),
             "§449.9：工具单卡不得再进聊天流"
         )
-        // 0.51.0 改钉（判读 B3）：计划构建已由 .map 改
-        // 命令式 entryRenderItems 构建器（17803bef 简报
-        // 5–8 工具活动折行），工具条目过滤仍在计划层
-        // 清扫改钉（2026-11-30 归因亲验）：entryRenderItems
-        // 摘 private；过滤条件随折行机制演进——工具条目折
-        // 为安静活动行（traceGroup）、内联交互卡为例外直
-        // 行，工具卡视图仍不进流（上两断言把守）
-        XCTAssertTrue(
-            chat.contains("func entryRenderItems("),
-            "§449.9：渲染计划须由 entryRenderItems 构建器产出"
-        )
-        XCTAssertTrue(
-            chat.contains(
-                "for entry in entries where entry.toolCard == nil || isInlineInteractiveToolCard(entry)"),
-            "§449.9：渲染计划层应过滤工具条目（折安静活动行＋内联交互卡例外）"
-        )
+        // Exercise the production plan. A clarify request must remain actionable
+        // even when ordinary tool steps precede and follow it.
+        func tool(_ id: String, interactive: Bool = false) -> ChatEntry {
+            let card = ToolCard(id: id, toolName: interactive ? "clarify" : "terminal",
+                                category: .terminal, title: "执行", summary: "",
+                                result: interactive ? #"{"question":"继续吗？"}"# : "ok",
+                                resultFailed: false)
+            return ChatEntry(role: "assistant", content: "", toolCard: card)
+        }
+        let first = tool("1"), second = tool("2"), question = tool("3", interactive: true), last = tool("4")
+        let plan = ChatView().entryRenderItems(for: [first, second, question, last])
+        guard plan.count == 3, case .traceGroup(let group) = plan[0],
+              case .entry(let action) = plan[1], case .traceGroup(let trailing) = plan[2] else {
+            return XCTFail("普通工具应归入活动，交互请求应独立展示")
+        }
+        XCTAssertEqual(group.map(\.id), [first.id, second.id])
+        XCTAssertEqual(action.id, question.id)
+        XCTAssertEqual(trailing.map(\.id), [last.id])
     }
 
     func testActivityPhraseSingleSourceWiring() throws {

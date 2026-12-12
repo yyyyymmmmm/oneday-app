@@ -5,34 +5,8 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-/// 文件格（0.20.0 底栏第四格）：照用户给的 Muse 资
-/// 源库页——顶部身份区（左抽屉钮／中央身份胶囊／右
-/// 钮），其下大分段 [文件｜影音内容]。
-///
-/// **交付物口径（ChatGPT / Claude Files 同理）**：
-/// 真源＝聊天里真正发过的文件——用户气泡附件路径、
-/// 助手文件围栏卡 / 成行路径；不是工作
-/// 区全盘镜像。智能体只写盘未在气泡发出的、以及
-/// SOUL/MEMORY／goals／ideas／定时快报等自有入口，
-/// 都不进本页。完整工作区继续走 ••• →「系统文件」。
-/// 取数：SwiftData 扫 ChatEntry＋DeliveryStore 解析
-/// 登记号；目录 BFS 已退役。
-///
-/// **0.36.31 文件页 v2（规格 files-page-design-
-/// 20261110 §4＋两附记）**：右上搜索钮撤除、改 •••
-/// 菜单收纳（组1 显示 列表/网格、组2 排序 上次打开/
-/// 上次修改/标题——页级状态 @AppStorage 持久化、两
-/// 段共用；组3 系统文件；组4 上传文件）；搜索改下拉
-/// 露出（滚动偏移触发、无新增手势件；下拉刷新因此
-/// 退役——同一拉动手势只供一主，失败态给显式重试钮
-/// 补位）；文件段网格＝双列内容卡（缩略首面＋展示标
-/// 题＋类型签，§4.3 落值）；影音段补列表态；网格态
-/// 文件段按 7 天窗分「最近/全部」（§4.5 自有口径）；
-/// 打开写本地上次打开记录（排序辅助、丢了不伤数
-/// 据，非第二真源——规格 §六切割声明）；条目菜单与
-/// 打开分流按类型走 Core FileActionPolicy（附记硬规
-/// 矩：文本类进文档阅读页并给复制文字/导出 PDF，敏
-/// 感文件在本面已被准入挡下、浏览器面另有锁定）。
+/// 合并当前账号的文件目录、聊天附件和手动上传。
+/// 工作区只核对消息中引用的路径与上传目录，避免把服务器其他文件混进列表。
 struct DeliverablesView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
@@ -698,13 +672,6 @@ struct DeliverablesView: View {
 
     // MARK: - 筛选片与搜索建议（§452 定版③/452.9）
 
-    /// 分段控件沿革：0.36.2 照 Muse 资源库图自制
-    /// （SegmentedControlSpec 落值：总高 48／药丸 36
-    /// ／内缩 6）；2026-11-15 主线裁决「系统件优先
-    /// 为默认、自制为例外」，本面纯文字两段无例外
-    /// 理由、自制件退役——现行形态与形态差见
-    /// segmentControl 注
-
     /// 「文件」Rotor 命名空间（0.43.0，A11Y-V7）：
     /// 长列表/网格里按文件名直达——条目随当前段
     /// 取自 body 快照（§363），行/卡标记挂在各行
@@ -1288,39 +1255,36 @@ struct DeliverablesView: View {
         }
     }
 
-    // MARK: - 聚合与动作（A-06 服务端读面）
+    // MARK: - 文件聚合与操作
 
-    /// 聚合集只从伴生文件库读面单流消费（GET /file-
-    /// library，伴生 1.0.66）：产出根走查、准入、去重、
-    /// mtime 倒序全在服务端（oneday_seg_filelibrary
-    /// 为单一事实源），本函数只做条目映射。0.50.60 前
-    /// 的客户端 BFS 爬 /api/files（8 根硬编码、深度 3、
-    /// 600 静默截断、客户端准入）已整套退役。
-    /// 排序不在此处定案——视图层按页级排序状态走
-    /// LibraryOrdering（本函数只负责聚合集本身）。
-    /// 失败口径：首拉失败给错误态；已有数据时刷新失败
-    /// 保留旧集不清屏（回响链同口径）
-    /// §369（缓存 C4）：聚合走名单店对账——店内先以
-    /// 落盘快照播种（冷启不等网络先上屏）、再恰一次
-    /// 全量拉取差异合并换新；本函数只做接线（桥读面
-    /// 聊天交付真源取数（collect 两口共用）：扫
-    /// SwiftData 会话条目抽用户附件与助手交付，再
-    /// 经 DeliveryStore／桥解析登记号；纯路径条目
-    /// 对 /api/files 做父目录轻量确认，404 不收录。
-    /// 纯客户端聊天交付真源聚合（对齐 ChatGPT / Claude Files 口径）：
-    /// **只收录真正交互过的文件，绝不扫 Hermes 根目录或后台未发出的磁盘文件：**
-    /// 1. 本地 SwiftData 聊天记录里：用户发出的附件/图片 + AI 主动在聊天框发出的文件围栏卡 / 独立成行文件路径；
-    /// 2. 服务端近期会话消息（`/api/sessions` + `/api/sessions/{id}/messages`）：补齐跨设备/重装后的聊天收发记录（若无聊天则为空）；
-    /// 3. 用户在资源库手动点击「上传文件」传入 `<dataRoot>/uploads` 的文件；
-    /// 4. 父目录容错核验：仅服务端明确 404/缺席才剔除，网络抖动保留不误删。完整服务器目录请走 `••• → 系统文件`。
+    /// Merge the current file catalog with verified chat references and manual
+    /// uploads. The workspace query uses the same authenticated Dashboard session.
     private func fetchLibraryPage() async throws -> [Deliverable] {
         try await Self.fetchLibraryPage(appState: appState, container: modelContext.container) { resolvedUploadsPath = $0 }
     }
 
     static func fetchLibraryPage(appState: AppState, container: ModelContainer,
                                  onUploadsPath: @escaping @MainActor @Sendable (String) -> Void = { _ in }) async throws -> [Deliverable] {
-        guard !appState.isDemo else { return try await fetchLegacyLibraryPage(appState: appState, container: container, onUploadsPath: onUploadsPath) }
-        async let legacy = fetchLegacyLibraryPage(appState: appState, container: container, onUploadsPath: onUploadsPath)
+        let resources = DeliveryResourceClient(appState: appState)
+        let config = appState.config
+        let items = try await mergedLibraryPage(
+            resources: resources, container: container, onUploadsPath: onUploadsPath)
+        guard resources.isCurrent, config == appState.config else { throw CancellationError() }
+        return items
+    }
+
+    private static func mergedLibraryPage(
+        resources: DeliveryResourceClient, container: ModelContainer,
+        onUploadsPath: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> [Deliverable] {
+        let appState = resources.appState
+        guard resources.isCurrent else { throw CancellationError() }
+        guard !appState.isDemo else {
+            return try await fetchWorkspaceLibraryPage(
+                resources: resources, container: container, onUploadsPath: onUploadsPath)
+        }
+        async let workspace = fetchWorkspaceLibraryPage(
+            resources: resources, container: container, onUploadsPath: onUploadsPath)
         let catalog: [Deliverable]
         do {
             catalog = try await appState.performAdmin { client, config in
@@ -1345,24 +1309,28 @@ struct DeliverablesView: View {
                 return entries
             }
         } catch {
-            if Self.isHTTPNotFound(error) { return try await legacy }
+            if Self.isHTTPNotFound(error) { return try await workspace }
             if case HermesError.apiKeyRejected = error,
-               await appState.refreshCapabilitiesRegistryIfNeeded()?.featureFlag("file_catalog") != true {
-                return try await legacy
+               appState.connectedDashboardCapabilities?.featureFlag("file_catalog") != true {
+                return try await workspace
             }
             throw error
         }
         do {
-            let olderItems = try await legacy
-            return catalog + olderItems.filter { FileSendAssembly.catalogPart(for: $0.entry.path) == nil }
+            let workspaceItems = try await workspace
+            return catalog + workspaceItems.filter { FileSendAssembly.catalogPart(for: $0.entry.path) == nil }
         } catch {
             guard !catalog.isEmpty else { throw error }
             return catalog
         }
     }
 
-    private static func fetchLegacyLibraryPage(appState: AppState, container: ModelContainer,
-                                               onUploadsPath: @MainActor @Sendable (String) -> Void) async throws -> [Deliverable] {
+    private static func fetchWorkspaceLibraryPage(
+        resources: DeliveryResourceClient, container: ModelContainer,
+        onUploadsPath: @MainActor @Sendable (String) -> Void
+    ) async throws -> [Deliverable] {
+        let appState = resources.appState
+        guard resources.isCurrent else { throw CancellationError() }
         guard let config = appState.config else {
             throw HermesError.sessionExpired
         }
@@ -1381,6 +1349,7 @@ struct DeliverablesView: View {
                     client: client, config: cfg
                 )
             }
+            guard resources.isCurrent, config == appState.config else { throw CancellationError() }
             serverScope = result
             if !result.dataRoot.isEmpty {
                 onUploadsPath(FileBrowserLogic.joinPath(
@@ -1389,6 +1358,7 @@ struct DeliverablesView: View {
                 ))
             }
         } catch {
+            if error is CancellationError { throw error }
             serverScope = nil
             rootError = error
         }
@@ -1409,6 +1379,7 @@ struct DeliverablesView: View {
         )
 
         // 3. 服务端聊天历史抽样（仅抽聊天框里用户与 AI 真正发过的文件，补齐跨设备/重装场景）
+        guard resources.isCurrent, config == appState.config else { throw CancellationError() }
         let serverChatRefs: ChatLibraryRefs
         if serverScope != nil {
             serverChatRefs = (try? await appState.performAdmin { client, cfg in
@@ -1441,19 +1412,20 @@ struct DeliverablesView: View {
             combinedDeliveryIDs.append(id)
         }
 
-        let bridge = DeliveryResourceClient(appState: appState)
+        guard resources.isCurrent, config == appState.config else { throw CancellationError() }
         let store = DeliveryStore.shared
         store.ingest(serverChatRefs.deliveries)
 
-        // 登记号 → 元数据（缓存命中直用；否则桥拉）
+        // 优先读取同账号的随消息元数据。目录文件通过当前票据接口解析。
         var deliveryMeta: [String: BridgeDelivery] = [:]
         for id in combinedDeliveryIDs {
+            guard resources.isCurrent, config == appState.config else { throw CancellationError() }
             if case .loaded(let meta) = store.metaResult(for: id) {
                 deliveryMeta[id] = meta
                 continue
             }
             await store.loadMeta(
-                id: id, client: bridge, appState: appState
+                id: id, client: resources, appState: appState
             )
             if case .loaded(let meta) = store.metaResult(for: id) {
                 deliveryMeta[id] = meta
@@ -1519,14 +1491,13 @@ struct DeliverablesView: View {
             ))
         }
 
-        // 3c. 并入 DeliveryStore 登记文件
+        // 3c. 只合并元数据能够对应到工作区路径的文件
         for id in combinedDeliveryIDs {
             guard let meta = deliveryMeta[id],
-                  meta.status != .gone,
-                  !meta.path.isEmpty else { continue }
+                  let path = DeliveryResourceClient.workspacePath(for: meta) else { continue }
             let mtime = Self.mtime(fromRegisteredAt: meta.registeredAt)
             upsert(Builder(
-                path: meta.path,
+                path: path,
                 source: "agent",
                 name: meta.name.isEmpty ? nil : meta.name,
                 size: meta.size,
@@ -1541,6 +1512,7 @@ struct DeliverablesView: View {
         let unresolvedPaths = byPath.values
             .filter { !$0.confirmedOnServer && $0.deliveryID == nil }
             .map(\.path)
+        guard resources.isCurrent, config == appState.config else { throw CancellationError() }
         let verification = await Self.confirmExistingPaths(
             unresolvedPaths, appState: appState
         )

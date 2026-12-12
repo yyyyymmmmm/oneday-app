@@ -1,12 +1,6 @@
 import Foundation
 
-/// 聊天内核1期状态单账（2026-12-12）：一条用户轮次
-/// 的命运只记这一本——发送排队、模型运行、等待批准/
-/// 选择、对账、未知、停止、终态，及自动重试与首轮
-/// 对账欠账。旧两本小账（重试账、首轮欠账）整删并
-/// 入本账，不双写。排队/模型运行/整轮耗时分开记：
-/// queuedAt→runStartedAt＝排队，runStartedAt→
-/// finishedAt＝模型运行，queuedAt→finishedAt＝整轮。
+/// 用户轮次的排队、执行、等待输入、对账及终止状态。
 public enum TurnPhase: String, Codable, Equatable, Sendable {
     case queued
     case running
@@ -34,25 +28,19 @@ public struct TurnState: Codable, Equatable, Sendable {
     public var finishedAt: Date?
     /// 自动重试记账（旧重试账并入）
     public var retry: TurnRetryState
-    /// 首轮对账欠账（旧首轮欠账并入）：进 API 边首轮
-    /// 后终局确认前恒欠同键对账，泵重投必须回首轮
-    /// 回放，绝不走 canonical 再跑一轮
-    public var firstTurnOwed: Bool
 
     public init(
         phase: TurnPhase = .queued,
         queuedAt: Date? = nil,
         runStartedAt: Date? = nil,
         finishedAt: Date? = nil,
-        retry: TurnRetryState = TurnRetryState(),
-        firstTurnOwed: Bool = false
+        retry: TurnRetryState = TurnRetryState()
     ) {
         self.phase = phase
         self.queuedAt = queuedAt
         self.runStartedAt = runStartedAt
         self.finishedAt = finishedAt
         self.retry = retry
-        self.firstTurnOwed = firstTurnOwed
     }
 
     /// 排队耗时：入队→模型开跑；未开跑以 now 计
@@ -95,7 +83,7 @@ public struct TurnState: Codable, Equatable, Sendable {
     }
 
     /// 相位推进（计时同点落账）：开跑记 runStartedAt
-    /// （只记首次），终局记 finishedAt 并清首轮欠账。
+    /// （只记首次），终局记 finishedAt 。
     public mutating func advance(
         to next: TurnPhase, at date: Date
     ) {
@@ -108,15 +96,14 @@ public struct TurnState: Codable, Equatable, Sendable {
         }
         if next.isTerminal {
             finishedAt = date
-            firstTurnOwed = false
         }
         phase = next
     }
 
     /// 本账是否已无任何待办（可整条摘除）：终态、无
-    /// 欠账、重试账空白
+    /// 重试账空白
     public var isEmpty: Bool {
-        phase.isTerminal && !firstTurnOwed
+        phase.isTerminal
             && retry.attempts == 0
             && retry.lastFailureKind == nil
             && !retry.manualOnly

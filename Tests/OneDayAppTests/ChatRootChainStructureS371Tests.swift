@@ -71,7 +71,7 @@ final class ChatRootChainStructureS371Tests: XCTestCase {
         let surface = try segment(
             src,
             from: "var chatSurface",
-            to: "var overviewStatusWord"
+            to: "func bottomBar("
         )
         XCTAssertEqual(
             surface.components(separatedBy: needle).count - 1, 1,

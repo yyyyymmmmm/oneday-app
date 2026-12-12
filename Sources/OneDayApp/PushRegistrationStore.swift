@@ -384,6 +384,10 @@ final class PushRegistrationStore {
             router.requestHubDestination(.feedPost(id: id))
         case .feedHome:
             router.requestHubDestination(.feedHome)
+        case .messages:
+            router.hubMessagesRequested = true
+            router.mainTabSwitchRequest = .chat
+            router.hubOpenRequested = true
         case .none:
             break
         }

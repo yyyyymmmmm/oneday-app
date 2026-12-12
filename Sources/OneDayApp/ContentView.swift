@@ -224,6 +224,7 @@ struct ContentView: View {
                 progress: appState.hubCardProgress
             ) {
                 tabView
+                    .environment(overviewStore)
                     // 聊天输入区自行跟随键盘，五项标签栏继续贴屏幕底部。
                     .ignoresSafeArea(.keyboard, edges: selection == .chat ? .bottom : [])
             }
@@ -426,6 +427,11 @@ struct ContentView: View {
         // Store.poll）：以 scenePhase 为 task id——回前台
         // 自动重启、退后台系统自动取消，不学 OpenMuse
         // 的 3 秒轮询
+        .task(id: scenePhase) {
+            // The shared board subscribes to review changes after this initial read.
+            guard scenePhase == .active, !appState.isDemo, appState.config != nil else { return }
+            await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
+        }
         .task(id: scenePhase) {
             if scenePhase == .active {
                 await overviewStore.poll(appState: appState)

@@ -479,7 +479,7 @@ private struct SupportFAQView: View {
             topic: .connection,
             icon: "person.crop.circle",
             question: "登录后还要填密钥吗？",
-            answer: L10n.string("不用。推荐用面板账号密码登录：密码正确即完成登录，之后一切以密码为准。高级「直连」仅供开发者/自动化，日常请忽略。")
+            answer: L10n.string("不用。使用 Hermes Dashboard 的账号和密码登录后即可聊天。")
         ),
         FAQItem(
             id: "no-reply",
@@ -762,8 +762,8 @@ struct LegalDocumentView: View {
                 L10n.string("有天 没有账号体系，不要求注册，也不建立与你个人身份绑定的云端档案；App 内不集成任何广告 SDK、跨应用追踪 SDK（不申请 IDFA）或静默统计分析 SDK。")
             ),
             (
-                L10n.string("服务器地址与凭据仅存本机钥匙串"),
-                L10n.string("你填写的 Hermes 服务器地址与登录凭据（面板账号密码或 API 密钥）仅保存在这台设备的系统钥匙串（Keychain）中，用于直连你自己的 Hermes 服务器。我们无法读取你的凭据，凭据也不会同步至我们的服务器或任何第三方云服务。")
+                L10n.string("服务器地址与登录凭据"),
+                L10n.string("为方便下次登录，本机会记住服务器地址和面板账号。密码保存在本机钥匙串中，仅用于登录你的 Hermes 服务器。我们无法读取你的密码，密码也不会同步到我们的服务器或第三方云服务。")
             ),
             (
                 L10n.string("对话与文件只在你与你的服务器之间流转"),

@@ -1,21 +1,11 @@
 import Foundation
 
-// MARK: - write-gate 桥契约模型（一期·待批卡）
+// MARK: - Local approval history and sample data
 //
-// 字段口径以桥方案 hermes-deploy/write-approval-bridge-plan.md
-// §3 接口契约为准（桥与本线同日并行上线，联调在合并后）：
-//   Base = <服务器>/api/write-gate，单独 Bearer 鉴权。
-//   GET  /status                          → WriteGateStatus
-//   GET  /pending                         → WriteGatePendingList
-//   GET  /pending/{subsystem}/{id}        → WriteGateDetail
-//   POST /pending/{subsystem}/{id}/approve → WriteGateDecisionResponse
-//   POST /pending/{subsystem}/{id}/reject  → WriteGateDecisionResponse
-// 一期只上待批卡：已决历史（GET /decisions）是二期接口，
-// 本文件不定义历史抓取模型、不从本地消失的卡推断历史。
+// These types keep stored approval cards readable. Live Hermes tool requests
+// use the authenticated session and their original request identifiers.
 
-/// 待批子系统：桥只许 memory / skills 两值；未知值解为
-/// unknown——未知类型只许看、不许批准（桥升级契约前
-/// 客户端不开批准口，见 WriteGateRecord.canDecide）。
+/// Unknown categories are read-only.
 public enum WriteGateSubsystem: String, Decodable, Sendable, Equatable {
     case memory
     case skills
@@ -617,7 +607,7 @@ public enum ApprovalSectionState: Equatable, Sendable {
     }
 }
 
-// MARK: - write-gate 文案翻译层
+// MARK: - 审批记录显示文案
 
 /// 来源/action/notes 的人话映射。origin 取值域经桥侧
 /// 实测确认比上游 docstring 写的 foreground/background_
@@ -696,14 +686,9 @@ public enum WriteGateLabels {
     }
 }
 
-// MARK: - 「总是允许」规则（0.36.21，桥 /rules 契约）
-//
-// 规则键＝（子系统，来源范围 origin 原值）；规则只存
-// 桥侧（write-gate/rules.json），App 只读/建/撤销、
-// 本地不存。命中规则的新写入由桥自动放行并在已决账
-// 本里以 via_rule 留痕（见 WriteGateDecisionRecord）。
+// MARK: - 本地演示的审批规则
 
-/// 一条持久规则
+/// 按子系统和来源区分规则。真实工具审批通过网关处理。
 public struct WriteGateRule: Decodable, Equatable, Identifiable, Sendable {
     public let id: String
     public let subsystem: WriteGateSubsystem
@@ -989,7 +974,7 @@ public struct WriteGateActivityGroup: Decodable, Equatable, Identifiable, Sendab
     }
 }
 
-/// GET /api/write-gate/activity 回执
+/// 本地历史活动分组。
 public struct WriteGateActivityResponse: Decodable, Equatable, Sendable {
     public let groups: [WriteGateActivityGroup]
     public let grouped: Bool

@@ -73,12 +73,8 @@ def feed_status(db):
     n = db.execute("SELECT COUNT(*) c FROM feed_units WHERE deleted=0").fetchone()["c"]
     unread = db.execute("SELECT COUNT(*) c FROM feed_units WHERE deleted=0 AND seen=0").fetchone()["c"]
     last = db.execute("SELECT * FROM generation_runs ORDER BY id DESC LIMIT 1").fetchone()
-    # generating 真值：最近一轮是 queued_cron（手动触发
-    # 已受理、agent 尚未发布）且在 30 分钟内。旧实现
-    # 恒 False，点了生成界面永远看不到生成中
-    # （2026-12-12 实测生成约 2 分钟全程 False）。
-    generating = bool(last and last["status"] == "queued_cron"
-                      and time.time() - (last["started_at"] or 0) < 1800)
+    # The plugin records publications, not native scheduler state.
+    generating = False
     return {"manual_idea_capture": True, "post_count": n, "generating": generating,
             "unread_notifications": unread,
             "last_generation": ({"status": last["status"], "trigger_kind": last["trigger_kind"],
@@ -138,21 +134,15 @@ def feed_brief_put(db, text):
     v = {"text": text, "edited": True, "updated_at": _iso(time.time())}
     db.execute("INSERT INTO kv VALUES('feed_brief',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (json.dumps(v),)); db.commit()
-    # Saving a brief triggers nothing: the next scheduled
-    # oneday-feed-daily cron run reads it. Say so, don't fake a queue.
-    return {"changed": True, "brief": v,
-            "generation": {"status": "not_triggered",
-                           "note": "brief saved; applies to the next "
-                                   "scheduled oneday-feed-daily run"}}
+    return {"changed": True, "brief": v, "generation": {"status": "not_triggered"}}
+
 
 def feed_regenerate(db):
-    """No in-plugin model call: generation is the native cron agent job.
-    Recording the request keeps status honest instead of faking a run."""
-    ensure(db); now = time.time()
-    db.execute("INSERT INTO generation_runs(trigger_kind,status,started_at,finished_at,unit_id) VALUES('manual','queued_cron',?,?,NULL)",
-               (now, now)); db.commit()
-    return {"status": "queued_cron",
-            "note": "native cron agent job publishes via oneday_feed_publish"}
+    """Provide an admission intent only. A record in plugin SQLite cannot schedule a native job."""
+    return {"status": "not_triggered",
+            **_intent("feed-generation", uuid.uuid4().hex,
+                      "先读取 oneday_feed_brief，再按订阅偏好检索真实来源，用 oneday_feed_publish 发布动态。")}
+
 
 def _intent(kind, ref_id, text):
     # No session exists yet: session_id stays null. The client creates a
@@ -180,7 +170,8 @@ def ideas_list(db, include_done=True, include_archive=False):
     rows = db.execute("SELECT * FROM ideas ORDER BY id DESC LIMIT 500").fetchall()
     out = []
     for r in rows:
-        if not include_archive and r["status"] in ("dismissed", "expired") and not include_done: continue
+        if not include_archive and r["status"] in ("dismissed", "expired"): continue
+        if not include_done and r["status"] in ("done", "built"): continue
         out.append(_idea(r))
     return {"ideas": out}
 
@@ -188,18 +179,24 @@ def idea_create(db, body):
     ensure(db)
     rid = body.get("request_id") or uuid.uuid4().hex
     r = db.execute("SELECT * FROM ideas WHERE request_id=?", (rid,)).fetchone()
-    if r: return _idea(r)  # idempotent manual capture
+    if r:
+        if r["source"] != body.get("source", "manual"):
+            raise ValueError("request_id_conflict")
+        return _idea(r)
     now = time.time()
     exp = body.get("expires_at")
-    cur = db.execute(
+    db.execute(
         "INSERT INTO ideas(request_id,title,body,why,status,source,category,goal_id,legacy_id,created_at,expires_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING",
         (rid, body.get("title", ""), body.get("body", ""), body.get("why"),
          "active", body.get("source", "manual"), body.get("category"),
          body.get("goal_id"), body.get("legacy_id"), now,
          exp if isinstance(exp, (int, float)) else (now + 14*86400 if body.get("source") == "generated" else None)))
     db.commit()
-    return _idea(db.execute("SELECT * FROM ideas WHERE id=?", (cur.lastrowid,)).fetchone())
+    row = db.execute("SELECT * FROM ideas WHERE request_id=?", (rid,)).fetchone()
+    if row["source"] != body.get("source", "manual"):
+        raise ValueError("request_id_conflict")
+    return _idea(row)
 
 def idea_patch(db, iid, body):
     ensure(db)
@@ -240,7 +237,10 @@ def activity_record(db, kind, session_id=None, detail=None):
 # ended_at, tool counts from messages; a turn lost to an abrupt disconnect
 # may be missing or mislabelled. Labelled approximate, never exact.
 def _activity_records(db):
-    import core as _core
+    if __package__:
+        from . import core as _core
+    else:
+        import core as _core
     conn = _core._sessions_conn()
     if conn is not None:
         try:

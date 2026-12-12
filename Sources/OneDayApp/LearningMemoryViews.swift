@@ -3,15 +3,8 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 记忆可见化数据中枢（台账 164）：数据源是 Hermes
-/// 本体的学习图谱（GET /api/learning/graph）——服
-/// 务端学到的技能＋记忆块。真源纪律：记忆只此一份
-/// 在服务端，本店只持呈现快照、不落盘、不与「记
-/// 忆条目」段（write-gate 桥数据）合并冒充；改/删
-/// 走 /api/learning/node 本体口，写后回读图谱验生
-/// 效（不做本地乐观落定）。刷新失败且已有数据时保
-/// 持旧数据不翻态（MemoriesStore 同口径），只记一
-/// 行人话提示。
+/// 从 /api/learning/graph 读取学习图谱。通过 /api/learning/node 更新后重新读取。
+/// 本地只持有显示快照，刷新失败时保留已有内容并给出提示。
 @MainActor
 @Observable
 final class LearningGraphStore {

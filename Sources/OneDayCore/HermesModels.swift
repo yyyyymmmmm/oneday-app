@@ -1,22 +1,26 @@
 import Foundation
 
-// MARK: - GET /health（API Server 公共健康，免鉴权）
+// MARK: - Dashboard 连接检查
 
-/// 实测样本：{"status": "ok", "platform": "hermes-agent", "version": "0.23.0"}
+/// 客户端确认 /api/status 返回有效状态后生成的可达性结果。
+/// 消息平台进程状态和聊天 WebSocket 的握手状态分别判断。
 public struct HealthResponse: Decodable, Sendable, Equatable {
     public let status: String
     public let platform: String?
     public let version: String?
 
+    public init(status: String, platform: String?, version: String?) {
+        self.status = status
+        self.platform = platform
+        self.version = version
+    }
+
     public var isOK: Bool { status == "ok" }
 }
 
-// MARK: - GET /api/status（Dashboard 状态，免登录）
+// MARK: - Dashboard 状态（GET /api/status）
 
-/// 实测样本（节选）：{"version": "0.23.0", "release_date": "2026.9.24",
-/// "gateway_running": true, "gateway_state": "running",
-/// "gateway_platforms": {"api_server": {"state": "connected", ...}}}
-/// 字段一律宽容解码：服务端小版本字段增减不许打死总览页。
+/// Dashboard 的部分字段依部署方式而异，缺少消息平台状态不代表聊天连接断开。
 public struct ServerStatus: Decodable, Sendable {
     public let version: String?
     public let releaseDate: String?
@@ -183,120 +187,13 @@ public struct ServerConfigSummary: Decodable, Sendable {
     }
 }
 
-// MARK: - GET /v1/models（API Server，Bearer API 密钥）
-
-/// 实测样本：{"object": "list", "data": [{"id": "hermes-agent", ...}]}
-public struct ModelsResponse: Decodable, Sendable {
-    public struct ModelItem: Decodable, Sendable {
-        public let id: String
-    }
-
-    public let data: [ModelItem]
-
-    public var ids: [String] { data.map(\.id) }
-}
-
-// MARK: - POST /v1/chat/completions（OpenAI 兼容）
-
-/// 多模态内容部分（OpenAI 格式）：文本或图片 URL
-/// （data: base64 或 https）。0.2.1 聊天附件用。
-public enum ChatContentPart: Codable, Sendable, Equatable {
-    case text(String)
-    case imageURL(String)
-
-    private enum CodingKeys: String, CodingKey {
-        case type, text, imageURL = "image_url"
-    }
-
-    private struct ImageURLBody: Codable, Sendable, Equatable {
-        let url: String
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(String.self, forKey: .type)
-        if type == "image_url" {
-            let body = try container.decode(ImageURLBody.self, forKey: .imageURL)
-            self = .imageURL(body.url)
-        } else {
-            self = .text(try container.decodeIfPresent(String.self, forKey: .text) ?? "")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .text(let text):
-            try container.encode("text", forKey: .type)
-            try container.encode(text, forKey: .text)
-        case .imageURL(let url):
-            try container.encode("image_url", forKey: .type)
-            try container.encode(ImageURLBody(url: url), forKey: .imageURL)
-        }
-    }
-}
-
-public struct ChatMessage: Codable, Sendable, Equatable {
+/// 本地上下文中的文本条目。提交时只发送本轮文本，附件单独交给 CanonicalWire。
+public struct ChatMessage: Sendable, Equatable {
     public let role: String
-    /// 纯文本视图：多模态消息时为其中文本部分的拼接（历史回放用）
     public let content: String
-    /// 多模态部分：非 nil 时 content 按 parts 数组编码（OpenAI 格式）
-    public let parts: [ChatContentPart]?
 
     public init(role: String, content: String) {
         self.role = role
         self.content = content
-        self.parts = nil
-    }
-
-    /// 带图片的用户消息：文本可为空（纯图片消息）
-    public init(role: String, text: String, imageDataURLs: [String]) {
-        self.role = role
-        self.content = text
-        var parts: [ChatContentPart] = []
-        if !text.isEmpty {
-            parts.append(.text(text))
-        }
-        parts.append(contentsOf: imageDataURLs.map(ChatContentPart.imageURL))
-        self.parts = parts.isEmpty ? nil : parts
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case role, content
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        role = try container.decode(String.self, forKey: .role)
-        if let text = try? container.decode(String.self, forKey: .content) {
-            content = text
-            parts = nil
-        } else {
-            let decoded = try container.decode([ChatContentPart].self, forKey: .content)
-            parts = decoded
-            content = decoded.compactMap { part in
-                if case .text(let text) = part { return text }
-                return nil
-            }.joined(separator: "\n")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(role, forKey: .role)
-        if let parts {
-            try container.encode(parts, forKey: .content)
-        } else {
-            try container.encode(content, forKey: .content)
-        }
-    }
-
-    public static func user(_ content: String) -> ChatMessage {
-        ChatMessage(role: "user", content: content)
-    }
-
-    public static func assistant(_ content: String) -> ChatMessage {
-        ChatMessage(role: "assistant", content: content)
     }
 }
-

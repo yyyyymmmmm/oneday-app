@@ -91,26 +91,15 @@ struct GoalsView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(.horizontal, OneDayMetrics.pageGutter)
                 case .notConnected(let message):
-                    ContentUnavailableView {
-                        Label("还没连上你的服务", systemImage: "link.badge.plus")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("重新检查") {
-                            Task { await store.load(appState: appState) }
-                        }
-                        .buttonStyle(.bordered)
+                    ODLoadUnavailableState(.disconnected, message: message) {
+                        Task { await store.load(appState: appState) }
                     }
                 case .failed(let message):
-                    ContentUnavailableView {
-                        Label("目标没读出来，可能是网络或服务暂时没响应", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("重试") {
-                            Task { await store.load(appState: appState) }
-                        }
-                        .buttonStyle(.bordered)
+                    ODLoadUnavailableState(
+                        .failed(title: "目标没读出来，可能是网络或服务暂时没响应"),
+                        message: message
+                    ) {
+                        Task { await store.load(appState: appState) }
                     }
                 case .ready:
                     readyContent
@@ -540,6 +529,7 @@ struct GoalsView: View {
             }
             .buttonStyle(.odPressable)
             if showCompletedGroup {
+                let deliveredIDs = Set(store.recentlyCompletedAssistantTasks.map(\.id))
                 let folded = GoalBoard.folded(
                     goals, expanded: expandedCompleted
                 )
@@ -547,9 +537,9 @@ struct GoalsView: View {
                     GoalRowView(
                         store: store,
                         goal: goal,
-                        summary: GoalBoard.summary(
-                            for: goal, latestEntry: goal.latestEntry
-                        ),
+                        summary: deliveredIDs.contains(goal.id)
+                            ? L10n.string("AI 已交付")
+                            : GoalBoard.summary(for: goal, latestEntry: goal.latestEntry),
                         acting: store.actingIDs.contains(goal.id),
                         onToggleStatus: { changeStatus(goal) },
                         onEdit: { editTarget = goal },

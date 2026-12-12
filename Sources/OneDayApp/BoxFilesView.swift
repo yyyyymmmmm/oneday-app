@@ -89,29 +89,8 @@ struct BoxFilesView: View {
             let crumbs = FileBrowserLogic.relativeBreadcrumbs(
                 rootName: "电脑工作区", path: currentPath
             )
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: OneDayMetrics.spacingXS) {
-                    ForEach(Array(crumbs.enumerated()), id: \.element.id) {
-                        index, crumb in
-                        if index > 0 {
-                            DisclosureChevron(font: .system(size: FrameworkIcon.badgeGlyphSize))
-                        }
-                        Button {
-                            currentPath = crumb.path
-                        } label: {
-                            Text(crumb.name)
-                                .font(.callout)
-                                .foregroundStyle(
-                                    index == crumbs.count - 1
-                                        ? DesignTokens.primaryText : DesignTokens.accent
-                                )
-                        }
-                        .buttonStyle(.odPressable)
-                        .disabled(index == crumbs.count - 1)
-                        .contentShape(Rectangle())
-                        .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
-                    }
-                }
+            FileBreadcrumbBar(crumbs: crumbs) { path in
+                currentPath = path
             }
             .padding(.horizontal, OneDayMetrics.pageGutter)
             .padding(.bottom, OneDayMetrics.spacingS)

@@ -115,11 +115,8 @@ public struct ServerConfig: Equatable, Sendable {
         URLComponents(string: baseString)?.host ?? baseString
     }
 
-    /// 由根地址拼端点：path 以 / 开头，如 /health、/v1/models。
-    /// 已知 Hermes 分端口对自动分流：/health、/v1/*
-    /// 去网关端口，/auth/* 与 /api/* 去仪表盘端口；
-    /// 生产同源域名与未知端口保持原样。/api/sessions*
-    /// 默认仪表盘面，网关写口须显式走 gatewayEndpoint。
+    /// 聊天握手、登录、文件与插件使用 Dashboard。只有明确指定的
+    /// 网关服务路径在已知分端口部署中改走网关端口。
     public func endpoint(_ path: String) -> URL {
         let clean = path.hasPrefix("/") ? path : "/" + path
         if clean == "/health" || clean.hasPrefix("/health/")
@@ -129,23 +126,14 @@ public struct ServerConfig: Equatable, Sendable {
         return surfaceURL(clean, surface: .dashboard)
     }
 
-    /// 显式网关面端点（/api/sessions 建行、模型切换等
-    /// Bearer 写口）：分端口时去网关端口，同源不变。
+    /// 仅供独立网关服务使用。Dashboard 的接口和文件票据使用 endpoint(_:)。
     public func gatewayEndpoint(_ path: String) -> URL {
         let clean = path.hasPrefix("/") ? path : "/" + path
         return surfaceURL(clean, surface: .gateway)
     }
 
-    /// 服务端文件部件 download_url 的绝对化（文件发送
-    /// 契约）：服务端只下发相对地址（/api/files/stream
-    /// ?ticket=…，无 scheme/host），相对地址直接喂
-    /// URLSession 必 -1002，须先按本配置拼成绝对地址。
-    /// 已是 http(s) 绝对地址的原样返回；相对地址拆
-    /// path＋query——path 走 gatewayEndpoint（分端口自
-    /// 动落网关面），query 原样保留（ticket 是不透明
-    /// 串，不经 queryItems 重编码）；拼不出带 host 的
-    /// 绝对地址返回 nil，调用方须置明确失败态，不许
-    /// 静默吞、更不许拿相对地址硬发请求。
+    /// 文件和插件的相对下载地址由 Dashboard 处理，与会话使用同一根路径。
+    /// 保留完整票据查询串，避免解码后重新编码。已有 HTTP(S) 地址保持不变。
     public func absoluteFileURL(from url: URL) -> URL? {
         if let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https",
@@ -155,7 +143,7 @@ public struct ServerConfig: Equatable, Sendable {
         let path = url.path
         guard !path.isEmpty else { return nil }
         var components = URLComponents(
-            url: gatewayEndpoint(path), resolvingAgainstBaseURL: false
+            url: endpoint(path), resolvingAgainstBaseURL: false
         )
         if let query = URLComponents(
             url: url, resolvingAgainstBaseURL: false

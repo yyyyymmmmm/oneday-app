@@ -5,6 +5,17 @@ import SwiftUI
 
 // MARK: - ChatView 滚动贴底、落定观察与线程位锚恢复（模块化拆分）
 
+/// 覆盖本地查找、历史窗口和审批定位。相同会话的两次请求也有独立身份。
+struct ChatFocusRequest: Equatable, Sendable {
+    private let id = UUID()
+    let threadID: UUID
+    let account: UUID
+
+    func isCurrent(_ latest: Self?, thread: UUID?, owner: UUID) -> Bool {
+        self == latest && threadID == thread && account == owner
+    }
+}
+
 extension ChatView {
     // MARK: 新承载跟随链（旧链的执行双胞胎）
 
@@ -18,6 +29,7 @@ extension ChatView {
     func scrollToBottom(
         animated: Bool = true
     ) {
+        cancelSearchFocus()
         switch stickCoordinator.requestStick(
             at: Date().timeIntervalSince1970
         ) {
@@ -130,89 +142,65 @@ extension ChatView {
         }
     }
 
-    /// 切线程的新承载版（与旧承载 currentThreadID
-    /// 的 onChange 逐项对位）：存锚双写（扩展锚＋
-    /// 旧锚，回落一致）、贴底在途状态全清、未读清
-    /// 零、入线程按锚恢复
-    func handleThreadSwitch(
-        oldID: UUID?, newID: UUID?
-    ) {
-        if let oldID, oldID != newID,
-           threads.contains(where: { $0.id == oldID }) {
-            if let anchor = surfaceCaptureAnchor() {
-                ChatListAnchorStore.setAnchor(
-                    anchor, for: oldID
-                )
-            }
+    /// 旧版仅记录首条可见消息，保留读取能力。新位置由原生列表在
+    /// 替换快照之前采集，在目标会话第一轮布局就绪之后恢复。
+    func threadAnchor(_ id: UUID) -> ChatListAnchor {
+        if let anchor = ChatListAnchorStore.anchor(for: id) { return anchor }
+        if let legacy = appState.sideChats.scrollAnchor(for: id),
+           !legacy.atBottom, let entryID = legacy.entryID {
+            return ChatListAnchor(entryID: entryID, intraEntryOffset: 0, atBottom: false)
+        }
+        return .bottom
+    }
+
+    func beginFocusRequest(for threadID: UUID) -> ChatFocusRequest {
+        cancelPendingScroll()
+        let request = ChatFocusRequest(threadID: threadID, account: appState.accountGeneration)
+        searchHuntToken = request
+        return request
+    }
+
+    func acceptsFocusRequest(_ request: ChatFocusRequest) -> Bool {
+        request.isCurrent(searchHuntToken, thread: currentThreadID, owner: appState.accountGeneration)
+    }
+
+    func cancelSearchFocus() {
+        guard searchHuntToken != nil else { return }
+        searchHuntToken = nil
+        anchorHighlightEntryID = nil
+    }
+
+    /// 用户开始拖动后，先前发送、搜索和恢复位置的自动滚动全部失效。
+    func cancelPendingScroll() {
+        cancelSearchFocus()
+        stickCoordinator.invalidate()
+        settleMachine.cancel()
+        closeSettleWatch()
+    }
+
+    func handleThreadSwitch(oldID: UUID?, newID: UUID?) {
+        guard oldID != newID else { return }
+        if let oldID, threadByLocalID(oldID) != nil {
             appState.sideChats.setScrollAnchor(
                 SideChatScrollAnchor(
-                    entryID: isNearBottom
-                        ? nil : topVisibleEntryID,
+                    entryID: isNearBottom ? nil : topVisibleEntryID,
                     atBottom: isNearBottom
                 ),
                 for: oldID
             )
         }
+        // 搜索入口可能先选中目标再同步排期，保留该目标本身的请求。
+        if searchHuntToken?.threadID != newID { cancelSearchFocus() }
         stickCoordinator.invalidate()
         settleMachine.cancel()
-        settleGeneration = nil
-        settleFallbackTask?.cancel()
-        settleFallbackTask = nil
+        closeSettleWatch()
         sendFrameStartedAt = nil
         sendFrameRestickLogged = false
         bottomDistanceRecorder.contentEndVisible = false
+        bottomDistanceRecorder.latest = 0
+        topVisibleEntryID = nil
+        isNearBottom = newID.map { threadAnchor($0).atBottom } ?? true
         awayUnread.resetAll()
-        // .task(id: currentThreadID) 在目标视图挂载后统一恢复位置。
-    }
-
-    /// 入线程恢复（新承载）：扩展锚（条目 id＋条内
-    /// 偏移）优先、旧锚回落；等一拍布局落定再滚
-    /// （与旧承载恢复同拍口径）
-    func restoreThreadPosition(for threadID: UUID) {
-        if let anchor = ChatListAnchorStore.anchor(
-            for: threadID
-        ) {
-            isNearBottom = anchor.atBottom
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(120))
-                guard currentThreadID == threadID else {
-                    return
-                }
-                surfaceRestore(anchor)
-            }
-            return
-        }
-        guard let legacy = appState.sideChats.scrollAnchor(
-            for: threadID
-        ) else { return }
-        isNearBottom = legacy.atBottom
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard currentThreadID == threadID else { return }
-            if legacy.atBottom {
-                surfaceScrollToBottom(animated: false)
-            } else if let entryID = legacy.entryID {
-                surfaceScrollToEntry(
-                    entryID, animated: false
-                )
-            }
-        }
-    }
-
-    /// 冷开首屏定版的新承载版（与旧承载 .task 定
-    /// 版链同口径）：无任何存量锚的线程出现一拍后
-    /// 无动画贴底，以已落定 inset 重新钳制 offset
-    func firstFrameSettle(for threadID: UUID) {
-        guard ChatListAnchorStore.anchor(for: threadID) == nil,
-              appState.sideChats.scrollAnchor(for: threadID) == nil
-        else { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
-            guard currentThreadID == threadID,
-                  isNearBottom
-            else { return }
-            surfaceScrollToBottom(animated: false)
-        }
     }
 
     /// 观察收官清账：代号与兜底任务一并落空（状态

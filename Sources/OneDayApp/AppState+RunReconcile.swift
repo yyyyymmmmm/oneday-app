@@ -27,6 +27,15 @@ import OneDayCore
 /// 取回路径（提交面动作），本面不碰。
 extension AppState {
 
+    /// 主线首次绑定时，目录 ID 可先于本地线程落盘。已绑定的线程必须与目录一致。
+    func ownsRunSession(_ sessionID: String, thread: ChatThread, context: ModelContext) -> Bool {
+        guard !sessionID.isEmpty, thread.modelContext === context, !thread.isDeleted else { return false }
+        if thread.id == sessionLedger.mainThreadID, let main = sessionLedger.mainServerSessionID {
+            return main == sessionID && (thread.serverSessionID == nil || thread.serverSessionID == main)
+        }
+        return thread.serverSessionID == sessionID
+    }
+
     /// 单轮结果：settled＝本轮已落定（可续驱下一
     /// 轮）；deferred＝未落定（保持未知/仍在生成/
     /// 无从处置——本线程就此停，与消费环同序纪律）
@@ -45,8 +54,7 @@ extension AppState {
     func reconcileAllRunsAtAppLevel(
         context: ModelContext
     ) async {
-        guard !isDemo, config != nil,
-              let apiKey, !apiKey.isEmpty else { return }
+        guard !isDemo, phase == .connected, config != nil else { return }
         let generation = accountGeneration
         // 运行期新触发（哨兵回铃/网络恢复）合并成
         // 一次补跑：本轮快照之后落定的 run 不再等
@@ -72,12 +80,13 @@ extension AppState {
     private func performAppRunReconcilePass(
         context: ModelContext, generation: UUID
     ) async {
-        guard !isDemo, config != nil,
-              let apiKey, !apiKey.isEmpty else { return }
-        // 与回前台同口径：先轻验对话网关（401 自
-        // 动用密码静默换票），免得整轮撞失效钥白跑
-        await verifyGatewayReadinessIfNeeded()
-        guard accountGeneration == generation else { return }
+        guard !isDemo, phase == .connected, config != nil else { return }
+        // Wait once per pass. Dashboard cookie authentication does not
+        // require a separate API key, even on a cold launch.
+        guard !runLedger.entries.isEmpty else { return }
+        startGatewaySyncIfNeeded()
+        guard await gatewaySync.waitReady(seconds: 5), !Task.isCancelled,
+              accountGeneration == generation else { return }
         let snapshot = runLedger.entries
         guard !snapshot.isEmpty else { return }
         let threads = (
@@ -102,8 +111,8 @@ extension AppState {
         var settledThreadIDs: [UUID] = []
         for threadID in threadOrder {
             // 前台引擎正在驱动的线程整线程让行（认领集整删）
-            if chatEngine.isDrivingRun,
-               chatEngine.activeRunThreadID == threadID {
+            if (chatEngine.isDrivingRun
+                && chatEngine.activeRunThreadID == threadID) {
                 continue
             }
             guard let thread = threadsByID[threadID],
@@ -121,6 +130,10 @@ extension AppState {
                     )
                 guard accountGeneration == generation else { return }
                 chatEngine.endDrive(entryID: entry.userEntryID)
+                if chatEngine.host?.currentThread()?.id == threadID,
+                   chatEngine.sceneIsActive {
+                    chatEngine.kickConsumer()
+                }
                 if outcome == .settled {
                     threadSettled = true
                 } else {
@@ -158,88 +171,116 @@ extension AppState {
         context: ModelContext
     ) async -> AppRunReconcileOutcome {
         let generation = accountGeneration
-        startGatewaySyncIfNeeded()
-        _ = await gatewaySync.waitReady(seconds: 5)
-        guard accountGeneration == generation else { return .deferred }
+        let originalSessionID = entry.sessionID
+        func ownsSession() -> Bool {
+            !Task.isCancelled && accountGeneration == generation
+                && ownsRunSession(originalSessionID, thread: thread, context: context)
+        }
+        guard ownsSession(), thread.id.uuidString == entry.threadID,
+              let uid = UUID(uuidString: entry.userEntryID),
+              let live = runLedger.entry(forUserEntryID: uid),
+              live.sessionID == entry.sessionID, live.runID == entry.runID,
+              live.idempotencyKey == entry.idempotencyKey, live.threadID == entry.threadID,
+              !chatEngine.pumpInFlightEntryIDs.contains(uid),
+              !BusyModeStore.hasUnverifiedPreviousDelivery(uid) else { return .deferred }
         // session.resume snapshot is the pending/queue-held
         // authority (receipt carries no queue_held on the real
         // server): re-bind a receipt-lost entry by submission
         // key (pending input_id) and refresh held/generation.
-        var entry = entry
+        var entry = live
         if let snapshot = await gatewaySync.refreshSnapshot(
             storedSessionID: entry.sessionID) {
+            guard ownsSession(),
+                  let latest = runLedger.entry(forUserEntryID: uid), latest.threadID == entry.threadID,
+                  latest.sessionID == entry.sessionID,
+                  latest.runID == entry.runID, latest.idempotencyKey == entry.idempotencyKey,
+                  !chatEngine.pumpInFlightEntryIDs.contains(uid) else { return .deferred }
+            entry = latest
             let pending = snapshot.pending.first {
-                $0.admissionID == entry.runID
-                    || $0.submissionID == entry.idempotencyKey
+                if let runID = entry.runID { return $0.admissionID == runID }
+                return $0.submissionID == entry.idempotencyKey
             }
             var changed = false
             if entry.runID == nil, let pending {
                 entry.runID = pending.admissionID; changed = true
             }
-            if let gen = pending?.generation ?? snapshot.generation,
+            guard ownsSession() else { return .deferred }
+            if let gen = pending?.generation,
                entry.executionGeneration != gen {
                 entry.executionGeneration = gen; changed = true
             }
-            let held = snapshot.queueHeld
-                && pending?.status == .queued
+            let held = snapshot.supportsQueueHold
+                ? snapshot.queueHeld && (pending?.status == .queued || (pending == nil && entry.queueHeld))
+                : entry.queueHeld && pending?.status != .started
             if entry.queueHeld != held {
                 entry.queueHeld = held; changed = true
             }
             if changed { runLedger.upsert(entry) }
-            if held { return .deferred }
-        } else if entry.queueHeld {
-            return .deferred
+            // A held queue can belong to a later turn. If this admission
+            // disappeared from pending, check its terminal receipt first.
+            if held, pending != nil { return .deferred }
         }
-        guard let admissionID = entry.runID else {
+        guard ownsSession(),
+              let admissionID = entry.runID else {
             return .deferred
         }
         if entry.stopRequested {
             _ = await gatewaySync.interrupt(
                 storedSessionID: entry.sessionID,
                 generation: entry.executionGeneration,
-                holdQueue: true)
+                admissionID: admissionID, holdQueue: true)
         }
+        guard ownsSession() else { return .deferred }
         let receipt = await gatewaySync.receipt(
-            storedSessionID: entry.sessionID,
-            admissionID: admissionID)
-        guard accountGeneration == generation else { return .deferred }
+            storedSessionID: entry.sessionID, admissionID: admissionID, timeout: 5)
+        guard ownsSession() else { return .deferred }
         if chatEngine.isDrivingRun,
            chatEngine.activeRunThreadID == thread.id {
             return .deferred
         }
-        if let uid = UUID(uuidString: entry.userEntryID),
-           runLedger.entry(forUserEntryID: uid) == nil {
-            return .settled
-        }
+        guard let current = runLedger.entry(forUserEntryID: uid) else { return .settled }
+        guard current.threadID == entry.threadID, current.sessionID == entry.sessionID, current.runID == admissionID,
+              current.idempotencyKey == entry.idempotencyKey else { return .deferred }
+        entry = current
         guard let receipt else {
-            // No receipt is no evidence: never invent a terminal
-            // state from a socket/RPC failure.
+            // A lost receipt is not terminal. Keep the background watcher
+            // alive if no visible chat can take over after this pass.
+            if !entry.queueHeld {
+                watchBackgroundThreadRun(
+                    threadID: thread.id, runID: admissionID, sessionID: entry.sessionID)
+            }
             return .deferred
         }
+        guard receipt.submissionID == nil || receipt.submissionID == entry.idempotencyKey,
+              receipt.userRowID == nil || entry.userRowID == nil || receipt.userRowID == entry.userRowID
+        else { return .deferred }
         var updated = entry
         updated.executionGeneration = receipt.generation
             ?? updated.executionGeneration
         updated.userRowID = receipt.userRowID ?? updated.userRowID
         // queueHeld stays snapshot-owned (see above); the
         // receipt frame does not carry it on the real server.
-        runLedger.upsert(updated)
+        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID {
+            runLedger.upsert(updated)
+        }
         switch receipt.status {
         case .terminal, .cancelled:
             let hint = receipt.terminalHint(
                 stopRequested: entry.stopRequested)
-            runLedger.clearApproval(runID: admissionID)
-            runLedger.clearClarify(runID: admissionID)
+            runLedger.clearApproval(runID: admissionID, sessionID: entry.sessionID)
+            runLedger.clearClarify(runID: admissionID, sessionID: entry.sessionID)
             if await settleRunFromTranscriptAtAppLevel(
                 thread: thread, entry: updated,
                 statusHint: hint, context: context) {
                 return .settled
             }
-            guard accountGeneration == generation else {
-                return .deferred
-            }
-            guard let hint else { return .deferred }
+            guard ownsSession(),
+                  let latest = runLedger.entry(forUserEntryID: uid),
+                  latest.threadID == entry.threadID, latest.sessionID == entry.sessionID,
+                  latest.runID == admissionID, latest.idempotencyKey == entry.idempotencyKey,
+                  let hint else { return .deferred }
             return settleRunFromStatusOutputAtAppLevel(
-                thread: thread, entry: updated,
+                thread: thread, entry: latest,
                 status: hint, context: context)
                 ? .settled : .deferred
         case .unknown:
@@ -248,6 +289,7 @@ extension AppState {
                 admissionID: admissionID,
                 generation: receipt.generation
                     ?? entry.executionGeneration)
+            guard ownsSession() else { return .deferred }
             if await settleRunFromTranscriptAtAppLevel(
                 thread: thread, entry: updated,
                 statusHint: nil, context: context) {
@@ -273,13 +315,22 @@ extension AppState {
         statusHint: CanonicalTerminalHint?,
         context: ModelContext
     ) async -> Bool {
-        guard let messages = try? await performAdmin(
+        let owner = accountGeneration
+        guard thread.id.uuidString == entry.threadID,
+              ownsRunSession(entry.sessionID, thread: thread, context: context),
+              let messages = try? await performAdmin(
             { client, cfg in
                 try await client.sessionMessages(
                     config: cfg, id: entry.sessionID
                 )
             }
-        ) else { return false }
+        ), !Task.isCancelled, owner == accountGeneration,
+           ownsRunSession(entry.sessionID, thread: thread, context: context),
+           let id = UUID(uuidString: entry.userEntryID),
+           let current = runLedger.entry(forUserEntryID: id),
+           current.threadID == thread.id.uuidString, current.sessionID == entry.sessionID,
+           current.runID == entry.runID, current.idempotencyKey == entry.idempotencyKey
+        else { return false }
         // 与前台落定同序：段落定之前先对账补缺
         healMissingUserEntries(
             thread: thread, sessionID: entry.sessionID,
@@ -431,6 +482,7 @@ extension AppState {
     /// App 级传 nil 走静默口径（§140）
     struct SettledTurnPresentation {
         var thinkingSeconds: Double? = nil
+        var checkpoints: [TurnProcessPreservation.Checkpoint] = []
         var unverified = false
         var retainObserved = true
         var userStopped = false
@@ -457,6 +509,18 @@ extension AppState {
         presentation: SettledTurnPresentation? = nil
     ) -> SettledTurnOutcome {
         var settled = incoming
+        let saved = TurnProcessPreservation.Checkpoint.saved(in: thread, ownerID: entry.userEntryID)
+        let live = presentation?.checkpoints ?? []
+        let checkpoints = live.contains(where: { $0.thought.text != nil || $0.thought.seconds != nil })
+            ? live : saved.map { row in
+                TurnProcessPreservation.Checkpoint(
+                    thought: .init(text: row.reasoning, seconds: row.reasoningSeconds), card: row.toolCard)
+            }
+        if settled.hasVisibleContent, settled.toolCards.isEmpty {
+            let observedTools = saved.filter { $0.toolCard != nil }
+            settled.toolCards = observedTools.compactMap(\.toolCard)
+            settled.toolCardDates = observedTools.map { $0.createdAt }
+        }
         let observed = thread.sortedEntries.filter { row in
             row.turnOwnerID?.uuidString == entry.userEntryID && (row.turnPartRole == "partialText" || row.turnPartRole == "partialAnswer")
         }.map(\.content)
@@ -473,6 +537,10 @@ extension AppState {
                     in: thread, ownerID: entry.userEntryID
                 )
             )
+        var placement = TurnProcessPreservation.Placement(
+            summary: effectiveReasoning, seconds: presentation?.thinkingSeconds,
+            observed: checkpoints, settled: settled)
+        let splitThoughts = !placement.byToolID.isEmpty
         // 空落定最后一道门（成功与失败同口径）：落定
         // 无可见内容时半截原地晋升、不删——唯一副本
         // 删了不插＝回复/思考消失（2026-12-12）。
@@ -519,7 +587,7 @@ extension AppState {
             // 失败轮过程保留（思考全审洞 2）：已产出
             // 工具/正文/思考入账，失败标记另挂，不许
             // 因终局形态整轮冲掉。
-            if settled.hasVisibleContent {
+            if settled.hasVisibleContent || (effectiveReasoning != nil && saved.isEmpty) {
                 TurnProcessPreservation.insertProcessEntries(
                     thread: thread,
                     ownerID: UUID(uuidString: entry.userEntryID),
@@ -528,7 +596,7 @@ extension AppState {
                     texts: settled.displayTexts,
                     reasoning: effectiveReasoning,
                     reasoningSeconds: presentation?.thinkingSeconds,
-                    context: context
+                    placement: placement, context: context
                 )
                 try? context.save()
             }
@@ -565,21 +633,21 @@ extension AppState {
             turnState.clear(entryID: userEntry.id)
         }
         let endDate = Date()
+        let ownerID = UUID(uuidString: entry.userEntryID)
+        let toolIndex = settled.toolCards.isEmpty ? nil : SessionHistoryInserter.ToolTurnIndex(thread.entries)
         for (index, card) in settled.toolCards.enumerated() {
+            let callDate = settled.toolCardDates.indices.contains(index) ? settled.toolCardDates[index] : nil
+            guard toolIndex?.admit(card, ownerID: ownerID, date: callDate) != false else { continue }
             let cardEntry = ChatEntry(
                 role: "tool", content: "", thread: thread,
                 toolCard: card
             )
-            cardEntry.createdAt =
-                (index < settled.toolCardDates.count
-                    ? settled.toolCardDates[index] : nil)
-                ?? endDate.addingTimeInterval(
-                    Double(index) * 0.001
-                )
+            cardEntry.createdAt = callDate ?? endDate.addingTimeInterval(Double(index) * 0.001)
             context.insert(cardEntry)
-            cardEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
+            cardEntry.turnOwnerID = ownerID
             cardEntry.turnPartRole = "tool"
         }
+        placement.bind(to: thread, ownerID: ownerID, cards: settled.toolCards)
         if !settled.attachments.isEmpty {
             DeliveryStore.shared.ingest(settled.attachments)
         }
@@ -591,8 +659,8 @@ extension AppState {
             noteFileLibraryChanged()
         }
         for (textIndex, text) in texts.enumerated() {
-            let isFirst = textIndex == 0
             let isLast = textIndex == texts.count - 1
+            let carriesSummary = splitThoughts ? isLast : textIndex == 0
             // 双落定幂等（与前台同口径）：同服务端行
             // 已入账不重复插，防收敛删重留错份。
             let origin = settled.textOrigins.indices
@@ -611,8 +679,8 @@ extension AppState {
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
-                reasoning: isFirst ? effectiveReasoning : nil,
-                reasoningSeconds: isFirst ? presentation?.thinkingSeconds : nil
+                reasoning: carriesSummary ? placement.remaining.text : nil,
+                reasoningSeconds: carriesSummary ? placement.remaining.seconds : nil
             )
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
             assistantEntry.turnPartRole = isLast ? "answer" : "narration"
@@ -678,15 +746,15 @@ extension AppState {
         // 目或纯思考载体，不许无处挂而消失（保全单点，
         // 已有思考不覆写）。
         TurnProcessPreservation.attachReasoning(
-            effectiveReasoning,
-            seconds: presentation?.thinkingSeconds,
+            placement.remaining.text,
+            seconds: placement.remaining.seconds,
             thread: thread,
             ownerID: UUID(uuidString: entry.userEntryID),
             candidates: thread.entries.filter {
                 $0.serverRowID != nil
                     && $0.serverRowID == settled.assistantRowID
             },
-            context: context
+            includeTools: !splitThoughts, context: context
         )
         if !settled.toolCards.isEmpty || !texts.isEmpty {
             ChatSaveCoalescer.shared.flushNow(
@@ -730,6 +798,9 @@ extension AppState {
         for candidate in ChatView.turnPartialCandidates(
             in: thread, userEntry: userEntry
         ) {
+            // Older imports also lack server row IDs and owners. A missing
+            // coordinate alone does not identify a provisional tool call.
+            if candidate.role == "tool", candidate.turnPartRole?.hasPrefix("partial") != true { continue }
             context.delete(candidate)
         }
         try? context.save()
@@ -918,6 +989,39 @@ extension AppState {
             }
         }
     }
+    var hubPendingToolApprovals: [ExecApprovalRecord] {
+        HubPendingActions.approvals(live: hubLiveToolApprovals, decided: hubRecentToolDecisions)
+    }
+
+    var hubPendingActionCount: Int {
+        HubPendingActions.count(
+            approvals: hubPendingToolApprovals,
+            reviewIDs: sharedGoalsStore().awaitingReview.map(\.id)
+        )
+    }
+
+    /// Pull only active admissions belonging to this account. The snapshot
+    /// handler validates generation, admission and sequence before merging.
+    func refreshHubToolApprovals() async -> Bool {
+        let owner = accountGeneration
+        let ledger = runLedger
+        let sessions = Set(ledger.entries.compactMap {
+            $0.runID?.isEmpty == false ? $0.sessionID : nil
+        })
+        guard !sessions.isEmpty else { return true }
+        if !isDemo { startGatewaySyncIfNeeded() }
+        guard await gatewaySync.waitReady(seconds: 5), !Task.isCancelled,
+              owner == accountGeneration, ledger === runLedger else { return false }
+        var complete = true
+        for id in sessions.sorted() {
+            guard !Task.isCancelled, owner == accountGeneration, ledger === runLedger else { return false }
+            guard ledger.entries.contains(where: { $0.sessionID == id && $0.runID != nil }) else { continue }
+            let result = await gatewaySync.refreshSnapshot(storedSessionID: id)
+            if result == nil { complete = false }
+        }
+        return complete && owner == accountGeneration && ledger === runLedger
+    }
+
     func submitToolApproval(
         _ record: ExecApprovalRecord, choice: String
     ) async -> ApprovalSendOutcome {
@@ -936,28 +1040,40 @@ extension AppState {
         let outcome: ApprovalSendOutcome
         if let admissionID = record.runID,
            let entry = runLedger.entries.first(where: {
-               $0.runID == admissionID
+               $0.runID == admissionID && $0.sessionID == record.sessionID
            }),
            let pending = entry.pendingApprovals.first(where: {
                $0.prompt.requestID == record.id
            }) {
-            guard pending.prompt.choices.contains(choice) else {
+            guard pending.prompt.choices.contains(choice), pending.prompt.command == record.command,
+                  pending.prompt.description == record.description, !entry.stopRequested,
+                  record.createdAt == pending.createdAt.timeIntervalSince1970 else {
                 return .unconfirmed(originalError: CancellationError())
             }
+            @MainActor func isCurrent() -> Bool {
+                guard owner == accountGeneration, ledger === runLedger else { return false }
+                return ledger.entries.contains {
+                    $0.userEntryID == entry.userEntryID && $0.runID == admissionID && $0.sessionID == entry.sessionID
+                        && !$0.stopRequested && $0.pendingApprovals.contains(pending)
+                }
+            }
             startGatewaySyncIfNeeded()
-            _ = await gatewaySync.waitReady(seconds: 5)
+            guard await gatewaySync.waitReady(seconds: 5), isCurrent() else {
+                return .unconfirmed(originalError: CancellationError())
+            }
             switch await gatewaySync.approveOutcome(
                 storedSessionID: entry.sessionID,
                 generation: pending.prompt.executionGeneration
                     ?? entry.executionGeneration,
-                promptID: record.id, choice: choice) {
-            case .result:
-                outcome = .sent
+                promptID: record.id, choice: choice, serverRequestID: pending.prompt.serverRequestID,
+                isCurrent: isCurrent) {
+            case .result(let receipt):
+                outcome = receipt["status"] as? String == "already_resolved" ? .deliveredAfterReconcile : .sent
             case .refused(let refusal):
                 // A refusal that proves the prompt is no longer
                 // live is a delivered-after-reconcile outcome;
                 // other refusals leave the card pending.
-                if ["4001", "4007", "4009", "not_found",
+                if ["not_found",
                     "session_not_found", "stale_generation"]
                     .contains(refusal.code) {
                     outcome = .deliveredAfterReconcile
@@ -968,13 +1084,16 @@ extension AppState {
                             status: 400))
                 }
             case .unknown:
-                outcome = .unconfirmed(
-                    originalError: URLError(.networkConnectionLost))
+                outcome = isCurrent() ? .unconfirmed(originalError: URLError(.networkConnectionLost)) : .deliveredAfterReconcile
+            }
+            // A new prompt reusing the same tool id must survive a delayed reply.
+            if let replacement = ledger.entries.first(where: {
+                $0.sessionID == entry.sessionID && $0.runID == admissionID
+            })?.pendingApprovals.first(where: { $0.prompt.requestID == record.id }), replacement != pending {
+                return .unconfirmed(originalError: CancellationError())
             }
         } else {
-            // 本机账本无此 pending（已终态/异设备）：
-            // 无 canonical 裁决路，如实未确认，不走已
-            // 废 /v1/approvals 活调。
+            // 无匹配的会话和请求，不能将本机选择记为已确认。
             outcome = .unconfirmed(
                 originalError: CancellationError())
         }
@@ -989,7 +1108,7 @@ extension AppState {
         case .deliveredAfterReconcile:
             if let admissionID = record.runID {
                 runLedger.clearApproval(
-                    runID: admissionID, requestID: record.id)
+                    runID: admissionID, requestID: record.id, sessionID: record.sessionID)
             }
         case .stillPending, .unconfirmed:
             break

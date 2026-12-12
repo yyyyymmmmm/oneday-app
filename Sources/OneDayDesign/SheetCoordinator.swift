@@ -10,7 +10,7 @@ import SwiftUI
 //
 // 机制：
 // - 请求方不再直接置 `showX = true`，改调
-//   `SheetCoordinator.shared.request(.notifications) { showNotifications = true }`；
+//   `SheetCoordinator.shared.request(.contextMeter) { showContextMeterSheet = true }`；
 //   已有在场 sheet 时请求进队（同 id 去重），不抢、不丢。
 // - 关闭信号统一走各 sheet 的 `onDismiss`（原生 `.sheet` 任何关闭路径都会调；
 //   BlurScale 的拖拽／点遮罩关闭经 `requestDismiss` 调 `onDismiss`）。
@@ -21,7 +21,7 @@ import SwiftUI
 //   `SheetCoordinator.shared.close(sheet) { showFlag = false }`，
 //   先清旗再推进，不会漏推、不会重推。
 // - 协调器本身不持有任何视图状态，只记 id 与激活闭包；@State 旗仍归各面所有，
-//   故旧的 onDismiss 接力（如通知关后开枢纽）原样保留，只在前面先调 dismiss。
+//   故旧的 onDismiss 接力原样保留，只在前面先调 dismiss。
 // - item 型 sheet（selectionPayload 等）与 fullScreenCover 暂未接线，见交卷清单。
 
 @MainActor
@@ -30,9 +30,8 @@ public final class SheetCoordinator: ObservableObject {
 
     public typealias SheetID = String
 
-    /// ChatView 主面 6 张 Bool sheet 的 id（与 H5 接线清单一一对应）。
+    /// ChatView 以布尔值控制的面板。
     public enum ChatSheet: String, CaseIterable {
-        case notifications
         case pendingApproval
         case contextMeter
         case checkpointHistory

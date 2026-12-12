@@ -1,3 +1,4 @@
+import OneDayDesign
 import SwiftUI
 
 /// 五个标签页共用系统全屏缩放；来源与呈现挂在同一个页头宿主。
@@ -16,7 +17,7 @@ private struct HubCoverModifier<Destination: View>: ViewModifier {
                     destination().navigationTransition(.zoom(sourceID: "hub.avatar", in: namespace))
                 }
             }
-
+            .presentationBackground(DesignTokens.pageBackground)
         }
     }
 }

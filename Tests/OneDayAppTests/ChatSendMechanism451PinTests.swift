@@ -23,10 +23,8 @@ import XCTest
 /// 不等首轮落定）；账本 runID 与脚本同 key 出演
 /// 恒一致（154 同条重投回原 run、不双跑），静置
 /// 后账本与键序不变。
-/// 钉 B（严格保序堵泵）：首条被明确拒绝落 .fai-
-/// led 后，后条永不被提交（提交键集只有首条）、
-/// 原地待发身份不变、无账本；首条账本已清（未受
-/// 理不留账）。
+/// 钉 B（明确拒绝）：首条进入手动重试，后条按序受理，
+/// 两条各提交一次，服务端只为后条分配 admission。
 /// 列真机门：已受理条目长按「撤回」手势全程（撤
 /// 回谓词与动作在 ChatView 私有面，挂载环境不可
 /// 达，与 §419 Q3 同口径）、连发变色时序的在屏
@@ -295,7 +293,7 @@ final class ChatSendMechanism451PinTests: XCTestCase {
         XCTAssertEqual(script.firstSeenKeys, keys)
     }
 
-    // MARK: - 钉 B：首条明确拒绝堵泵，后条不越过
+    // MARK: - 钉 B：回归首条拒绝后堵住后条的问题
 
     func testRejectedFirstBlocksSecond() async throws {
         let script = RunsScript()
@@ -308,41 +306,38 @@ final class ChatSendMechanism451PinTests: XCTestCase {
         let appState = try await makeConnectedAppState(
             mainThreadID: scene.thread.id, script: script
         )
+        let respond = script.gatewayResponder()
+        appState.gatewaySync.rpcResponderOverride = { method, params in
+            let result = await respond(method, params)
+            if method == "prompt.submit" { script.submitError = nil }
+            return result
+        }
         ledgerThreadIDs = [scene.thread.id]
         await mountRoot(container: container, appState: appState)
 
         let firstID = scene.pendingIDs[0]
         let secondID = scene.pendingIDs[1]
         let landed = await pollUntil(seconds: 15) {
-            (try? readEntries(
-                in: container, threadID: scene.thread.id
-            ))?.first { $0.id == firstID }?.sendFailed == true
+            appState.runLedger.entry(forUserEntryID: secondID)?.runID != nil
         }
-        XCTAssertTrue(landed, "首条被拒后未原位落失败态")
+        XCTAssertTrue(landed, "首条需手动重试时，第二条仍应按序提交")
         await spinRunLoop(seconds: 2.5)
-        // 提交键集只有首条：后条从未被提交（严格保
-        // 序——失败条堵泵、后续不越过）
-        XCTAssertEqual(
-            Set(script.submissions.map(\.key)),
-            ["sendmech-pin-msg-0"],
-            "后条越过失败条被提交：\(script.submissions)"
-        )
-        let entries = try readEntries(
-            in: container, threadID: scene.thread.id
-        )
+        let keys = ["sendmech-pin-msg-0", "sendmech-pin-msg-1"]
+        XCTAssertEqual(script.submissions.map(\.key), keys, "每条只能提交一次，顺序不可颠倒")
+        let entries = try readEntries(in: container, threadID: scene.thread.id)
         XCTAssertEqual(entries.count, 4)
-        let second = try XCTUnwrap(
-            entries.first { $0.id == secondID }
-        )
-        XCTAssertTrue(second.isPendingSend)
-        XCTAssertEqual(second.sendState, .pending)
-        XCTAssertNil(
-            appState.runLedger.entry(forUserEntryID: secondID),
-            "后条未提交却有账本"
-        )
-        XCTAssertNil(
-            appState.runLedger.entry(forUserEntryID: firstID),
-            "未受理失败条账本未清"
-        )
+        XCTAssertEqual(entries.suffix(2).map(\.id), scene.pendingIDs)
+        let first = try XCTUnwrap(entries.first { $0.id == firstID })
+        XCTAssertTrue(first.sendFailed)
+        XCTAssertEqual(first.sendState, .failed)
+        XCTAssertEqual(first.clientMessageID, keys[0])
+        XCTAssertNil(appState.runLedger.entry(forUserEntryID: firstID))
+        XCTAssertNil(script.runID(forKey: keys[0]))
+        let second = try XCTUnwrap(entries.first { $0.id == secondID })
+        XCTAssertEqual(second.clientMessageID, keys[1])
+        XCTAssertFalse(second.isUnconfirmedSend)
+        XCTAssertFalse(second.sendFailed)
+        let acceptedID = try XCTUnwrap(script.runID(forKey: keys[1]))
+        XCTAssertEqual(appState.runLedger.entry(forUserEntryID: secondID)?.runID, acceptedID)
     }
 }

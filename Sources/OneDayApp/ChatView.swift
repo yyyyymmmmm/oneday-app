@@ -1,3 +1,4 @@
+import CoreTransferable
 import NukeUI
 import OneDayDesign
 import OneDayCore
@@ -9,21 +10,38 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// 在照片选择器的临时文件仍有效时检查长度，避免完整加载超限视频。
+struct ChatPickedMovie: Transferable, Sendable {
+    let data: Data?
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { file in
+            try read(from: file.file)
+        }
+    }
+
+    static func read(from url: URL) throws -> ChatPickedMovie {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let size = try file.seekToEnd()
+        guard size <= UInt64(FileIntake.maxFileBytes) else { return Self(data: nil) }
+        try file.seek(toOffset: 0)
+        guard let data = try file.read(upToCount: Int(size)), data.count == size, size > 0
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return Self(data: data)
+    }
+}
+
 struct ChatView: View {
     // （0.4.5 删：onOpenServerSession／onSelectTab 两注
     // 入闭包——它们唯一的调用方是抽屉，抽屉已提到壳
     // 层并自带通道（DrawerView），本页不再需要）
-    /// 0.6.0：总览桥状态（壳层持有）：顶栏状态行与铃铛
-    /// 角标的数据源；nil 时状态行落「暂时联系不上」
+    /// 中枢消息记录使用壳层的总览数据。
     var overviewStore: OverviewBridgeStore?
 
     init(overviewStore: OverviewBridgeStore? = nil) {
         self.overviewStore = overviewStore
     }
-    /// 0.17.0（真机五修⑤）：枢纽 sheet 开合——底栏活
-    /// 动格撤销后，身份胶囊身份域与回告卡点按改开本
-    /// sheet（AgentHubView .activity 四段，自带导航栈；
-    /// 0.6.0 的 onOpenActivity 切格注入自此退役）
+    /// 顶部身份按钮和系统通知共用中枢入口。
     @Namespace var hubZoomNamespace
     @State var showHub = false
     @State var showPendingApprovalSheet = false
@@ -56,17 +74,26 @@ struct ChatView: View {
     var visibleRunEntry: RunLedgerEntry? {
         guard let thread = currentThread, activeRunThreadID == nil || activeRunThreadID == thread.id else { return nil }
         if let token = activeRunUserEntryID, let id = UUID(uuidString: token) {
-            return appState.runLedger.entry(forUserEntryID: id)
+            guard let entry = appState.runLedger.entry(forUserEntryID: id), entry.threadID == thread.id.uuidString
+            else { return nil }
+            return entry
         }
         return appState.runLedger.entry(forThreadID: thread.id)
     }
-    var activeRunApproval: RunApprovalPrompt? { visibleRunEntry?.pendingApprovals.first?.prompt }
-    @State var activeRunClarify: RunClarifyPrompt?
-    /// Durable clarify restoration: ledger prompt survives
-    /// navigation/process death; local state is only the
-    /// optimistic foreground copy.
+    var activeRunApproval: RunApprovalPrompt? {
+        guard let entry = visibleRunEntry, !entry.stopRequested else { return nil }
+        return entry.pendingApprovals.first?.prompt
+    }
+    /// The account's ledger is the only copy. A withdrawal while the screen
+    /// is hidden must not leave a view-local prompt behind.
     var visibleClarify: RunClarifyPrompt? {
-        activeRunClarify ?? visibleRunEntry?.pendingClarify
+        guard let entry = visibleRunEntry, !entry.stopRequested else { return nil }
+        return entry.pendingClarify
+    }
+    private var hasLiveRunDock: Bool {
+        if activeRunApproval != nil || visibleClarify != nil { return true }
+        guard let thread = currentThread, activeRunThreadID == nil || activeRunThreadID == thread.id else { return false }
+        return (isStreaming || activeRunThreadID == thread.id) && !userFacingInteractiveCards.isEmpty
     }
     // （§449 退役：顶栏模型选择面开关 showModel-
     // Picker 与隐藏服务商待确认 pendingHideGroup
@@ -75,8 +102,6 @@ struct ChatView: View {
     // HubView 与 DESIGN §449.2）
 
     @Environment(AppState.self) var appState
-    /// 墨滴翻转控制器（RootView 持有唯一实例并下发；切换钮经它触发倾倒）
-    @Environment(InkDropThemeFlipController.self) var inkFlipController
     /// 锚点物化落盘口（§165）：store 刷新回调经它落盘
     /// （物化方 ApprovalAnchorMaterialization 用环境
     /// context，与 GoalEcho 物化同一落盘面）
@@ -459,6 +484,30 @@ struct ChatView: View {
     @State var demoStreamStarted = false
     /// 0.2.1 附件与键盘：待发附件、三种选择器开关、输入焦点
     @State var attachments: [PendingAttachment] = []
+    @State var attachmentIntakeVersion = UUID()
+    @State var pendingAttachmentLoads = 0
+    func invalidateAttachmentIntake() {
+        attachmentIntakeVersion = UUID()
+        pendingAttachmentLoads = 0
+    }
+    private func loadForDraft(_ action: @escaping @MainActor () async -> Void) {
+        let version = attachmentIntakeVersion
+        let owner = appState.accountGeneration
+        let id = currentThreadID
+        pendingAttachmentLoads += 1
+        Task { @MainActor in
+            defer {
+                if version == attachmentIntakeVersion { pendingAttachmentLoads -= 1 }
+            }
+            guard version == attachmentIntakeVersion, id == currentThreadID,
+                  owner == appState.accountGeneration else { return }
+            await action()
+        }
+    }
+    private var attachmentOwner: String {
+        [appState.accountGeneration.uuidString, currentThreadID?.uuidString ?? "",
+         attachmentIntakeVersion.uuidString].joined(separator: "/")
+    }
     /// 基础止血包（P4）：待发附件按线程分格暂存——
     /// attachments 只持当前线程的工作集，切线程时整
     /// 格存回/取出（Core ThreadBoundStash），附件不
@@ -605,7 +654,7 @@ struct ChatView: View {
     /// §195：顶簇实高（TopBarGuideHost 回写；种子
     /// 60＝顶栏单行高、进展胶囊出现/消失随实测跟进）
     @State var topBarHeight: CGFloat = 60
-    /// 顶部边缘效果的注册高度，由两侧按钮行回报。
+    /// 顶部边缘效果的注册高度，由侧栏按钮行回报。
     @State var topBandHeight: CGFloat = 0
     /// §321：顶簇底缘窗口坐标（TopBarGuideHost 以
     /// 活帧 convert 回写；种子 0＝未量得，新面顶
@@ -639,14 +688,6 @@ struct ChatView: View {
     /// 不动）
     func surfaceScrollToBottom(animated: Bool) {
         nativeHandle.scrollToBottom(animated: animated)
-    }
-
-    func surfaceCaptureAnchor() -> ChatListAnchor? {
-        nativeHandle.captureAnchor()
-    }
-
-    func surfaceRestore(_ anchor: ChatListAnchor) {
-        nativeHandle.restore(anchor)
     }
 
     func surfaceScrollToEntry(
@@ -692,8 +733,6 @@ struct ChatView: View {
     @State var reactionBarChromeShown = false
     @State var reactionBarDismissing = false
     @State var streamSettleMap = StreamingSettleMap()
-    /// 0.6.0：通知 sheet（顶栏铃铛点开，总览桥驱动）
-    @State var showNotifications = false
     /// P2：对话内查找独立控制器（取代原 6 个零散 @State 查找字段）
     @State var findController = ChatFindController()
     /// §503：查找栏自己的焦点句柄（打开即聚焦、键盘升起）
@@ -705,7 +744,7 @@ struct ChatView: View {
     /// 台账 161：搜索落点窗口猎取的在飞令牌——新猎
     /// 取置新令牌、旧猎取据令牌作废（与线程切换守
     /// 卫叠用，防迟到的窗口落进别的线程）
-    @State var searchHuntToken: UUID?
+    @State var searchHuntToken: ChatFocusRequest?
     /// 台账 148：NEW 未读分界线的水位店与本次观看
     /// 的定格锚——打开线程时以水位解析一次锚（见
     /// refreshUnreadAnchor）、随即推进水位，锚在
@@ -718,6 +757,7 @@ struct ChatView: View {
     @State var unreadAnchorEntryID: UUID?
     /// 0.4.0（§3.4）：服务端会话导入进行中的 id（防重复
     /// 触发并发导入同一条会话）
+    @State var importRequestID = UUID()
     @State var importingSessionID: String?
     /// §237（基础正解批 P6）：分页导入已落盘条数——
     /// 等待卡据实显示（第一页落盘后即从首屏切换走、
@@ -770,6 +810,7 @@ struct ChatView: View {
     /// false——该形态下文件面不归编辑管辖、远端
     /// 路径原样保留
     @State var unsentEditFilesRepresented = false
+    @State var unsentEditFileIDs: [UUID] = []
     /// D3 破坏性确认的待发稿快照：非末轮编辑点发送
     /// 时暂存——确认期间发送舱原样不动，确认后经
     /// performEditSend 发出、取消即弃
@@ -869,10 +910,22 @@ struct ChatView: View {
     /// 一轮一有序部件数组＋已发布正文快照，全部在
     /// `ChatLiveTurnStore` 里；旧段装配/工具卡数组/
     /// 落定序标记三本账整类退役
-    @State var liveTurnStore = ChatLiveTurnStore()
+    var liveTurnStore: ChatLiveTurnStore {
+        get { engine.foregroundStore }
+        nonmutating set { engine.foregroundStore = newValue }
+    }
+
+    var processVisibility: ChatProcessVisibility {
+        appState.isDemo ? ChatProcessVisibility(showReasoning: true) : appState.chatProcessVisibility
+    }
+
+    var ownsLiveRows: Bool {
+        engine.ownsPresentation(threadID: currentThreadID)
+    }
     /// 上屏高度桶（P2-4）：每次发布只把桶号算一遍，
     /// 桶变才抬行修订；-1＝尚无发布（首包必抬）
     @State var livePublishedBucket = -1
+    @State var resumingQueues = Set<UUID>()
 
     /// 直播口径的「现在」：整轮同源，行耗时与相位都读它
     static var liveNow: TimeInterval {
@@ -904,7 +957,14 @@ struct ChatView: View {
     /// 发送在 ensureThread 处显式报错
     var currentThread: ChatThread? {
         guard let currentThreadID else { return nil }
-        return threads.first { $0.id == currentThreadID }
+        return threadByLocalID(currentThreadID)
+    }
+
+    func threadByLocalID(_ id: UUID) -> ChatThread? {
+        if let recent = threads.first(where: { $0.id == id }) { return recent }
+        var query = FetchDescriptor<ChatThread>(predicate: #Predicate { $0.id == id })
+        query.fetchLimit = 1
+        return try? modelContext.fetch(query).first
     }
 
     /// 0.7.0：当前线程是否钦定主线——回告卡入线判定
@@ -1009,26 +1069,15 @@ struct ChatView: View {
         .blurScaleAlert(Text("发送已暂停"), isPresented: Binding(get: { budgetNotice != nil }, set: { if !$0 { budgetNotice = nil } })) {
             Button("返回对话", role: .cancel) {}
         } message: { Text(budgetNotice ?? "") }
-        .onAppear { bindChatEngine(); handleChatAppear(); handleSnapshotObligations() }
-        .onChange(of: threads.map(\.id)) { _, _ in bindChatEngine() }
-        // 0.7.0（D2 回告）：总览快照随前台 30 秒轮询换新
-        // 时顺带拉新通知——回告卡与铃铛/通知 sheet 读
-        // 同一份通知状态，不另开轮询
-        .task(id: overviewStore?.snapshot?.generatedAt) {
-            // 2.22.0：实时状况同乘总览轮询（不另开
-            // 轮询，与通知同纪律）——胶囊状况行读数
-            await appState.refreshAgentStatus()
-            if let overviewStore {
-                // §426（缺陷二）：本页正打开的会话作
-                // 为前台会话传给消账判定——本会话的
-                // 运行终态已在聊天里当面呈现，其通
-                // 知不再弹卡/占角标（记录保留）
-                await overviewStore.loadNotifications(
-                    appState: appState,
-                    foregroundServerSessionID:
-                        currentThread?.serverSessionID
-                )
-            }
+        .onAppear {
+            bindChatEngine()
+            engine.setSceneActive(scenePhase == .active)
+            handleChatAppear()
+            handleSnapshotObligations()
+        }
+        .onChange(of: threads.map(\.id)) { _, _ in
+            bindChatEngine()
+            engine.setSceneActive(scenePhase == .active)
         }
         .task {
             await startDemoStreamIfNeeded()
@@ -1081,10 +1130,19 @@ struct ChatView: View {
         // 号条目的暂存；不在名单≠可删。全量取不到
         // （fetch 失败）整趟不清，保数据优先
         .task {
-            guard let all = try? modelContext.fetch(
-                FetchDescriptor<ChatEntry>()) else { return }
-            try? stagedSendStore.prune(
-                keeping: Set(all.map(\.id)))
+            let store = stagedSendStore
+            let cutoff = Date().addingTimeInterval(-60)
+            let hasFiles = await Task.detached(priority: .utility) {
+                (try? FileManager.default.contentsOfDirectory(atPath: store.rootURL.path).isEmpty) == false
+            }.value
+            guard hasFiles, !Task.isCancelled else { return }
+            var query = FetchDescriptor<ChatEntry>()
+            query.propertiesToFetch = [\.id]
+            guard let all = try? modelContext.fetch(query) else { return }
+            let valid = Set(all.map(\.id))
+            Task.detached(priority: .utility) {
+                try? store.prune(keeping: valid, modifiedBefore: cutoff)
+            }
         }
         // 身份名全局解析（0.6.1）：聊天页是默认格、首
         // 先出现，在此触发一次（AppState 内幂等）；胶
@@ -1092,45 +1150,6 @@ struct ChatView: View {
         .task {
             await appState.resolveIdentityNameIfNeeded()
         }
-        // 0.6.0（蓝图 §4 一期）：枢纽内容曾转正为活动格
-        // （AgentHubView 的 .activity 模式，全 App 只此
-        // 一份实现）；**0.17.0（真机五修⑤，用户点名）：
-        // 活动格撤销、枢纽回归 sheet**——身份胶囊点按与
-        // 回告卡点按开下方 showHub sheet（四段原样、枢
-        // 纽自带导航栈），换模型仍走胶囊内模型段 Menu
-        // （见 modelMenu）。本 sheet 是顶栏铃铛的通知面
-        // （总览桥驱动）
-        // §123（H2）：通知条目点达对象时先关本 sheet、
-        // 再开枢纽——两个呈现不能同帧抢，枢纽开启在此
-        // onDismiss 接力（落点字段已由通知行落 AppState）
-        // §165：锚点落点（approvalAnchorRequest 在位）不
-        // 开枢纽——落点在原对话里，本 sheet 关闭后由本
-        // 页消费请求切线程定位（onChange/onAppear 双触
-        // 发，此处补第三路防 sheet 关闭吞掉变更）
-        .sheet(isPresented: $showNotifications, onDismiss: {
-            SheetCoordinator.shared.dismiss(.notifications)
-            if appState.router.approvalAnchorRequest != nil {
-                consumeApprovalAnchorRequest()
-            } else if appState.router.hubDestinationRequest != nil {
-                appState.router.hubOpenRequested = true
-            }
-        }) {
-            if let overviewStore {
-                NotificationsView(store: overviewStore)
-                    // §166：底部大面板——.large detent＝上缘
-                    // 留距的大 sheet 口径（原型同），内容内
-                    // NavigationStack 承载列表→详情推入
-                    .presentationDetents([.large])
-            }
-        }
-        // 0.17.0：枢纽 sheet（承载与 0.6.0–0.16.0 的活动
-        // 格本体逐字一致：同一 AgentHubView .activity＋
-        // 审批终态回调刷新总览桥、顶栏角标不等下一轮轮
-        // 询——原 ActivityView 包装层随活动格一并退役）
-        // 0.36.22（枢纽页对齐包）：呈现改整页 full-
-        // ScreenCover（用户学 Muse 智能体页：整页进、
-        // 左边缘右滑回、✕ 关闭）——内容与回调原样；呈
-        // 现机制取舍（cover 而非导航推入）见 §89
         .sheet(isPresented: $showPendingApprovalSheet, onDismiss: { SheetCoordinator.shared.dismiss(.pendingApproval) }) {
             PendingApprovalSheetView(store: appState.sharedHubStore())
                 .presentationDetents([.medium, .large])
@@ -1221,6 +1240,9 @@ struct ChatView: View {
         .onChange(of: appState.router.drawerThreadSelection) { _, id in
             if let id {
                 appState.router.drawerThreadSelection = nil
+                importRequestID = UUID()
+                importingSessionID = nil
+                importingLoadedCount = nil
                 currentThreadID = id
             }
         }
@@ -1299,7 +1321,7 @@ struct ChatView: View {
                     Button(appState.hasSavedPassword ? "重新登录" : "输入密码") {
                         Haptics.selection()
                         Task {
-                            if await appState.ensureGatewayKeyReadyForSend() != nil {
+                            if await appState.verifyGatewayReadinessIfNeeded(force: true) {
                                 showNotice(PasswordAuthority.autoRecoveredNotice(
                                     hasSavedPassword: appState.hasSavedPassword
                                 ))
@@ -1331,7 +1353,7 @@ struct ChatView: View {
                 .padding(.horizontal, OneDayMetrics.pageGutter)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
-            if let errorMessage {
+            if let errorMessage, appState.gatewayAuthIssueMessage == nil {
                 FloatingToastView(
                     message: errorMessage,
                     tone: .error,
@@ -1356,9 +1378,6 @@ struct ChatView: View {
         .task(id: appState.gatewayAuthIssueMessage) {
             guard appState.gatewayAuthIssueMessage != nil else { return }
             if await appState.refreshGatewayAPIKeySilentlyIfPossible() != nil {
-                showNotice(PasswordAuthority.autoRecoveredNotice(
-                    hasSavedPassword: appState.hasSavedPassword
-                ))
                 drainOutboxIfNeeded()
             }
         }
@@ -1481,7 +1500,7 @@ struct ChatView: View {
                         },
                         onConfirmPhotos: { assetIDs in
                             showAttachPanel = false
-                            Task { await loadStripPhotos(assetIDs: assetIDs) }
+                            loadForDraft { await loadStripPhotos(assetIDs: assetIDs) }
                         },
                         onViewAll: {
                             afterAttachPanelDismiss { showPhotoPicker = true }
@@ -1516,6 +1535,14 @@ struct ChatView: View {
     /// 线程切换收口：自 chatScaffold 的 onChange(currentThreadID) 抽出——
     /// 整段单表达式令类型检查器超时（315 构建实证），拆段各自求解；逻辑逐字不变
     private func handleCurrentThreadChange(oldID: UUID?, newID: UUID?) {
+        engine.focusThread(newID)
+        if oldID != newID {
+            rowStateLedger.resetProcessReaders()
+            invalidateAttachmentIntake()
+            if oldID != nil { dismissNotice() }
+            livePartialEntryIDs.removeAll()
+            livePublishedBucket = -1
+        }
         // D3/D2（DESIGN §352；0.50.88 自根链迁入本处）：
         // 编辑武装与乐观隐藏是当前线程临时态，切线程即作废
         editSentTarget = nil
@@ -1537,7 +1564,7 @@ struct ChatView: View {
         // 的空串存回即删草稿）；线程已被删的切走不回
         // 存（threads 名单已无此 id，防死键残留）
         if let oldID, oldID != newID,
-           threads.contains(where: { $0.id == oldID }) {
+           threadByLocalID(oldID) != nil {
             appState.sideChats.setDraft(input, for: oldID)
         }
         input = newID.flatMap { appState.sideChats.draft(for: $0) } ?? ""
@@ -1550,7 +1577,7 @@ struct ChatView: View {
         // 呈现与发送，不再串带
         if oldID != newID {
             if let oldID {
-                if threads.contains(where: { $0.id == oldID }) {
+                if threadByLocalID(oldID) != nil {
                     attachmentStash.store(attachments, for: oldID)
                 }
             } else {
@@ -1671,7 +1698,7 @@ struct ChatView: View {
         //（AppState.router.hubOpenRequested 置位—消费—清零，
         // 与 cronCreateRequested 同式）：抽屉先切聊天格
         // 再置位，本页在场消费、开枢纽 sheet
-        .onChange(of: appState.router.hubOpenRequested) { _, requested in
+        .onChange(of: appState.router.hubOpenRequested, initial: true) { _, requested in
             if requested {
                 appState.router.hubOpenRequested = false
                 presentHub()
@@ -1851,6 +1878,7 @@ struct ChatView: View {
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $photoItems,
+            maxSelectionCount: max(1, AttachmentPanel.maxAttachments - attachments.count),
             matching: .images
         )
         .onChange(of: photoItems) { _, items in
@@ -1858,7 +1886,7 @@ struct ChatView: View {
             // 先清空再异步加载：清空触发的空数组回调
             // 被上面的 guard 挡下，防 onChange 重入
             photoItems = []
-            Task { await loadPickedPhotos(items) }
+            loadForDraft { await loadPickedPhotos(items) }
         }
         // §152：视频选图器（面板「添加视频」开；视频
         // 过滤、入条走文件路——视频是文件不是多模态
@@ -1866,12 +1894,13 @@ struct ChatView: View {
         .photosPicker(
             isPresented: $showVideoPicker,
             selection: $videoItems,
+            maxSelectionCount: max(1, AttachmentPanel.maxAttachments - attachments.count),
             matching: .videos
         )
         .onChange(of: videoItems) { _, items in
             guard !items.isEmpty else { return }
             videoItems = []
-            Task { await loadPickedVideos(items) }
+            loadForDraft { await loadPickedVideos(items) }
         }
         // §147／§317 呈现契约（沿革收口，2026-12-05
         // 动画线）：附件面板原为系统 sheet——面板内
@@ -2000,6 +2029,7 @@ struct ChatView: View {
         // 回前台/进线程时消费持久账本续对账（resume-
         // RunIfNeeded，无账本即空转返回）
         .onChange(of: scenePhase) { _, phase in
+            engine.setSceneActive(phase == .active)
             // 基础止血包（P3）：离开活动态先把当前输入
             // 存回当前线程草稿——旧口径只有切线程一刻
             // 落盘，切后台接电话、进程被系统杀掉（都
@@ -2009,7 +2039,7 @@ struct ChatView: View {
             if phase != .active, let id = currentThreadID,
                DraftSavePolicy.shouldSaveOnLeavingActive(
                    hasCurrentThread: true,
-                   threadStillExists: threads.contains { $0.id == id }
+                   threadStillExists: threadByLocalID(id) != nil
                ) {
                 appState.sideChats.setDraft(input, for: id)
             }
@@ -2033,9 +2063,8 @@ struct ChatView: View {
                 if currentThread?.entries.contains(where: { isOutboxEntry($0) }) == true {
                     Task { drainOutboxIfNeeded() }
                 }
-                Task {
-                    await appState.sharedHubStore()
-                        .refreshApprovalForChat()
+                if appState.isDemo {
+                    Task { await appState.sharedHubStore().refreshApprovalForChat() }
                 }
             } else if phase == .background {
                 ReplyCompletedNotifier.viewingThreadID = nil
@@ -2054,10 +2083,6 @@ struct ChatView: View {
             // 台账 154（DESIGN §336）：网络恢复同拍
             // 排发件箱——离线失败条目的主复活点
             Task { drainOutboxIfNeeded() }
-            // 0.36.21：网络恢复同样刷新待批
-            Task {
-                await appState.sharedHubStore().refreshApprovalForChat()
-            }
         }
         // 凭据恢复事件总线：重登 / 设置页更新密钥 / 401 自动换票成功后，
         // 立即解锁本线程排空配额并自动踢动提交泵，把之前卡在灰色时钟的消息自动发出去
@@ -2075,15 +2100,6 @@ struct ChatView: View {
         // 未同步并排历史回补，拉齐才清
         .onChange(of: appState.gatewaySnapshotEpoch) {
             handleSnapshotObligations()
-        }
-        // 对话钥从无到有：即使没走到 noteCredentialsRecovered，也必须重排发件箱
-        // （修：进页时钥为空会把线程记入 launchDrained，之后钥补上却再不 drain）
-        .onChange(of: appState.apiKey ?? "") { oldKey, newKey in
-            let wasEmpty = oldKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let nowReady = !newKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            guard wasEmpty, nowReady else { return }
-            launchDrainedThreadIDs.removeAll()
-            drainOutboxIfNeeded()
         }
         // 0.36.21：生成结束（流式下降沿）刷新待批——
         // 写入恰在这轮生成里被暂存的概率最高，静默刷
@@ -2125,9 +2141,8 @@ struct ChatView: View {
                 // 完成——同一下降沿、同等静默（VO 关时
                 // 无声，见 A11yAnnouncer）
                 A11yAnnouncer.generationCompleted()
-                Task {
-                    await appState.sharedHubStore()
-                        .refreshApprovalForChat()
+                if appState.isDemo {
+                    Task { await appState.sharedHubStore().refreshApprovalForChat() }
                 }
                 syncTailIfIdle(force: true)
                 // 发送失败机制包（语义 4）：落定同沿
@@ -2197,24 +2212,13 @@ struct ChatView: View {
             // 一次 .task，无线程的空触发不许把额度耗
             // 掉（钉测实证：额度被空触发吃掉后线程打
             // 开再不 drain、泵永不启动）
-            // 有待发就排；钥从无到有时 onChange(apiKey) 会再排。
-            // 不再「空 drain 也占额度」——缺钥时不记 launchDrained。
-            if let thread = currentThread {
-                let keyReady = !((appState.apiKey ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if keyReady {
-                    if !launchDrainedThreadIDs.contains(thread.id) {
-                        launchDrainedThreadIDs.insert(thread.id)
-                        drainOutboxIfNeeded()
-                    }
-                } else {
-                    // 缺钥：尝试换票后排空（不记额度，避免钥补上后永不 drain）
-                    drainOutboxIfNeeded()
-                }
+            // 会话恢复和 WS 就绪事件都会重新唤醒发件箱。
+            if let thread = currentThread, appState.hasDashboardAuth,
+               launchDrainedThreadIDs.insert(thread.id).inserted {
+                drainOutboxIfNeeded()
             }
-            // 0.36.21：进/切对话刷新待批（就地卡数据源，
-            // 与枢纽共享同一 store）
-            await appState.sharedHubStore().refreshApprovalForChat()
+            // Live tool approvals arrive through this session's request stream.
+            if appState.isDemo { await appState.sharedHubStore().refreshApprovalForChat() }
             // P2 会话包：进/切对话刷新留痕回响（不走
             // 推送——P0 审计口径；§229 起拉成即物化
             // 为真条目；生成落定沿另有一次补刷，见
@@ -2285,26 +2289,6 @@ struct ChatView: View {
     /// 许再以「由对方承载」为由关停本效果或虚设渐隐
     /// 带。顶栏收编系统通道与玻璃换装归二期材质批）
 
-    /// 顶栏状态行（0.6.0 立；0.6.1 改短词；0.7.0 通道
-    /// 口径修正）：词由 OneDayCore.OverviewStatusLine
-    /// 对「桥快照＋Hermes 通道探活」双输入纯派生，只报
-    /// 可证事实短词（联系不上／待审批 N／在线）——
-    /// 「联系不上」只认通道探活，桥挂不许冒充整机离线
-    /// （口径全文见 OverviewBridgeModels）；完整状态句
-    /// 在活动页页头，本行不许再回长句（0.6.0 的「有 N
-    /// 条待你审批」等长句在胶囊里必被截成「…」，见
-    /// identityCapsule 根修注）。
-    /// 0.3.8 的本地三态（未连接/唤醒中/生成中/在线）
-    /// 早已退役——生成中/唤醒中在本页消息区自有呈现，
-    /// 不占顶栏状态行
-    // 顶栏状态、按钮簇、中枢入口与查找栏已拆离至 ChatView+HeaderAndActions.swift（Batch 5 #53）
-
-    // （§449 退役：顶栏模型选择面 modelPickerSheet
-    // 随顶栏模型胶囊整件删除——§153 选择面本体
-    // （ChatModelPickerView）不退役，唯一宿主改中
-    // 枢选择面；隐藏服务商的 §158 分流/确认/落账
-    // 随迁 AgentHubView，见 DESIGN §449.2）
-
     /// 组装聊天输入区。列表控制器按实测高度定位输入区，随键盘移动，
     /// 并将宿主绑定到消息列表的系统底部边缘效果。
     func bottomBar(
@@ -2318,7 +2302,7 @@ struct ChatView: View {
                 AnyView(importRetryBar($0))
             },
             importRetrySessionID: importRetryContext?.sessionID,
-            historySyncBarView: AnyView(historySyncBar),
+            queueNoticeView: stagedSendsBar,
             // 大厂悬浮胶囊 Toast 已迁至顶部 overlay，底部输入栏不再插入提示横幅（彻底消除输入框跳动）
             errorBannerView: nil,
             errorMessageValue: nil,
@@ -2406,29 +2390,21 @@ struct ChatView: View {
             // 审批 / 澄清 / 分身·待办卡。
             // 「回复中」归顶栏胶囊；停止归发送键变形；
             // 后台 CLI 步骤不再占输入框上方（大厂口径）。
-            liveRunDockVisible: (
-                activeRunThreadID == nil
-                    || activeRunThreadID == currentThread?.id
-            )
-                && (isStreaming || activeRunThreadID == currentThread?.id)
-                && (activeRunApproval != nil
-                    || visibleClarify != nil
-                    || !userFacingInteractiveCards.isEmpty),
+            liveRunDockVisible: hasLiveRunDock,
             liveRunDockView: {
-                guard activeRunThreadID == nil
-                    || activeRunThreadID == currentThread?.id,
-                      (isStreaming || activeRunThreadID == currentThread?.id),
-                      (activeRunApproval != nil
-                        || visibleClarify != nil
-                        || !userFacingInteractiveCards.isEmpty) else { return nil }
-                let activeRunID = visibleRunEntry?.runID
+                guard hasLiveRunDock else { return nil }
+                let entry = visibleRunEntry
+                let activeRunID = entry?.runID
+                let owner = appState.accountGeneration
                 return AnyView(
                     ChatLiveRunDockView(
                         interactiveCards: userFacingInteractiveCards,
                         pendingApproval: activeRunApproval,
-                        approvalSubmitting: appState.hubLiveToolApprovals.contains { $0.runID == activeRunID && $0.id == activeRunApproval?.requestID && appState.runLedger.approvalSubmissions.contains($0.runRequestKey) },
+                        approvalSubmitting: appState.hubLiveToolApprovals.contains { $0.sessionID == entry?.sessionID && $0.runID == activeRunID && $0.id == activeRunApproval?.requestID && appState.runLedger.approvalSubmissions.contains($0.runRequestKey) },
                         pendingClarify: visibleClarify,
+                        clarifySubmitting: appState.runLedger.clarifySubmissions.contains(entry?.userEntryID ?? ""),
                         onRespondApproval: { prompt, choice in
+                            guard owner == appState.accountGeneration, visibleRunEntry?.userEntryID == entry?.userEntryID else { return }
                             if let activeRunID {
                                 respondActiveRunApproval(
                                     runID: activeRunID,
@@ -2438,6 +2414,7 @@ struct ChatView: View {
                             }
                         },
                         onRespondClarify: { prompt, answer in
+                            guard owner == appState.accountGeneration, visibleRunEntry?.userEntryID == entry?.userEntryID else { return }
                             if let activeRunID {
                                 respondActiveRunClarify(
                                     runID: activeRunID,
@@ -2446,7 +2423,8 @@ struct ChatView: View {
                                 )
                             }
                         }
-                    )
+                    ).id([owner.uuidString, entry?.userEntryID ?? "", visibleClarify?.serverRequestID ?? "",
+                          visibleClarify?.requestID ?? "", visibleClarify?.question ?? ""])
                 )
             }(),
             dictation: dictation,
@@ -2563,7 +2541,8 @@ struct ChatView: View {
             switch ChatLandingResolution.landing(
                 currentID: currentThreadID,
                 lastThreadID: appState.sideChats.lastThreadID,
-                existingIDs: threads.map(\.id),
+                existingIDs: threads.map(\.id) + [currentThreadID, appState.sideChats.lastThreadID, mainID]
+                    .compactMap { $0 }.filter { threadByLocalID($0) != nil },
                 mainThreadID: mainID
             ) {
             case .keep(let id), .restore(let id), .main(let id):
@@ -2605,7 +2584,7 @@ struct ChatView: View {
         // 回值落盘、不再重现；已有提示在显时不抢占
         if let modelNotice = appState.modelFallbackNotice {
             if !noticePresentation.isPresenting {
-                showNotice(modelNotice)
+                showNotice(modelNotice, tier: .extended)
             }
             appState.consumeModelFallbackNotice()
         }
@@ -2720,9 +2699,9 @@ struct ChatView: View {
         } label: {
             Image(systemName: "chevron.down")
                 .font(.system(size: FrameworkIcon.smallGlyphSize, weight: .semibold))
-                .foregroundStyle(Color(uiColor: .systemBackground))
+                .foregroundStyle(DesignTokens.sheetBackground)
                 .frame(width: 34, height: 34)
-                .background(Color(uiColor: .label), in: Circle())
+                .background(DesignTokens.primaryText, in: Circle())
                 .overlay(alignment: .topTrailing) {
                     if let badge = awayUnread.displayText {
                         Text(badge)
@@ -2769,6 +2748,10 @@ struct ChatView: View {
     /// 前面，见各共享函数）。页面级修饰在
     /// chatSurface 链上共享，本面只管列表本体与回
     /// 底钮浮层
+    private var processViewportHeight: CGFloat {
+        max(0, nativeHandle.containerHeight - nativeFedTopInset - nativeHandle.bottomInset)
+    }
+
     var nativeListSurface: some View {
         // §331：量测台发布代次入 body 依赖——后台
         // 量测回填缓存后 bump、本面以确定高重喂
@@ -2897,15 +2880,6 @@ struct ChatView: View {
         // 注），本页根 onChange(kbFrameUpdate) 整
         // 包入快照与旧面共用、不分面。gen3 面同
         // 链照旧（其订阅在 gen3 面内）
-        .task(id: currentThreadID) {
-            guard let id = currentThreadID else { return }
-            if ChatListAnchorStore.anchor(for: id) != nil
-                || appState.sideChats.scrollAnchor(for: id) != nil {
-                restoreThreadPosition(for: id)
-            } else {
-                firstFrameSettle(for: id)
-            }
-        }
         // §503：聊天文字大小档的环境覆盖（与量测 facets
         // 同读 dynamicTypeSize 计算口、单源不分叉）
         .dynamicTypeSize(dynamicTypeSize)
@@ -2915,7 +2889,8 @@ struct ChatView: View {
     /// 读数先同步进引用匣、判定推下一拍；读数源换
     /// 原生句柄
     var nativeCallbacks: ChatNativeListCallbacks {
-        ChatNativeListCallbacks(
+        let owner = currentThreadID
+        return ChatNativeListCallbacks(
             onScrollGeometry: {
                 bottomDistanceRecorder.latest =
                     nativeHandle.latestDistance
@@ -2926,6 +2901,7 @@ struct ChatView: View {
                 bottomDistanceRecorder.bottomInset =
                     nativeHandle.bottomInset
                 DispatchQueue.main.async {
+                    guard owner == currentThreadID else { return }
                     applyBottomProximity(
                         distance: bottomDistanceRecorder.latest
                     )
@@ -2943,6 +2919,7 @@ struct ChatView: View {
                     )
                 }
                 DispatchQueue.main.async {
+                    guard owner == currentThreadID else { return }
                     if topVisibleEntryID != entryID {
                         topVisibleEntryID = entryID
                     }
@@ -2950,7 +2927,10 @@ struct ChatView: View {
             },
             onBlankTap: {
                 composerFocusHandle.dismiss()
-            }
+            },
+            threadID: owner,
+            initialAnchor: { owner.map { threadAnchor($0) } ?? .bottom },
+            onDragBegin: { cancelPendingScroll() }
         )
     }
 
@@ -3030,6 +3010,11 @@ struct ChatView: View {
         var seenEntryIDs: Set<UUID> = []
         var previousGapInput: ChatRowGapInput?
         var nextTurnIndex: Int?
+        let waiting = currentThreadID.flatMap {
+            ChatEngine.awaitingResponse(threadID: $0, entries: appState.runLedger.entries)
+        }
+        let displayedOwner = ownsLiveRows ? activeRunUserEntryID : waiting?.userEntryID
+        var liveCorrections: [(id: UUID, timestamp: TimeInterval)] = []
         if let thread = currentThread {
             let plan = renderPlan(for: thread)
             func gapInput(_ item: EntryRenderItem) -> ChatRowGapInput? {
@@ -3041,25 +3026,29 @@ struct ChatView: View {
                     hasDivider: plan.dividers[entry.id] != nil || entry.id == unreadAnchorEntryID
                 )
             }
-            let turnSteps = Self.settledTurnSteps(plan.items)
-            let inputs = plan.items.map(gapInput)
-            let liveInput: ChatRowGapInput? = (sendTask != nil || activeRunThreadID != nil)
+            let projection = displayedTurnProjection(for: thread, plan: plan)
+            let turnSteps = projection.steps
+            let visibleItems = projection.covered.isEmpty ? plan.items
+                : plan.items.filter { !projection.covered.contains($0.id) }
+            let inputs = visibleItems.map(gapInput)
+            let liveInput: ChatRowGapInput? = ownsLiveRows
                 && (liveTurnStore.hasPublishedText || !liveTurnStore.sealedTextSegments.isEmpty)
                 && !hasPersistedOpenAssistantPartial()
                 ? .init(role: "assistant", isPlainBubble: true, hasDivider: false) : nil
             var lastUserEntryID: UUID?
-            for (index, item) in plan.items.enumerated() {
+            for (index, item) in visibleItems.enumerated() {
                 switch item {
                 case .entry(let entry):
                     seenEntryIDs.insert(entry.id)
                     if entry.startsChatTurn {
-                        if nextTurnIndex == nil, let activeRunUserEntryID, lastUserEntryID?.uuidString == activeRunUserEntryID {
+                        if nextTurnIndex == nil, let displayedOwner, lastUserEntryID?.uuidString == displayedOwner {
                             nextTurnIndex = rows.count
                         }
                         lastUserEntryID = entry.id
-                    } else if nextTurnIndex == nil, entry.role == "user", let activeRunUserEntryID,
-                              lastUserEntryID?.uuidString == activeRunUserEntryID {
-                        nextTurnIndex = rows.count
+                    } else if entry.role == "user", entry.turnPartRole == "steer",
+                              let token = activeRunUserEntryID,
+                              (entry.turnOwnerID ?? lastUserEntryID)?.uuidString == token {
+                        liveCorrections.append((entry.id, entry.createdAt.timeIntervalSinceReferenceDate))
                     }
                     guard let gapInput = inputs[index] else { continue }
                     let next = index + 1 < inputs.count ? inputs[index + 1] : liveInput
@@ -3069,9 +3058,26 @@ struct ChatView: View {
                         current: gapInput
                     )
                     previousGapInput = gapInput
-                    if isRestoredAnswerText(entry), liveTurnStore.hasPublishedText { continue }
+                    if ownsLiveRows, livePartialEntryIDs.contains(entry.id) {
+                        if isRestoredAnswerText(entry), liveTurnStore.hasPublishedText { continue }
+                        if entry.turnPartRole == "partialThought", !liveTurnStore.structureParts.isEmpty { continue }
+                        if entry.turnPartRole == "partialFile",
+                           let blocks = MessageBlockCodec.decodeEnvelope(entry.content),
+                           blocks.contains(where: { block in
+                               guard case .file(let file) = block else { return false }
+                               return liveTurnStore.turnParts.fileParts.contains { $0.fileID == file.fileID }
+                           }) { continue }
+                    }
                     if let summary = turnSteps[entry.id] {
                         rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
+                    }
+                    if let joined = projection.joinedText[entry.id] {
+                        rows.append(joinedAssistantRow(
+                            entry, text: joined, memberIDs: projection.members[entry.id] ?? [],
+                            composer: composer, styleKey: styleKey,
+                            gapKind: gapKind, joinsBelow: joinsBelow,
+                            belowProcess: turnSteps[entry.id] != nil))
+                        continue
                     }
                     rows.append(nativeEntryRow(
                         entry,
@@ -3085,81 +3091,69 @@ struct ChatView: View {
                         ),
                         composer: composer,
                         styleKey: styleKey,
-                        gapKind: gapKind, joinsBelow: joinsBelow
+                        gapKind: gapKind, joinsBelow: joinsBelow,
+                        belowProcess: turnSteps[entry.id] != nil
                     ))
                 case .traceGroup(let entries):
                     previousGapInput = nil
                     for entry in entries {
                         seenEntryIDs.insert(entry.id)
                     }
-                    if let first = entries.first, let summary = turnSteps[first.id] {
-                        rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
+                    for entry in entries {
+                        if let summary = turnSteps[entry.id] {
+                            rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
+                        }
                     }
                 }
             }
         }
-        let preparingHere = preparingSend.map {
-            $0.thread?.id == currentThreadID && !$0.isPendingSend && !$0.sendFailed
-                && $0.sendState?.remainsInQueue == true
-        } ?? false
-        let runHere = preparingHere || ((sendTask != nil || activeRunThreadID != nil)
-            && (activeRunThreadID == nil || activeRunThreadID == currentThreadID))
-        if runHere {
+        // 待发状态由本条气泡呈现。只有本会话拥有的轮次可以读取直播数据。
+        if ownsLiveRows {
             var liveRows = liveStreamingRows(composer: composer, styleKey: styleKey)
             if !liveTurnStore.turnParts.isSettled,
                !liveTurnStore.hasOpenPublishedText,
                let activity = agentActivity() {
-                liveRows.append(liveActivityRow(activity, styleKey: styleKey, composer: composer))
+                let row = liveActivityRow(activity, styleKey: styleKey, composer: composer)
+                if !liveRows.contains(where: { $0.key == row.key }) { liveRows.append(row) }
             }
-            rows.insert(contentsOf: liveRows, at: nextTurnIndex ?? rows.count)
-        }
-        if let overviewStore {
-            for item in ReportCardPolicy.cards(
-                notifications: overviewStore.notifications,
-                isMainThread: isCurrentMainThread
-            ) {
-                var reportRevision = ChatNativeRowRevision()
-                reportRevision.addData(
-                    try? JSONEncoder().encode(item)
-                )
-                reportRevision.addText(styleKey)
-                // §331：回告卡行高同走量测台
-                let reportMemoKey =
-                    composer.reportMemoKey(item)
-                let reportRowKey = "report-\(item.id)"
-                let reportResolved =
-                    rowMeasureDesk.resolve(
-                        memoKey: reportMemoKey,
-                        rowKey: reportRowKey,
-                        fallback:
-                            ChatNativeRowHeightComposer
-                                .fallbackHeight
-                    )
-                if reportResolved.needsJob {
-                    rowMeasureDesk.collect(
-                        composer.makeReportMeasureJob(
-                            item, memoKey: reportMemoKey,
-                            rowKey: reportRowKey
-                        )
-                    )
+            // A restored partial and the live process share a key. Prefer the
+            // live row without removing a different turn's history.
+            for row in liveRows where row.key.hasPrefix("thinking-") {
+                if let old = rows.firstIndex(where: { $0.key == row.key }) {
+                    rows.remove(at: old)
+                    if let index = nextTurnIndex, old < index { nextTurnIndex = index - 1 }
                 }
-                rows.append(
-                    ChatNativeRow(
-                        key: "report-\(item.id)",
-                        entryID: nil,
-                        revision: reportRevision,
-                        height: reportResolved.height,
-                        heightIsProvisional:
-                            !reportResolved.isExact,
-                        makeView: {
-                            AnyView(
-                                reportCard(
-                                    item, store: overviewStore
-                                )
-                            )
-                        }
-                    )
-                )
+            }
+            // Preserve already closed segments above the correction. The open
+            // answer follows all accepted corrections and precedes queued turns.
+            var remaining = liveRows[...]
+            for correction in liveCorrections {
+                guard let index = rows.firstIndex(where: { $0.represents(correction.id) }) else { continue }
+                let earlier = remaining.prefix { ($0.completedSegmentAt ?? .infinity) <= correction.timestamp }
+                if !earlier.isEmpty {
+                    rows.insert(contentsOf: Self.groupedLiveRows(earlier), at: index)
+                    if let end = nextTurnIndex { nextTurnIndex = end + earlier.count }
+                    remaining = remaining.dropFirst(earlier.count)
+                }
+            }
+            rows.insert(contentsOf: Self.groupedLiveRows(remaining), at: nextTurnIndex ?? rows.count)
+        } else if let waiting, let id = UUID(uuidString: waiting.userEntryID),
+                  seenEntryIDs.contains(id), !settledStepsAlreadyVisible(token: waiting.userEntryID) {
+            let key = Self.thinkingRowKey(token: waiting.userEntryID)
+            if !rows.contains(where: { $0.key == key }) {
+                var revision = ChatNativeRowRevision()
+                revision.addText(styleKey)
+                revision.addText("awaiting-response")
+                let row = ChatNativeRow(
+                    key: key, entryID: nil, revision: revision,
+                    height: OneDayMetrics.minTapTarget, heightIsProvisional: true,
+                    gapBefore: OneDayMetrics.chatGroupGap, makeView: {
+                        AnyView(ProcessDisclosureHeader(
+                            title: L10n.string("处理中"), meta: nil, expanded: false,
+                            onToggle: nil, processing: true
+                        ).accessibilityIdentifier("chat.awaitingResponse"))
+                    })
+                rows.insert(row, at: nextTurnIndex ?? rows.count)
             }
         }
         if ChatEmptyState.shows(
@@ -3244,12 +3238,17 @@ struct ChatView: View {
         vaultCards: [VaultCardHeightInput] = [],
         composer: ChatNativeRowHeightComposer,
         styleKey: String,
-        gapKind: ChatRowGapKind = .turn, joinsBelow: Bool = false
+        gapKind: ChatRowGapKind = .turn, joinsBelow: Bool = false,
+        belowProcess: Bool = false
     ) -> ChatNativeRow {
         let key = timelineRowKey(for: entry.id)
         // 台账 148：NEW 分界线只挂未读锚条目（本次
         // 观看定格，见 refreshUnreadAnchor）
         let showsUnread = entry.id == unreadAnchorEntryID
+        // History also has stream-prefixed keys. Only a real handoff keeps
+        // its SwiftUI Markdown renderer and the live measurement contract.
+        let streamed = entry.role == "assistant" && streamSettleMap.rowKey(for: entry.id) != nil
+        var plainHandoff = false
         // 2026-11-20 卡顿修复包：修订基段每趟只建
         // 一遍——量测键与行修订共用同一基段（旧形
         // 态两路各建一份全量快照、是每遍双构建的
@@ -3318,6 +3317,23 @@ struct ChatView: View {
                 content: entry.content,
                 remoteImagePaths: entry.remoteImagePaths
             )
+            if streamed {
+                // Reuse the row's existing scan so ordinary Markdown links,
+                // lists and code blocks keep their live height too. A real
+                // attachment, citation or control needs its own measurement.
+                plainHandoff = !showsUnread && dividerText == nil && sources.isEmpty
+                    && optionsCard == nil && vaultCards.isEmpty && entry.reactions.isEmpty
+                    && reactionBarSession?.entryID != entry.id && entry.remoteImagePaths.isEmpty
+                    && entry.remoteFilePaths.isEmpty && entry.imageData == nil && entry.imageDatasData == nil
+                    && entry.toolCardData == nil && !entry.isSystemAnchored && !entry.content.isEmpty
+                    && assistantScans.text == entry.content && assistantScans.envelopeFiles == nil
+                    && assistantScans.cards.isEmpty && assistantScans.inlineCandidates.isEmpty
+                    && assistantScans.deliveryIDs.isEmpty && assistantScans.cloudComputer.targets.isEmpty
+                    && !entry.content.contains("![")
+                    && (!entry.content.contains("/") || (
+                        FileRefDetector.wholeMessagePath(in: entry.content) == nil
+                            && FileRefDetector.detectStandaloneAnchored(in: entry.content, excluding: []).isEmpty))
+            }
             for deliveryID in assistantScans.deliveryIDs {
                 switch deliveryStore.metaResult(for: deliveryID) {
                 case .loaded(let meta):
@@ -3346,7 +3362,7 @@ struct ChatView: View {
             fallback: ChatNativeRowHeightComposer
                 .fallbackHeight
         )
-        if resolved.needsJob {
+        if resolved.needsJob && !plainHandoff {
             rowMeasureDesk.collect(
                 composer.makeEntryMeasureJob(
                     for: entry,
@@ -3371,6 +3387,7 @@ struct ChatView: View {
         var feedIsExact = resolved.isExact
         var urgentHeight: CGFloat? = nil
         let isRichInlineCard = entry.toolCard != nil
+            || (entry.role == "assistant" && entry.content.first == "{" && entry.content.contains("\"content_blocks\""))
             || (entry.role == "user" && AsyncDelegationCallbackParser.isSystemCallback(entry.content))
         if !resolved.isExact,
            (isRichInlineCard || (entry.role == "user" && sessionSentEntryIDs.contains(entry.id))) {
@@ -3383,7 +3400,10 @@ struct ChatView: View {
         }
         let highlighted = entry.id == anchorHighlightEntryID || entry.id == findController.highlightEntryID
         var feedHeight = resolved.height
-        if let urgentHeight {
+        if plainHandoff {
+            feedHeight = composer.markdownHeight(entry.content, wide: false) + OneDayMetrics.bubblePaddingV * 2
+            feedIsExact = true
+        } else if let urgentHeight {
             feedHeight = urgentHeight
         } else if !resolved.isExact, !isRichInlineCard,
            let product = entryLayoutProduct(entry),
@@ -3425,7 +3445,7 @@ struct ChatView: View {
         let stamp = "\(memoKey)|\(feedHeight)|\(joinsBelow)"
             + "|\(highlighted ? "1" : "0")|\(styleKey)"
             + "|F:\(findHL ?? "-")"
-            + "|G:\(gapKind == .group ? "g" : "t")"
+            + "|G:\(gapKind == .group ? "g" : "t")|\(belowProcess)|\(streamed)|\(plainHandoff)"
             // 纸飞机回执呈现段（2026-12-12 362 复
             // 查）：发送状态/宽限唤醒变即重建本行，
             // 排队→发送中→已送达文案不许被备忘戳冻住
@@ -3474,10 +3494,10 @@ struct ChatView: View {
                 // 同组小距覆盖（2026-12-02 组间距
                 // 包）：turn 档传 nil＝布局匣默认轮
                 // 间距，间距值单源在 OneDayMetrics
-                gapBefore: gapKind == .group
-                    ? OneDayMetrics.chatGroupGap : nil,
+                gapBefore: ChatNativeRow.bubbleGap(joined: joins.above, belowProcess: belowProcess),
+                streamBubble: plainHandoff ? .init(text: entry.content, style: styleKey) : nil,
                 makeProse: {
-                    guard flightMessage == nil else { return nil }
+                    guard !streamed, flightMessage == nil else { return nil }
                     var prosePayload = nativeProsePayload(
                         for: entry,
                         dividerText: dividerText,
@@ -3562,7 +3582,6 @@ struct ChatView: View {
                   entry.remoteFilePaths.isEmpty,
                   outgoingFileUpload(for: entry) == nil,
                   !entry.sendFailed,
-                  BusyModeStore.badge(for: entry.id) == nil,
                   !AsyncDelegationCallbackParser.isSystemCallback(entry.content)
             else { return nil }
 
@@ -3633,7 +3652,7 @@ struct ChatView: View {
             content: entry.content,
             remoteImagePaths: entry.remoteImagePaths
         )
-        guard scans.cards.isEmpty,
+        guard scans.envelopeFiles == nil, scans.cards.isEmpty,
               scans.inlineCandidates.isEmpty,
               scans.deliveryIDs.isEmpty,
               scans.cloudComputer.targets.isEmpty,
@@ -3902,6 +3921,7 @@ struct ChatView: View {
     /// 目在列表里一字未动，清舱无损、无副作用
     func cancelEditSent() {
         editSentTarget = nil
+        invalidateAttachmentIntake()
         input = ""
         attachments = []
         pendingQuote = nil
@@ -3928,13 +3948,23 @@ struct ChatView: View {
             editSentTarget = nil
             return
         }
+        guard editSentTarget?.entryID == target.entryID,
+              input.trimmingCharacters(in: .whitespacesAndNewlines) == draft.text,
+              attachments.map(\.id) == draft.attachments.map(\.id),
+              pendingQuote == draft.quote, pendingFeedQuote == draft.feedQuote,
+              pendingSourceQuote == draft.sourceQuote,
+              pendingAttachmentLoads == 0,
+              appState.runLedger.entry(forThreadID: thread.id) == nil,
+              !engine.submitPumpThreads.contains(thread.id),
+              engine.rewindingThreads.insert(thread.id).inserted else {
+            showNotice("会话或草稿有变化，请确认后再发。")
+            return
+        }
+        let owner = appState.accountGeneration
+        let threadID = thread.id
+        let version = attachmentIntakeVersion
         SpeechPlayer.shared.stop()
-        input = ""
-        attachments = []
-        pendingQuote = nil
-        pendingQuoteIsFork = false
-        pendingFeedQuote = nil
-        pendingSourceQuote = nil
+        appState.sideChats.setDraft(input, for: threadID)
         errorMessage = nil
         dismissNotice()
         let combinedSourceQuote = draft.sourceQuote
@@ -3955,41 +3985,15 @@ struct ChatView: View {
         )
         sendFrameStartedAt = Date()
         sendFrameRestickLogged = false
-        let newEntry = ChatEntry(
-            role: "user", content: draft.text, thread: thread,
-            imageData: imageDatas.first,
-            imageDatas: imageDatas,
-            quote: draft.quote,
-            sourceQuote: combinedSourceQuote
-        )
-        rememberOutgoingFiles(filePayloads, for: newEntry.id)
-        modelContext.insert(newEntry)
-        sessionSentEntryIDs.insert(newEntry.id)
-        composerStore.sendFlight.launch(entry: newEntry, reduceMotion: reduceMotion)
-        Haptics.impact(.light)
-        thread.updatedAt = Date()
-        try? modelContext.save()
-        newEntry.markSendState(.queued, in: modelContext)
-        if !filePayloads.isEmpty {
-            stagedSendStore.stageDetached(
-                entryID: newEntry.id,
-                payloads: filePayloads.map {
-                    StagedSendPayload(
-                        name: $0.name, data: $0.data
-                    )
-                }
-            )
-        }
-        appState.sideChats.setDraft("", for: thread.id)
-        editSentTarget = nil
-        rewindHiddenEntryIDs = Set(tail.map(\.id))
-        // target 本轮文件凭服务端回执路径随行（落
-        // 定条目文件牌的唯一数据源即 remoteFile-
-        // Paths，resendFailedEntry 同路）：新加文件
-        // 走 filePayloads 上传——两路在 launchTurn
-        // 的既有口径下预置路径优先
+        // 服务端回退确认前不创建可派发消息。失败时保留当前编辑内容。
         let presetFilePaths = targetEntry.remoteFilePaths
         rewindTask = Task {
+            defer {
+                engine.rewindingThreads.remove(threadID)
+                if owner == appState.accountGeneration, thread.modelContext != nil {
+                    engine.kickPump(thread: thread)
+                }
+            }
             do {
                 _ = try await appState.performAdmin {
                     client, config in
@@ -4000,18 +4004,7 @@ struct ChatView: View {
                     )
                 }
             } catch {
-                appState.turnState.clearFirstTurnOwed(newEntry.id)
-                modelContext.delete(newEntry)
-                try? stagedSendStore.remove(
-                    entryID: newEntry.id
-                )
-                try? modelContext.save()
-                rewindHiddenEntryIDs = []
-                input = draft.text
-                attachments = draft.attachments
-                pendingQuote = draft.quote
-                pendingFeedQuote = draft.feedQuote
-                pendingSourceQuote = draft.sourceQuote
+                guard owner == appState.accountGeneration, currentThreadID == threadID else { return }
                 showNotice(rewindFailureCopy(
                     error,
                     invalidTarget: "这条消息太早了，没法再编辑。",
@@ -4021,12 +4014,66 @@ struct ChatView: View {
                 Haptics.error()
                 return
             }
+            guard owner == appState.accountGeneration, thread.modelContext != nil,
+                  thread.serverSessionID == sessionID else { return }
+            let newEntry = ChatEntry(
+                role: "user", content: draft.text, thread: thread,
+                imageData: imageDatas.first,
+                imageDatas: imageDatas,
+                quote: draft.quote,
+                sourceQuote: combinedSourceQuote
+            )
+            newEntry.turnOwnerID = newEntry.id
+            newEntry.setPendingFiles(filePayloads.count, retaining: presetFilePaths)
+            rememberOutgoingFiles(filePayloads, for: newEntry.id)
+            modelContext.insert(newEntry)
+            sessionSentEntryIDs.insert(newEntry.id)
+            if currentThreadID == threadID {
+                composerStore.sendFlight.launch(entry: newEntry, reduceMotion: reduceMotion)
+                Haptics.impact(.light)
+            }
+            thread.updatedAt = Date()
+            newEntry.markSendState(.queued, in: modelContext, save: false)
+            if !filePayloads.isEmpty {
+                stagedSendStore.stageDetached(
+                    entryID: newEntry.id,
+                    payloads: filePayloads.map {
+                        StagedSendPayload(
+                            name: $0.name, data: $0.data
+                        )
+                    }
+                )
+            }
             for entry in tail {
-                appState.turnState.clearFirstTurnOwed(entry.id)
+                BusyModeStore.clearPreviousDeliveryMarker(entry.id)
                 modelContext.delete(entry)
             }
-            try? modelContext.save()
-            rewindHiddenEntryIDs = []
+            do {
+                try modelContext.save()
+            } catch {
+                if currentThreadID == threadID { showNotice("编辑保存失败，请检查本机存储空间。", tier: .persistent) }
+                newEntry.markSendState(.failed, in: modelContext, save: false)
+                appState.turnState.setFailureKind(entryID: newEntry.id, kind: .prepareFailed)
+                return
+            }
+            if currentThreadID == threadID, editSentTarget?.entryID == target.entryID {
+                if version == attachmentIntakeVersion,
+                   input.trimmingCharacters(in: .whitespacesAndNewlines) == draft.text,
+                   attachments.map(\.id) == draft.attachments.map(\.id),
+                   pendingQuote == draft.quote, pendingFeedQuote == draft.feedQuote,
+                   pendingSourceQuote == draft.sourceQuote {
+                    cancelEditSent()
+                    appState.sideChats.setDraft("", for: threadID)
+                } else {
+                    editSentTarget = nil
+                }
+            } else if currentThreadID != threadID,
+                      appState.sideChats.draft(for: threadID)?.trimmingCharacters(in: .whitespacesAndNewlines) == draft.text {
+                appState.sideChats.setDraft("", for: threadID)
+                if let old = attachmentStash.take(for: threadID), old.map(\.id) != draft.attachments.map(\.id) {
+                    attachmentStash.store(old, for: threadID)
+                }
+            }
             let seedSnapshot = thread.sortedEntries
                 .filter {
                     !$0.isPendingSend && $0.id != newEntry.id
@@ -4110,8 +4157,21 @@ struct ChatView: View {
         dismissNotice()
         sendFrameStartedAt = Date()
         sendFrameRestickLogged = false
+        guard !engine.submitPumpThreads.contains(thread.id),
+              engine.rewindingThreads.insert(thread.id).inserted else {
+            showNotice("正在更新这段对话，请稍后再试。")
+            return
+        }
+        let owner = appState.accountGeneration
+        let threadID = thread.id
         rewindHiddenEntryIDs = Set(segment.map(\.id))
         rewindTask = Task {
+            defer {
+                engine.rewindingThreads.remove(threadID)
+                if owner == appState.accountGeneration, thread.modelContext != nil {
+                    engine.kickPump(thread: thread)
+                }
+            }
             do {
                 _ = try await appState.performAdmin {
                     client, config in
@@ -4122,6 +4182,7 @@ struct ChatView: View {
                     )
                 }
             } catch {
+                guard owner == appState.accountGeneration, currentThreadID == threadID else { return }
                 rewindHiddenEntryIDs = []
                 showNotice(rewindFailureCopy(
                     error,
@@ -4140,20 +4201,19 @@ struct ChatView: View {
             // 路都不重复 rewind），随即按 resend-
             // FailedEntry 同式清标记进队列态、由
             // launchTurn 接管推进
+            guard owner == appState.accountGeneration, thread.modelContext != nil,
+                  thread.serverSessionID == sessionID else { return }
             for entry in segment {
-                appState.turnState.clearFirstTurnOwed(entry.id)
+                BusyModeStore.clearPreviousDeliveryMarker(entry.id)
                 modelContext.delete(entry)
             }
+            userEntry.clientMessageID = UUID().uuidString
             userEntry.markSendState(.failed, in: modelContext)
             userEntry.sendFailed = false
             userEntry.markSendState(.queued, in: modelContext)
-            rewindHiddenEntryIDs = []
-            let filePayloads = resendFilePayloads(
-                entryID: userEntry.id
-            )
-            let seedSnapshot = Array(
-                Self.seedEntries(of: thread).dropLast()
-            )
+            if currentThreadID == threadID { rewindHiddenEntryIDs = [] }
+            let filePayloads = failedFilePayloads[userEntry.id] ?? []
+            let seedSnapshot = Self.seedEntries(of: thread, excluding: userEntry.id)
             launchTurn(
                 thread: thread, userEntry: userEntry,
                 text: userEntry.content,
@@ -4209,14 +4269,7 @@ struct ChatView: View {
         applyReaction(own == emoji ? nil : emoji, for: entry)
     }
 
-    /// 反应写口（台账 187）：乐观先行改镜像（行高
-    /// facet 与 pill 同拍翻）→端点回执覆写自愈→失
-    /// 败回滚＋人话提醒（showNotice 既有口）。凭据
-    /// 只读既有真源（当前连接配置＋登录密钥，与认
-    /// 领出码同路、不走 performAdmin 的面板会话通
-    /// 道——反应端点是网关 Bearer 面）；坐标/凭据缺
-    /// 一即不发（门控谓词 canReact 已先拦，此处是
-    /// 写口自守，不许乐观改了却无处落定）
+    /// 反应通过 Dashboard 工作区文件同步，失败仅回滚发起这次操作的账号和消息。
     func applyReaction(
         _ emoji: String?, for entry: ChatEntry
     ) {
@@ -4224,8 +4277,9 @@ struct ChatView: View {
               let rowID = entry.serverRowID,
               let sessionID = entry.thread?.serverSessionID
                 ?? currentThread?.serverSessionID,
-              appState.config != nil
+              appState.config != nil, appState.hasDashboardAuth
         else { return }
+        let generation = appState.accountGeneration
         let previous = entry.reactions
         entry.applyReactions(
             MessageReactions.applying(
@@ -4233,31 +4287,35 @@ struct ChatView: View {
                 at: Date().timeIntervalSince1970
             )
         )
+        let optimistic = entry.reactions
         try? modelContext.save()
         Task { @MainActor in
+            guard generation == appState.accountGeneration else { return }
             do {
-                // /v1/reactions 是网关 Bearer 面——走 performGateway 自动换票
-                let update: ReactionUpdate = try await appState.performGateway {
-                    client, config, apiKey in
+                let update: ReactionUpdate = try await appState.performAdmin {
+                    client, config in
                     if let emoji {
                         return try await client.setReaction(
-                            config: config, apiKey: apiKey,
+                            config: config,
                             sessionID: sessionID, rowID: rowID,
                             emoji: emoji
                         )
                     }
                     return try await client.clearReaction(
-                        config: config, apiKey: apiKey,
+                        config: config,
                         sessionID: sessionID, rowID: rowID
                     )
                 }
+                guard generation == appState.accountGeneration, entry.reactions == optimistic else { return }
                 entry.applyReactions(update.reactions)
                 try? modelContext.save()
             } catch let error as HermesError {
+                guard generation == appState.accountGeneration, entry.reactions == optimistic else { return }
                 entry.applyReactions(previous)
                 try? modelContext.save()
                 showNotice(error.userMessage, tier: .persistent)
             } catch {
+                guard generation == appState.accountGeneration, entry.reactions == optimistic else { return }
                 entry.applyReactions(previous)
                 try? modelContext.save()
                 showNotice(
@@ -4334,19 +4392,40 @@ struct ChatView: View {
         ].joined(separator: "|")
     }
 
-    /// 直播占位行（§407）：键恒定、高＝合成器常
-    /// 量 livePlaceholderHeight，修订只折状态文
-    /// 案——阶段切换原地重配、高度逐值不变；落
-    /// 定拍本行移除＋落定条目行入列（变更集由既
-    /// 有追踪器派生、offset 走既有锚定路径）
+    /// Group only adjacent bubbles after splitting around user corrections.
+    /// This keeps the corner shape and spacing stable as the answer lands.
+    static func groupedLiveRows(_ rows: ArraySlice<ChatNativeRow>) -> [ChatNativeRow] {
+        rows.indices.map { index in
+            let row = rows[index]
+            guard row.entryID == nil, let bubble = row.streamBubble else { return row }
+            let previous = index > rows.startIndex ? rows[index - 1] : nil
+            let joins = ChatBubbleJoins(
+                above: previous?.streamBubble != nil,
+                below: index + 1 < rows.endIndex && rows[index + 1].streamBubble != nil)
+            let gap = ChatNativeRow.bubbleGap(
+                joined: joins.above, belowProcess: previous?.key.hasPrefix("thinking-") == true)
+            guard joins.above || joins.below || gap != row.gapBefore else { return row }
+            var revision = row.revision
+            revision.addFlag(joins.above)
+            revision.addFlag(joins.below)
+            return ChatNativeRow(
+                key: row.key, entryID: nil, revision: revision, height: row.height,
+                heightIsProvisional: row.heightIsProvisional, gapBefore: gap,
+                completedSegmentAt: row.completedSegmentAt, streamBubble: bubble,
+                makeView: { AnyView(row.makeView().environment(\.chatBubbleJoins, joins)) })
+        }
+    }
+
     /// A streaming text part owns its cell and keeps that identity when it closes.
     func liveStreamingRows(
         composer: ChatNativeRowHeightComposer, styleKey: String
     ) -> [ChatNativeRow] {
         let store = liveTurnStore
+        _ = store.cardGeneration
         let visibleTextIDs = store.visibleTextPartIDs
             .union(store.publishedCardsSnapshot.keys)
         _ = store.structureGeneration
+        _ = store.summaryGeneration
         let streamKey = liveStreamRowKey()
         let hasRestoredText = hasPersistedOpenAssistantPartial()
         let parts = store.structureParts
@@ -4364,23 +4443,23 @@ struct ChatView: View {
         }
         let descriptors = ChatRowBuilder.rows(
             parts: builderParts, token: token ?? streamKey,
-            phase: .live
+            phase: .live, visibility: processVisibility
         )
         let partByID = Dictionary(
             uniqueKeysWithValues: parts.map { ($0.id, $0) }
         )
         var rows: [ChatNativeRow] = []
+        // The builder can put the process after a narration. Place it first
+        // before calculating the same adjacent-bubble gaps used on landing.
+        if let token, !settledStepsAlreadyVisible(token: token),
+           let summary = descriptors.lazy.compactMap(\.processSummary).first,
+           summary.steps.contains(where: { $0.kind == .progress || !$0.text.isEmpty }) {
+            rows.append(liveActivityRow(.thinking, styleKey: styleKey, composer: composer,
+                                        existingSummary: summary))
+        }
         for descriptor in descriptors {
             switch descriptor {
-            case .process(let summary):
-                if let token, !settledStepsAlreadyVisible(token: token) {
-                    rows.append(turnStepsRow(
-                        TurnStepsSummary(summary),
-                        styleKey: styleKey, live: true,
-                        composer: composer
-                    ))
-                }
-            case .activity:
+            case .process, .activity:
                 continue
             case .text(let partIDs, _, _):
                 guard !hasRestoredText else { continue }
@@ -4403,8 +4482,13 @@ struct ChatView: View {
                 var revision = ChatNativeRowRevision()
                 revision.addText(styleKey)
                 revision.addFlag(isOpen)
+                revision.addFlag(text.isEmpty)
                 let textHeight: CGFloat
                 if isOpen {
+                    // The mounted host observes the changing text. Rebind it
+                    // only if a new store or a different group owns this row.
+                    revision.addCount(ObjectIdentifier(store).hashValue)
+                    revision.addText(visibleIDs.joined(separator: "|"))
                     revision.addCount(livePublishedBucket)
                     textHeight = StreamingLiveText.estimatedHeight(
                         for: text, composer: composer
@@ -4419,6 +4503,7 @@ struct ChatView: View {
                     store.publishedCardsSnapshot[$0] ?? []
                 }
                 if !liveCards.isEmpty {
+                    revision.addCount(store.cardGeneration)
                     revision.addText(
                         liveCards.map(\.id).joined(separator: ",")
                     )
@@ -4427,42 +4512,35 @@ struct ChatView: View {
                     $0 + CardFenceView.estimatedHeight(for: $1)
                         + OneDayMetrics.spacingS
                 }
-                let height = textHeight
-                    + OneDayMetrics.bubblePaddingV * 2 + cardsHeight
+                let height = text.isEmpty
+                    ? max(0, cardsHeight - OneDayMetrics.spacingS)
+                    : textHeight + OneDayMetrics.bubblePaddingV * 2 + cardsHeight
                 rowMeasureDesk.noteSeamHeight(
                     rowKey: key, height: height
                 )
-                let singleOpenID = isOpen && visibleIDs.count == 1
-                    ? firstID : nil
                 rows.append(ChatNativeRow(
                     key: key, entryID: nil, revision: revision,
                     height: height, heightIsProvisional: true,
-                    gapBefore: OneDayMetrics.chatGroupGap,
+                    completedSegmentAt: isOpen ? nil : visibleIDs.compactMap { partByID[$0]?.endedAt }.max(),
+                    streamBubble: text.isEmpty ? nil : .init(text: text, style: styleKey),
                     makeView: {
                         AnyView(VStack(
                             alignment: .leading,
                             spacing: OneDayMetrics.spacingS
                         ) {
-                            assistantBubble {
-                                if let singleOpenID {
-                                    StreamingLiveStoreView(
-                                        store: store,
-                                        partID: singleOpenID
-                                    )
-                                } else {
-                                    MarkdownText(text)
+                            if !text.isEmpty {
+                                assistantBubble {
+                                    if isOpen {
+                                        StreamingLiveStoreView(store: store, partIDs: visibleIDs)
+                                    } else {
+                                        MarkdownText(text)
+                                    }
                                 }
                             }
                             if !liveCards.isEmpty {
                                 CardFenceStack(
                                     cards: liveCards,
-                                    onOpenImage: { meta in
-                                        openImageViewer(
-                                            ChatImageViewerItem(
-                                                source: .remotePath(meta.path)
-                                            )
-                                        )
-                                    },
+                                    onOpenImage: { meta in openDeliveryFile(meta) },
                                     onOpenFile: { meta in
                                         openDeliveryFile(meta)
                                     },
@@ -4490,6 +4568,7 @@ struct ChatView: View {
                     height: FilePartCardView.estimatedHeight
                         + OneDayMetrics.bubblePaddingV * 2,
                     heightIsProvisional: true,
+                    completedSegmentAt: part.endedAt,
                     makeView: {
                         AnyView(assistantBubble {
                             FilePartCardView(part: file) { url in
@@ -4512,6 +4591,7 @@ struct ChatView: View {
         init(_ summary: ChatProcessSummary) {
             key = summary.key
             steps = ProcessInlineStep.steps(from: summary)
+                .filter { $0.kind != .thought || !$0.text.isEmpty }
             seconds = summary.seconds
             oneLine = summary.oneLine
         }
@@ -4526,11 +4606,19 @@ struct ChatView: View {
     /// 思考折叠行（2026-12-12 先生真机返工）：无
     /// 图标、只留文案＋展开指示，点击行内展开过程
     /// 详情；旧形态（brain 图标＋底部 sheet）整删。
+    private func toggleProcessRow(_ key: String, expanding: Bool) {
+        let animated = !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        nativeHandle.prepareProcessDisclosure(for: key, animated: animated, expanding: expanding)
+        rowStateLedger.setExpansion(expanding, for: key)
+    }
+
     func turnStepsRow(
         _ summary: TurnStepsSummary, styleKey: String, live: Bool = false,
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
-        let expanded = rowStateLedger.expansionOverride(for: summary.key) ?? false
+        let expanded = !summary.steps.isEmpty && rowStateLedger.expansionOverride(for: summary.key) == true
+        let reader = expanded ? rowStateLedger.processReader(for: summary.key) : nil
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(live)
@@ -4538,17 +4626,24 @@ struct ChatView: View {
         revision.addReal(summary.seconds)
         for step in summary.steps {
             revision.addText(step.id)
-            revision.addText(step.text)
-            revision.addText(step.detail)
+            revision.addFlag(step.failed)
+            if expanded {
+                revision.addText(step.text)
+                revision.addText(step.detail)
+            }
         }
         let oneLine = summary.oneLine
+        revision.addText(oneLine.title)
+        revision.addText(oneLine.meta)
+        let viewport = processViewportHeight
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: summary.steps,
-                thoughtAsPlaceholder: live)
+                steps: summary.steps, viewportHeight: viewport)
             : 0)
         return ChatNativeRow(
-            key: summary.key, entryID: nil, revision: revision,
+            key: summary.key, entryID: nil,
+            memberIDs: Set(summary.steps.compactMap { UUID(uuidString: $0.id) }),
+            revision: revision,
             height: height, heightIsProvisional: true,
             gapBefore: OneDayMetrics.chatGroupGap,
             makeView: {
@@ -4556,47 +4651,84 @@ struct ChatView: View {
                     alignment: .leading,
                     spacing: expanded ? OneDayMetrics.spacingXS : 0
                 ) {
-                    Button {
-                        Haptics.selection()
-                        withAnimation(MotionTokens.disclosure) {
-                            rowStateLedger.setExpansion(!expanded, for: summary.key)
-                        }
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingXS) {
-                            Text(oneLine.title)
-                            if let meta = oneLine.meta {
-                                Text(verbatim: "· \(meta)")
-                                    .foregroundStyle(
-                                        DesignTokens.dangerText
-                                    )
-                            }
-                            ProcessDisclosureChevron(expanded: expanded)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(1)
-                        .padding(.leading, OneDayMetrics.bubblePaddingH)
-                        .frame(minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(L10n.string(expanded ? "已展开" : "已收起"))
-                    .accessibilityHint(L10n.string(expanded ? "点按收起思考过程" : "点按展开思考过程"))
+                    ProcessDisclosureHeader(
+                        title: oneLine.title, meta: oneLine.meta, expanded: expanded,
+                        onToggle: summary.steps.isEmpty ? nil : {
+                            toggleProcessRow(summary.key, expanding: !expanded)
+                        },
+                        failed: summary.steps.contains { $0.failed }
+                    )
                     .accessibilityIdentifier("chat.turnSteps")
                     if expanded {
                         ProcessInlineContentView(
                             steps: summary.steps,
                             emptyText: L10n.string("思考中"),
-                            followLive: live,
-                            hideThoughtText: live
+                            followLive: live, initialViewportHeight: viewport
                         )
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .environment(\.processInlineReader, reader)
+                        .transition(.opacity)
                     }
-                }
-                .animation(MotionTokens.disclosure, value: expanded))
+                })
             }
         )
+    }
+
+    /// Only plain text is combined. Keep the terminal entry addressable and
+    /// copy/share the entire visible answer without mutating SwiftData rows.
+    func joinedAssistantRow(
+        _ entry: ChatEntry, text: String, memberIDs: Set<UUID>, composer: ChatNativeRowHeightComposer,
+        styleKey: String, gapKind: ChatRowGapKind, joinsBelow: Bool, belowProcess: Bool = false
+    ) -> ChatNativeRow {
+        let key = timelineRowKey(for: entry.id)
+        let joins = ChatBubbleJoins(above: gapKind == .group, below: joinsBelow)
+        var revision = ChatNativeRowRevision()
+        revision.addText(styleKey)
+        revision.addText(text)
+        revision.addFlag(joins.above)
+        revision.addFlag(joins.below)
+        let height = composer.markdownHeight(text, wide: false) + OneDayMetrics.bubblePaddingV * 2
+        rowMeasureDesk.noteSeamHeight(rowKey: key, height: height)
+        return ChatNativeRow(
+            key: key, entryID: entry.id, memberIDs: memberIDs, revision: revision, height: height,
+            heightIsProvisional: true,
+            gapBefore: ChatNativeRow.bubbleGap(joined: joins.above, belowProcess: belowProcess),
+            streamBubble: streamSettleMap.rowKey(for: entry.id) == nil ? nil : .init(text: text, style: styleKey),
+            makeContextMenuData: { actionSheetData(for: entry, answerText: text) },
+            makeView: {
+                AnyView(assistantBubble(menuEntry: entry) {
+                    MarkdownText(text, onSelectionChange: { active in
+                        noteTextSelection(entryID: entry.id, active: active)
+                    }, allowsDirectSelection: false)
+                }.environment(\.chatBubbleJoins, joins))
+            })
+    }
+
+    // Settlement must use the same joining, folding and anchor exceptions as the list.
+    func displayedTurnProjection(
+        for thread: ChatThread,
+        plan: (dividers: [UUID: String], items: [EntryRenderItem], sources: [UUID: [MessageSource]])
+    ) -> SettledTurnProjection {
+        Self.settledTurnProjection(
+            plan.items, visibility: processVisibility
+        ) { entry in
+            plan.dividers[entry.id] != nil || plan.sources[entry.id]?.isEmpty == false
+                || entry.id == unreadAnchorEntryID || entry.id == anchorHighlightEntryID
+                || entry.id == findController.highlightEntryID || findHighlightQuery(for: entry.id) != nil
+                || optionsCardHeightInput(for: entry, in: thread) != nil
+                || !vaultCardHeightInputs(for: entry, in: thread).isEmpty
+        }
+    }
+
+    struct SettledTurnProjection {
+        var steps: [UUID: TurnStepsSummary] = [:]
+        var joinedText: [UUID: String] = [:]
+        var members: [UUID: Set<UUID>] = [:]
+        var covered = Set<UUID>()
+
+        func visibleLandedIDs(_ landed: [UUID], in items: [EntryRenderItem]) -> [UUID] {
+            let candidates = Set(landed)
+            return items.map(\.id).filter { candidates.contains($0) && !covered.contains($0) }
+        }
     }
 
     /// 落定/历史过程行（内核 3 期单一 RowBuilder）：
@@ -4605,8 +4737,18 @@ struct ChatView: View {
     /// 行）、旁白是气泡不入步、vault 轮认 turnOwnerID
     /// 轮界不串轮、纯思考秒数认思考区间不认墙钟。
     @MainActor
-    static func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
-        var result: [UUID: TurnStepsSummary] = [:]
+    static func settledTurnSteps(
+        _ items: [EntryRenderItem], visibility: ChatProcessVisibility = .init()
+    ) -> [UUID: TurnStepsSummary] {
+        settledTurnProjection(items, visibility: visibility).steps
+    }
+
+    @MainActor
+    static func settledTurnProjection(
+        _ items: [EntryRenderItem], visibility: ChatProcessVisibility = .init(),
+        keepStandalone: (ChatEntry) -> Bool = { _ in false }
+    ) -> SettledTurnProjection {
+        var result = SettledTurnProjection()
         var root: ChatEntry?
         var ownerID: UUID?
         var anchor: UUID?
@@ -4614,6 +4756,7 @@ struct ChatView: View {
         var lastText: ChatEntry?
         var parts: [TurnPart] = []
         var seenTools: Set<String> = []
+        var textEntries: [ChatEntry] = []
 
         func flush() {
             defer {
@@ -4622,6 +4765,7 @@ struct ChatView: View {
                 lastText = nil
                 parts.removeAll(keepingCapacity: true)
                 seenTools.removeAll(keepingCapacity: true)
+                textEntries.removeAll(keepingCapacity: true)
             }
             guard let rowID = answer?.id ?? lastText?.id ?? anchor
             else { return }
@@ -4631,15 +4775,65 @@ struct ChatView: View {
                     max(0, $0.timeIntervalSince(start.createdAt))
                 }
             }
+            // Imported history often has no local "answer" tag. Infer the last
+            // assistant text only when this turn has an actual user boundary.
+            if answer == nil, root != nil, let lastText, lastText.turnPartRole == nil,
+               parts.last?.id == lastText.id.uuidString {
+                parts[parts.count - 1].kind = .final
+            }
+            var standalone = Set<String>()
+            if textEntries.count > 1 {
+                for entry in textEntries {
+                    // A row with its own control, media, citation, reaction, link,
+                    // selection or search anchor must keep its original identity.
+                    if (ownerID == nil && root == nil)
+                        || entry.turnPartRole?.hasPrefix("partial") == true
+                        || entry.reactionsData != nil || entry.imageData != nil || entry.imageDatasData != nil
+                        || entry.remoteImagePathsData != nil || entry.remoteFilePathsData != nil
+                        || entry.content.rangeOfCharacter(from: CharacterSet(charactersIn: "`[<{/")) != nil
+                        || (entry.content.contains("|") && entry.content.contains("---"))
+                        || keepStandalone(entry) {
+                        standalone.insert(entry.id.uuidString)
+                    }
+                }
+            }
             let descriptors = ChatRowBuilder.rows(
                 parts: parts,
                 token: ownerID?.uuidString ?? root?.id.uuidString
                     ?? rowID.uuidString,
-                phase: .settled, turnSeconds: turnSeconds
+                phase: .settled, turnSeconds: turnSeconds, visibility: visibility,
+                keepingTextIDs: standalone
             )
+            // Keep the disclosure above the same first visible assistant bubble
+            // as in the live list, even when a tool separates two text bubbles.
+            // Imported entries without a trustworthy owner can contain several
+            // independent answers. Keep their process beside its original answer.
+            let firstBubbleID = descriptors.lazy.compactMap { descriptor -> UUID? in
+                guard case let .text(ids, _, _) = descriptor else { return nil }
+                return ids.last.flatMap(UUID.init(uuidString:))
+            }.first
+            let processAnchor: UUID
+            if let firstBubbleID, let ownerID,
+               textEntries.first(where: { $0.id == firstBubbleID })?.turnOwnerID == ownerID {
+                processAnchor = firstBubbleID
+            } else {
+                processAnchor = rowID
+            }
             for descriptor in descriptors {
                 if let summary = descriptor.processSummary {
-                    result[rowID] = TurnStepsSummary(summary)
+                    result.steps[processAnchor] = TurnStepsSummary(summary)
+                    for step in summary.steps where step.kind == .progress && step.toolName == nil {
+                        if let id = UUID(uuidString: step.id), textEntries.contains(where: { $0.id == id }) {
+                            result.covered.insert(id)
+                        }
+                    }
+                }
+                if case let .text(ids, text, _) = descriptor, ids.count > 1,
+                   let last = ids.last.flatMap(UUID.init(uuidString:)) {
+                    result.joinedText[last] = text
+                    let members = Set(ids.dropLast().compactMap(UUID.init(uuidString:)))
+                    result.members[last] = members
+                    result.covered.formUnion(members)
                 }
             }
         }
@@ -4665,7 +4859,13 @@ struct ChatView: View {
                 noteOwner(entry)
                 guard entry.role == "assistant",
                       !entry.isSystemAnchored,
-                      entry.toolCardData == nil else { continue }
+                      entry.toolCardData == nil else {
+                    // Interactive cards and steer messages are not turn boundaries,
+                    // but text on opposite sides must not be joined across them.
+                    parts.append(TurnPart(id: entry.id.uuidString, kind: .interactive,
+                                          status: .completed, startedAt: entry.createdAt.timeIntervalSinceReferenceDate))
+                    continue
+                }
                 let start = entry.createdAt
                     .timeIntervalSinceReferenceDate
                 if let thought = entry.reasoning,
@@ -4690,6 +4890,7 @@ struct ChatView: View {
                     if anchor == nil { anchor = entry.id }
                 }
                 if entry.content.contains(where: { !$0.isWhitespace }) {
+                    textEntries.append(entry)
                     lastText = entry
                     if entry.turnPartRole == "answer" {
                         answer = entry
@@ -4702,11 +4903,15 @@ struct ChatView: View {
                         sourceID: entry.id.uuidString,
                         startedAt: start, endedAt: start
                     ))
+                } else if entry.remoteImagePathsData != nil || entry.remoteFilePathsData != nil
+                            || entry.imageData != nil || entry.imageDatasData != nil {
+                    parts.append(TurnPart(id: entry.id.uuidString, kind: .file,
+                                          status: .completed, startedAt: start, endedAt: start))
                 }
             case .traceGroup(let entries):
-                if anchor == nil { anchor = entries.first?.id }
                 for entry in entries {
                     noteOwner(entry)
+                    if anchor == nil { anchor = entry.id }
                     if let card = entry.toolCard,
                        !seenTools.insert(card.id).inserted {
                         continue
@@ -4725,6 +4930,10 @@ struct ChatView: View {
                                 start + $0
                             }
                         ))
+                    } else if let seconds = entry.reasoningSeconds {
+                        parts.append(TurnPart(
+                            id: "reasoning-\(entry.id)", kind: .thinking, status: .completed,
+                            startedAt: start, endedAt: start + seconds))
                     }
                     parts.append(TurnPart(
                         id: entry.id.uuidString, kind: .tool,
@@ -4754,7 +4963,7 @@ struct ChatView: View {
     }
 
     func isRestoredAnswerText(_ entry: ChatEntry) -> Bool {
-        entry.role == "assistant" && entry.turnPartRole != "partialFile" && entry.toolCardData == nil
+        entry.role == "assistant" && entry.turnPartRole != "partialFile" && entry.turnPartRole != "partialThought" && entry.toolCardData == nil
             && livePartialEntryIDs.contains(entry.id)
     }
 
@@ -4773,7 +4982,7 @@ struct ChatView: View {
         if let activeRunUserEntryID, activeRunThreadID == currentThreadID {
             return StreamingRowIdentity.streamRowKey(userEntryID: activeRunUserEntryID)
         }
-        let ledger = (activeRunThreadID ?? currentThread?.id)
+        let ledger = currentThreadID
             .flatMap {
                 appState.runLedger.entry(forThreadID: $0)
             }
@@ -4829,52 +5038,80 @@ struct ChatView: View {
 
     func liveActivityRow(
         _ activity: AgentActivity, styleKey: String,
-        composer: ChatNativeRowHeightComposer
+        composer: ChatNativeRowHeightComposer, existingSummary: ChatProcessSummary? = nil
     ) -> ChatNativeRow {
-        let summary = ChatRowBuilder.processSummary(
+        let summary = existingSummary ?? ChatRowBuilder.processSummary(
             parts: liveTurnStore.structureParts,
             token: activeRunUserEntryID ?? liveStreamRowKey(),
-            phase: .live
+            phase: .live, visibility: processVisibility
         )
         let key = summary?.key ?? Self.thinkingRowKey(
             token: activeRunUserEntryID ?? liveStreamRowKey()
         )
-        let expanded = rowStateLedger.expansionOverride(for: key) ?? false
         let steps = ProcessInlineStep.steps(from: summary)
             .filter { $0.kind != .thought || !$0.text.isEmpty }
+        let expanded = !steps.isEmpty && rowStateLedger.expansionOverride(for: key) == true
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(expanded)
-        let label = Self.activityPhaseLabel(activity)
-        revision.addText(label)
-        for step in steps {
-            revision.addText(step.id)
-            revision.addText(step.text)
-            revision.addText(step.detail)
+        let flags = processVisibility
+        let showTool = flags.showToolProgress && liveTurnStore.structureParts.contains {
+            $0.kind == .tool && $0.isOpen && !ChatRowBuilder.isSilentTool($0.toolName)
         }
         let store = liveTurnStore
+        let responding = store.hasOpenPublishedText && !showTool
+        let showThinking = flags.showReasoning && store.structureParts.contains { $0.kind == .thinking && $0.isOpen }
+        let showsActivity = activity.isThinkingPhase && !responding && (showTool || showThinking)
+        let processing = activity.isThinkingPhase && !responding && !showsActivity
+            && steps.isEmpty && !store.turnParts.isSettled
+        let label: String
+        if !showsActivity, !steps.isEmpty, let summary {
+            label = [summary.oneLine.title, summary.oneLine.meta].compactMap { $0 }.joined(separator: " · ")
+        } else {
+            label = activity.isThinkingPhase && !showsActivity
+                ? L10n.string("处理中") : Self.activityPhaseLabel(activity)
+        }
+        let began = reasoningStartedAt ?? steps.compactMap(\.at).min()
+        let reader = expanded ? rowStateLedger.processReader(for: key) : nil
+        revision.addCount(ObjectIdentifier(store).hashValue)
+        revision.addReal(began?.timeIntervalSinceReferenceDate)
+        revision.addFlag(showsActivity)
+        revision.addFlag(processing)
+        revision.addFlag(flags.showToolProgress)
+        revision.addFlag(flags.showReasoning)
+        revision.addText(label)
+        revision.addCount(steps.count)
+        if expanded {
+            for step in steps {
+                revision.addText(step.id)
+                revision.addText(step.text)
+                revision.addText(step.detail)
+                revision.addFlag(step.failed)
+            }
+        }
+        let viewport = processViewportHeight
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: steps,
-                thoughtAsPlaceholder: true)
+                steps: steps, viewportHeight: viewport)
             : 0)
         return ChatNativeRow(
             key: key, entryID: nil, revision: revision,
             height: height, heightIsProvisional: true,
             gapBefore: OneDayMetrics.chatGroupGap,
+            completedSegmentAt: steps.isEmpty ? nil : began?.timeIntervalSinceReferenceDate,
             makeView: {
                 AnyView(ChatLiveActivityFooter(
                     store: store, agentName: appState.agentDisplayName,
-                    phaseLabel: label, showsActivity: activity.isThinkingPhase,
+                    phaseLabel: label, showsActivity: showsActivity,
                     expanded: expanded, steps: steps,
                     onToggle: steps.isEmpty ? nil : {
-                        withAnimation(MotionTokens.disclosure) {
-                            rowStateLedger.setExpansion(!expanded, for: key)
-                        }
+                        toggleProcessRow(key, expanding: !expanded)
                     },
-                    startedAt: reasoningStartedAt
-                        ?? steps.compactMap(\.at).min()
-                ))
+                    startedAt: began,
+                    showToolProgress: flags.showToolProgress,
+                    processing: processing,
+                    initialViewportHeight: viewport
+                ).environment(\.processInlineReader, reader))
             }
         )
     }
@@ -5276,7 +5513,8 @@ struct ChatView: View {
     var userFacingInteractiveCards: [ToolCard] {
         // 云电脑／浏览器系：同轮只留最新一张接管卡，
         // 避免并行 navigate/screenshot/act 刷出三张。
-        Self.coalescedInteractiveToolCards(
+        guard ownsLiveRows else { return [] }
+        return Self.coalescedInteractiveToolCards(
             liveTurnStore.toolCards.filter(Self.isUserFacingInteractiveToolCard)
         )
     }
@@ -5407,7 +5645,44 @@ struct ChatView: View {
     }
 
     /// 与 isUserFacingInteractiveToolCard / 回响噪声隐藏同步抬升
-    private static let timelineToolFilterGeneration = 4
+    private static let timelineToolFilterGeneration = 5
+
+    static func orderedTimelineEntries(_ entries: [ChatEntry]) -> [ChatEntry] {
+        let ordered = ChatTimelineOrder.grouped(
+            entries, id: { $0.id }, owner: { $0.turnOwnerID }, startsTurn: { $0.startsChatTurn },
+            isSteer: { $0.role == "user" && $0.turnPartRole == "steer" },
+            isAnswer: { $0.role == "assistant" && $0.answerRowKey != nil }
+        )
+        // Older caches may contain the same tool from both the live turn and
+        // history. Collapse only plain copies inside the same turn. No data
+        // is deleted and a call ID reused in a different turn stays visible.
+        struct Call: Hashable { let owner: UUID; let name: String; let id: String }
+        var root: UUID?
+        var kept: [Call: (index: Int, quality: Int)] = [:]
+        var result: [ChatEntry] = []
+        result.reserveCapacity(ordered.count)
+        for item in ordered {
+            if item.startsChatTurn { root = item.id }
+            guard item.role == "tool", item.traceKey == nil, item.approvalKey == nil,
+                  let owner = item.turnOwnerID ?? root, let card = item.toolCard, !card.id.isEmpty else {
+                result.append(item)
+                continue
+            }
+            let call = Call(owner: owner, name: card.toolName, id: card.id)
+            let quality = (card.resultFailed ? 8 : 0) + (card.result == nil ? 0 : 4)
+                + (item.reasoning?.isEmpty == false ? 2 : 0) + (card.arguments == nil ? 0 : 1)
+            if let original = kept[call] {
+                if quality > original.quality {
+                    result[original.index] = item
+                    kept[call] = (original.index, quality)
+                }
+            } else {
+                kept[call] = (result.count, quality)
+                result.append(item)
+            }
+        }
+        return result
+    }
 
     /// 本帧渲染计划：先按键查缓存，未命中才走全量
     /// （sortedEntries 排序＋timelineDividers＋entry-
@@ -5453,7 +5728,7 @@ struct ChatView: View {
             !rewindHiddenEntryIDs.contains($0.id)
                 && !$0.isVaultReceipt
         }
-        let sorted = ChatTimelineOrder.grouped(visible, id: { $0.id }, owner: { $0.turnOwnerID }, startsTurn: { $0.startsChatTurn }, followsAnswer: { $0.role == "user" && !$0.startsChatTurn })
+        let sorted = Self.orderedTimelineEntries(visible)
         var claimed = Set<String>()
         renderPlanCache.answerKeys.removeAll(keepingCapacity: true)
         for entry in sorted.reversed() {
@@ -5640,6 +5915,7 @@ struct ChatView: View {
         guard let request = appState.router.approvalAnchorRequest
         else { return }
         appState.router.approvalAnchorRequest = nil
+        cancelSearchFocus()
         if appState.router.drawerThreadSelection != request.threadID {
             appState.router.drawerThreadSelection = request.threadID
         }
@@ -5651,16 +5927,8 @@ struct ChatView: View {
                   where: { $0.approvalKey == key }
               )
         else { return }
-        let entryID = entry.id
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard currentThreadID == request.threadID else { return }
-            anchorHighlightEntryID = entryID
-            try? await Task.sleep(for: .seconds(2.5))
-            if anchorHighlightEntryID == entryID {
-                anchorHighlightEntryID = nil
-            }
-        }
+        let token = beginFocusRequest(for: request.threadID)
+        landSearchFocus(on: entry.id, token: token)
     }
 
     /// 目标委派回响行（§123 H1）：居中安静一行——小
@@ -5860,7 +6128,7 @@ struct ChatView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: suggestion.symbol.isEmpty ? "sparkles" : suggestion.symbol)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: DesignTokens.iconRegular, weight: .semibold))
                             .foregroundStyle(DesignTokens.accent)
                             .frame(width: 22, alignment: .center)
                             .padding(.top, 1)
@@ -6001,43 +6269,8 @@ struct ChatView: View {
         )
     }
 
-    /// 发送状态标记（§407）：失败＝红叹号钮（点
-    /// 按原条目重发）、待发＝时钟钮（点按同条目
-    /// 重发）——微信口径的气泡旁小标记，两态互
-    /// 斥、失败优先；由 bubble 以 overlay 挂正文
-    /// 列左侧让位区呈现，不占列宽、不进行高（旧
-    /// 形态：失败钮在 HStack 内扣列宽、待发状态
-    /// 行在列内加槽——皆为状态翻转换高源，已退
-    /// 役）。待发文案保留在无障碍标签里，点达面
-    /// 的整行菜单另有发件箱动作面承接
-    /// §414 增补（断网规格 5.3）：时钟条件改挂发
-    /// 送状态机谓词 isUnconfirmedSend（与气泡浅
-    /// 色态同口）——首发在
-    /// 飞全程（queued→sending）时钟在席（在飞期
-    /// 钮由 isStreaming 禁用、落定/折回待发后可
-    /// 点），旧读口下首发从第一帧到落定无任何标
-    /// 记即此病灶；点按动作仍走 resendPending 的
-    /// isPendingSend 守卫（真待发条目才重发）
-    /// 转向/降级/打断气泡徽标（气泡下小字行，与
-    /// 失败状态行同位同高口径，行高 facet 同步）
-    func busyBadgeRow(
-        _ badge: BusyModeStore.Badge
-    ) -> some View {
-        let text: String = switch badge {
-        case .steered:
-            L10n.string("当前任务已接收插话")
-        case .degradedQueue:
-            L10n.string("已降级排队，轮终自动发送")
-        case .interrupted:
-            L10n.string("已打断上一轮")
-        }
-        return Text(text)
-            .font(.caption)
-            .foregroundStyle(DesignTokens.secondaryText)
-            .padding(.top, OneDayMetrics.spacingMicro)
-            .accessibilityLabel(text)
-    }
-
+    /// A completed send has no permanent status row. Keep recovery actions
+    /// next to the failed message, including after switching conversations.
     @ViewBuilder
     func failedStatusRow(
         for entry: ChatEntry
@@ -6121,9 +6354,7 @@ struct ChatView: View {
         // 相位只在真在飞时接（sendTask 起手至落定／
         // 对账恢复的在飞形态）；在飞属别线程时本页
         // 不报状态（切会话不串行）
-        guard sendTask != nil || activeRunThreadID != nil,
-              activeRunThreadID == nil
-                || activeRunThreadID == currentThreadID
+        guard ownsLiveRows
         else {
             return nil
         }
@@ -6138,6 +6369,9 @@ struct ChatView: View {
             || !liveTurnStore.structureParts.isEmpty
             || !liveTurnStore.currentText.isEmpty
         if hasGenerationSignal { return .thinking }
+        if lastUser.sendState == .accepted,
+           ChatEngine.awaitingResponse(threadID: thread.id, entries: appState.runLedger.entries)?.userEntryID
+            == lastUser.id.uuidString { return .thinking }
         // 「发送中」标 2 秒宽限才亮（HQ 两件套，
         // SendingLabelPolicy）：宽限内活动行不亮
         // 发送中，受理回执先到即全程看不见；满宽
@@ -6457,11 +6691,6 @@ struct ChatView: View {
                     if entry.sendFailed {
                         failedStatusRow(for: entry)
                     }
-                    if let badge = BusyModeStore.badge(
-                        for: entry.id
-                    ) {
-                        busyBadgeRow(badge)
-                    }
                 }
                 // §265（S3）：整行菜单自此不在行根挂载
                 // （旧挂法罩住文本面、长按文本先出整行
@@ -6501,11 +6730,8 @@ struct ChatView: View {
                 // 内容是 content_blocks 信封时，file 块
                 // 走文件卡、text 块走正文；旧纯文本不进
                 // 此口（decodeEnvelope 只认信封）
-                let envelopeBlocks = MessageBlockCodec.decodeEnvelope(entry.content)
-                let fileBlocks: [FilePart] = envelopeBlocks?.compactMap {
-                    guard case .file(let part) = $0, part.isValid else { return nil }
-                    return part
-                } ?? []
+                let envelopeBlocks = scans.envelopeFiles == nil ? MessageBlockCodec.decodeEnvelope(entry.content) : nil
+                let fileBlocks = scans.envelopeFiles ?? []
                 let envelopeText: String? = envelopeBlocks.map {
                     $0.compactMap {
                         guard case .text(let text) = $0 else { return nil }
@@ -6740,7 +6966,7 @@ struct ChatView: View {
                 // 文本就是它的降级形态）
                 // 信封条目不跑裸路径探测（JSON 里的
                 // download_url 不是用户写的路径行）
-                let fileRefs = envelopeBlocks == nil
+                let fileRefs = envelopeBlocks == nil && scans.envelopeFiles == nil
                     ? FileRefDetector.detectStandaloneAnchored(
                         in: entry.content,
                         excluding: entry.remoteImagePaths
@@ -6770,13 +6996,7 @@ struct ChatView: View {
                 if !scans.cards.isEmpty {
                     CardFenceStack(
                         cards: scans.cards,
-                        onOpenImage: { meta in
-                            openImageViewer(
-                                ChatImageViewerItem(
-                                    source: .remotePath(meta.path)
-                                )
-                            )
-                        },
+                        onOpenImage: { meta in openDeliveryFile(meta) },
                         onOpenFile: { meta in
                             openDeliveryFile(meta)
                         },
@@ -6798,7 +7018,7 @@ struct ChatView: View {
                        threadID: threadID, serverRowID: rowID
                    ) {
                     VaultRequestCardView(block: vaultBlock) { service, envKeys in
-                        sendVaultReceipt(service: service, envKeys: envKeys)
+                        sendVaultReceipt(service: service, envKeys: envKeys, threadID: threadID)
                     }
                     .modifier(messageMenu(for: entry))
                 }
@@ -6970,7 +7190,7 @@ struct ChatView: View {
     }
 
     func outgoingFileUpload(for entry: ChatEntry) -> OutgoingFileUpload? {
-        guard entry.role == "user", entry.remoteFilePaths.isEmpty else { return nil }
+        guard entry.role == "user", entry.remoteFilePaths.isEmpty || entry.pendingFileCount > 0 else { return nil }
         if let upload = outgoingFileUploads[entry.id] { return upload }
         guard Self.isOutboxWaitingState(entry.sendState) || entry.sendFailed,
               let records = try? stagedSendStore.manifest(entryID: entry.id),
@@ -6982,14 +7202,15 @@ struct ChatView: View {
     private func outgoingFileCards(for entry: ChatEntry) -> some View {
         let paths = entry.remoteFilePaths
         let upload = outgoingFileUpload(for: entry)
-        let count = upload?.files.count ?? paths.count
+        let count = (upload?.files.count ?? 0) + paths.count
         if count > 0 {
             VStack(alignment: .trailing, spacing: OneDayMetrics.spacingXS) {
                 ForEach(0..<count, id: \.self) { index in
-                    if let upload {
+                    if let upload, index >= paths.count {
+                        let fileIndex = index - paths.count
                         FileChip(
-                            path: upload.files[index].name,
-                            pendingUpload: .init(upload: upload, index: index, sendState: entry.sendState)
+                            path: upload.files[fileIndex].name,
+                            pendingUpload: .init(upload: upload, index: fileIndex, sendState: entry.sendState)
                         ) {}
                     } else {
                         let file = FileLineAnchor.split(pathWithAnchor: paths[index])
@@ -7180,26 +7401,32 @@ struct ChatView: View {
     /// 分文案机制不变、落点升级进中间页（见 DESIGN
     /// §125 修订声明）
     func openDeliveryFile(_ meta: BridgeDelivery) {
-        if meta.kind == "image" || FileRefDetector.isImagePath(meta.path) {
+        guard let path = DeliveryResourceClient.workspacePath(for: meta) else {
+            showNotice(AssistantDeliveryItem.notFoundText(for: meta.id))
+            return
+        }
+        if meta.kind == "image" || FileRefDetector.isImagePath(path) {
             openImageViewer(
-                ChatImageViewerItem(source: .remotePath(meta.path))
+                ChatImageViewerItem(source: .remotePath(path))
             )
             return
         }
-        let target = FileOpenTarget(path: meta.path, anchor: nil)
+        let target = FileOpenTarget(path: path, anchor: nil)
         if FileOpenRoute.resolve(target: target) == .locked {
             chatFallbackTarget = target
             return
         }
-        if let localURL = ChatFileStore.shared.localURL(for: meta.path) {
+        if let localURL = ChatFileStore.shared.localURL(for: path) {
             presentChatFileRoute(target, localURL: localURL)
             return
         }
+        let client = DeliveryResourceClient(appState: appState)
         Task {
             if let data = await DeliveryStore.shared.content(
-                id: meta.id, client: DeliveryResourceClient(appState: appState), appState: appState
+                id: meta.id, client: client, appState: appState
             ) {
-                let cacheURL = ChatFileStore.cacheURL(for: meta.path)
+                guard client.isCurrent else { return }
+                let cacheURL = ChatFileStore.cacheURL(for: path)
                 do {
                     try FileManager.default.createDirectory(
                         at: cacheURL.deletingLastPathComponent(),
@@ -7210,7 +7437,8 @@ struct ChatView: View {
                     return
                 } catch {}
             }
-            openChatFile(meta.path)
+            guard client.isCurrent else { return }
+            openChatFile(path)
         }
     }
 
@@ -8072,31 +8300,7 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder
-    /// 回告卡（0.7.0，D2）：总览桥通知在主线消息流末尾的
-    /// 呈现层卡片。点卡身开枢纽 sheet 看全量（0.17.0 改
-    /// 道、此前是跳活动格）；点叉＝标已读
-    /// （走 OverviewBridgeStore.markRead：桥确认成功才改
-    /// 本地态，卡随未读过滤消失，与铃铛/通知 sheet 同一
-    /// 已读口径）。卡是纯 View：不入 SwiftData、不参与
-    /// 发送上下文组装
-    /// 回响数据源刷新（P2 会话包）：主线拉近百条全
-    /// 量（物化窗口收窄在 Core 规划）、旁聊只拉指向
-    /// 本会话的（桥侧 targetId 过滤）。拉取失败保留已
-    /// 有值、不清空不报错——桥一时不通不该在对话里
-    /// 另摆错误面，下次触发自会再拉；但也不许拿空结
-    /// 果冒充「没有动作发生」。触发点两处：进页/切线
-    /// 程（.task(id:)）、每轮生成落定（流式下降沿，
-    /// 2026-11-13 补——AI 的内部动作恰在本轮内发生，
-    /// 只等切线程才刷等于当轮无回响）。
-    /// §229：拉成后同轮物化——留痕落成真条目（事件
-    /// 时间归位），呈现层流尾拼装自此退役；物化目标
-    /// 是拉取发起时的线程，拉取在途切了线程则本轮
-    /// 只更新缓冲、不落盘（新线程的 .task 会自带一
-    /// 轮刷新，不许把甲线程的回响落进乙线程）
-    /// 轻量增量尾对账（大厂「流式预览 + 服务端真源对账」双保险）：
-    /// 当当前线程空闲（无在飞流与未落定账本）且已绑定服务端会话时，
-    /// 静默拉取最新一页消息，自动修复半截截断正文并补插漏帧消息。
+    /// 空闲时对账当前会话，避免重连和网络抖动造成尾部正文缺失。
     func syncTailIfIdle(force: Bool = false) {
         guard let thread = currentThread,
               !isStreaming, !isDrivingRun,
@@ -8116,93 +8320,20 @@ struct ChatView: View {
         // 口跳过——同一线程同时只许一轮尾对账
         // （SessionHistoryBackfiller 防重入契约）
         let threadID = thread.id
-        guard appState.beginTailSync(threadID) else {
-            return
-        }
+        let owner = appState.accountGeneration
+        guard let target = SessionHistoryTarget(appState: appState, thread: thread, context: modelContext),
+              appState.beginTailSync(threadID) else { return }
         lastTailSyncAt[threadID] = Date()
         tailSyncTasks[threadID] = Task {
             defer {
                 tailSyncTasks[threadID] = nil
-                appState.endTailSync(threadID)
+                if appState.accountGeneration == owner { appState.endTailSync(threadID) }
             }
+            guard target.isCurrent else { return }
             let backfiller = SessionHistoryBackfiller(appState: appState)
             _ = await backfiller.syncTail(
                 thread: thread, context: modelContext
             )
-        }
-    }
-
-    func reportCard(
-        _ item: OverviewNotification, store: OverviewBridgeStore
-    ) -> some View {
-        // §379：整卡迁原生 Button（原点按手势＋自研按压
-        // 修饰退役）；点按落点不变——开枢纽 sheet
-        // （0.17.0 口径）。卡内 ✕ 本就是真 Button、不能
-        // 嵌 Button，按 §363 文件卡先例改同位覆盖层兄弟
-        // 件：原布局盒留同值占位保文本列宽，✕ 以卡内边距
-        // 同位覆盖；已知差同 §363——按压缩放只作用卡体、
-        // ✕ 不随动
-        ZStack(alignment: .topTrailing) {
-            Button {
-                presentHub()
-            } label: {
-                HStack(alignment: .top, spacing: OneDayMetrics.spacingS) {
-                    Image(systemName: "bell.badge")
-                        .font(.system(size: FrameworkIcon.actionGlyphSize, weight: .regular))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                        Text(item.title)
-                            .font(.subheadline)
-                            .foregroundStyle(DesignTokens.primaryText)
-                        if !item.body.isEmpty {
-                            Text(item.body)
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                                .lineLimit(3)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    // ✕ 占位：与覆盖层 ✕ 的布局盒同值
-                    Color.clear
-                        .frame(
-                            width: OneDayMetrics.minTapTarget,
-                            height: OneDayMetrics.minTapTarget
-                        )
-                }
-                .padding(OneDayMetrics.spacingM)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    DesignTokens.pageBackground,
-                    in: RoundedRectangle(cornerRadius: OneDayMetrics.containerCorner)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: OneDayMetrics.containerCorner)
-                        .strokeBorder(DesignTokens.separator, lineWidth: 1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.odPressable)
-            Button {
-                Task { await store.markRead(appState: appState, id: item.id) }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: FrameworkIcon.tinyGlyphSize, weight: .regular))
-                    // 0.23.0：功能字形随条内 ✕ 同档归
-                    // inkSecondary（原 inkMuted）
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(width: 24, height: 24)
-                    // 0.23.0（命中域审计）：视觉 24 不变、
-                    // 命中域外扩 44（CopyButton 同款两层帧）
-                    .frame(
-                        width: OneDayMetrics.minTapTarget,
-                        height: OneDayMetrics.minTapTarget
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.odPressable)
-            .accessibilityLabel("标为已读")
-            .padding(OneDayMetrics.spacingM)
         }
     }
 
@@ -8251,92 +8382,39 @@ struct ChatView: View {
         .accessibilityLabel(L10n.string("正在载入这段对话"))
     }
 
-    /// 导入失败重试行（基础止血包 P6）：与错误横幅
-    /// 同族形态（hairline 顶线＋pageBG），文案在横幅
-    /// 里（服务端原因已由 openServerSession 写进
-    /// errorMessage），本行只承动作：重试（以原出处
-    /// 重走 runImport）与关闭
-    /// 同步状态行：只报**进行中／失败**（大厂＋§140
-    /// 提示纪律）。成功态（已同步／仅文本／仅本地）
-    /// 一律静默——用户无事可做就不占发送区上方。
-    /// 状态机与后台重试逻辑不动；设置页「主线会话」
-    /// 仍可查详细同步事实。
-    /// stagedSends 排队呈现：WS 同步未就绪时发件箱
-    /// 排队条目在底部显示排队中；断线多久都不自动
-    /// 撤回、不清附件、不拼回输入框（内核0期保数据
-    /// 闸），就绪后由提交泵按序 drain。
-    @ViewBuilder
-    var stagedSendsBar: some View {
-        if let thread = currentThread,
-           !appState.gatewaySync.isReady {
-            let queued = thread.sortedEntries.filter {
-                $0.sendState == .queued
+    /// History backfill is passive. Only surface an actual queue that affects
+    /// delivery in the selected conversation. A nil view occupies no stack slot.
+    var stagedSendsBar: AnyView? {
+        guard let thread = currentThread else { return nil }
+        let held = thread.serverSessionID.map { sessionID in
+            appState.runLedger.entries(forThreadID: thread.id).contains {
+                $0.queueHeld && $0.sessionID == sessionID
             }
-            // 离线停泊（.pending，自动重试中）同样常驻
-            // 呈现：只弹首投文案会让长期停泊看起来像
-            // 无限转圈无报错（2026-12-12 真机故障）。
-            let parked = thread.sortedEntries.filter {
-                $0.sendState == .pending
+        } ?? false
+        switch ComposerQueueNotice.visible(held: held, ready: appState.gatewaySync.isReady,
+                                           entries: thread.entries) {
+        case .paused:
+            return AnyView(HStack(spacing: OneDayMetrics.spacingS) {
+                Label("队列已暂停", systemImage: "pause.circle")
+                    .foregroundStyle(DesignTokens.pageHint)
+                Spacer()
+                Button("继续队列", action: resumeHeldQueue)
+                    .disabled(resumingQueues.contains(thread.id) || !appState.gatewaySync.isReady)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("chat.resumeQueue")
             }
-            if !queued.isEmpty || !parked.isEmpty {
-                HStack(spacing: OneDayMetrics.spacingS) {
-                    ProgressView()
-                        .controlSize(.small)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(parked.isEmpty
-                            ? "排队发送中… \(queued.count) 条"
-                            : "正在重连，\(queued.count + parked.count) 条消息排队中，恢复后自动发送")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                        if !parked.isEmpty,
-                           let reason = appState.gatewaySync.lastError {
-                            Text(reason)
-                                .font(.caption2)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, OneDayMetrics.pageGutter)
-                .transition(.opacity)
-            }
-        }
-    }
-
-    @ViewBuilder
-    var historySyncBar: some View {
-        stagedSendsBar
-        if let thread = currentThread,
-           let text = historySyncText(for: thread) {
-            HStack(spacing: OneDayMetrics.spacingS) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: FrameworkIcon.miniGlyphSize))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .accessibilityHidden(true)
-                Text(text)
+            .font(.footnote)
+            .padding(.horizontal, OneDayMetrics.pageGutter))
+        case .reconnecting(let waiting):
+            return AnyView(HStack(spacing: OneDayMetrics.spacingS) {
+                ProgressView().controlSize(.small)
+                Text("正在重连，\(waiting) 条消息将在连接恢复后发送")
                     .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
                 Spacer()
             }
-            .padding(.horizontal, OneDayMetrics.pageGutter)
-            .transition(.opacity)
-        }
-    }
-
-    func historySyncText(for thread: ChatThread) -> String? {
-        if thread.historyUnsynced {
-            return "历史未同步完 · "
-                + SessionHistorySync.progressText(
-                    loaded: thread.historyLoadedCount,
-                    serverTotal: thread.historyServerCount
-                )
-        }
-        switch thread.seedSyncState {
-        case .pending, .importing:
-            return "本地历史同步中…"
-        case .failed:
-            return "本地历史同步失败，稍后自动重试"
-        case .localOnly, .syncedTextOnly, .notOwed, .serverHeld:
+            .padding(.horizontal, OneDayMetrics.pageGutter))
+        case nil:
             return nil
         }
     }
@@ -8429,10 +8507,13 @@ struct ChatView: View {
     func presentSendFailure(
         kind: SendFailureKind,
         message: String? = nil,
-        detail: String? = nil
+        detail: String? = nil,
+        threadID: UUID? = nil
     ) {
+        if let threadID, currentThreadID != threadID, !kind.presentsGlobally { return }
         let copy = message ?? SendFailureCopy.message(kind: kind)
         if kind.presentsGlobally {
+            if kind == .authRejected, appState.gatewayAuthIssueMessage != nil { return }
             if errorMessage == copy, errorDetail == detail {
                 return
             }
@@ -8440,13 +8521,10 @@ struct ChatView: View {
             errorDetail = detail
             errorOccurredAt = Date()
             errorDetailExpanded = false
-        } else {
-            // 真因不许吞：detail 与文案不同源时拼上
-            // （session_read_only 等拒绝码原文可见）
-            let shown = detail.flatMap {
-                $0.isEmpty || copy.contains($0) ? nil : $0
-            }.map { copy + "（" + $0 + "）" } ?? copy
-            showNotice(shown, tier: .persistent)
+        } else if let message, !message.isEmpty {
+            // 通用失败和重试入口已经在原气泡下。仅补充有操作价值的信息，
+            // 不把网关原始响应、会话 ID 或诊断信息拼进提示。
+            showNotice(message, tier: .extended)
         }
     }
 
@@ -8558,6 +8636,12 @@ struct ChatView: View {
         action: ChatNoticeAction? = nil
     ) {
         let item = ChatNotice(text: text, tier: tier, action: action)
+        if let current = noticePresentation.current {
+            // 不让重复回执延长计时，也不让普通消息挤掉错误或撤销入口。
+            if current.text == item.text, current.tier == tier, action == nil { return }
+            if tier == .brief, action == nil,
+               current.tier == .persistent || current.action != nil { return }
+        }
         noticePresentation.present(item)
         noticeDismissTask?.cancel()
         noticeDismissTask = nil
@@ -9028,6 +9112,9 @@ struct ChatView: View {
                 || !(currentThread.map {
                     appState.runLedger.entries(forThreadID: $0.id)
                 } ?? []).isEmpty,
+            canSteer: BusySendPolicy.eligibleRunID(
+                ready: appState.gatewaySync.isReady && visibleClarify == nil,
+                run: visibleRunEntry) != nil,
             focusHandle: composerFocusHandle,
             linkPreviewProvider: linkPreviewProvider,
             attachButtonView: AnyView(attachButton),
@@ -9581,18 +9668,21 @@ struct ComposerBarLayout: Layout {
     /// 内嵌发送、不经文件上传契约，0.36.31 文件闸
     /// 抬 100MB 不牵动本闸）
     func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
+        let owner = attachmentOwner
         var dataList: [Data?] = []
         for item in items {
             dataList.append(
                 try? await item.loadTransferable(type: Data.self)
             )
         }
+        guard owner == attachmentOwner else { return }
         await ingestPhotoDataAsync(dataList)
     }
 
     /// 后台转码图片入条共用口：把高像素 HEIC/PNG 解码与 JPEG 重编码迁至后台线程，
     /// 避免多选照片时阻塞主线程 0.5–1s，同时保持原顺序、20MB 大小闸与汇总 notice。
     func ingestPhotoDataAsync(_ dataList: [Data?]) async {
+        let owner = attachmentOwner
         var oversized = 0
         var failed = 0
         var validRaw: [Data] = []
@@ -9613,6 +9703,7 @@ struct ComposerBarLayout: Layout {
             existingCount: attachments.count,
             incomingCount: validRaw.count
         )
+        var rejected = capacity.rejected
         let acceptedRaw = Array(validRaw.prefix(capacity.accepted))
         if !acceptedRaw.isEmpty {
             let encoded: [Data] = await Task.detached(priority: .userInitiated) {
@@ -9624,7 +9715,16 @@ struct ComposerBarLayout: Layout {
                     return raw
                 }
             }.value
+            guard owner == attachmentOwner else { return }
             for jpeg in encoded {
+                guard attachments.count < AttachmentPanel.maxAttachments else {
+                    rejected += 1
+                    continue
+                }
+                guard AttachmentPanel.photoFits(byteCount: jpeg.count) else {
+                    oversized += 1
+                    continue
+                }
                 attachments.append(PendingAttachment(kind: .image(jpeg)))
             }
         }
@@ -9632,7 +9732,7 @@ struct ComposerBarLayout: Layout {
             AttachmentPanel.oversizedPhotosNotice(count: oversized),
             AttachmentPanel.failedPhotosNotice(count: failed),
             AttachmentPanel.overLimitNotice(
-                rejectedCount: capacity.rejected),
+                rejectedCount: rejected),
         ].compactMap { $0 }
         if !notices.isEmpty {
             showNotice(notices.joined(), tier: .persistent)
@@ -9641,15 +9741,17 @@ struct ComposerBarLayout: Layout {
 
     /// 图片入条共用口（保留同步签名兼容既有调用方）
     func ingestPhotoData(_ dataList: [Data?]) {
-        Task { await ingestPhotoDataAsync(dataList) }
+        loadForDraft { await ingestPhotoDataAsync(dataList) }
     }
 
     /// 附件面板照片取数（§147 立、§152 改多选批量）
     func loadStripPhotos(assetIDs: [String]) async {
+        let owner = attachmentOwner
         var dataList: [Data?] = []
         for assetID in assetIDs {
             dataList.append(await loadStripPhotoData(assetID: assetID))
         }
+        guard owner == attachmentOwner else { return }
         await ingestPhotoDataAsync(dataList)
     }
 
@@ -9680,10 +9782,12 @@ struct ComposerBarLayout: Layout {
     /// FileIntake 同闸、被拒点名汇总），后续上传与
     /// 发送拼装与普通文件完全同路
     func loadPickedVideos(_ items: [PhotosPickerItem]) async {
+        let owner = attachmentOwner
         var oversized: [String] = []
         var unreadable: [String] = []
         var overLimit = 0
         for item in items {
+            guard owner == attachmentOwner else { return }
             // 件数闸先行：已满 16 件不再读数据入列
             guard attachments.count
                 < AttachmentPanel.maxAttachments else {
@@ -9694,13 +9798,18 @@ struct ComposerBarLayout: Layout {
                 preferredExtension: item.supportedContentTypes
                     .first?.preferredFilenameExtension
             )
-            guard let data = try? await item.loadTransferable(
-                type: Data.self
+            guard let video = try? await item.loadTransferable(
+                type: ChatPickedMovie.self
             ) else {
                 unreadable.append(name)
                 continue
             }
-            guard !FileIntake.isOversized(byteCount: data.count) else {
+            guard owner == attachmentOwner else { return }
+            guard attachments.count < AttachmentPanel.maxAttachments else {
+                overLimit += 1
+                continue
+            }
+            guard let data = video.data else {
                 oversized.append(name)
                 continue
             }
@@ -9708,6 +9817,7 @@ struct ComposerBarLayout: Layout {
                 PendingAttachment(kind: .file(name: name, data: data))
             )
         }
+        guard owner == attachmentOwner else { return }
         let notices = [
             FileIntake.rejectionNotice(
                 oversized: oversized, unreadable: unreadable
@@ -9724,16 +9834,14 @@ struct ComposerBarLayout: Layout {
     /// 冻界面到读完为止；现后台读完再回主线入条与汇总
     /// 提示，名单/文案/入条顺序与旧链逐字一致
     func loadPickedFiles(urls: [URL]) {
-        guard !urls.isEmpty else {
-            showNotice(
-                "没有选到文件，未加入待发列表。", tier: .extended
-            )
-            return
-        }
-        Task {
+        guard !urls.isEmpty else { return }
+        loadForDraft {
+            let owner = attachmentOwner
+            let limit = max(0, AttachmentPanel.maxAttachments - attachments.count)
             let outcome = await Self.loadPickedFilesDetached(
-                urls: urls
+                urls: Array(urls.prefix(limit))
             )
+            guard owner == attachmentOwner else { return }
             // 件数闸（16，对齐 HQ）：按序入到上限，
             // 超限计数汇总明示，不静默丢
             let capacity = AttachmentPanel.intakeCapacity(
@@ -9765,7 +9873,7 @@ struct ComposerBarLayout: Layout {
                     undecodable: outcome.undecodable
                 ),
                 AttachmentPanel.overLimitNotice(
-                    rejectedCount: capacity.rejected),
+                    rejectedCount: capacity.rejected + max(0, urls.count - limit)),
             ].compactMap { $0 }
             if !summaries.isEmpty {
                 showNotice(summaries.joined(), tier: .persistent)
@@ -9862,6 +9970,7 @@ struct ComposerBarLayout: Layout {
     /// nil，调用方整轮不发——不许再回落最近线程把
     /// 消息写进别人的对话
     func ensureThread() -> ChatThread? {
+        if let currentThread { return currentThread }
         switch CurrentThreadResolution.ensureDecision(
             currentID: currentThreadID, existingIDs: threads.map(\.id)
         ) {

@@ -25,10 +25,7 @@ public enum FrameworkIcon {
     // MARK: - 0.23.0 单源化（视觉审计 G3）
     // 本表自本版起是全 App 框架字形尺寸的唯一源：旧三
     // 源（本表／OneDayMetrics 的 navGlyph·tabGlyph·
-    // rowIconGlyph／ListRowSpec 的字号字段）合一——
-    // OneDayMetrics 三字段改引用本表（值不变）、
-    // ListRowSpec 字号字段改挂字阶角色（TypeRole）不
-    // 再自带图标数。逐项对账见 DESIGN-V4 §50。
+    // 框架图标尺寸的现行定义见下表。逐项对账见 DESIGN-V4 §50。
     // 字重分位口径：0.22.0 定版为底栏/抽屉名单字形
     // light、设置 regular；0.24.0（用户 2026-11-10 指
     // 令：符号字重与文字同档）把抽屉名单/设置行字形
@@ -42,9 +39,6 @@ public enum FrameworkIcon {
     /// 名单导航字形：21（原 OneDayMetrics.navGlyph 同
     /// 值迁入；现行消费面为枢纽等名单行）
     public static let navGlyphSize: CGFloat = 21
-    /// 内容行字形：20（原 OneDayMetrics.rowIconGlyph
-    /// 同值迁入，ContentRow/UnifiedRow 消费）
-    public static let rowGlyphSize: CGFloat = 20
     /// 文件类型盒单字字形：17（0.22.0 图标规格 v2 的
     /// W/P/X 白字档；§128 字母块渲染退役后无消费面，
     /// 值由 VisualDirectionGateTests 钉住保留，待令牌
@@ -122,18 +116,6 @@ public enum FrameworkIcon {
     public static let moreGlyphSize: CGFloat = 18
     /// 浮层大字形：26pt（媒体播放钮、查看器空态图）
     public static let overlayGlyphSize: CGFloat = 26
-    /// 附件面板大动作字形：30pt（相机入口）
-    public static let attachmentGlyphSize: CGFloat = 30
     /// 设计库 EmptyState 主字形：34pt
     public static let emptyStateGlyphSize: CGFloat = 34
-    /// 空态大字形：44pt（EmptyState.swift 空态主图）
-    public static let emptyStateLargeGlyphSize: CGFloat = 44
-    /// 框架图标墨迹密度目标带（紧致 alpha 包围盒口径，
-    /// RenderMeasureTests 同口径复量）：Muse 同位 13–21%
-    /// ——注意本带是 17–18pt 小字形口径（0.3.6 定）；字
-    /// 形放大到 24/27pt 时紧致密度系统性上移（同符号
-    /// 24pt regular 实测 .27–.40），大字形面以「同尺寸
-    /// light 档读数」为操作口径（0.22.0 探针，§49），
-    /// 本带保留给小字形面
-    public static let inkDensityTarget: ClosedRange<Double> = 0.10...0.24
 }

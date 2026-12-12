@@ -46,15 +46,7 @@ custom_rules:
       - "Sources/OneDayApp/OverviewBridgeStore.swift"
     message: "业务 Store 必须通过 appState.performAdmin / appState.performGateway 调用后端接口，禁止裸调 appState.client 绕过 401 刷新与熔断。"
     severity: error
-  no_direct_capabilities_bypass:
-    name: "禁止业务页/Store 绕过 CapabilityRegistry 直调 capabilities"
-    regex: 'client\.capabilities\('
-    included: "Sources/OneDayApp/.*\\.swift"
-    excluded:
-      - "Sources/OneDayApp/AppState.swift"
-      - "Sources/OneDayApp/ConnectionSelfCheckStore.swift"
-    message: "请通过 appState.refreshCapabilitiesRegistryIfNeeded() / cachedCapabilities 读取服务端能力，禁止分散直调 client.capabilities。"
-    severity: error
+
 excluded:
   - OneDay.xcodeproj
   - Derived

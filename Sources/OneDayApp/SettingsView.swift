@@ -57,14 +57,6 @@ struct SettingsView: View {
     @AppStorage(LanguageStorageKeys.appLanguage) private var appLanguageRaw = AppLanguagePreference.system.rawValue
     @State private var searchText = ""
     @State private var showAllConversations = false
-    /// OneDay 插件代装（落点②④）：store 归共享 session，
-    /// 关 sheet 不中断；本页只持呈现旗与观察
-    @StateObject private var pluginSetup = OneDayPluginSetupSession.shared
-    @State private var showPluginSetup = false
-    /// 服务器状态：消费者——连接状态卡、网关状态副
-    /// 行、身份详情与关于页的注入值（0.22.0 值位撤除
-    /// 后，各行摘要状态与其加载一并退役，见 loadSummaries）
-    @State private var status: ServerStatus?
     @State private var showDisconnectConfirm = false
     /// 根页 notice 行（§493，D8）：伴生异常才显——
     /// 值＝伴生探测 footerNote（未检测到/需升级 App
@@ -89,17 +81,6 @@ struct SettingsView: View {
                 if isSearching {
                     searchSection
                 } else {
-                    // 插件未装/待更新/未启用时顶部安静一行
-                    // （首连提示即此行，不强弹）；就绪即消失
-                    if appState.config != nil, pluginSetup.needsAttention {
-                        Section {
-                            OneDayPluginSetupEntryRow {
-                                showPluginSetup = true
-                            }
-                        }
-                        .listRowBackground(DesignTokens.rowBackground)
-                        .listRowInsets(OneDayMetrics.settingsRowInsets)
-                    }
                     overviewSection
                     connectionsSection
                     agentCapabilitiesSection
@@ -151,18 +132,7 @@ struct SettingsView: View {
                 }
             }
             .task {
-                // 状态与注册表互不依赖：并发拉取，设置页
-                // 首屏少等一个往返
-                async let summaries: Void = loadSummaries()
-                async let registry: Void = loadSettingsRegistry()
-                _ = await (summaries, registry)
-            }
-            .task {
-                // 进设置页触发插件探测（落点②首连提示）
-                await pluginSetup.probeIfNeeded(config: appState.config)
-            }
-            .sheet(isPresented: $showPluginSetup) {
-                OneDayPluginSetupView(config: appState.config)
+                await loadSettingsRegistry()
             }
             .onAppear {
                 consumePendingRoutes()
@@ -381,19 +351,9 @@ struct SettingsView: View {
         return ModelDisplayNames.triggerLabel(for: model)
     }
 
-    /// 身份详情页「服务器状态」值位：未配置显未连接、
-    /// 状态未读到显 —、网关异常如实显异常、其余已连接
+    /// 身份详情与中枢共用当前会话连接状态。
     private var identityServerStatusText: String {
-        if appState.config == nil { return L10n.string("未连接") }
-        guard status != nil else { return "—" }
-        return gatewayStateWord == L10n.string("异常")
-            ? L10n.string("异常")
-            : L10n.string("已连接")
-    }
-
-    /// 网关状态词：委托 Core ServerLabels 单源派生
-    private var gatewayStateWord: String {
-        ServerLabels.gatewayStateWord(for: status)
+        L10n.string(appState.sharedHubStore().chatConnection.rawValue)
     }
 
     // MARK: - 智能体
@@ -512,7 +472,7 @@ struct SettingsView: View {
             ]
         case .runtime:
             [
-                .init(title: L10n.string("部署包"), symbol: "shippingbox", route: .quickDeploy),
+                .init(title: L10n.string("部署中心"), symbol: "shippingbox", route: .quickDeploy),
                 .init(title: L10n.string("工具集"), symbol: "wrench.and.screwdriver", route: .agent(.toolsets)),
                 .init(title: L10n.string("定时任务"), symbol: "clock.arrow.2.circlepath", route: .agent(.cron)),
                 .init(title: L10n.string("主会话"), symbol: "link", route: .mainSession),
@@ -1052,20 +1012,6 @@ struct SettingsView: View {
         guard let route = appState.router.pendingAgentRoute else { return }
         appState.router.pendingAgentRoute = nil
         path = [.agent(route)]
-    }
-
-    /// 0.22.0 瘦身：值位撤除后本页只剩 status 一个数
-    /// 据依赖（身份卡状态点＋网关状态副行＋§164 身份
-    /// 详情/关于页注入）；旧形态为各行摘要并行发 7 个
-    /// 管理请求只为行尾小字——随值位一并退役，打开
-    /// 设置页的请求面回到 1 个
-    private func loadSummaries() async {
-        guard appState.config != nil else { return }
-        if let loaded = try? await appState.performAdmin({ client, config in
-            try await client.status(config: config)
-        }) {
-            status = loaded
-        }
     }
 
     private func loadSettingsRegistry() async {
@@ -1716,9 +1662,9 @@ enum SettingsStatusTone {
 
     var pillBackground: Color {
         switch self {
-        case .healthy: return DesignTokens.success.opacity(0.12)
-        case .warning: return DesignTokens.warning.opacity(0.14)
-        case .error: return DesignTokens.danger.opacity(0.12)
+        case .healthy: return DesignTokens.successSurface
+        case .warning: return DesignTokens.warningSurface
+        case .error: return DesignTokens.dangerSurface
         case .neutral: return DesignTokens.tertiaryText.opacity(0.12)
         }
     }
@@ -1853,7 +1799,7 @@ struct SettingsStatusPill: View {
     }
 }
 
-/// 设置行图标（大厂极简无色线性标准：默认统一 DesignTokens.primaryText，自动收口为线性描边符号，仅破坏性操作保留危险红）
+/// 设置图标使用卡面提示色。破坏性操作始终保留危险色。
 struct SettingsRowIcon: View {
     @Environment(\.settingsDetailLayout) private var detailLayout
     @ScaledMetric(relativeTo: .body) private var scaledSize = CGFloat(20)
@@ -1864,7 +1810,7 @@ struct SettingsRowIcon: View {
         if let color, color == .red || color == DesignTokens.danger {
             return DesignTokens.danger
         }
-        return DesignTokens.primaryText
+        return DesignTokens.settingsHint
     }
 
     static func outlineSymbol(for raw: String) -> String {
@@ -1913,7 +1859,7 @@ struct SettingsValueRow: View {
             layout {
                 Text(title)
                     .font(.body)
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.settingsText)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 valueContent
             }
@@ -1936,7 +1882,7 @@ struct SettingsValueRow: View {
                 HStack(spacing: 4) {
                     Text(copied ? L10n.string("已复制") : value)
                         .font(monospaced ? .metaMonospaced : .rowSubtitle)
-                        .foregroundStyle(copied ? DesignTokens.successText : DesignTokens.secondaryText)
+                        .foregroundStyle(copied ? DesignTokens.successText : DesignTokens.settingsHint)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .truncationMode(.middle)
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -1950,7 +1896,7 @@ struct SettingsValueRow: View {
         } else {
             Text(value)
                 .font(monospaced ? .metaMonospaced : .rowSubtitle)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.settingsHint)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .truncationMode(.middle)
         }
@@ -1998,12 +1944,12 @@ struct SettingsKPIRow: View {
                 VStack(spacing: OneDayMetrics.spacingMicro) {
                     Text(item.value)
                         .font(.headline.monospacedDigit())
-                        .foregroundStyle(item.valueColor ?? DesignTokens.primaryText)
+                        .foregroundStyle(item.valueColor ?? DesignTokens.settingsText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                     Text(item.title)
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.settingsHint)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -2028,11 +1974,11 @@ struct SettingsCapsuleSearchBar: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(DesignTokens.calloutText)
-                .foregroundStyle(DesignTokens.tertiaryText)
+                .foregroundStyle(DesignTokens.pageHint)
                 .accessibilityHidden(true)
             TextField(placeholder, text: $text)
                 .font(.body)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
             if isLoading {
@@ -2042,7 +1988,7 @@ struct SettingsCapsuleSearchBar: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(DesignTokens.tertiaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 .buttonStyle(.plain)
                 .frame(minWidth: 32, minHeight: 32)
@@ -2061,6 +2007,7 @@ struct SettingsEmptyStateCard: View {
     let symbol: String
     let title: String
     let message: String
+    var onPage = false
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
@@ -2068,15 +2015,15 @@ struct SettingsEmptyStateCard: View {
         VStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(DesignTokens.titleText.weight(.light))
-                .foregroundStyle(DesignTokens.tertiaryText)
+                .foregroundStyle(onPage ? DesignTokens.pageHint : DesignTokens.settingsHint)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.body.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(onPage ? DesignTokens.pageText : DesignTokens.settingsText)
                 .multilineTextAlignment(.center)
             Text(message)
                 .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(onPage ? DesignTokens.pageHint : DesignTokens.settingsHint)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if let actionTitle, let action {
@@ -2142,6 +2089,22 @@ struct SettingsPrimaryCapsuleButton: View {
         }
         .buttonStyle(.odPressable)
         .disabled(effectiveDisabled)
+    }
+}
+
+/// 设置列表中可重新加载的读取错误。
+struct SettingsReloadErrorSection: View {
+    let message: String
+    let reload: () -> Void
+
+    var body: some View {
+        Section {
+            InlineError(message)
+            Button("重新加载", action: reload)
+                .font(.rowSubtitle.weight(.semibold))
+                .foregroundStyle(DesignTokens.accent)
+        }
+        .listRowBackground(DesignTokens.rowBackground)
     }
 }
 

@@ -156,7 +156,7 @@ final class MultiGatewayStore {
 struct MultiGatewaySection: View {
     @Environment(AppState.self) private var appState
     @Environment(\.settingsRowSurface) private var settingsRowSurface
-    let onSwitched: (String, String) -> Void
+    let onSwitched: (String) -> Void
 
     @State private var store = MultiGatewayStore.shared
     @State private var switchingID: UUID?
@@ -164,7 +164,6 @@ struct MultiGatewaySection: View {
     @State private var showAddSheet = false
     @State private var newName = ""
     @State private var newAddress = ""
-    @State private var newAPIKey = ""
     @State private var newNote = ""
     @State private var loginTarget: SavedGatewayInstance?
     @State private var loginName = ""
@@ -176,7 +175,7 @@ struct MultiGatewaySection: View {
                 let isActive = item.accountID == appState.chatAccountID
                 Button {
                     if !isActive {
-                        Task { await switchTo(item) }
+                        switchTo(item)
                     }
                 } label: {
                     HStack(spacing: OneDayMetrics.spacingSM) {
@@ -218,7 +217,6 @@ struct MultiGatewaySection: View {
             Button {
                 newName = ""
                 newAddress = ""
-                newAPIKey = ""
                 newNote = ""
                 showAddSheet = true
             } label: {
@@ -247,7 +245,7 @@ struct MultiGatewaySection: View {
             guard !appState.isDemo else { return }
             store.ensureCurrentRecorded(
                 config: appState.config, apiKey: appState.apiKey,
-                isPasswordSession: appState.hasPasswordSession
+                isPasswordSession: appState.hasDashboardAuth
             )
         }
         .sheet(item: $loginTarget, onDismiss: { loginPassword = "" }) { item in
@@ -257,7 +255,7 @@ struct MultiGatewaySection: View {
                     TextField("用户名", text: $loginName).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码", text: $loginPassword)
                 }
-                .navigationTitle("登录网关")
+                .navigationTitle("登录 Dashboard")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { loginTarget = nil }
@@ -274,8 +272,11 @@ struct MultiGatewaySection: View {
                                 do {
                                     _ = try await appState.connectWithPassword(config: config, username: name, password: password)
                                     appState.activatePreparedConnection()
-                                    // 密码会话 AT 不是 API 密钥，不回填密钥框（S3/S5）
-                                    onSwitched(config.baseString, "")
+                                    var signedIn = item
+                                    signedIn.username = name
+                                    signedIn.lastConnectedAt = Date()
+                                    _ = store.upsert(signedIn)
+                                    onSwitched(config.baseString)
                                 } catch {
                                     switchError = (error as? OnboardingFailure)?.advice() ?? error.localizedDescription
                                 }
@@ -287,33 +288,23 @@ struct MultiGatewaySection: View {
             }
             .presentationDetents([.medium])
         }
-        .multiDetentSheet(isPresented: $showAddSheet, initialDetent: .half, onDismiss: { newAPIKey = "" }) {
+        .multiDetentSheet(isPresented: $showAddSheet, initialDetent: .half) {
             NavigationStack {
                 Form {
-                    Section("网关信息") {
+                    Section("服务器信息") {
                         TextField("名称（如：家庭 Mac / 东京 VPS）", text: $newName)
                             .settingsFieldLabel("名称")
-                        TextField("网关地址（https://...）", text: $newAddress)
+                        TextField("Dashboard 地址（https://...）", text: $newAddress)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
-                            .settingsFieldLabel("网关地址")
+                            .settingsFieldLabel("Dashboard 地址")
                         TextField("备注（可选）", text: $newNote)
                             .settingsFieldLabel("备注")
                     }
-                    Section {
-                        SecureField("API 密钥（可选，高级）", text: $newAPIKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .settingsFieldLabel("API 密钥")
-                    } footer: {
-                        Text("日常请切换后到「当前服务器」用密码登录；此处密钥仅供无面板账号的网关。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 .settingsFormLayout()
-                .navigationTitle("添加 Hermes 网关")
+                .navigationTitle("添加服务器")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -329,7 +320,7 @@ struct MultiGatewaySection: View {
                                 SavedGatewayInstance(
                                     name: trimmedName.isEmpty ? (ServerConfig(rawInput: trimmedAddress)?.host ?? normalized) : trimmedName,
                                     serverAddress: normalized,
-                                    apiKey: newAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    apiKey: "",
                                     note: newNote.trimmingCharacters(in: .whitespacesAndNewlines)
                                 )
                             )
@@ -346,35 +337,16 @@ struct MultiGatewaySection: View {
         }
     }
 
-    private func switchTo(_ item: SavedGatewayInstance) async {
+    private func switchTo(_ item: SavedGatewayInstance) {
         switchError = nil
-        guard let config = ServerConfig(rawInput: item.serverAddress) else {
-            switchError = "网关地址无效：\(item.serverAddress)"
+        guard ServerConfig(rawInput: item.serverAddress) != nil else {
+            switchError = "服务器地址无效"
             Haptics.error()
             return
         }
-        // 存量污染兜底：apiKey 与当前密码会话 AT 全等
-        // 者是被误落盘的 AT，不是直连钥——改走密码登录
-        let isStoredAccessToken = !item.apiKey.isEmpty
-            && item.apiKey == KeychainStore.readPasswordSession()?.accessToken
-        if item.username != nil || item.apiKey.isEmpty || isStoredAccessToken {
-            loginName = item.username ?? ""
-            loginPassword = ""
-            loginTarget = item
-            return
-        }
-        switchingID = item.id
-        defer { switchingID = nil }
-        do {
-            let trimmedKey = item.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            try await appState.connectDirect(config: config, apiKey: trimmedKey)
-            onSwitched(config.baseString, trimmedKey)
-            Haptics.success()
-        } catch {
-            switchError = (error as? HermesError)?.userMessage
-                ?? (error as? OnboardingFailure)?.advice()
-                ?? "切换失败：\(error.localizedDescription)"
-            Haptics.error()
-        }
+        // 已保存的旧 API 密钥不能换取 Dashboard 聊天票据。
+        loginName = item.username ?? ""
+        loginPassword = ""
+        loginTarget = item
     }
 }

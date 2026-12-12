@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// 聊天页：本地会话（SwiftData）＋ /v1/chat/completions 流式。
+/// 聊天页：本地会话（SwiftData）与 Session Authority 事件流。
 /// 上下文取当前会话最近 20 条；停止生成保留已生成的半截回复。
 /// 视觉定版（DESIGN-V4）：用户是浅染气泡、输入区
 /// 是浮空胶囊，流式光标是本页的签名细节。助手消息形态三度
@@ -66,11 +66,19 @@ final class BottomDistanceRecorder {
 @Observable
 final class ChatFindController {
     var isPresented = false
-    var query = ""
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            clearMatches()
+            isDebouncing = normalizedQuery != nil
+        }
+    }
     var session = ChatFindSession()
     var highlightEntryID: UUID?
-    var huntToken: UUID?
-    var huntedKey: String?
+    var huntToken: ChatFocusRequest?
+    var isDebouncing = false
+    var historyFailed = false
+    @ObservationIgnored private var highlightTask: Task<Void, Never>?
 
     var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,14 +96,17 @@ final class ChatFindController {
         var next = session
         next.reset()
         session = next
+        highlightTask?.cancel()
+        highlightTask = nil
         highlightEntryID = nil
-        huntedKey = nil
+        huntToken = nil
+        isDebouncing = false
+        historyFailed = false
     }
 
     func close() {
         isPresented = false
         query = ""
-        huntToken = nil
         clearMatches()
     }
 
@@ -105,11 +116,12 @@ final class ChatFindController {
     }
 
     func applyTarget(_ targetID: UUID, focus: (UUID) -> Void) {
+        highlightTask?.cancel()
         highlightEntryID = targetID
         focus(targetID)
-        Task { @MainActor [weak self] in
+        highlightTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
-            if self?.highlightEntryID == targetID {
+            if !Task.isCancelled, self?.highlightEntryID == targetID {
                 self?.highlightEntryID = nil
             }
         }

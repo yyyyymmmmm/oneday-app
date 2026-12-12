@@ -1,22 +1,14 @@
 import Foundation
 import OneDayCore
 
-/// 三期枢纽页数据中枢：按段懒加载、失败隔离（数据设计
-/// 全局原则 3）——一段失败不清空其他段已取得的数据。
-/// 打开时冻结 profile（原则 4）：首次请求前捕获档案名，
-/// 加载完成后复查，变了就整页快照作废重拉，不把两次
-/// 上下文的数据混在一页。
-/// 就地审批卡的裁决结果行（0.36.21）：卡被裁决（或
-/// 被规则放行）后原地收成的一行——标题（裁决当时的人
-/// 话头条）＋结果措辞；上限 20 条，超出弃最旧（呈现
-/// 层痕迹，权威账本是桥 /decisions）
+/// 演示卡片裁决后的短暂提示。
 struct ApprovalResolvedLine: Identifiable, Equatable {
     enum Outcome: Equatable {
         case approved
         case rejected
         /// 经「总是允许」裁掉（规则已建成并落账）
         case approvedAlways
-        /// 被既有规则自动放行（桥账本 via_rule）
+        /// 被既有规则自动放行
         case ruleApproved
 
         var label: String {
@@ -41,20 +33,18 @@ struct ApprovalResolvedLine: Identifiable, Equatable {
 @Observable
 final class AgentHubStore {
     private let appState: AppState
-    private let gateClient: WriteGateClientProtocol
-    /// 审批终态回调（0.6.0）：活动格据此刷新总览桥角标，
-    /// 不等下一轮 30 秒轮询。0.36.21 起 store 由
-    /// AppState 共享持有，回调改由呈现枢纽的 AgentHub-
-    /// View 在注入时赋值（全 App 只有 ChatView 一处呈
-    /// 现枢纽，见 AppState.sharedHubStore）
+    /// 仅演示和测试持有本地审批源，真实账号使用 AppState.hubLiveToolApprovals。
+    private let gateClient: WriteGateClientProtocol?
+    var hasLocalApprovalSource: Bool { gateClient != nil }
     var onApprovalChanged: (() -> Void)?
 
     init(
-        appState: AppState, gateClient: WriteGateClientProtocol,
+        appState: AppState, gateClient: WriteGateClientProtocol? = nil,
         onApprovalChanged: (() -> Void)? = nil
     ) {
         self.appState = appState
         self.gateClient = gateClient
+        self.approvalState = gateClient == nil ? .ready([]) : .loading
         self.onApprovalChanged = onApprovalChanged
     }
 
@@ -62,10 +52,9 @@ final class AgentHubStore {
 
     /// 打开时冻结的 profile 名（请求键与页头名同源）
     private(set) var frozenProfileName: String?
+    private var profileOwner: UUID?
     private(set) var headerLoaded = false
-    /// 网关状态快照：页头状态行自用＋状态页身份头共
-    /// 享读（台账 198 收敛 C4——同一份状态只此一处取
-    /// 数，状态页不再自拉一份）；写口仍只在本店
+    /// /api/status 只供服务管理详情使用。消息平台守护进程的状态不能代表聊天连接。
     private(set) var serverStatus: ServerStatus?
 
     /// 身份名（0.6.1，用户真机点名）：soul 里取得到的
@@ -85,39 +74,43 @@ final class AgentHubStore {
             ?? AgentName.fallback
     }
 
-    /// 状态行（0.6.1 改口径，用户真机点名）：只报可证
-    /// 事实——N 条待审批（审核段已加载且非空时）／网
-    /// 关既报状态；旧「在线 · N 个会话进行中」退役：
-    /// Hermes 不写 ended_at、endedAt 为空的计数实为
-    /// 会话总数、是假进行中。状态未拉到时显示「状态
-    /// 未确认」，不给离线假结论（失败口径沿数据设计）
-    /// §474（2026-11-24 用户亲令）：「在线」字样全
-    /// 删——本行是活动行（工作状态／台账活动优先，
-    /// 见 AgentHubView.statusLine），连接在否不占本
-    /// 行；运行中且无待审批时返回空串＝不呈现回落行
-    var statusText: String {
-        guard let serverStatus else { return L10n.string("状态未确认") }
-        let word = ServerLabels.gatewayState(
-            serverStatus.gatewayState, running: serverStatus.gatewayRunning
-        )
-        // 比较与 gatewayState 的返回值同源取词（同一
-        // uiLocale 解析），语言切换后仍恒等（0.42.1）
-        if word == L10n.string("运行中") {
-            if case .ready(let records) = approvalState, !records.isEmpty {
-                return L10n.format(
-                    "%lld 条待审批", records.count
-                )
-            }
-            return ""
+    /// 以当前账号的对话握手为准。HTTP 探活成功只能说明服务可达。
+    enum ChatConnection: String {
+        case connecting = "连接中"
+        case reconnecting = "重连中"
+        case disconnected = "已断开"
+        case connected = "已连接"
+        case unavailable = "暂不可用"
+        case demo = "演示模式"
+
+        static func resolve(
+            signedIn: Bool, demo: Bool, socketOpen: Bool, ready: Bool,
+            sendUnsupported: Bool, authIssue: Bool, previouslyReady: Bool,
+            dialFailed: Bool, probe: ConnectionPhase
+        ) -> Self {
+            guard signedIn else { return .disconnected }
+            if demo { return .demo }
+            if sendUnsupported { return .unavailable }
+            if socketOpen && ready { return .connected }
+            if authIssue || (!socketOpen && probe == .offline) { return .disconnected }
+            if previouslyReady || dialFailed || probe == .retrying { return .reconnecting }
+            return .connecting
         }
-        return L10n.format("网关%@", word)
     }
 
-    var isOnline: Bool {
-        guard let serverStatus else { return false }
-        return ServerLabels.gatewayState(
-            serverStatus.gatewayState, running: serverStatus.gatewayRunning
-        ) == L10n.string("运行中")
+    var chatConnection: ChatConnection {
+        let sync = appState.gatewaySync
+        return .resolve(
+            signedIn: appState.phase == .connected && appState.config != nil,
+            demo: appState.isDemo, socketOpen: sync.isConnected, ready: sync.isReady,
+            sendUnsupported: sync.sendUnsupported, authIssue: appState.gatewayAuthIssueMessage != nil,
+            previouslyReady: appState.gatewayReadyEpoch > 0, dialFailed: sync.lastError != nil,
+            probe: appState.connectionStatus.phase
+        )
+    }
+
+    var needsApproval: Bool {
+        !appState.hubLiveToolApprovals.isEmpty || hasPendingApprovals
     }
 
     // 注：旧 shareText（分享摘要，含当前模型）已随
@@ -143,7 +136,7 @@ final class AgentHubStore {
 
     // MARK: - 审核段
 
-    private(set) var approvalState: ApprovalSectionState = .loading
+    private(set) var approvalState: ApprovalSectionState
     /// 正在裁决的卡 id（只禁用当前卡，数据设计 §5.4）
     private(set) var decidingIDs: Set<String> = []
     /// 卡内行内提示（409 变化提示/裁决失败人话）
@@ -151,12 +144,8 @@ final class AgentHubStore {
     /// 已决历史（P10）：与待批同轮 best-effort 拉取——
     /// 拉不到保持上次值（首拉为空），不拖累待批呈现
     private(set) var decisionHistory: [WriteGateDecisionRecord] = []
-    /// 分组动态：nil＝未拉到/旧服务端，呈现回落平铺
     private(set) var activityGroups: [WriteGateActivityGroup]?
-    /// 「总是允许」规则（0.36.21）：桥侧规则的只读镜
-    /// 像——规则只存桥、App 不落本地；拉取 best-effort，
-    /// 失败保持旧值（rulesLoaded 区分「拉过且为空」与
-    /// 「还没拉到」，枢纽规则区据此诚实呈现）
+    /// 演示中已添加的自动允许规则。
     private(set) var approvalRules: [WriteGateRule] = []
     private(set) var rulesLoaded = false
     /// 规则面行内提示（撤销失败等人话）
@@ -164,7 +153,7 @@ final class AgentHubStore {
     /// 正在撤销的规则 id（只禁用当前行）
     private(set) var revokingRuleIDs: Set<String> = []
     /// 就地卡裁决结果行：裁决后原地短暂提示 3 秒即自动消散，
-    /// 不再长期占用输入框上方空间（权威账本仍在桥 /decisions）
+    /// 不再长期占用输入框上方空间
     private(set) var resolvedLines: [ApprovalResolvedLine] = []
     @ObservationIgnored private var resolvedLineDismissTasks: [String: Task<Void, Never>] = [:]
     /// 经「总是允许」路径批准中的记录 id（裁决落定后
@@ -217,19 +206,17 @@ final class AgentHubStore {
 
         // 冻结 profile：首次请求前捕获
         if frozenProfileName == nil {
-            frozenProfileName = try? await appState.performAdmin { client, config in
-                try await client.activeProfileName(config: config)
-            } ?? nil
+            let owner = appState.accountGeneration
+            frozenProfileName = try? await appState.dashboardProfileName()
+            guard owner == appState.accountGeneration else { return }
+            profileOwner = owner
         }
         serverStatus = try? await appState.performAdmin { client, config in
             try await client.status(config: config)
         }
         headerLoaded = true
         // 身份段仍拉档案 soul（人设正文／编辑原稿）。
-        // 显示名禁止只用 profileSoul 回写全局缓存——
-        // AI 改名常只动工作区 IDENTITY.md / SOUL.md，
-        // 档案口仍是旧「大宝」时，这里一 applyName 就会
-        // 把 AppState 多源择优刚刷到的新名冲掉。
+        // 页头与编辑器均使用当前 Hermes 档案。
         await loadIdentityIfNeeded()
         await appState.refreshIdentityName(force: true)
         identityName = appState.identityName
@@ -270,10 +257,8 @@ final class AgentHubStore {
     private func recheckProfileOnce() async {
         guard !didRecheckProfile, let frozen = frozenProfileName else { return }
         didRecheckProfile = true
-        let current = try? await appState.performAdmin { client, config in
-            try await client.activeProfileName(config: config)
-        } ?? nil
-        guard let current, current != frozen else { return }
+        let current = try? await appState.dashboardProfileName()
+        guard profileOwner == appState.accountGeneration, let current, current != frozen else { return }
         frozenProfileName = current
         soulDocument = nil
         soulSections = nil
@@ -286,11 +271,13 @@ final class AgentHubStore {
     func loadIdentityIfNeeded() async {
         guard soulDocument == nil, !identityLoading else { return }
         identityLoading = true
+        defer { identityLoading = false }
         identityFailed = false
         if frozenProfileName == nil {
-            frozenProfileName = try? await appState.performAdmin { client, config in
-                try await client.activeProfileName(config: config)
-            } ?? nil
+            let owner = appState.accountGeneration
+            frozenProfileName = try? await appState.dashboardProfileName()
+            guard owner == appState.accountGeneration else { return }
+            profileOwner = owner
         }
         guard let name = frozenProfileName else {
             identityFailed = true
@@ -303,8 +290,8 @@ final class AgentHubStore {
             }
             // 返回后复查捕获名：profile 已切换则丢弃结果
             // （数据设计 §2.7），下次进段以新名重拉
-            if let docProfile = document.profileName,
-               docProfile != name {
+            if profileOwner != appState.accountGeneration || frozenProfileName != name
+                || (document.profileName != nil && document.profileName != name) {
                 identityLoading = false
                 return
             }
@@ -350,13 +337,12 @@ final class AgentHubStore {
         soulSaving = true
         defer { soulSaving = false }
 
-        let current = try? await appState.performAdmin { client, config in
-            try await client.activeProfileName(config: config)
-        } ?? nil
+        let current = try? await appState.dashboardProfileName()
         // 在用名取不到＝无法复核，保守不写；取到但与冻
         // 结名不一致＝档案已切换，拦下不写
         guard let current else { return .unconfirmed }
-        guard current == name else { return .profileChanged }
+        guard current == name, profileOwner == appState.accountGeneration,
+              frozenProfileName == name else { return .profileChanged }
 
         do {
             try await appState.performAdmin { client, config in
@@ -367,6 +353,9 @@ final class AgentHubStore {
             let fetched = try await appState.performAdmin { client, config in
                 try await client.profileSoul(config: config, name: name)
             }
+            guard profileOwner == appState.accountGeneration,
+                  (try? await appState.dashboardProfileName()) == name,
+                  profileOwner == appState.accountGeneration else { return .unconfirmed }
             if let fetchedName = fetched.profileName, fetchedName != name {
                 return .unconfirmed
             }
@@ -424,11 +413,7 @@ final class AgentHubStore {
     }
 
     func loadApproval(force: Bool = false) async {
-        if case .loading = approvalState, !force {
-            // 首次进入即处于 loading，直接走加载
-        } else if !force, approvalState != .loading {
-            return
-        }
+        guard let gateClient, force || approvalState == .loading else { return }
         let hadReadyPending: Bool = {
             if case .ready = approvalState { return true }
             return false
@@ -487,10 +472,9 @@ final class AgentHubStore {
         notifyAnchorDataRefreshed()
     }
 
-    /// 已决历史刷新（P10）：桥 /decisions 现成面；失败
-    /// 静默保持旧值——历史缺失不许把待批段打成失败态
+    /// 刷新失败时保留既有演示记录。
     private func refreshDecisionHistory() async {
-        guard let config = appState.config else { return }
+        guard let gateClient, let config = appState.config else { return }
         if let history = try? await gateClient.decisions(
             config: config, limit: 50
         ) {
@@ -500,7 +484,7 @@ final class AgentHubStore {
 
     /// 分组动态刷新：best-effort，失败或未分组置 nil 保持回落
     private func refreshActivityGroups() async {
-        guard let config = appState.config else { return }
+        guard let gateClient, let config = appState.config else { return }
         if let resp = try? await gateClient.activity(config: config, limit: 50),
            resp.grouped {
             activityGroups = resp.groups
@@ -591,7 +575,7 @@ final class AgentHubStore {
            Date().timeIntervalSince(at) < 600 {
             return
         }
-        guard let config = appState.config else { return }
+        guard let gateClient, let config = appState.config else { return }
         if let wide = try? await gateClient.decisionsForAnchor(
             config: config, limit: 500
         ) {
@@ -604,13 +588,9 @@ final class AgentHubStore {
         onAnchorDataRefreshed?()
     }
 
-    /// 桥错误 → 段状态：桥不存在/无钥/钥匙不对统一落
-    /// 「通道未接通」；冲突落桥异常同态；其余人话失败
     private func mapGateError(_ error: WriteGateError) -> ApprovalSectionState {
         switch error {
-        case .noKey, .bridgeMissing, .unauthorized, .conflict:
-            return .bridgeUnavailable
-        case .recordGone:
+        case .noKey, .bridgeMissing, .unauthorized, .conflict, .recordGone:
             return .bridgeUnavailable
         case .failed(let message):
             return .failed(message)
@@ -621,8 +601,8 @@ final class AgentHubStore {
     func loadDetail(
         _ record: WriteGateRecord
     ) async -> Result<WriteGateDetail, WriteGateError> {
-        guard let config = appState.config else {
-            return .failure(.noKey)
+        guard let gateClient, let config = appState.config else {
+            return .failure(.recordGone)
         }
         do {
             return .success(
@@ -637,20 +617,11 @@ final class AgentHubStore {
         }
     }
 
-    /// 裁决（数据设计 §5.4 动作规则）：不做乐观移除——
-    /// 服务端确认终态后才移卡；404 视为已被处理（移卡＋
-    /// 提示）；409 保留卡片＋行内提示并刷新列表；网络
-    /// 错误保留卡片与提示，不弹模态
+    /// 收到演示数据源确认后再移除卡片。
     func decide(_ record: WriteGateRecord, approve: Bool) async {
-        guard record.canDecide, let config = appState.config else { return }
+        guard let gateClient, record.canDecide, let config = appState.config else { return }
         guard !decidingIDs.contains(record.id) else { return }
-        // 防呆守卫（§245）：桥侧已判定确定性批不了的
-        // 记录，批准路径在 store 层同样不开口——卡面
-        // 已不给批准钮，这里防其他调用方绕过卡面；
-        // 驳回不受影响（死单的唯一出路）。B-05
-        // （§301）：提示行经 Core reasonLine 单读口；
-        // isBlocked 蕴含 reason 非空、行恒有值，万一
-        // 不然守卫仍不开口（防呆优先于提示完整）
+        // 已阻止的记录只能驳回。
         if approve, record.isBlocked {
             cardNotes[record.id] = ApprovalCardCopy.reasonLine(for: record)
             return
@@ -669,11 +640,11 @@ final class AgentHubStore {
                 removeRecord(record.id)
                 decidingIDs.remove(record.id)
                 // 裁决墓碑保护（2026-11-26）：记录裁决时刻，
-                // 防轮询刷新在桥侧数据一致性窗口内把已决记录
+                // 防轮询刷新把已决记录
                 // 带回 approvalState（闪退根因）
                 recentDecisionTombstones[record.id] = (nowProvider(), 0)
                 // 0.36.5（联动 C 部）：记本人裁决——
-                // 本条的回执通知生成后由总览桥状态层
+                // 本条的回执通知生成后由总览状态层
                 // 按 id 自动消账，不再回头占角标
                 appState.noteSelfDecision(recordID: record.id)
                 // 触感矩阵（0.36.2，规格 §2.3）：审批
@@ -699,7 +670,7 @@ final class AgentHubStore {
                 alwaysApproveMarks.remove(record.id)
                 return
             } else {
-                // §245：桥回了结构化失败原因就直出它
+                // §245：有结构化失败原因就直出它
                 // （与记录面预检原因同一「原因上卡面」
                 // 通道），替代泛化红字——旧文案让用户
                 // 以为重开详情再批就能过，实为确定性
@@ -736,7 +707,7 @@ final class AgentHubStore {
             case .failed(let message):
                 cardNotes[record.id] = message
             case .noKey, .bridgeMissing, .unauthorized:
-                cardNotes[record.id] = L10n.string("审批通道未接通，裁决没有发出。")
+                cardNotes[record.id] = L10n.string("裁决发送失败，记录仍在待批中。")
             }
         } catch {
             cardNotes[record.id] = L10n.string("裁决发送失败，记录仍在待批中。")
@@ -754,15 +725,9 @@ final class AgentHubStore {
 
     // MARK: - 「总是允许」与规则（0.36.21，规格 §4）
 
-    /// 第三档裁决：先建规则、后批准（顺序是失败语义的
-    /// 关键）。规则没建成——不批准、不移除，卡面留痕
-    /// 说明「没能记住」，记录仍在待批中，绝不假装已记
-    /// 住；规则建成—再走既有 approve 路径，结果行标
-    /// 「已批准 · 已记住这一类」。规则由桥落（App 不
-    /// 本地存），此后同（子系统，来源）的写入由桥自
-    /// 动放行并以 via_rule 留痕
+    /// 本地示例先建规则，再批准。建规则失败时保留待批卡。
     func decideAlways(_ record: WriteGateRecord) async {
-        guard record.canDecide, let config = appState.config else { return }
+        guard let gateClient, record.canDecide, let config = appState.config else { return }
         guard !decidingIDs.contains(record.id) else { return }
         // 防呆守卫（§245）：「总是允许」＝立即批准＋
         // 立规则，批不了的死单两步都无意义——不建规
@@ -827,7 +792,7 @@ final class AgentHubStore {
     /// 规则列表刷新：best-effort，失败保持旧值（与已
     /// 决历史同口径），rulesLoaded 只在成功后置真
     func loadRules() async {
-        guard let config = appState.config else { return }
+        guard let gateClient, let config = appState.config else { return }
         if let rules = try? await gateClient.rules(config: config) {
             approvalRules = rules
             rulesLoaded = true
@@ -835,10 +800,10 @@ final class AgentHubStore {
     }
 
     /// 撤销一条规则（枢纽规则管理区）：成功即从镜像
-    /// 移除；失败保留并留人话提示，随后按桥真值重拉
+    /// 移除；失败保留并留人话提示，随后刷新演示记录
     /// 对账（404「已不存在」时重拉会自然消失）
     func revokeRule(_ rule: WriteGateRule) async {
-        guard let config = appState.config else { return }
+        guard let gateClient, let config = appState.config else { return }
         guard !revokingRuleIDs.contains(rule.id) else { return }
         revokingRuleIDs.insert(rule.id)
         rulesNote = nil
@@ -920,6 +885,7 @@ final class AgentHubStore {
     /// 载过则走完整 loadApproval 把状态立起来（状态异
     /// 常由枢纽如实呈现，就地卡仅 ready 时渲染）
     func refreshApprovalForChat() async {
+        guard let gateClient else { return }
         guard case .ready = approvalState else {
             await loadApproval(force: true)
             return

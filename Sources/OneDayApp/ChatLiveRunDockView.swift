@@ -11,12 +11,14 @@ struct ChatLiveRunDockView: View {
     let pendingApproval: RunApprovalPrompt?
     var approvalSubmitting = false
     let pendingClarify: RunClarifyPrompt?
+    var clarifySubmitting = false
     let onRespondApproval: (RunApprovalPrompt, String) -> Void
     let onRespondClarify: (RunClarifyPrompt, String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showToolStream = false
     @State private var clarifyInput = ""
+    @State private var selectedOptions = Set<String>()
 
     private struct SpecialistCapsuleItem: Identifiable {
         let id: String
@@ -141,8 +143,9 @@ struct ChatLiveRunDockView: View {
             }
 
             // 运行中多选澄清卡片（clarify.respond）
-            if let clarify = pendingClarify {
+            if pendingApproval == nil, let clarify = pendingClarify {
                 liveClarifyCard(clarify)
+                    .disabled(clarifySubmitting)
                     .transition(
                         reduceMotion
                             ? .opacity
@@ -232,8 +235,8 @@ struct ChatLiveRunDockView: View {
 
     @ViewBuilder
     private func liveClarifyCard(_ clarify: RunClarifyPrompt) -> some View {
-        // P4：大点击选项 +「其他」；琥珀「你的回合」
-        let primaryOptions = Array(clarify.options.prefix(3))
+        let multi = clarify.multiSelect == true
+        let answer = clarify.answer(selected: selectedOptions, text: clarifyInput)
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
             Divider().overlay(DesignTokens.warning.opacity(0.35))
             HStack(alignment: .top, spacing: 6) {
@@ -244,19 +247,41 @@ struct ChatLiveRunDockView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if clarifySubmitting {
+                    ProgressView()
+                } else {
+                    Button("跳过") { onRespondClarify(clarify, "") }
+                        .font(.footnote)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            if !primaryOptions.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(primaryOptions, id: \.self) { option in
+            if !clarify.options.isEmpty {
+                if multi {
+                    Text("可多选，选好后发送").font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                }
+                ScrollView {
+                    VStack(spacing: 8) {
+                    ForEach(Array(clarify.options.enumerated()), id: \.offset) { _, option in
                         Button {
-                            onRespondClarify(clarify, option)
+                            if multi {
+                                if !selectedOptions.insert(option).inserted { selectedOptions.remove(option) }
+                            } else {
+                                onRespondClarify(clarify, option)
+                            }
                         } label: {
-                            Text(option)
+                            HStack(spacing: 8) {
+                                if multi {
+                                    Image(systemName: selectedOptions.contains(option) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(DesignTokens.accent)
+                                }
+                                Text(option).fixedSize(horizontal: false, vertical: true)
+                            }
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(DesignTokens.primaryText)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -273,7 +298,10 @@ struct ChatLiveRunDockView: View {
                         }
                         .buttonStyle(.odPressable)
                     }
+                    }
                 }
+                .frame(maxHeight: min(200, CGFloat(clarify.options.count) * 58))
+                .scrollBounceBehavior(.basedOnSize)
             }
 
             HStack(spacing: OneDayMetrics.spacingS) {
@@ -299,11 +327,11 @@ struct ChatLiveRunDockView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(
-                        clarifyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        answer == nil
                             ? DesignTokens.tertiaryText : DesignTokens.accent,
                         in: Capsule()
                     )
-                    .disabled(clarifyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(answer == nil)
                 .contentShape(Rectangle())
                 .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
             }
@@ -351,9 +379,7 @@ struct ChatLiveRunDockView: View {
     }
 
     private func submitClarify(_ clarify: RunClarifyPrompt) {
-        let trimmed = clarifyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        clarifyInput = ""
-        onRespondClarify(clarify, trimmed)
+        guard let answer = clarify.answer(selected: selectedOptions, text: clarifyInput) else { return }
+        onRespondClarify(clarify, answer)
     }
 }

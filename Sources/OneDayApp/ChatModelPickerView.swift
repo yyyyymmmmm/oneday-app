@@ -29,6 +29,7 @@ struct ChatModelPickerView: View {
     var onHideGroup: ((ChatModelGroup) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
     @State private var query = ""
     // 不加 private：普通 private 存储属性会让成员初始化器变 private（CI Xcode 26.6），跨文件构造即报错
     var disclosure = ModelProviderDisclosure()
@@ -75,6 +76,7 @@ struct ChatModelPickerView: View {
                     Section {
                         ModelListRow(title: L10n.string("跟随服务器默认"), isCurrent: followsDefault, onSelect: followDefault)
                     }
+                    .listRowBackground(settingsRowSurface)
                 }
                 Section {
                     ForEach(displayGroups) { display in
@@ -86,17 +88,22 @@ struct ChatModelPickerView: View {
                         }
                     }
                 }
+                .listRowBackground(settingsRowSurface)
                 Section {
-                    NavigationLink { ModelSettingsView() } label: { Label("管理模型与服务商", systemImage: "slider.horizontal.3") }
+                    NavigationLink { ModelSettingsView() } label: {
+                        Label("管理模型与服务商", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(DesignTokens.settingsText)
+                    }
                 } footer: {
                     Text("只对这条对话生效")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
+                .listRowBackground(settingsRowSurface)
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background { ThemedPageBackground() }
             .onChange(of: query) { disclosure.resetSearch() }
             .searchable(
                 text: $query,
@@ -117,12 +124,16 @@ struct ChatModelPickerView: View {
                         systemImage: "cpu",
                         description: Text("连接服务器后，这里会列出全部服务商的模型。")
                     )
+                    .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
                 } else if displayGroups.isEmpty {
                     ContentUnavailableView.search(text: query)
+                        .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
                 }
             }
         }
         .fullscreenPopBridge()
+        .tint(DesignTokens.accent)
+        .presentationBackground(DesignTokens.pageBackground)
         .presentationDetents([.medium, .large])
         // §489（HIG 批 A／P1-02）：可调 sheet 补抓手
         //（HIG Sheets：Include a grabber in a resizable sheet）
@@ -260,11 +271,11 @@ struct ModelProviderDisclosure: DynamicProperty {
             }
         } label: {
             HStack {
-                Text(title)
-                Text(count, format: .number).foregroundStyle(.secondary)
+                Text(title).foregroundStyle(DesignTokens.settingsText)
+                Text(count, format: .number).foregroundStyle(DesignTokens.settingsHint)
                 Spacer()
                 Image(systemName: closed ? "chevron.forward" : "chevron.down")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.settingsHint)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())

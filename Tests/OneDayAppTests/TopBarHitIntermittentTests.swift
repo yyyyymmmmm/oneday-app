@@ -11,12 +11,7 @@ import XCTest
 /// 打不开。生产同构壳（DrawerContainerController
 /// 前景＋真 TabView，与 ComposerGuideHostTests 同
 /// 式）里挂**生产件** TopBarGuideHost，顶簇内容按
-/// ChatView.topBarCluster 的现行构成复刻（§449
-/// 带面：抽屉/铃钮本体照 topBand 原样、HubAva-
-/// tarButton 与身份胶囊 HubIdentityCapsule 用生
-/// 产件、钮与头像同带叠放同位；旧复刻的顶栏行
-/// 中央组〈36 头像＋16pt 死区＋模型胶囊〉已随生
-/// 产形态退役）。
+/// 顶栏使用生产组件，测量侧栏按钮、头像和姓名的命中区域。
 ///
 /// 证据纪律＝路由环为判据（本线三轮取证演进的
 /// 终点，逐项有 CI 实证）：断言＝在钮的活量中心
@@ -66,9 +61,8 @@ final class TopBarHitIntermittentTests: XCTestCase {
         var progressShown = false
         var showSheet = false
         var drawerTaps = 0
-        var hubTaps = 0
         var capsuleTaps = 0
-        var bellTaps = 0
+        var pendingActionCount = 0
     }
 
     private final class FrameBox: @unchecked Sendable {
@@ -157,104 +151,35 @@ final class TopBarHitIntermittentTests: XCTestCase {
             }
         }
 
-        /// 顶带本体：构成照 ChatView.topBand（§449
-        /// 同带叠放——居中身份区在下、汉堡/铃钮行
-        /// 叠于头像带；钮本体逐字同式、身份两件用
-        /// 生产件），动作改记替身计数
         private var bandReplica: some View {
             ZStack(alignment: .top) {
-                heroReplica
-                HStack(alignment: .center, spacing: 0) {
-                    drawerReplica
-                    Spacer(minLength: OneDayMetrics.spacingS)
-                    bellReplica
-                }
-                .padding(.horizontal, OneDayMetrics.pageGutter)
-                .padding(.top, OneDayMetrics.spacingS)
-            }
-        }
-
-        /// 居中身份区：照 ChatView.headerIdentity-
-        /// Hero（生产件 HubAvatarButton 67 档＋生产
-        /// 件 HubIdentityCapsule、胶囊压头像下沿同
-        /// 位——头像底距 36、重叠 ≈8）
-        private var heroReplica: some View {
-            ZStack(alignment: .bottom) {
-                HubAvatarButton(
-                    avatar: Image(systemName: "pawprint.fill"),
-                    displayName: "三狗",
-                    statusWord: "在线",
-                    statusColor: .green,
-                    avatarPointSize: OneDayMetrics.avatarChatHero,
-                    onOpenHub: { state.hubTaps += 1 }
-                )
-                .padding(.bottom, 36)
-                .background(FrameReporter(name: "heroAvatar", box: box))
-
                 HubIdentityCapsule(
                     displayName: "三狗",
+                    avatar: Image(systemName: "pawprint.fill"),
+                    pendingActionCount: state.pendingActionCount,
                     onOpenHub: { state.capsuleTaps += 1 },
                     onFindInConversation: {}
                 )
-                .background(FrameReporter(name: "capsule", box: box))
+                .background(alignment: .top) {
+                    FrameReporter(name: "heroAvatar", box: box)
+                        .frame(width: OneDayMetrics.avatarChatHero, height: OneDayMetrics.avatarChatHero)
+                        .allowsHitTesting(false)
+                }
+                .background(alignment: .bottom) {
+                    FrameReporter(name: "capsule", box: box)
+                        .frame(width: 56, height: 28)
+                        .allowsHitTesting(false)
+                }
+                HStack(alignment: .top, spacing: 0) {
+                    PageHeaderCircleButton(symbol: "line.3.horizontal", label: "会话列表") {
+                        state.drawerTaps += 1
+                    }
+                    .background(FrameReporter(name: "drawerBtn", box: box))
+                    Spacer(minLength: OneDayMetrics.spacingS)
+                }
+                .padding(.horizontal, OneDayMetrics.pageGutter)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, OneDayMetrics.spacingXS)
-        }
-
-        /// 左钮本体：照 ChatView.drawerButton（汉堡
-        /// 线、HeaderButtonSpec、玻璃盘 40、命中 44）
-        private var drawerReplica: some View {
-            Button {
-                state.drawerTaps += 1
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(
-                        size: HeaderButtonSpec.glyphPointSize,
-                        weight: .regular
-                    ))
-                    .foregroundStyle(Palette.ink)
-                    .frame(
-                        width: HeaderButtonSpec.diameter,
-                        height: HeaderButtonSpec.diameter
-                    )
-                    .glassEffect(.regular, in: Circle())
-                    .frame(
-                        width: OneDayMetrics.minTapTarget,
-                        height: OneDayMetrics.minTapTarget
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.odPressable)
-            .accessibilityLabel("会话列表")
-            .background(FrameReporter(name: "drawerBtn", box: box))
-        }
-
-        /// 右钮本体：照 ChatView.bellButton（铃、规
-        /// 格同左钮；角标在替身里恒缺席、与命中无涉）
-        private var bellReplica: some View {
-            Button {
-                state.bellTaps += 1
-            } label: {
-                Image(systemName: "bell")
-                    .font(.system(
-                        size: HeaderButtonSpec.glyphPointSize,
-                        weight: .regular
-                    ))
-                    .foregroundStyle(Palette.ink)
-                    .frame(
-                        width: HeaderButtonSpec.diameter,
-                        height: HeaderButtonSpec.diameter
-                    )
-                    .glassEffect(.regular, in: Circle())
-                    .frame(
-                        width: OneDayMetrics.minTapTarget,
-                        height: OneDayMetrics.minTapTarget
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.odPressable)
-            .accessibilityLabel("通知")
+            .padding(.vertical, OneDayMetrics.spacingS)
         }
     }
 
@@ -488,6 +413,20 @@ final class TopBarHitIntermittentTests: XCTestCase {
         assertDrawerFires("静息/抽屉钮")
         assertCapsuleFires("静息/身份胶囊")
         assertRouting("heroAvatar", "静息/hero头像")
+    }
+
+    func testPendingActionsDoNotMoveHeaderControls() throws {
+        primeRig()
+        let targets = ["drawerBtn", "heroAvatar", "capsule"]
+        let frames = try targets.map { try XCTUnwrap(liveFrame(of: $0)) }
+        for count in [1, 99, 1000, 0] {
+            state.pendingActionCount = count
+            settle(0.25)
+            for (name, frame) in zip(targets, frames) {
+                XCTAssertEqual(liveFrame(of: name), frame)
+                assertRouting(name, "待处理 \(count) 件")
+            }
+        }
     }
 
     /// S1a 宿主帧被重排上移 49、无布局拍（§195 落

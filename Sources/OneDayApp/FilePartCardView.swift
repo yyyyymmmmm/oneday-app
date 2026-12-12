@@ -24,7 +24,10 @@ struct FilePartCardView: View {
     @Environment(AppState.self) private var appState
 
     @State private var shareItem: FileShareItem?
-    @State private var degraded = false
+    /// Follow the current connection, including capability changes after the card appeared.
+    private var degraded: Bool {
+        appState.connectedDashboardCapabilities?.supportsFileSend == false
+    }
 
     /// 直播行估算高（卡高 64＋气泡内边距，下载中另
     /// 加进度条 12；行高是 provisional、量实纠偏）
@@ -89,14 +92,6 @@ struct FilePartCardView: View {
                 linkCard
             } else {
                 downloadCard
-            }
-        }
-        .task {
-            // 旧服降级门（对位清单 §2.3⑤）：capabilities
-            // 明确无 file_send 才退化为文字链接卡片；未
-            // 取回／演示态按支持处理，不先降级
-            if let caps = await appState.refreshCapabilitiesRegistryIfNeeded() {
-                degraded = !caps.supportsFileSend
             }
         }
         .sheet(item: $shareItem) { item in

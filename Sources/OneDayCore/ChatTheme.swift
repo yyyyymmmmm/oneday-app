@@ -254,6 +254,27 @@ extension ChatTheme {
         dark ? aiCardDark : aiCardLight
     }
 
+    /// 页底上的提示文字保持次要层级，并根据实际背景校正对比度。
+    /// 自选背景可能与系统明暗相反，因此由背景亮度决定提亮还是压暗。
+    public func pageHintColor(on background: UInt32, dark: Bool, increasedContrast: Bool = false) -> UInt32 {
+        let ink = WCAGContrast.automaticText(on: background)
+        let neutral: UInt32 = ink == 0 ? 0x666666 : 0xAAAAAA
+        let accent = actionFill(dark: dark)
+        let target = increasedContrast ? 7.0 : WCAGContrast.minimumBodyTextRatio
+        for step in 0..<4 {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let muted = (2 * ((neutral >> shift) & 255) + ((accent >> shift) & 255)) / 3
+                let corrected = muted * UInt32(4 - step) + ((ink >> shift) & 255) * UInt32(step)
+                return (corrected / 4) << shift
+            }
+            let color = channel(16) | channel(8) | channel(0)
+            if WCAGContrast.ratio(hexForeground: color, hexBackground: background) >= target {
+                return color
+            }
+        }
+        return ink
+    }
+
     /// 主题背景解析：背景选择取「跟随主题」档时消费本出口
     public func chatBackground(dark: Bool) -> UInt32 {
         dark ? backgroundDark : backgroundLight

@@ -82,7 +82,7 @@ public enum SessionHistoryImport {
         from messages: [SessionMessage]
     ) -> [Entry] {
         visibleTranscript(messages).compactMap { message in
-            guard !isSteerRow(message),
+            guard !isSteerRow(message), message.displayKind != "failed_turn",
                   message.role == "user" || message.role == "assistant",
                   !message.content.trimmingCharacters(
                       in: .whitespacesAndNewlines
@@ -106,6 +106,10 @@ public enum SessionHistoryImport {
         public let date: Date?
         public let imagePaths: [String]
         public let toolCard: ToolCard?
+        /// Keep the original turn across filtering of already-cached user
+        /// messages. Neither row is the tool's own reaction coordinate.
+        public let toolTurnRowID: Int?
+        public let toolSourceRowID: Int?
         /// 0.46.1（§116）：user 消息展开块里剥出的非图
         /// 片附件路径（呈现走用户气泡文件牌）；助手消
         /// 息恒空（其文件引用由正文探测出牌，旧口径）
@@ -138,15 +142,12 @@ public enum SessionHistoryImport {
         /// 文只存干净正文；与 quote 同槽互斥；非
         /// user 项与无来源引用项恒 nil
         public let sourceQuote: SourceQuote?
-        /// 历史成段二期（2026-12-05）：本轮思考原文
-        /// 聚合——只挂本轮首个可见 assistant 段
-        /// （与直播落定同口径：思考单元在首段前出
-        /// 一次，不逐段重复）；其余段与非 assistant
-        /// 项恒 nil。服务端行无思考则 nil
+        /// 公开思考按步骤挂到首个工具或该步骤的正文，不在同轮重复。
         public let reasoning: String?
         /// 客户端 submission_id（历史行带才有）：
         /// 尾读未钉条目按此认领一次、认领即钉行号
         public let submissionID: String?
+        public let isSteer: Bool
 
         public init(
             role: String, content: String, date: Date?,
@@ -159,13 +160,16 @@ public enum SessionHistoryImport {
             quote: MessageQuote? = nil,
             sourceQuote: SourceQuote? = nil,
             reasoning: String? = nil,
-            submissionID: String? = nil
+            submissionID: String? = nil, isSteer: Bool = false,
+            toolTurnRowID: Int? = nil, toolSourceRowID: Int? = nil
         ) {
             self.role = role
             self.content = content
             self.date = date
             self.imagePaths = imagePaths
             self.toolCard = toolCard
+            self.toolTurnRowID = toolTurnRowID
+            self.toolSourceRowID = toolSourceRowID
             self.fileRefs = fileRefs
             self.serverRowID = serverRowID
             self.reactions = reactions
@@ -175,6 +179,7 @@ public enum SessionHistoryImport {
             self.sourceQuote = sourceQuote
             self.reasoning = reasoning
             self.submissionID = submissionID
+            self.isSteer = isSteer
         }
     }
 
@@ -314,77 +319,104 @@ public enum SessionHistoryImport {
         return Int(exactly: message.id)
     }
 
+    /// 工具卡紧跟发起它的消息。按有序项定位，避免不同轮复用调用 ID 时串线。
+    /// 同一步的多个工具共用一次思考。转向消息不结束本轮。
+    static func reasoningByItem(_ items: [RichHistoryItem]) -> [Int: String] {
+        var result: [Int: String] = [:]
+        var summaries: [String] = []
+        var firstVisible: Int?
+        var firstThought: Int?
+        var sourceIsAssistant = false
+
+        func flush(beforeTool tool: Int? = nil) {
+            if let index = tool ?? firstVisible ?? firstThought, !summaries.isEmpty {
+                result[index] = summaries.joined(separator: "\n\n")
+            }
+            summaries.removeAll(keepingCapacity: true)
+            firstVisible = nil
+            firstThought = nil
+        }
+
+        for (index, item) in items.enumerated() {
+            switch item {
+            case .message(let message):
+                if message.displayKind == "failed_turn" {
+                    flush()
+                    sourceIsAssistant = false
+                    continue
+                }
+                sourceIsAssistant = message.role == "assistant" && message.displayKind != "hidden"
+                if message.role == "user", !isSteerRow(message) { flush() }
+                guard sourceIsAssistant else { continue }
+                let thought = (message.reasoningContent ?? message.reasoning ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !thought.isEmpty {
+                    summaries.append(thought)
+                    if firstThought == nil, serverRowID(of: message) != nil { firstThought = index }
+                }
+                if firstVisible == nil, serverRowID(of: message) != nil,
+                   !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !message.attachments.isEmpty {
+                    firstVisible = index
+                }
+            case .toolCard:
+                if sourceIsAssistant { flush(beforeTool: index) }
+            }
+        }
+        flush()
+        return result
+    }
+
     public static func richItems(
         from messages: [SessionMessage]
     ) -> [RichItem] {
         // 收敛包：引用拆解的校验集＝本批消息的呈现正
         // 文集——被引消息多半同批在场，拆解可据实校
         // 验切点（MessageQuote.parse 的歧义口径）
+        // 保留失败边界划分步骤，错误文本不参与引用识别、正文或工具呈现。
         let messages = visibleTranscript(messages)
-        let knownQuoteTexts = Set(messages.map { message in
+        let knownQuoteTexts = Set(messages.lazy.filter { $0.displayKind != "failed_turn" }.map { message in
             message.role == "user"
                 ? normalizedUserContent(message.content).text
                 : AttachedImageRef.parse(message.content).text
         })
-        // 历史成段二期：思考按轮聚合挂首段。轮界＝
-        // user 行；轮内各 assistant 行思考（中间步
-        // 多为空正文＋思考）顺序拼接，挂到本轮首
-        // 个可见 assistant 行——与直播落定「思考只
-        // 挂首段」同形，历史重开思考单元不丢、不
-        // 逐段重复。行 id 非正的异常行不挂（无坐标
-        // 可认，宁缺毋错位）
-        var reasoningByRowID: [Int: String] = [:]
-        var turnReasoning: [String] = []
-        var turnFirstRowID: Int?
-        func flushTurnReasoning() {
-            if let rowID = turnFirstRowID,
-               !turnReasoning.isEmpty {
-                reasoningByRowID[rowID] = turnReasoning
-                    .joined(separator: "\n\n")
-            }
-            turnReasoning = []
-            turnFirstRowID = nil
+        let items = ToolCardBuilder.build(from: messages)
+        let reasoning = reasoningByItem(items)
+        var turnRowID: Int?
+        var sourceRowID: Int?
+        var sourceIsFailure = false
+        // 工具卡沿用来源时间的毫秒偏移。同秒的后续正文也必须排在卡片后面。
+        var sourceDate: Date?
+        var previousDate: Date?
+        func orderedDate(_ date: Date?) -> Date? {
+            guard let date else { return nil }
+            let minimum = previousDate.map {
+                Date(timeIntervalSinceReferenceDate: $0.timeIntervalSinceReferenceDate.nextUp)
+            } ?? date
+            previousDate = max(minimum, date)
+            return previousDate
         }
-        for message in messages {
-            if message.role == "user" {
-                flushTurnReasoning()
-                continue
-            }
-            guard message.role == "assistant" else {
-                continue
-            }
-            let thought = (
-                message.reasoningContent
-                    ?? message.reasoning ?? ""
-            ).trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            if !thought.isEmpty {
-                turnReasoning.append(thought)
-            }
-            if turnFirstRowID == nil {
-                let parsed = AttachedImageRef.parse(
-                    message.content
-                )
-                if !parsed.text.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                ).isEmpty || !parsed.paths.isEmpty
-                    || !message.attachments.isEmpty {
-                    turnFirstRowID = Self.serverRowID(
-                        of: message
-                    )
-                }
-            }
-        }
-        flushTurnReasoning()
-        return ToolCardBuilder.build(from: messages).compactMap { item in
+        return items.enumerated().compactMap { index, item in
             switch item {
             case .toolCard(let card, let date):
+                guard !sourceIsFailure else { return nil }
                 return RichItem(
-                    role: "tool", content: "", date: date,
-                    imagePaths: [], toolCard: card
+                    role: "tool", content: "", date: orderedDate(date),
+                    imagePaths: [], toolCard: card, reasoning: reasoning[index],
+                    toolTurnRowID: turnRowID, toolSourceRowID: sourceRowID
                 )
             case .message(let message):
+                sourceIsFailure = message.displayKind == "failed_turn"
+                guard !sourceIsFailure else { return nil }
+                if sourceDate != message.date {
+                    // 真正不同的服务端时间（包括旧记录）原样保留。
+                    sourceDate = message.date
+                    previousDate = nil
+                }
+                sourceRowID = Self.serverRowID(of: message)
+                if message.role == "user", !isSteerRow(message) {
+                    turnRowID = sourceRowID
+                }
                 // 0.46.1（§116）：user 消息先过规范化
                 // ——网关展开块还原成正文＋文件牌路径，
                 // 不再把给模型的英文脚手架当用户原话
@@ -407,7 +439,7 @@ public enum SessionHistoryImport {
                     return RichItem(
                         role: message.role,
                         content: normalized.text,
-                        date: message.date,
+                        date: orderedDate(message.date),
                         imagePaths: normalized.imagePaths,
                         toolCard: nil,
                         fileRefs: normalized.fileRefs,
@@ -419,7 +451,8 @@ public enum SessionHistoryImport {
                         vaultRequest: message.vaultRequest,
                         quote: normalized.quote,
                         sourceQuote: normalized.sourceQuote,
-                        submissionID: message.submissionID
+                        submissionID: message.submissionID,
+                        isSteer: isSteerRow(message)
                     )
                 }
                 let parsed = AttachedImageRef.parse(message.content)
@@ -435,18 +468,17 @@ public enum SessionHistoryImport {
                             : "\(mergedText)\n\(fence)"
                     }
                 }
-                guard !mergedText.isEmpty || !parsed.paths.isEmpty
+                guard !mergedText.isEmpty || !parsed.paths.isEmpty || reasoning[index] != nil
                 else { return nil }
                 return RichItem(
                     role: message.role, content: mergedText,
-                    date: message.date, imagePaths: parsed.paths,
+                    date: orderedDate(message.date), imagePaths: parsed.paths,
                     toolCard: nil,
                     serverRowID: Self.serverRowID(of: message),
                     reactions: message.reactions,
-                        options: message.options,
-                        vaultRequest: message.vaultRequest,
-                    reasoning: Self.serverRowID(of: message)
-                        .flatMap { reasoningByRowID[$0] }
+                    options: message.options,
+                    vaultRequest: message.vaultRequest,
+                    reasoning: reasoning[index]
                 )
             }
         }

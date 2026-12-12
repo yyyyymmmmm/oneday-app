@@ -2,8 +2,7 @@ import Foundation
 
 // MARK: - 盒桥契约模型（P2 浏览器打通，2026-11-09 冻结）
 //
-// 契约以 box-bridge-rollout-20261109.md 为准：基址
-// /api/box-bridge，鉴权复用 write-gate 桥钥匙。三条如实
+// BoxBridgeClient 从 MCP 工具获取数据。三条如实
 // 口径钉在本层：① creditsLeft 在当前计划下恒 null（厂商
 // billing 报错），模型只解码不编造；② 页面活读（page）
 // 会随厂商自动化绑定失效而落空，此时只许以 lastKnownPage

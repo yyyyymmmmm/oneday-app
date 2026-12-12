@@ -77,46 +77,52 @@ extension AppState {
         modelCatalogLoadTask = nil
     }
 
+    /// Profiles share the dashboard endpoint. Invalidate before fetching the new display flags.
+    func refreshAfterProfileSwitch() {
+        chatProcessVisibility = .init(showReasoning: false)
+        invalidateModelCatalog()
+        let owner = accountGeneration
+        Task {
+            if let task = modelCatalogLoadTask { await task.value }
+            guard owner == accountGeneration else { return }
+            await refreshModelCatalogForced()
+        }
+    }
+
     /// 刷新默认模型与可切换目录（0.2.4）：当前值来自
     /// /api/config；候选只来自上游（ModelCatalog 口径）：
     /// /api/model/options 优先，为空回落近 30 天用量 ∪
-    /// 当前值；网关 /v1/models 的返回只作别名集用于排除，
-    /// 本身永不进候选（0.2.2 的并集口径是 bug 源头）。
+    /// 当前值。内置的代理别名只用于排除，不向独立 API 服务探测。
     /// §368：本函数只管取数与落值，新鲜度门/单飞在
     /// refreshModelCatalog 两口；返回本轮是否有应答
     /// （rawConfig 与 modelOptionsRaw 任一成功）——两
     /// 口全灭（离线）不落 stamp，下次触发照旧重试，
     /// 失败恢复与修前一致
     private func fetchModelCatalog() async -> Bool {
+        let owner = accountGeneration
+        let generation = modelCatalogEpoch
         var answered = false
         var registryEntries: [ProviderRegistry.Entry] = []
         let rawResult = try? await performAdmin { client, config in
             try await client.rawConfig(config: config)
         }
+        guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
         if rawResult != nil { answered = true }
         if let raw = rawResult {
+            updateDashboardCapabilities(raw["capabilities"])
+            chatProcessVisibility = ChatProcessVisibility(config: raw)
             if let current = raw["model"]?.stringValue { defaultModel = current }
             // §119 未配模型判定输入：具名服务商的模型
             // 总数（读到配置才有值；未知时判定不报）
             let endpoints = try? await performAdmin { client, config in
                 try await client.customEndpoints(config: config)
             }
+            guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
             registryEntries = ProviderRegistry.entries(from: raw["providers"], endpoints: endpoints?.endpoints ?? [])
             providerModelTotal = registryEntries
                 .reduce(0) { $0 + $1.models.count }
         }
-        var aliases = Set<String>()
-        // 闭包内现读钥匙（S6）：performAdmin 静默重登
-        // 重试时会重跑闭包，捕获旧 Bearer 会让重试仍
-        // 打旧 AT、别名集恒空一轮
-        if let ids = try? await performAdmin({ client, config in
-            guard let freshKey = self.apiKey, !freshKey.isEmpty else {
-                throw HermesError.apiKeyRejected
-            }
-            return try await client.models(config: config, apiKey: freshKey)
-        }) {
-            aliases = Set(ids)
-        }
+        let aliases: Set<String> = ["hermes-agent"]
         gatewayAliases = aliases
         var options: [String] = []
         var optionsRoot: JSONValue?
@@ -127,12 +133,14 @@ extension AppState {
             optionsRoot = root
             options = ModelCatalog.extractModelIDs(from: root)
         }
+        guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
         var usage: [String] = []
         if let analytics = try? await performAdmin({ client, config in
             try await client.modelAnalytics(config: config, days: 30)
         }) {
             usage = analytics.models.map(\.model)
         }
+        guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
         let merged = ModelCatalog.candidates(
             options: options, usage: usage,
             current: defaultModel, gatewayAliases: aliases
@@ -166,6 +174,7 @@ extension AppState {
                 let moa = try? await performAdmin { client, config in
                     try await client.moaConfig(config: config)
                 }
+                guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
                 if let moa, !moa.presets.isEmpty {
                     chatModelGroups = groups + [moa.pickerGroup()]
                 }

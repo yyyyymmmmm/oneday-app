@@ -49,13 +49,9 @@ struct LogsView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
             if let errorMessage {
-                Section {
-                    InlineError(errorMessage)
-                    Button("重新加载") { Task { await load() } }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.accent)
+                SettingsReloadErrorSection(message: errorMessage) {
+                    Task { await load() }
                 }
-                .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             } else if isLoading && lines.isEmpty {
                 Section {

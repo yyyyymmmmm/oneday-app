@@ -1,10 +1,6 @@
 import Foundation
 
-/// 总览桥冻结契约模型（0.6.0 一期）：桥是 write-gate 同机
-/// sidecar 的只读聚合面，基址为当前服务器的
-/// `/api/overview-bridge`，鉴权复用 write-gate 钥匙。
-/// 本文件只放 DTO 与纯派生：状态行与角标口径全 App 只许
-/// 在这里算，View 不许各自拼数（蓝图 §2.7/§2.16）。
+/// Dashboard 在线状态和本地通知的显示模型。
 public struct OverviewSnapshot: Decodable, Equatable, Sendable {
     public var hermesUp: Bool
     public var activeSessions: Int
@@ -31,17 +27,9 @@ public struct OverviewNotification: Codable, Equatable, Identifiable, Sendable {
     public let body: String
     public let createdAt: String
     public var read: Bool
-    /// 联动键（0.36.5 契约增补）：裁决回执通知带出其
-    /// write-gate 记录 id——审批裁决与通知已读两套账
-    /// 按此键联动（见 ApprovalResolution）。桥未升
-    /// 级前 payload 无此字段、解码为 nil，联动不成立
-    /// （回执按普通未读事件呈现），不许拿摘要文本等
-    /// 弱信号冒充联动键
+    /// 只用通知附带的记录标识关联审批与已读状态，缺失时保留为独立通知。
     public let refId: String?
-    /// 变化联动键（§123 H2，伴生 1.0.14 起）：monitor_
-    /// change 通知带出其变化记录 id（refId 为监测 id），
-    /// 通知点达可直达那一条变化；旧桥通知无此字段、
-    /// 解码为 nil，落点只达监测详情
+    /// 监测变化标识。未提供时只定位到监测详情。
     public let changeId: String?
     /// 服务端账本动作（如 open_feed / retry_feed）；
     /// 简报等旧来源缺省 nil，旧存档无此键解码为 nil。
@@ -63,15 +51,12 @@ public struct OverviewNotification: Codable, Equatable, Identifiable, Sendable {
         self.actionKind = actionKind
     }
 
-    /// 是否为审批裁决回执（kind 与 overview-bridge
-    /// 生成端逐字一致：write_gate_decision）
+    /// 按已保存的通知分类识别审批回执。
     public var isDecisionReceipt: Bool {
         kind == "write_gate_decision"
     }
 
-    /// 是否为监测变化（kind 与 oneday-bridge 监测账
-    /// 本逐字一致：monitor_change；铃铛页元信息行
-    /// 的类别词判定，0.36.7）
+    /// 监测变化通知。
     public var isMonitorChange: Bool {
         kind == "monitor_change"
     }
@@ -183,7 +168,7 @@ public struct ServerNotificationRecord: Decodable, Sendable, Equatable, Identifi
     }
 }
 
-/// GET /api/notifications 回执。
+/// GET /api/plugins/oneday/notifications 回执。
 public struct ServerNotificationListResponse: Decodable, Sendable, Equatable {
     public let notifications: [ServerNotificationRecord]
     public let unread: Int
@@ -226,7 +211,7 @@ public struct OverviewReadResponse: Decodable, Equatable, Sendable {
 /// 明明刚收到回复，自相矛盾。0.7.0 口径：
 ///
 /// - 「联系不上」只许由 Hermes API 通道本身的探活
-///   （hermesChannelUp，App 每轮直探 /health）为假触发；
+///   （hermesChannelUp，来自 Dashboard 可达性检查）为假触发；
 /// - 桥只是数据面：桥挂只降级桥自己的数（待审批不显
 ///   示），通道在就报「在线」；桥在且有待审批才报
 ///   「待审批 N」（数字只出自桥）；
@@ -303,13 +288,18 @@ public enum OverviewStatusLine {
     }
 }
 
-/// 铃铛角标聚合（与 OpenMuse 同口径，蓝图 §2.16）：
-/// 未读通知数 + 待审批数；桥不可达时为 0（不拿旧数冒充）。
-/// 负数输入按 0 计，防桥端脏数据把角标算成负数。
-public enum OverviewBadge {
-    public static func count(snapshot: OverviewSnapshot?) -> Int {
-        guard let snapshot else { return 0 }
-        return max(0, snapshot.unreadNotifications)
-            + max(0, snapshot.pendingApprovals)
+/// Only actionable approvals and tasks awaiting acceptance belong on the hub.
+/// A request ID can be reused by another session or run.
+public enum HubPendingActions {
+    public static func approvals(
+        live: [ExecApprovalRecord], decided: [ExecApprovalRecord]
+    ) -> [ExecApprovalRecord] {
+        var seen = Set(decided.map(\.runRequestKey))
+        return live.filter { $0.isPending && seen.insert($0.runRequestKey).inserted }
+    }
+
+    public static func count(approvals: [ExecApprovalRecord], reviewIDs: [String]) -> Int {
+        let actionable = approvals.filter { $0.isPending && $0.answerable && !$0.choices.isEmpty }
+        return Set(actionable.map(\.runRequestKey)).count + Set(reviewIDs).count
     }
 }

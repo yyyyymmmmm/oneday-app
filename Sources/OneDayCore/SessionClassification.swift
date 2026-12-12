@@ -211,8 +211,8 @@ public enum SessionSources {
     /// session.create 铸 local-<hex>、出生 source=gui，
     /// 首轮 prompt.submit 后服务端把 source 改写为
     /// "local"。与 kanban 行 session_key 回落的
-    /// "local" 不是一回事——后者 id 非 local- 形态、
-    /// source 本体是 kanban/缺失。故判定须 id 形态
+    /// "local" 含义不同。后者也可能有 local- 形式的 id，
+    /// 但 source 本体是 kanban 或缺失。故判定须 id 形态
     /// 与来源双认，单认 "local" 会把机器行放进来。
     /// 不认此形则主线/旁聊切 canonical 后分类落
     /// 系统层、抽屉旁聊行被过滤撤下（先生真机

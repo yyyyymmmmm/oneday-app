@@ -17,13 +17,10 @@ public final class OneDayHTTPTransport: Sendable {
     /// waitsForConnectivity=false，桥基座不得拿等待型
     /// 会话冒充不等待）
     public let immediateSession: URLSession
-    /// 统一长连接/流式会话（SSE 与流式生成专用，600s 空闲超时，不等待连通）
-    public let streamSession: URLSession
     /// 统一静态资源会话（品牌图标、远端头像等外链资源，带系统缓存与短超时）
     public let assetSession: URLSession
 
     private let callbackState = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
-    private let authRejectedState = OSAllocatedUnfairLock<(@Sendable (_ endpoint: String) -> Void)?>(initialState: nil)
     private let diagnosticState = OSAllocatedUnfairLock<(@Sendable (_ line: String) -> Void)?>(initialState: nil)
     private static let logger = Logger(
         subsystem: "site.didichou.oneday",
@@ -35,23 +32,10 @@ public final class OneDayHTTPTransport: Sendable {
         set { callbackState.withLock { $0 = newValue } }
     }
 
-    /// 全局网关鉴权失效拦截回调（大厂统一 Auth Circuit Breaker）：
-    /// 任一 Bearer 网关通道（聊天流 / Run 提交 / 能力发现 / 审批等）确认收到
-    /// Hermes 自身鉴权拒绝（非上游模型商错误）时触发，由 AppState 统一熔断登出。
-    public var onGatewayAuthRejected: (@Sendable (_ endpoint: String) -> Void)? {
-        get { authRejectedState.withLock { $0 } }
-        set { authRejectedState.withLock { $0 = newValue } }
-    }
-
     /// 端到端网络诊断回执（System 5: Observability）：非 2xx 与传输失败自动带 `rid=<X-Request-ID>` 上送诊断日志。
     public var onNetworkDiagnostic: (@Sendable (_ line: String) -> Void)? {
         get { diagnosticState.withLock { $0 } }
         set { diagnosticState.withLock { $0 = newValue } }
-    }
-
-    public func notifyGatewayAuthRejected(endpoint: String) {
-        Self.logger.warning("Gateway auth rejected on endpoint=\(endpoint, privacy: .public)")
-        authRejectedState.withLock { $0 }?(endpoint)
     }
 
     private init() {
@@ -63,7 +47,6 @@ public final class OneDayHTTPTransport: Sendable {
             timeout: 30, waitsForConnectivity: false,
             resourceTimeout: 45
         )
-        streamSession = Self.makeSession(timeout: 600, waitsForConnectivity: false)
         let assetConfig = URLSessionConfiguration.default
         assetConfig.timeoutIntervalForRequest = 12
         assetConfig.timeoutIntervalForResource = 20
@@ -76,9 +59,7 @@ public final class OneDayHTTPTransport: Sendable {
     /// 才是总时限——只设前者时 waitsForConnectivity
     /// 等待期与慢滴响应都不封顶，加载态可无限转圈。
     /// resourceTimeout 缺省按 2×timeout 派生（上传/
-    /// 下载这类长任务有进度推进、总时限给足两倍）；
-    /// 流式长连接（timeout≥600）不封总时限，只靠空闲
-    /// 超时与上层活性检测收口。
+    /// 下载这类长任务有进度推进、总时限给足两倍）。
     public static func makeSession(
         timeout: TimeInterval,
         waitsForConnectivity: Bool = false,
@@ -93,11 +74,7 @@ public final class OneDayHTTPTransport: Sendable {
         configuration.httpShouldSetCookies = true
         configuration.httpCookieAcceptPolicy = .always
         configuration.timeoutIntervalForRequest = timeout
-        if let resourceTimeout {
-            configuration.timeoutIntervalForResource = resourceTimeout
-        } else if timeout < 600 {
-            configuration.timeoutIntervalForResource = timeout * 2
-        }
+        configuration.timeoutIntervalForResource = resourceTimeout ?? timeout * 2
         configuration.waitsForConnectivity = waitsForConnectivity
         if let delegate {
             return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
@@ -154,7 +131,7 @@ public final class OneDayHTTPTransport: Sendable {
                     diagnosticState.withLock { $0 }?(diag)
                 }
             }
-            if path != "/health" {
+            if path != "/health" && !path.hasSuffix("/api/status") {
                 onTransportSuccess?()
             }
             return (data, http)

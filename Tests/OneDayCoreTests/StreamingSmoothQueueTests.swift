@@ -56,6 +56,48 @@ final class StreamingSmoothQueueTests: XCTestCase {
             snapshot?.count, StreamingSmoothQueue.firstReleaseCap)
     }
 
+    func testLongLatinWordDoesNotStallForItsEntireCharacterCount() {
+        var queue = StreamingSmoothQueue()
+        XCTAssertEqual(queue.offer("Hello synchronization 再见", now: 0), "Hello ")
+        XCTAssertNil(queue.tick(now: 0.08))
+        XCTAssertEqual(queue.tick(now: 0.14), "Hello synchronization ")
+        XCTAssertEqual(queue.unpublishedCount, 2)
+    }
+
+    func testHeadingAndBulletStartWithReadableContent() {
+        var queue = StreamingSmoothQueue()
+        XCTAssertEqual(queue.offer("## 测试标题", now: 0), "## 测")
+        queue.reset()
+        XCTAssertEqual(queue.offer("- first bullet", now: 0), "- first ")
+        queue.reset()
+        XCTAssertEqual(queue.offer("こんにちは", now: 0), "こ")
+    }
+
+    func testExtendedLiveGraphemeDoesNotReplayPreviousWords() {
+        for (initial, joined) in [("家人👨", "家人👨‍👩‍👧‍👦"), ("中文e", "中文e\u{301}"), ("点赞👍", "点赞👍🏽")] {
+            var queue = StreamingSmoothQueue()
+            queue.offer(initial, now: 0)
+            queue.flush()
+            XCTAssertEqual(queue.offer(joined + "继续", now: 0.01), joined)
+            XCTAssertEqual(queue.unpublishedCount, 2)
+            XCTAssertEqual(queue.flush(), joined + "继续")
+        }
+    }
+
+    func testLargeDrainCannotBeExtendedByDuplicateCompletionOrSparseFrames() {
+        var queue = StreamingSmoothQueue()
+        let full = String(repeating: "👩🏽‍💻", count: 5_000)
+        queue.offer(full, now: 1)
+        queue.beginDrain(now: 1)
+        queue.tick(now: 1.1)
+        XCTAssertTrue(queue.isDraining)
+        queue.beginDrain(now: 1.2)
+        XCTAssertEqual(queue.tick(now: 1.3), full)
+        XCTAssertFalse(queue.hasUnpublished)
+        XCTAssertFalse(queue.isDraining)
+        XCTAssertNil(queue.flush())
+    }
+
     // MARK: - 平滑档：积压小就逐字，不抢跑（新口径）
 
     func testCaughtUpPacesAtSmoothRate() {

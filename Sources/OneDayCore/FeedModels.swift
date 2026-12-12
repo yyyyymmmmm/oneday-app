@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - 动态帖（P3，oneday-bridge /feed 契约）
+// MARK: - OneDay 插件动态帖
 
 /// 帖子类别：digest＝段一确定性汇编（当日真实事件），
 /// morning＝段二旧晨报（0.38.0 前，只读呈现），

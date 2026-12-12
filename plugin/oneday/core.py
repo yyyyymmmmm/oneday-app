@@ -1,19 +1,19 @@
-"""OneDay plugin core: stdlib only, no host internals, no monkey-patching.
+"""Hodie plugin core: stdlib only, no host internals, no monkey-patching.
 
 Storage: official plugin_db("oneday") when the host provides it; otherwise the
 plugin's own sqlite file under ONEDAY_PLUGIN_DATA_DIR (or ~/.hermes/plugin-data/oneday).
 That fallback is deliberate and reported in the capability context.
 """
 from __future__ import annotations
-import base64, hashlib, hmac, json, os, secrets, sqlite3, time, urllib.request
+import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, urllib.request
+from urllib.parse import quote
 from pathlib import Path
 
-PLUGIN_VERSION = "0.2.0"
-# Install identifier (owner/repo/subdir shorthand, upstream plugins_cmd
-# _resolve_git_url): the one source App 代装 and the CLI one-liner both use.
-PLUGIN_IDENTIFIER = "yyyyymmmmm/oneday-app/plugin/oneday"
+PLUGIN_VERSION = "0.3.0"
+# Stable context field for existing clients. Installation uses the bundled plugin.
+PLUGIN_IDENTIFIER = "oneday"
 # Compatibility gate semantics (returned by context(), enforced client-side):
-# - MIN_APP_VERSION: oldest OneDay App that understands this plugin's
+# - MIN_APP_VERSION: oldest Hodie App that understands this plugin's
 #   context/features contract; older Apps must prompt to upgrade the App,
 #   not silently hide plugin features.
 # - RECOMMENDED_APP_VERSION: App version this plugin release was verified
@@ -22,11 +22,13 @@ PLUGIN_IDENTIFIER = "yyyyymmmmm/oneday-app/plugin/oneday"
 #   on (pinned tag v1.0.2); outside it the plugin still loads, but the App
 #   surfaces the mismatch instead of assuming parity.
 MIN_APP_VERSION = "1.0.19"
-RECOMMENDED_APP_VERSION = "1.0.19"
+RECOMMENDED_APP_VERSION = "1.0.38"
 COMPATIBLE_HERMES = ">=1.0.2"
 # operation -> feature. Every route in dashboard/plugin_api.py binds one of these.
 OPERATIONS = {
-    "context.get": "context",
+    "context.get": "context", "status.get": "context",
+    "computers.key.put": "computers", "computers.key.get": "computers",
+    "computers.key.delete": "computers", "computers.target.put": "computers",
     "notifications.list": "inbox",
     "notifications.receipts": "inbox",
     "analytics.usage": "analytics", "analytics.models": "analytics",
@@ -37,7 +39,7 @@ OPERATIONS = {
     "push.register": "push", "push.remove": "push",
     "feed.status": "feed", "feed.list": "feed", "feed.get": "feed",
     "feed.seen": "feed", "feed.love": "feed", "feed.delete": "feed",
-    "feed.brief": "feed", "feed.regenerate": "feed", "feed.discuss": "feed",
+    "feed.brief": "feed", "feed.brief.update": "feed", "feed.regenerate": "feed", "feed.discuss": "feed",
     "ideas.list": "ideas", "ideas.create": "ideas", "ideas.patch": "ideas",
     "ideas.delete": "ideas", "ideas.run": "ideas",
     "activity.runs": "activity",
@@ -46,10 +48,22 @@ OPERATIONS = {
     "memory.delete": "memory",
     "device.list": "device",
     "device.claim": "device", "device.result": "device",
-    "sessions.firstTurn": "sessions",
 }
 
 def _env(name): return os.environ.get(name, "").strip()
+
+def home():
+    """Resolve the current profile per request, never use another profile as fallback."""
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        return Path(_env("HERMES_HOME") or Path.home() / ".hermes")
+    return Path(get_hermes_home())
+
+
+def _data_dir():
+    return Path(_env("ONEDAY_PLUGIN_DATA_DIR") or home() / "plugin-data" / "oneday")
+
 
 def unavailable() -> dict:
     """feature -> reason code, only for features that cannot work right now."""
@@ -58,6 +72,8 @@ def unavailable() -> dict:
         out["push"] = "relay_not_configured"
     elif not _env("ONEDAY_PUSH_SEAL_KEY"):
         out["push"] = "seal_key_missing"
+    elif len(seal_key()) != 32:
+        out["push"] = "seal_key_invalid"
     return out
 
 def context() -> dict:
@@ -73,8 +89,7 @@ def context() -> dict:
         "unavailable": un,
         "operations": OPERATIONS,
         "storage": "plugin_db" if _host_plugin_db() else "plugin_sqlite_fallback",
-        # 404 on any /api/plugins/oneday/* route means the plugin is not
-        # installed/enabled; clients must surface pluginRequired, not retry.
+        # An unavailable context route signals missing plugin support. Individual resources may be absent.
         "notFoundSemantics": "pluginRequired",
     }
 
@@ -90,8 +105,7 @@ def connect() -> sqlite3.Connection:
     if fn is not None:
         db = fn("oneday")
     else:
-        root = Path(_env("ONEDAY_PLUGIN_DATA_DIR") or
-                    Path.home() / ".hermes" / "plugin-data" / "oneday")
+        root = _data_dir()
         root.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(root / "data.db", check_same_thread=False)
     db.row_factory = sqlite3.Row
@@ -106,9 +120,6 @@ def connect() -> sqlite3.Connection:
     CREATE TABLE IF NOT EXISTS push_devices(
       installation TEXT PRIMARY KEY, device_token TEXT, environment TEXT,
       bundle_id TEXT, app_version TEXT, revoked INTEGER DEFAULT 0, updated_at REAL);
-    CREATE TABLE IF NOT EXISTS api_first_turns(
-      submission_id TEXT PRIMARY KEY, session_id TEXT, status TEXT,
-      content TEXT, created_at REAL, updated_at REAL);
     CREATE TABLE IF NOT EXISTS file_catalog(
       file_id TEXT PRIMARY KEY, path TEXT, name TEXT, size INTEGER,
       sha256 TEXT, source TEXT, created_at REAL, hidden INTEGER DEFAULT 0);
@@ -118,10 +129,6 @@ def connect() -> sqlite3.Connection:
     cols = {r[1] for r in db.execute("PRAGMA table_info(notifications)")}
     if "read_at" in cols:
         db.execute("ALTER TABLE notifications DROP COLUMN read_at")
-    # Pre-unknown rows: a failed first turn may have run upstream,
-    # so it parks as unknown, never as a free retry.
-    db.execute("UPDATE api_first_turns SET status='unknown' "
-               "WHERE status='failed'")
     db.commit()
     return db
 
@@ -170,18 +177,14 @@ def receipts(db, lookup, read, removed):
 # auxiliary (vision/compression) calls that never touch session counters may
 # be undercounted. That downgrade is labelled in every response, never hidden.
 def sessions_db_path():
-    for cand in (_env("ONEDAY_SESSIONS_DB"),
-                 str(Path(_env("HERMES_HOME")) / "state.db") if _env("HERMES_HOME") else "",
-                 str(Path.home() / ".hermes" / "state.db")):
-        if cand and Path(cand).is_file():
-            return Path(cand)
-    return None
+    path = Path(_env("ONEDAY_SESSIONS_DB") or home() / "state.db")
+    return path if path.is_file() else None
 
 def _sessions_conn():
     path = sessions_db_path()
     if path is None:
         return None
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
     if not {"started_at", "input_tokens", "output_tokens"} <= cols:
@@ -356,8 +359,7 @@ def avatar_put(db, body):
 
 # ---- files -----------------------------------------------------------------
 def files_root() -> Path:
-    return Path(_env("ONEDAY_FILES_ROOT") or
-                Path.home() / ".hermes" / "plugin-data" / "oneday" / "files")
+    return Path(_env("ONEDAY_FILES_ROOT") or _data_dir() / "files")
 
 def _safe_path(rel: str) -> Path:
     root = files_root().resolve(); root.mkdir(parents=True, exist_ok=True)
@@ -381,47 +383,89 @@ def _part(row, with_url=False):
             "created_at": row["created_at"], "source": row["source"]}
     if with_url:
         part["download_url"] = ("/api/plugins/oneday/files/download?path="
-                                + row["path"] + "&ticket=" + row["file_id"])
+                                + quote(row["path"]) + "&ticket=" + row["file_id"])
     return part
 
 def catalog_list(db, before=None, limit=50):
+    # The Swift cursor is an opaque Int64. Keep precision when many files share a second.
+    if before is not None and before > 10**13:
+        before = before / 1_000_000
     rows = db.execute("SELECT * FROM file_catalog WHERE hidden=0 AND "
                       "(? IS NULL OR created_at<?) ORDER BY created_at DESC LIMIT ?",
                       (before, before, limit)).fetchall()
     return {"data": [_part(r) for r in rows],
-            "next_cursor": int(rows[-1]["created_at"]) if len(rows) == limit else None}
+            "next_cursor": int(rows[-1]["created_at"] * 1_000_000) if len(rows) == limit else None}
 
 def catalog_ticket(db, file_id):
     r = db.execute("SELECT * FROM file_catalog WHERE file_id=? AND hidden=0",
                    (file_id,)).fetchone()
     return _part(r, with_url=True) if r else None
 
+def catalog_download(db, rel, ticket):
+    row = db.execute("SELECT path FROM file_catalog WHERE file_id=? AND hidden=0",
+                     (ticket,)).fetchone()
+    if not row or row["path"] != rel:
+        return None
+    path = _safe_path(rel)
+    if (not path.is_file() or path.stat().st_nlink != 1
+            or hashlib.sha256(path.read_bytes()).hexdigest() != ticket):
+        return None
+    return path
+
+
 def catalog_hide(db, file_id):
     db.execute("UPDATE file_catalog SET hidden=1 WHERE file_id=?", (file_id,))
     db.commit(); return {"ok": True}
 
+def _readable_artifact(path):
+    """Never turn an arbitrary host path, SSH identity or hidden file into a catalog entry."""
+    if not path:
+        return None
+    requested = Path(path)
+    for root in (home() / "workspace", files_root()):
+        if root.is_symlink():
+            continue
+        if requested.is_absolute():
+            try:
+                candidate = requested.relative_to(root)
+            except ValueError:
+                candidate = requested
+        else:
+            candidate = requested
+        root = root.resolve()
+        src = root / candidate
+        try:
+            relative = src.relative_to(root)
+        except ValueError:
+            continue
+        if any(p.startswith(".") or p in ("vault", "id_rsa", "id_ed25519", "id_ecdsa")
+               for p in relative.parts):
+            continue
+        if src.suffix.lower() in (".key", ".pem", ".p12", ".pfx") or not src.is_file():
+            continue
+        if src.resolve() == src and src.stat().st_nlink == 1:
+            return src
+    return None
+
+
 def deliver_file(db, path, title=None):
-    """Catalog + notification producer (sweep-b 1.11: both tables
-    had no writer). Copies the agent's file into the plugin files
-    root under deliveries/<sha256>/<name> so the catalog ticket
-    download serves real bytes, registers it, and records an
-    inbox notification."""
-    import shutil
-    src = Path(str(path or ""))
-    if not src.is_absolute():
-        for base in (Path(_env("HERMES_HOME")) if _env("HERMES_HOME") else None,
-                     files_root()):
-            if base and (base / src).is_file():
-                src = base / src; break
-    if not src.is_file():
-        return {"delivered": False, "reason": "no_such_file", "path": str(path)}
+    """Register a user-requested artifact from this profile and notify the library."""
+    src = _readable_artifact(path)
+    if src is None:
+        return {"delivered": False, "reason": "workspace_file_required"}
     data = src.read_bytes()
+    if re.search(rb"-----BEGIN [^\n-]*PRIVATE KEY-----", data):
+        return {"delivered": False, "reason": "private_file"}
     fid = hashlib.sha256(data).hexdigest()
     rel = f"deliveries/{fid}/{src.name}"
     dest = _safe_path(rel)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if not dest.is_file() or dest.read_bytes() != data:
-        shutil.copyfile(src, dest)
+    if dest.exists():
+        if dest.stat().st_nlink != 1 or dest.read_bytes() != data:
+            return {"delivered": False, "reason": "invalid_destination"}
+    else:
+        with dest.open("xb") as output:
+            output.write(data)
     catalog_register(db, rel, source="agent")
     nid = notify(db, "file", title or src.name,
                  f"文件已交付：{src.name}", action_kind="file")
@@ -437,6 +481,30 @@ def deliver_file(db, path, title=None):
             **(part or {})}
 
 # ---- push: registration + sealed sending -----------------------------------
+def _relay(endpoint, installation, payload):
+    envelope = aes_gcm_seal(seal_key(), json.dumps(payload).encode(), aad=installation.encode())
+    req = urllib.request.Request(
+        _env("ONEDAY_PUSH_RELAY_URL").rstrip("/") + "/v1/" + endpoint,
+        data=json.dumps({"installation": installation, "envelope": envelope}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        receipt = json.loads(resp.read(4096))
+        if not isinstance(receipt, dict) or not 200 <= resp.status < 300:
+            raise ValueError("invalid relay receipt")
+        return receipt
+
+
+def _register_relay(installation, body):
+    if not body.get("device_token"):
+        return False
+    try:
+        return _relay("register", installation, {
+            k: body.get(k) for k in ("device_token", "environment", "bundle_id")
+        }).get("registered") is True
+    except (OSError, ValueError):
+        return False
+
+
 def push_register(db, installation, body):
     db.execute("INSERT INTO push_devices VALUES(?,?,?,?,?,0,?) "
                "ON CONFLICT(installation) DO UPDATE SET device_token=excluded.device_token,"
@@ -445,9 +513,10 @@ def push_register(db, installation, body):
                (installation, body.get("device_token"), body.get("environment"),
                 body.get("bundle_id"), body.get("app_version"), time.time()))
     db.commit()
-    return {"registered": True, "sender_available": "push" not in unavailable(),
-            "delivery_status": "sealed_relay" if "push" not in unavailable()
-                               else unavailable()["push"]}
+    reason = unavailable().get("push")
+    ready = not reason and _register_relay(installation, body)
+    return {"registered": True, "sender_available": ready, "relay_registered": ready,
+            "delivery_status": "sealed_relay" if ready else reason or "relay_registration_failed"}
 
 
 def push_remove(db, installation):
@@ -560,142 +629,89 @@ def seal_key() -> bytes:
     except Exception: return raw.encode()
 
 def push_send(db, title, body, installation=None):
-    """Seal payload, hand ONLY the envelope to the relay. Relay holds the APNs
-    key and the device-token mapping it received at registration time via the
-    same sealed channel; it never sees title/body plaintext."""
+    """Send only to a unique intended recipient. Never report observed phone delivery."""
+    rows = db.execute("SELECT * FROM push_devices WHERE revoked=0 "
+                      "AND (? IS NULL OR installation=?)", (installation, installation)).fetchall()
+    if len(rows) > 1:
+        return {"recorded": False, "sent": False, "reason": "choose_push_installation",
+                "installations": [r["installation"] for r in rows]}
+    if installation is not None and not rows:
+        return {"recorded": False, "sent": False, "reason": "unknown_push_installation"}
     nid = notify(db, "push", title, body, action_kind="push")
+    state = {"recorded": True, "notification_id": nid, "sent": False, "delivery_confirmed": False}
     reason = unavailable().get("push")
-    if reason:
-        return {"sent": False, "reason": reason, "notification_id": nid,
-                "recorded": True}
-    rows = db.execute("SELECT installation FROM push_devices WHERE revoked=0"
-                      + (" AND installation=?" if installation else ""),
-                      (installation,) if installation else ()).fetchall()
-    payload = json.dumps({"title": title, "body": body}).encode()
-    results = []
-    for r in rows:
-        env = aes_gcm_seal(seal_key(), payload, aad=r["installation"].encode())
-        req = urllib.request.Request(
-            _env("ONEDAY_PUSH_RELAY_URL").rstrip("/") + "/v1/push",
-            data=json.dumps({"installation": r["installation"],
-                             "envelope": env}).encode(),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            results.append({"installation": r["installation"],
-                            "relay_status": resp.status})
-    return {"sent": bool(results), "results": results,
-            "notification_id": nid, "recorded": True}
-
-
-# ---- API-edge first turn (read-only stock sessions) -------------------------
-# Canonical prompt.submit refuses import/stock rows that have no api binding
-# (session_read_only). The official way to create that binding is one
-# authenticated HTTP API turn: POST /api/sessions/{id}/chat/stream on the
-# gateway api_server (bind first, then admit); afterwards canonical submit
-# works on the same id. The App holds only a dashboard cookie session: the
-# dashboard does not proxy that route (405, measured 2026-12-12) and the
-# cookie/AT is not a gateway Bearer. This plugin route is mounted behind
-# dashboard auth, so the App reaches it with its cookie; the gateway key
-# stays server-side (profile .env) and never leaves the machine -- the same
-# shape as the host's own /api/peer proxy.
-
-def gateway_api_target():
-    """(base_url, api_key) for the gateway api_server on loopback.
-
-    Key source order: explicit plugin override, then the profile secret in
-    $HERMES_HOME/.env (the value the gateway actually checks; a stale
-    container-env API_SERVER_KEY measured 401 on NAS 2026-12-12), then the
-    process env. Returns key="" when none is configured (caller fails loud).
-    """
-    base = _env("ONEDAY_GATEWAY_API_URL").rstrip("/")
-    if not base:
-        port = _env("API_SERVER_PORT") or "8642"
-        base = f"http://127.0.0.1:{port}"
-    key = _env("ONEDAY_GATEWAY_API_KEY")
-    if not key and _env("HERMES_HOME"):
-        try:
-            for line in (Path(_env("HERMES_HOME")) / ".env").read_text(
-                    errors="ignore").splitlines():
-                if line.startswith("API_SERVER_KEY="):
-                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
-                    break
-        except OSError:
-            key = ""
-    if not key:
-        key = _env("API_SERVER_KEY")
-    return base, key
-
-FIRST_TURN_LEASE_SECONDS = 1800
-
-def first_turn_claim(db, submission_id, session_id):
-    """Atomic idempotency claim for one API-edge first turn.
-
-    Returns ("claimed", None) for the first caller, ("running", None)
-    while that turn is in flight, ("completed", content) for a replay
-    of the finished turn, ("unknown", None) when the outcome cannot
-    be proven either way, ("conflict", None) when the submission id
-    was already spent on a different session.
-
-    Unknown is terminal for this key: the upstream turn may have run,
-    so the same key only reconciles (completed replay if the pump
-    later lands the final text), never re-runs. A running claim past
-    its lease is marked unknown on next sight, not auto-released.
-    BEGIN IMMEDIATE makes check-and-claim one atomic step across
-    connections/processes sharing the plugin db.
-    """
-    now = time.time()
+    if reason or not rows:
+        return {**state, "reason": reason or "no_push_installation"}
+    row = dict(rows[0])
+    installation = row["installation"]
+    # Registrations created offline or on earlier releases need to reach the relay too.
+    if not _register_relay(installation, row):
+        return {**state, "reason": "relay_registration_failed"}
     try:
-        db.execute("BEGIN IMMEDIATE")
-    except sqlite3.OperationalError:
-        pass  # already in a transaction on this connection
+        ack = _relay("push", installation, {"title": title, "body": body})
+    except (OSError, ValueError):
+        return {**state, "reason": "relay_result_unknown"}
+    if ack.get("status") != "delivered":
+        return {**state, "reason": "relay_not_accepted"}
+    return {**state, "sent": True, "relay_accepted": True, "installation": installation}
+
+
+_NATIVE = "__hermes_native_host__"
+
+
+def _inventory_json(root, name):
+    """An inventory must be a regular profile-local JSON file, never a linked secret."""
+    path = root / "oneday" / name
+    if any(p.is_symlink() for p in (root, path.parent, path)):
+        raise ValueError("invalid_device_inventory")
+    if not path.exists():
+        return None
+    if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 1024 * 1024:
+        raise ValueError("invalid_device_inventory")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def computers():
+    root = home()
     try:
-        cur = db.execute(
-            "INSERT INTO api_first_turns VALUES(?,?, 'running', NULL, ?, ?) "
-            "ON CONFLICT(submission_id) DO NOTHING",
-            (submission_id, session_id, now, now))
-        if cur.rowcount == 1:
-            db.commit()
-            return "claimed", None
-        row = db.execute(
-            "SELECT session_id, status, content, updated_at "
-            "FROM api_first_turns WHERE submission_id=?",
-            (submission_id,)).fetchone()
-        if row["session_id"] != session_id:
-            db.commit()
-            return "conflict", None
-        if row["status"] == "completed":
-            db.commit()
-            return "completed", row["content"] or ""
-        if row["status"] == "running" and \
-                now - (row["updated_at"] or now) <= FIRST_TURN_LEASE_SECONDS:
-            db.commit()
-            return "running", None
-        if row["status"] == "running":  # lease expired: park, never release
-            db.execute(
-                "UPDATE api_first_turns SET status='unknown', updated_at=? "
-                "WHERE submission_id=? AND status='running'",
-                (now, submission_id))
-        db.commit()
-        return "unknown", None
-    except BaseException:
-        db.rollback()
-        raise
-
-def first_turn_finish(db, submission_id, content):
-    # A pump landing after lease expiry still settles unknown ->
-    # completed, so same-key reconciliation can replay the final text.
-    db.execute(
-        "UPDATE api_first_turns SET status='completed', content=?, "
-        "updated_at=? WHERE submission_id=? "
-        "AND status IN ('running','unknown')",
-        (content, time.time(), submission_id))
-    db.commit()
-
-def first_turn_unknown(db, submission_id):
-    """Park a claimed turn whose outcome is unproven. No release:
-    freeing the key would let a retry run the turn a second time."""
-    db.execute(
-        "UPDATE api_first_turns SET status='unknown', updated_at=? "
-        "WHERE submission_id=? AND status='running'",
-        (time.time(), submission_id))
-    db.commit()
+        records = _inventory_json(root / "workspace", "computers.json")
+        if records is None:
+            records = _inventory_json(root, "computers.json")
+        current = _inventory_json(root / "workspace", "computer-selection.json")
+    except (OSError, ValueError, RecursionError):
+        return {"ok": False, "error": "inventory_unavailable"}
+    if records is not None and not isinstance(records, list):
+        return {"ok": False, "error": "invalid_inventory"}
+    if current is not None and (not isinstance(current, dict) or current.get("version", 1) != 1):
+        return {"ok": False, "error": "invalid_selection"}
+    items = {_NATIVE: {"id": _NATIVE, "name": "Hermes 宿主机", "provider": "native",
+                       "configured": True, "capabilities": ["host", "workspace"]}}
+    for entry in records or []:
+        if not isinstance(entry, dict):
+            continue
+        cid, provider = entry.get("id"), entry.get("provider")
+        if not isinstance(cid, str):
+            continue
+        if cid in items:
+            return {"ok": False, "error": "duplicate_inventory_id"}
+        if provider == "simular_box" and cid == "box":
+            caps = ["desktop", "browser", "terminal"]
+            # The app may synthesize a default Box entry. Never treat the stub as a connected computer.
+        elif provider in ("vps_ssh", "vps_agent") and re.fullmatch("vps_(?:ssh|agent)-[A-Za-z0-9_-]{1,80}", cid):
+            caps = ["ssh_terminal"]
+        else:
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[\w .()（）-]{1,64}", name):
+            name = provider
+        items[cid] = {"id": cid, "name": name, "provider": provider,
+                      "configured": entry.get("configured") is True, "capabilities": caps}
+    selected = current.get("selected_id") if isinstance(current, dict) else _NATIVE
+    selected = selected if isinstance(selected, str) and selected in items else None
+    for key, item in items.items():
+        item["selected"] = key == selected
+    return {"ok": True, "selected_id": selected, "computers": list(items.values()),
+            "configured_count": sum(item["configured"] for item in items.values()),
+            "external_count": len(items) - 1,
+            "configured_external_count": sum(v["configured"] for k, v in items.items() if k != _NATIVE),
+            "verified_online": False}

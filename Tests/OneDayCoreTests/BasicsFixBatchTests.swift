@@ -14,6 +14,35 @@ final class BasicsFixBatchTests: XCTestCase {
             )
     }
 
+    func testEditedFilesWinOverPendingWriteAndPruneSnapshot() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StagedSendAttachmentStore(rootURL: root)
+        let id = UUID()
+        let old = StagedSendPayload(name: "old.txt", data: Data("old".utf8))
+        let new = StagedSendPayload(name: "new.txt", data: Data("new".utf8))
+        store.stageDetached(entryID: id, payloads: [old])
+        store.stageDetached(entryID: id, payloads: [new], replacing: true)
+        XCTAssertEqual(try store.loadPayloads(entryID: id).first?.data, new.data)
+        try store.prune(keeping: [], modifiedBefore: .distantPast)
+        XCTAssertEqual(try store.loadPayloads(entryID: id).first?.name, new.name)
+        store.stageDetached(entryID: id, payloads: [], replacing: true)
+        XCTAssertTrue(try store.loadPayloads(entryID: id).isEmpty)
+    }
+
+    func testStagedFileWithSameLengthCorruptionIsRejected() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let store = StagedSendAttachmentStore(rootURL: root)
+        let record = try store.stage(entryID: id, payloads: [.init(name: "a", data: Data("abc".utf8))])[0]
+        let file = root.appendingPathComponent(id.uuidString).appendingPathComponent(record.relativePath)
+        try Data("xyz".utf8).write(to: file)
+        XCTAssertThrowsError(try store.loadPayloads(entryID: id)) {
+            XCTAssertEqual($0 as? StagedSendAttachmentStoreError, .digestMismatch("a"))
+        }
+    }
+
     func testStagedAttachmentsSurviveStoreRecreation() throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

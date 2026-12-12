@@ -66,3 +66,87 @@ final class BoxBridgeHumanErrorTests: XCTestCase {
         )
     }
 }
+
+
+final class HodieComputerSelectionTests: XCTestCase {
+    private let home = "/srv/hermes/profile"
+    private var host: ComputerConnection {
+        .init(id: "vps_ssh-test", kind: "cloud_computer", provider: "vps_ssh", name: "测试主机",
+              configured: true, lastVerify: nil, effective: nil, note: nil,
+              meta: .init(host: "example.test", port: 2222, username: "operator", osType: "linux",
+                          authType: "ssh_key", publicKey: "public-fixture"))
+    }
+
+    private var keyPath: String {
+        home + "/vault/.ssh/hodie-v1/" + host.id + ".key." + String(repeating: "a", count: 64)
+    }
+
+    func testWorkspaceDoesNotReceiveCredentialsOrConnectionParameters() throws {
+        let saved = ComputerConnectionsClient.publicRecord(host)
+        let text = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
+        for secret in ["operator", "public-fixture", "2222", "example.test", "vault"] {
+            XCTAssertFalse(text.contains(secret))
+        }
+        XCTAssertEqual(saved.id, host.id)
+        XCTAssertEqual(saved.configured, true)
+        XCTAssertFalse(saved.isActive)
+        let selected = HubActiveComputer.Selection(host.id)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(selected)) as? [String: Any]
+        XCTAssertEqual(json?["version"] as? Int, 1)
+        XCTAssertEqual(json?["selected_id"] as? String, host.id)
+        XCTAssertEqual(json?.count, 2)
+    }
+
+    func testBoxRequiresOfficialEndpointEvenIfNameMatches() throws {
+        let box = MCPServerItem(name: "box", url: ComputerConnectionsClient.defaultSimularMCPURL)
+        let other = MCPServerItem(name: "box", url: "https://example.test/mcp")
+        XCTAssertThrowsError(try ComputerConnectionsClient.approvedBoxServer([other]))
+        XCTAssertThrowsError(try ComputerConnectionsClient.approvedBoxServer([box, other]))
+        XCTAssertEqual(try ComputerConnectionsClient.approvedBoxServer([box])?.name, "box")
+        XCTAssertNil(try ComputerConnectionsClient.approvedBoxServer([.init(name: "other")]))
+    }
+
+    func testCannotUseAnotherProfileOrHostsIdentity() throws {
+        let terminal = try XCTUnwrap(HubActiveComputer.Terminal(host, keyPath: keyPath, home: home))
+        XCTAssertTrue(terminal.belongs(to: host, home: home))
+        XCTAssertNil(HubActiveComputer.Terminal(host, keyPath: keyPath, home: "/srv/other"))
+        var other = host
+        other.id += "-new"
+        XCTAssertNil(HubActiveComputer.Terminal(other, keyPath: keyPath, home: home))
+        XCTAssertFalse(terminal.belongs(to: other, home: home))
+        XCTAssertNil(HubActiveComputer.Terminal(host, keyPath: keyPath + "/extra", home: home))
+        var password = host
+        password.meta?.authType = "password"
+        XCTAssertNil(HubActiveComputer.Terminal(password, keyPath: keyPath, home: home))
+        XCTAssertNil(HubActiveComputer.Terminal(ComputerConnectionsClient.publicRecord(host), keyPath: keyPath, home: home))
+    }
+
+    func testTerminalPatchClearsAllPreviousSSHFields() throws {
+        let remote = try XCTUnwrap(HubActiveComputer.Terminal(host, keyPath: keyPath, home: home))
+        var config = remote.patch
+        config["unrelated"] = .string("keep")
+        config.merge(HubActiveComputer.Terminal.local.patch) { _, next in next }
+        XCTAssertEqual(HubActiveComputer.Terminal(config), .local)
+        XCTAssertEqual(config["unrelated"]?.stringValue, "keep")
+        XCTAssertEqual(config["ssh_key"]?.stringValue, "")
+        XCTAssertEqual(config["ssh_user"]?.stringValue, "")
+        XCTAssertEqual(config["ssh_host"]?.stringValue, "")
+        XCTAssertEqual(config["ssh_port"]?.intValue, 22)
+        var unrelated = remote.patch
+        unrelated["ssh_key"] = .string("/srv/other.key")
+        XCTAssertFalse(HubActiveComputer.Terminal(unrelated).belongs(to: host, home: home))
+    }
+
+    func testRejectInvalidIdentifiersAndTargets() {
+        for id in ["vps_ssh-../foo", "vps_ssh-test\n", "box", "vps_agent-test", "vps_ssh-"] {
+            var invalid = host
+            invalid.id = id
+            XCTAssertFalse(HubActiveComputer.isSSH(invalid))
+        }
+        XCTAssertTrue(HubActiveComputer.validTarget(host: "100.100.10.20", port: 22, user: "user"))
+        XCTAssertTrue(HubActiveComputer.validTarget(host: "2001:db8::1", port: 2222, user: "user"))
+        XCTAssertFalse(HubActiveComputer.validTarget(host: "-oOption", port: 22, user: "user"))
+        XCTAssertFalse(HubActiveComputer.validTarget(host: "host", port: 22, user: "name@other"))
+        XCTAssertFalse(HubActiveComputer.validTarget(host: "host", port: 65536, user: "name"))
+    }
+}

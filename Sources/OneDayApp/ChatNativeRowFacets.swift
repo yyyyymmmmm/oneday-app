@@ -137,9 +137,7 @@ struct ChatNativeRowFacets {
     /// 第 6 项：失败条目的分类成因快照（供后台量测
     /// 与同步合成同源读取 SendFailureCopy 行高）
     var failureKinds: [UUID: SendFailureKind] = [:]
-    /// 忙时三选气泡徽标（已注入/降级/打断）：键＝
-    /// 条目 id，值＝BusyModeStore.Badge rawValue
-    var busyBadges: [UUID: String] = [:]
+
 }
 
 /// facet 快照器（§331）：主线程执行——把合成器
@@ -163,9 +161,6 @@ enum ChatNativeRowFacetSnapshotter {
            let kind = turnState?.record(for: entry.id)?
             .lastFailureKind {
             facets.failureKinds[entry.id] = kind
-        }
-        if let badge = BusyModeStore.badge(for: entry.id) {
-            facets.busyBadges[entry.id] = badge.rawValue
         }
         if let optionsCard {
             facets.optionsCards[entry.id] = optionsCard

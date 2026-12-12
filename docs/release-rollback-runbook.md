@@ -1,10 +1,13 @@
-# OneDay 发版分级放量与回退手册（#18）
+# OneDay 回退手册
 
-## 1. 一级止血：远端功能开关（秒级回退，无需发版）
-- 客户端通过 `CapabilityModels.featureFlag(_:)` / `CapabilityNegotiation` 统一读取服务端 `GET /v1/capabilities` 下发的布尔开关（现已接入 `settings_registry`、`options_card`、`self_reactions`、`push_tokens` 等）。
-- 线上某新特性异常时，优先在服务端关闭对应特性开关，客户端下次刷新 `/v1/capabilities` 自动回落旧路径。
+## 1. 先确定影响范围
 
-## 2. 二级回退：App 上一版可回装路径（10 分钟内恢复）
+- 聊天异常时检查 Dashboard 登录、一次性票据、`/api/ws` 升级和 [Session Authority 握手](spec/01-ws-connection-handshake.md)。
+- 单条消息暂时没有回复时，使用原 `admission_id` 核对 `prompt.receipt`，保留发件箱和会话历史。不要清空队列文件或复制发送未确认的消息。
+- 插件功能异常时核对 `GET /api/plugins/oneday/context` 的能力和版本。个人签名构建没有 APNs，须在前台验证重连。
+
+## 2. 回装客户端
+
 1. **发版前必须归档**：每次发版保留以下三件套，缺一不可：
    - 已签名 IPA（记录 `CFBundleShortVersionString` 与 `CFBundleVersion`）；
    - 对应 Git tag / commit SHA；
@@ -17,5 +20,4 @@
 ## 3. 服务端回退（原装 + 插件）
 - 升官方镜像 tag 前先备份实例数据卷（DB schema 升上去回不去，
   备份是唯一回滚），并记下当前 tag 与插件版本。
-- 异常时切回上一 tag、恢复数据卷备份、重建容器，确认
-  `/api/health` 200、插件 context 能力串与 ready 帧正常。
+- 回退前保留当前数据。切回已验证的镜像与插件版本，用兼容的备份恢复实例，验证登录、会话握手和插件能力。核对主聊、旁聊与未完成的回执，避免重复提交。

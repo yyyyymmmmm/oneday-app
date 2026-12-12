@@ -28,11 +28,15 @@ struct GatewayView: View {
                 SettingsHeroCard(
                     symbol: "network",
                     tint: accepting ? DesignTokens.success : DesignTokens.warning,
-                    title: "网关",
-                    subtitle: status.version.map { "服务端 v\($0) · \(status.platforms.count) 个接入平台" } ?? "管理宿主机网关生命周期与系统资源。",
+                    title: "消息平台网关",
+                    subtitle: status.version.map { "服务端 v\($0) · \(status.platforms.count) 个接入平台" } ?? "管理外部消息平台及宿主机资源。",
                     statusText: stateWord(status),
                     statusTone: accepting ? .healthy : .warning
                 )
+                Text("这里显示外部消息平台的服务状态。应用内聊天的连接状态请查看中枢。")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .listRowBackground(Color.clear)
 
                 if let systemStats {
                     Section {
@@ -220,13 +224,9 @@ struct GatewayView: View {
                     Label("系统资源", systemImage: "cpu").foregroundStyle(DesignTokens.primaryText)
                 }
             } else if let errorMessage {
-                Section {
-                    InlineError(errorMessage)
-                    Button("重新加载") { Task { await load() } }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.accent)
+                SettingsReloadErrorSection(message: errorMessage) {
+                    Task { await load() }
                 }
-                .listRowBackground(DesignTokens.rowBackground)
             } else {
                 Section {
                     SettingsInlineLoadingRow(message: "正在读取网关状态…")
@@ -235,7 +235,7 @@ struct GatewayView: View {
             }
         }
         .settingsListLayout()
-        .navigationTitle("网关")
+        .navigationTitle("消息平台网关")
         .modifier(SettingsDetailTitle())
         .refreshable { await load() }
         .task { await load() }
@@ -345,11 +345,11 @@ struct GatewayView: View {
 
     private var dialogTitle: String {
         switch pendingAction {
-        case "restart": return "重启网关？"
+        case "restart": return "重启消息平台网关？"
         case "drain": return "暂停接收新消息？"
-        case "stop": return "停止网关？"
+        case "stop": return "停止消息平台网关？"
         case "clearAuth": return "清除认证信息？"
-        default: return "启动网关？"
+        default: return "启动消息平台网关？"
         }
     }
 
@@ -366,15 +366,15 @@ struct GatewayView: View {
     private var dialogMessage: String {
         switch pendingAction {
         case "drain":
-            return "正在处理的消息会继续。所有设备的新消息将暂停接收，可以回到这里恢复。"
+            return "已接入的外部消息平台将暂停接收新消息，正在处理的消息会继续。"
         case "stop":
-            return "停止后 Agent 将无法收发消息，直到重新启动。"
+            return "停止后，已接入的外部消息平台将暂停收发消息，直到重新启动网关。"
         case "restart":
-            return "重启期间对话会短暂中断，进行中的任务会被打断。"
+            return "重启期间，外部消息平台的连接会短暂中断，正在处理的任务可能被打断。"
         case "clearAuth":
             return "将移除本地登录凭据与服务器地址，清除后需要重新登录。"
         default:
-            return "启动后 Agent 恢复收发消息。"
+            return "启动后，已接入的外部消息平台将恢复收发消息。"
         }
     }
 
@@ -407,7 +407,10 @@ struct GatewayView: View {
     }
 
     private func stateWord(_ status: ServerStatus) -> String {
-        ServerLabels.gatewayState(status.gatewayState, running: status.gatewayRunning)
+        guard status.gatewayRunning != nil || status.gatewayState != nil else {
+            return L10n.string("未知")
+        }
+        return ServerLabels.gatewayState(status.gatewayState, running: status.gatewayRunning)
     }
 
     private func load() async {

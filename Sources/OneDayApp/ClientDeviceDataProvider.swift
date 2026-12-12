@@ -2,14 +2,7 @@ import CoreLocation
 import Foundation
 import OneDayCore
 
-/// 本机三源取数共用层（客户端工具协议施工，2026-
-/// 12-02）：注入器（回落模式）与执行器（现调模式）
-/// 共用同一份取数实现与同一套上限（日历今起 4 天/
-/// 8 条、待办 8 条——与设计稿 §1.4 的工具参数默认
-/// 值对齐），杜绝两种模式两套口径。本层只管「过门
-/// 之后怎么取」：权限判定不在这里——调用方先过
-/// ClientDeviceContextInjector 的单一真源，本层不
-/// 复核也不绕过。
+/// 聊天本机数据读取。调用方在读取前和发出结果前都要验证权限。
 @MainActor
 enum ClientDeviceDataProvider {
 
@@ -26,6 +19,14 @@ enum ClientDeviceDataProvider {
         let longitude: Double?
         let accuracyM: Double?
         let fetchedAt: Date
+
+        func contextLabel(at now: Date) -> String? {
+            let age = now.timeIntervalSince(fetchedAt)
+            guard (-5...900).contains(age) else { return nil }
+            let when = DeviceISO8601.format(fetchedAt)
+            let title = age <= 60 ? "最近定位" : "上次定位，非实时"
+            return "\(title)（\(when)）：\(label)"
+        }
     }
 
     struct CalendarEventData: Sendable {
@@ -67,8 +68,8 @@ enum ClientDeviceDataProvider {
 
     static func reminders(
         includeCompleted: Bool, limit: Int
-    ) async -> [ReminderData] {
-        let items = await EventKitEngine().reminderItems()
+    ) async throws -> [ReminderData] {
+        let items = try await EventKitEngine().readReminderItems()
         let filtered = includeCompleted
             ? items
             : items.filter { !$0.isCompleted }
@@ -84,113 +85,52 @@ enum ClientDeviceDataProvider {
         }
     }
 
-    // MARK: - 定位（缓存/上次坐标/现读三级，自注入器迁入）
+    // 缓存只按 CLLocation 的测量时间判断。读取、反查地址或命中缓存都不续期。
+    private static var cachedLocation: (namespace: String, data: LocationData)?
 
-    private struct CachedLocation {
-        let data: LocationData
-        let cachedAt: Date
-    }
-
-    private static var cachedLocation: CachedLocation?
-    private static let locationCacheTTL: TimeInterval = 900 // 15 分钟缓存
-    private static var warmUpInFlight = false
-
-    static var latestCachedLocationLabel: String? {
-        cachedLocation?.data.label
-    }
-
-    /// 定位详情页回写已解析的真实位置（原注入器
-    /// recordResolvedLocation 的落点迁入本层）
     static func recordResolvedLocation(
-        placeName: String?,
-        address: String?,
-        latitude: Double?,
-        longitude: Double?,
-        at date: Date = Date()
+        placeName: String?, address: String?, latitude: Double?, longitude: Double?, at date: Date
     ) {
         var parts: [String] = []
-        if let address, !address.isEmpty {
-            parts.append(address)
-        } else if let placeName, !placeName.isEmpty {
-            parts.append(placeName)
-        }
+        if let address, !address.isEmpty { parts.append(address) }
+        else if let placeName, !placeName.isEmpty { parts.append(placeName) }
         if let latitude, let longitude {
             parts.append(String(format: "%.4f, %.4f", latitude, longitude))
         }
         guard !parts.isEmpty else { return }
-        cachedLocation = CachedLocation(
-            data: LocationData(
-                label: parts.joined(separator: " | "),
-                latitude: latitude, longitude: longitude,
-                accuracyM: nil, fetchedAt: date
-            ),
-            cachedAt: date
-        )
+        cachedLocation = (DevicePreferences.namespace, LocationData(
+            label: parts.joined(separator: " | "), latitude: latitude, longitude: longitude,
+            accuracyM: nil, fetchedAt: date
+        ))
     }
 
-    /// 静默预热（调用方先过单一真源，本层只管缓存
-    /// 新鲜度与防重入）
-    static func warmLocationCache(now: Date = Date()) {
-        if let cached = cachedLocation,
-           now.timeIntervalSince(cached.cachedAt) < locationCacheTTL {
-            return
+    static func locationData(now: Date = Date(), fresh: Bool = false) async -> LocationData? {
+        let namespace = DevicePreferences.namespace
+        let cache = cachedLocation?.namespace == namespace ? cachedLocation?.data : nil
+        if !fresh, let cache, (-5...60).contains(now.timeIntervalSince(cache.fetchedAt)) {
+            return cache
         }
-        guard !warmUpInFlight else { return }
-        warmUpInFlight = true
-        Task { @MainActor in
-            defer { warmUpInFlight = false }
-            if let fetched = await fetchBoundedLocation(
-                timeoutMs: 4500
-            ) {
-                cachedLocation = CachedLocation(
-                    data: fetched, cachedAt: Date()
-                )
-            }
-        }
-    }
-
-    /// 定位取数主口：缓存 → 系统上次坐标（1 小时
-    /// 内）→ 现读（4 秒有界）→ 上次坐标兜底 → 过
-    /// 期缓存。fresh=true 时跳过缓存直走现读（现
-    /// 调工具的 fresh 参数）
-    static func locationData(
-        now: Date = Date(), fresh: Bool = false
-    ) async -> LocationData? {
-        if !fresh,
-           let cached = cachedLocation,
-           now.timeIntervalSince(cached.cachedAt) < locationCacheTTL {
-            return cached.data
-        }
-        if !fresh {
-            let lastKnown = CLLocationManager().location
-            if let lastKnown,
-               now.timeIntervalSince(lastKnown.timestamp) < 3600 {
-                let data = await formatLocationWithBoundedGeocode(
-                    lastKnown, geocodeTimeoutMs: 1200
-                )
-                cachedLocation = CachedLocation(
-                    data: data, cachedAt: now
-                )
-                warmLocationCache(now: now)
-                return data
-            }
-        }
-        if let fetched = await fetchBoundedLocation(timeoutMs: 4000) {
-            cachedLocation = CachedLocation(
-                data: fetched, cachedAt: now
-            )
-            return fetched
-        }
-        if let lastKnown = CLLocationManager().location {
-            let data = await formatLocationWithBoundedGeocode(
-                lastKnown, geocodeTimeoutMs: 1000
-            )
-            cachedLocation = CachedLocation(
-                data: data, cachedAt: now
-            )
+        let last = fresh ? nil : CLLocationManager().location
+        if let last, last.horizontalAccuracy >= 0,
+           (-5...60).contains(now.timeIntervalSince(last.timestamp)) {
+            let data = await formatLocationWithBoundedGeocode(last, geocodeTimeoutMs: 1200)
+            cachedLocation = (namespace, data)
             return data
         }
-        return cachedLocation?.data
+        if let fetched = await fetchBoundedLocation(timeoutMs: 4000) {
+            cachedLocation = (namespace, fetched)
+            return fetched
+        }
+        guard !fresh, !Task.isCancelled, namespace == DevicePreferences.namespace,
+              ClientDeviceContextInjector.isAllowedBySingleTruth(.location) else { return nil }
+        if let last, last.horizontalAccuracy >= 0, last.timestamp > (cache?.fetchedAt ?? .distantPast),
+           (-5...900).contains(now.timeIntervalSince(last.timestamp)) {
+            let data = await formatLocationWithBoundedGeocode(last, geocodeTimeoutMs: 1000)
+            cachedLocation = (namespace, data)
+            return data
+        }
+        guard let cache, cache.contextLabel(at: now) != nil else { return nil }
+        return cache
     }
 
     private static func formatLocationWithBoundedGeocode(
@@ -258,7 +198,9 @@ enum ClientDeviceDataProvider {
                     return nil
                 }
                 guard let lat = dict["latitude"]?.numberValue,
-                      let lon = dict["longitude"]?.numberValue
+                      let lon = dict["longitude"]?.numberValue,
+                      let locatedAt = dict["locatedAt"]?.stringValue,
+                      let measuredAt = DeviceISO8601.parse(locatedAt)
                 else { return nil }
                 var parts: [String] = []
                 if let address = dict["address"]?.stringValue, !address.isEmpty {
@@ -271,7 +213,7 @@ enum ClientDeviceDataProvider {
                     label: parts.joined(separator: " | "),
                     latitude: lat, longitude: lon,
                     accuracyM: dict["accuracyMeters"]?.numberValue,
-                    fetchedAt: Date()
+                    fetchedAt: measuredAt
                 )
             }
             group.addTask {

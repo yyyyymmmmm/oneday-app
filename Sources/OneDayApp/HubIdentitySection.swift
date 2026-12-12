@@ -15,13 +15,17 @@ struct HubIdentitySection: View {
         if store.identityFailed {
             ContentUnavailableView {
                 Label("人设没读出来，可能是网络或服务暂时没响应", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(DesignTokens.pageText)
             } description: {
                 Text("请稍后再试。")
+                    .foregroundStyle(DesignTokens.pageHint)
             } actions: {
                 Button("重试") {
                     Task { await store.loadIdentityIfNeeded() }
                 }
                 .buttonStyle(.bordered)
+                .tint(DesignTokens.accent)
+                .foregroundStyle(DesignTokens.pageText)
             }
         } else if let sections = store.soulSections {
             let presentation = SoulPresentationBuilder.build(
@@ -35,15 +39,16 @@ struct HubIdentitySection: View {
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(fields["name"] ?? store.displayName).font(.title2.bold())
+                                    .foregroundStyle(DesignTokens.pageText)
                                 if let intro = fields["vibe"] ?? fields["character"] ?? presentation.introParagraphs.first {
                                     Text(MemoryEntryPresentation.cleanedPlainText(intro))
-                                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText).lineLimit(3)
+                                        .font(.footnote).foregroundStyle(DesignTokens.pageHint).lineLimit(3)
                                 }
                             }
                             Spacer()
                             if let emoji = fields["emoji"] {
                                 Text(emoji).font(.title3).frame(width: 44, height: 44)
-                                    .background(DesignTokens.cardSurface, in: Circle())
+                                    .background(DesignTokens.settingsSurface, in: Circle())
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
@@ -53,9 +58,9 @@ struct HubIdentitySection: View {
                     .padding(.top, OneDayMetrics.spacingS)
                     if let style = fields["vibe"] ?? presentation.styleParagraphs.first {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("风格").font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                            Text("风格").font(.caption).foregroundStyle(DesignTokens.pageHint)
                             Text(MemoryEntryPresentation.cleanedPlainText(style))
-                                .font(.body).foregroundStyle(DesignTokens.primaryText).lineLimit(4)
+                                .font(.body).foregroundStyle(DesignTokens.pageText).lineLimit(4)
                         }.padding(.horizontal, OneDayMetrics.hubGutter).padding(.top, 10)
                     }
                     editRow
@@ -73,13 +78,12 @@ struct HubIdentitySection: View {
             }
         } else {
             ProgressView()
+                .tint(DesignTokens.pageHint)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// 全宽编辑钮（§218：填充胶囊，系统填充色深色自适
-    /// 应）：跳人设编辑面 SoulEditorView 编辑全文，保存
-    /// 与确认都在那一面完成（§155 口径不变）
+    /// 全宽编辑钮与人设卡片共享当前主题，保存和确认在编辑页完成。
     private var editRow: some View {
         NavigationLink {
             SoulEditorView(store: store)
@@ -91,10 +95,10 @@ struct HubIdentitySection: View {
             // §500：编辑钮字 17 semibold → 15 semi-
             // bold（量测实测参照 ≈15 semibold）
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(DesignTokens.primaryText)
+            .foregroundStyle(DesignTokens.settingsText)
             .frame(maxWidth: .infinity)
             .frame(height: 36)
-            .background(DesignTokens.cardSurface, in: Capsule())
+            .background(DesignTokens.settingsSurface, in: Capsule())
         }
         .buttonStyle(.odPressable)
         .padding(.horizontal, OneDayMetrics.hubGutter)
@@ -114,7 +118,7 @@ struct HubIdentitySection: View {
                     subtitle: "核心人设",
                     date: store.soulDocument?.updatedAt,
                     glyph: "heart.fill",
-                    gradient: Self.soulGradient
+                    prominent: true
                 )
             }
             .buttonStyle(.odPressable)
@@ -127,7 +131,7 @@ struct HubIdentitySection: View {
                     subtitle: "长期记忆",
                     date: nil,
                     glyph: "text.bubble.fill",
-                    gradient: Self.memoryGradient
+                    prominent: false
                 )
             }
             .buttonStyle(.odPressable)
@@ -139,27 +143,27 @@ struct HubIdentitySection: View {
 
     private func identityCard(
         title: String, subtitle: String, date: Date?,
-        glyph: String, gradient: LinearGradient
+        glyph: String, prominent: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
             Text(title)
                 .font(.title)
                 .fontWeight(.bold)
-                .foregroundStyle(DesignTokens.onAccent)
+                .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.settingsText)
             Text(subtitle)
                 .font(.caption)
-                .foregroundStyle(DesignTokens.onAccent.opacity(0.85))
+                .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.settingsHint)
             Spacer()
             HStack(alignment: .bottom) {
                 if let date {
                     Text(Self.cardDate(date))
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
+                        .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.settingsHint)
                 }
                 Spacer()
                 Image(systemName: glyph)
                     .font(.system(size: FrameworkIcon.identityGlyphSize, weight: .regular))
-                    .foregroundStyle(DesignTokens.onAccent.opacity(0.5))
+                    .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.accent)
                     .accessibilityHidden(true)
             }
         }
@@ -169,29 +173,9 @@ struct HubIdentitySection: View {
         // 随内容长高不裁字（定高在大字号档装不下三行
         // 文本）；§222 常态高 128→150 对基准量测
         .frame(minHeight: 120)
-        // §449 圆角规范核：补 .continuous——连续圆
-        // 角（squircle）是 iOS 系统标准形态，Roun-
-        // dedRectangle 默认 .circular 不合规范口径；
-        // 半径值 23（containerCorner 梯队锚点）不动
         .background(
-            ZStack {
-                RoundedRectangle(
-                    cornerRadius: OneDayMetrics.containerCorner,
-                    style: .continuous
-                )
-                .fill(gradient)
-                // C3（2026-12-06 对比度线）：SOUL 卡标题白
-                // 字压最浅渐变端 #AB8D71 仅 3.10:1——整卡
-                // 盖 0.40 黑衬底，最浅端合成 #675544：标
-                // 题 7.10:1、副题 5.70:1、日期 4.82:1，
-                // 深浅两档同过 4.5 文字线（记忆卡同构
-                // 件，共用本函数一并收口）
-                RoundedRectangle(
-                    cornerRadius: OneDayMetrics.containerCorner,
-                    style: .continuous
-                )
-                .fill(DesignTokens.scrimBlack.opacity(0.40))
-            }
+            prominent ? DesignTokens.accent : DesignTokens.settingsSurface,
+            in: RoundedRectangle(cornerRadius: OneDayMetrics.containerCorner, style: .continuous)
         )
     }
 
@@ -206,43 +190,6 @@ struct HubIdentitySection: View {
         SharedFormatterPool.shared.formatCardDate(date)
     }
 
-    /// SOUL 卡渐变（§449.8：用户 05:34 亲令与
-    /// Muse 对齐，覆盖 §218 冷中性口径——本双卡
-    /// 按参照帧像素采样：暖棕 #7C6B59→#AB8D71；
-    /// 暗色同色系压深）
-    private static let soulGradient = LinearGradient(
-        colors: [
-            Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0x57 / 255.0, green: 0x49 / 255.0, blue: 0x3B / 255.0, alpha: 1)
-                    : UIColor(red: 0x7C / 255.0, green: 0x6B / 255.0, blue: 0x59 / 255.0, alpha: 1)
-            }),
-            Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0x77 / 255.0, green: 0x64 / 255.0, blue: 0x4C / 255.0, alpha: 1)
-                    : UIColor(red: 0xAB / 255.0, green: 0x8D / 255.0, blue: 0x71 / 255.0, alpha: 1)
-            }),
-        ],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
-
-    /// 记忆卡渐变（§449.8：参照采样深红 #7B1C20
-    /// →#962C36；暗色同色系压深）
-    private static let memoryGradient = LinearGradient(
-        colors: [
-            Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0x57 / 255.0, green: 0x12 / 255.0, blue: 0x16 / 255.0, alpha: 1)
-                    : UIColor(red: 0x7B / 255.0, green: 0x1C / 255.0, blue: 0x20 / 255.0, alpha: 1)
-            }),
-            Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0x6E / 255.0, green: 0x1F / 255.0, blue: 0x28 / 255.0, alpha: 1)
-                    : UIColor(red: 0x96 / 255.0, green: 0x2C / 255.0, blue: 0x36 / 255.0, alpha: 1)
-            }),
-        ],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
 }
 
 /// SOUL 全文详情（SOUL 卡点按落点，规格 #41）：只读
@@ -253,9 +200,9 @@ struct HubSoulDetailView: View {
 
     var body: some View {
         ScrollView {
-            MarkdownText(store.soulDocument?.content ?? "")
+            MarkdownText(store.soulDocument?.content ?? "", textSurface: .page)
                 .font(.body)
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(OneDayMetrics.pageGutter)
@@ -276,11 +223,14 @@ struct HubMarkdownFile: View {
 
     var body: some View {
         ScrollView {
-            if let content { MarkdownText(content).frame(maxWidth: .infinity, alignment: .leading) }
-            else if let error { Text(error) }
+            if let content { MarkdownText(content, textSurface: .page).frame(maxWidth: .infinity, alignment: .leading) }
+            else if let error { Text(error).foregroundStyle(DesignTokens.danger) }
             else { ProgressView() }
         }
         .padding(.horizontal, OneDayMetrics.pageGutter)
+        .foregroundStyle(DesignTokens.pageText)
+        .tint(DesignTokens.accent)
+        .background(DesignTokens.pageBackground)
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle(path)
         .task(id: path) { await reload() }

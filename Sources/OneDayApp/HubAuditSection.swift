@@ -2,19 +2,16 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 中枢页「审核」段（对齐 Muse Approvals 收件箱口径）：
-/// 1) 待你确认的工具审批——本机 run 账本的 pending
-///    （canonical approval.respond 就地裁决，或跳回
-///    对应对话）。已废 /v1/approvals 投影活调与 demo
-///    钥匙整删（假动作扫查 3.2），不再假装跨会话聚合。
-/// 2) 消息平台配对待批——官方 `/api/pairing`。
-/// 3) 近期已决——本机已决记录。
-/// 说明卡不再当唯一内容；没有待办时才给一句轻提示。
+/// 审核汇总本机跟踪的对话审批、近期决定和 Dashboard 平台配对。
+/// 工具请求通过会话事件、快照和服务端回执更新。
 struct HubAuditSection: View {
     @Environment(AppState.self) private var appState
     var onOpenSession: (String) -> Void
 
     @State private var isLoading = false
+    @State private var approvalUnavailable = false
+    @State private var pairingUnavailable = false
+    @State private var pairingVersion = UUID()
     @State private var pairing: PairingListResponse?
     @State private var errorText: String?
     @State private var notice: String?
@@ -27,9 +24,12 @@ struct HubAuditSection: View {
         List {
             pendingToolSection
             recentDecidedSection
-            if pairing?.pending.isEmpty == false { pendingPairingSection }
-            if pairing?.approved.isEmpty == false { approvedPairingSection }
+            if !pairingUnavailable, pairing?.pending.isEmpty == false { pendingPairingSection }
+            if !pairingUnavailable, pairing?.approved.isEmpty == false { approvedPairingSection }
 
+            if pairingUnavailable {
+                Section { quietRow("配对列表未能更新，请下拉重试。") }
+            }
             if let notice {
                 Section {
                     Label(notice, systemImage: "checkmark.circle.fill")
@@ -63,7 +63,7 @@ struct HubAuditSection: View {
                 VStack(alignment: .leading, spacing: 16) {
                     let tint = record.isPending ? DesignTokens.accent :
                         (record.status == "denied" || record.choice == "deny" ? DesignTokens.danger :
-                            (record.status == "approved" || record.status == "resolved" ? DesignTokens.successText : DesignTokens.secondaryText))
+                            (record.status == "approved" || record.status == "resolved" ? DesignTokens.successText : DesignTokens.pageHint))
                     Label(record.isPending ? "需要批准" : ExecApprovalChoiceCopy.decidedLabel(for: record),
                           systemImage: "circle.fill")
                         .font(.caption.bold()).foregroundStyle(tint)
@@ -75,12 +75,12 @@ struct HubAuditSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(actionCopy(record).detail)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let date = record.decidedAt ?? record.createdAt {
                         Text(Date(timeIntervalSince1970: date), format: .dateTime.month().day().hour().minute())
-                            .font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                            .font(.caption).foregroundStyle(DesignTokens.pageHint)
                     }
                     Divider()
                     DisclosureGroup("查看原始请求") {
@@ -95,11 +95,16 @@ struct HubAuditSection: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
+                .foregroundStyle(DesignTokens.pageText)
+                .tint(DesignTokens.accent)
                 .background(DesignTokens.pageBackground)
                 .navigationTitle("审核详情").navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
             } else {
-                ContentUnavailableView("此请求已结束等待", systemImage: "checkmark.circle")
+                ContentUnavailableView {
+                    Label("此请求已结束等待", systemImage: "checkmark.circle")
+                        .foregroundStyle(DesignTokens.pageHint)
+                }
                     .background(DesignTokens.pageBackground)
             }
             }
@@ -107,7 +112,14 @@ struct HubAuditSection: View {
         .refreshable {
             await refreshAll()
         }
-        .task {
+        .task(id: appState.accountGeneration) {
+            pairing = nil
+            approvalUnavailable = false
+            pairingUnavailable = false
+            inspectedApproval = nil
+            errorText = nil
+            notice = nil
+            actingIDs.removeAll()
             appState.restoreApprovalHistory()
             await refreshAll()
         }
@@ -124,11 +136,7 @@ struct HubAuditSection: View {
     // MARK: - 待确认工具审批
 
     private var mergedPendingTools: [ExecApprovalRecord] {
-        let decidedIDs = Set(
-            appState.hubRecentToolDecisions.map(\.runRequestKey)
-        )
-        return appState.hubLiveToolApprovals
-            .filter { !decidedIDs.contains($0.runRequestKey) }
+        appState.hubPendingToolApprovals
             .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
     }
 
@@ -141,9 +149,12 @@ struct HubAuditSection: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(rowInsets)
                     .listRowBackground(Color.clear)
-            } else if pending.isEmpty {
-                quietRow("当前没有待你确认的工具审批")
             } else {
+                if approvalUnavailable {
+                    quietRow("工具审批未能更新，请下拉重试。")
+                } else if pending.isEmpty {
+                    quietRow("当前没有待你确认的工具审批")
+                }
                 ForEach(pending, id: \.runRequestKey) { record in
                     toolApprovalRow(record, pending: true)
                 }
@@ -151,7 +162,7 @@ struct HubAuditSection: View {
         } header: {
             Text("需要审核")
                 .font(.system(size: OneDayMetrics.hubTitleSize, weight: .semibold))
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .textCase(nil)
         }
     }
@@ -179,7 +190,7 @@ struct HubAuditSection: View {
         } header: {
             Text("批准记录")
                 .font(.system(size: OneDayMetrics.hubTitleSize, weight: .semibold))
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .textCase(nil)
         }
     }
@@ -204,19 +215,19 @@ struct HubAuditSection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(actionCopy(record).title)
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryText)
+                            .foregroundStyle(DesignTokens.pageText)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(actionCopy(record).detail)
                             .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
+                            .foregroundStyle(DesignTokens.pageHint)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .lineLimit(2)
                         if !pending {
                             let when = (record.decidedAt ?? record.createdAt).map { Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)) }
                             Text([ExecApprovalChoiceCopy.decidedLabel(for: record), when].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                                .font(.caption).foregroundStyle(DesignTokens.pageHint)
                         }
                     }
                     Spacer(minLength: 0)
@@ -239,9 +250,9 @@ struct HubAuditSection: View {
                             } label: {
                                 Text(busy ? "处理中" : title)
                                     .font(.body.weight(.semibold))
-                                    .foregroundStyle(choice == "deny" ? DesignTokens.primaryText : DesignTokens.highlightWhite)
+                                    .foregroundStyle(choice == "deny" ? DesignTokens.settingsText : DesignTokens.onAccent)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(choice == "deny" ? DesignTokens.cardSurface : DesignTokens.accent, in: Capsule())
+                                    .background(choice == "deny" ? DesignTokens.settingsSurface : DesignTokens.accent, in: Capsule())
                             }
                             .buttonStyle(.odPressable)
                             .disabled(busy)
@@ -257,6 +268,7 @@ struct HubAuditSection: View {
                 }
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(DesignTokens.onAccent)
                 .controlSize(.small)
                 .contentShape(Rectangle())
                 .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
@@ -301,10 +313,10 @@ struct HubAuditSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(req.userName)
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(DesignTokens.primaryText)
+                                .foregroundStyle(DesignTokens.pageText)
                             Text("\(req.platform) · 申请码 \(req.requestID)")
                                 .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
+                                .foregroundStyle(DesignTokens.pageHint)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: OneDayMetrics.spacingS)
@@ -313,6 +325,7 @@ struct HubAuditSection: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(DesignTokens.onAccent)
                         .controlSize(.small)
                         .disabled(busy)
                     }
@@ -326,7 +339,7 @@ struct HubAuditSection: View {
             HStack {
                 Text("待审批配对")
                     .font(.system(size: OneDayMetrics.hubTitleSize, weight: .semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.pageText)
                     .textCase(nil)
                 Spacer()
                 if !pending.isEmpty {
@@ -359,10 +372,10 @@ struct HubAuditSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(user.userName)
                                 .font(.body.weight(.medium))
-                                .foregroundStyle(DesignTokens.primaryText)
+                                .foregroundStyle(DesignTokens.pageText)
                             Text("\(user.platform) · \(user.userID)")
                                 .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
+                                .foregroundStyle(DesignTokens.pageHint)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: OneDayMetrics.spacingS)
@@ -383,7 +396,7 @@ struct HubAuditSection: View {
         } header: {
             Text("已批准用户")
                 .font(.system(size: OneDayMetrics.hubTitleSize, weight: .semibold))
-                .foregroundStyle(DesignTokens.primaryText)
+                .foregroundStyle(DesignTokens.pageText)
                 .textCase(nil)
         }
     }
@@ -391,19 +404,31 @@ struct HubAuditSection: View {
     // MARK: - 加载与动作
 
     private func refreshAll() async {
+        let owner = appState.accountGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer { if owner == appState.accountGeneration { isLoading = false } }
+        async let approvals = appState.refreshHubToolApprovals()
         await loadPairing()
+        let updated = await approvals
+        guard !Task.isCancelled, owner == appState.accountGeneration else { return }
+        approvalUnavailable = !updated
     }
 
     private func loadPairing() async {
         guard appState.phase == .connected, !appState.isDemo else { return }
+        let owner = appState.accountGeneration
+        let version = UUID()
+        pairingVersion = version
         do {
-            pairing = try await appState.performAdmin { client, config in
+            let response = try await appState.performAdmin { client, config in
                 try await client.pairingList(config: config)
             }
+            guard owner == appState.accountGeneration, pairingVersion == version, !Task.isCancelled else { return }
+            pairing = response
+            pairingUnavailable = false
         } catch {
-            pairing = PairingListResponse(pending: [], approved: [])
+            guard owner == appState.accountGeneration, pairingVersion == version, !Task.isCancelled else { return }
+            pairingUnavailable = true
         }
     }
 
@@ -428,6 +453,7 @@ struct HubAuditSection: View {
     }
 
     private func approve(_ req: PairingPendingEntry) async {
+        let owner = appState.accountGeneration
         actingIDs.insert(req.requestID)
         notice = nil
         errorText = nil
@@ -440,16 +466,20 @@ struct HubAuditSection: View {
                     requestID: req.requestID
                 )
             }
+            guard owner == appState.accountGeneration else { return }
             await loadPairing()
+            guard owner == appState.accountGeneration else { return }
             notice = "已批准 \(req.userName)（\(req.platform)）。"
             Haptics.success()
         } catch {
+            guard owner == appState.accountGeneration else { return }
             errorText = (error as? HermesError)?.userMessage ?? "批准失败，请下拉刷新重试。"
             Haptics.error()
         }
     }
 
     private func revoke(_ user: PairingApprovedEntry) async {
+        let owner = appState.accountGeneration
         actingIDs.insert(user.id)
         notice = nil
         errorText = nil
@@ -462,26 +492,33 @@ struct HubAuditSection: View {
                     userID: user.userID
                 )
             }
+            guard owner == appState.accountGeneration else { return }
             await loadPairing()
+            guard owner == appState.accountGeneration else { return }
             notice = "已撤销 \(user.userName) 的访问权限。"
             Haptics.success()
         } catch {
+            guard owner == appState.accountGeneration else { return }
             errorText = (error as? HermesError)?.userMessage ?? "撤销失败，请下拉刷新重试。"
             Haptics.error()
         }
     }
 
     private func clearPending() async {
+        let owner = appState.accountGeneration
         notice = nil
         errorText = nil
         do {
             _ = try await appState.performAdmin { client, config in
                 try await client.pairingClearPending(config: config)
             }
+            guard owner == appState.accountGeneration else { return }
             await loadPairing()
+            guard owner == appState.accountGeneration else { return }
             notice = "已清空待批配对申请。"
             Haptics.success()
         } catch {
+            guard owner == appState.accountGeneration else { return }
             errorText = (error as? HermesError)?.userMessage ?? "清空失败，请稍后重试。"
             Haptics.error()
         }
@@ -492,7 +529,7 @@ struct HubAuditSection: View {
             .font(.body)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
             .listRowSeparator(.hidden)
             .listRowInsets(rowInsets)
             .listRowBackground(Color.clear)

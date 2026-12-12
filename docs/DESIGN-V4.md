@@ -1,18 +1,8 @@
-# DESIGN-V4 —— iOS 26 Liquid Glass 设计定版（0.2.3）
+# DESIGN-V4 · iOS 26 历史设计档案
 
-> **历史台账（2026-12-11 标注）**：本文是设计决策档案，文中旧版
-> 服务端版本与已删 OpenAPI 快照的引用是当时记录、已退役，不作现行
-> 接口依据；现行口径见 [API-SURFACE.md](API-SURFACE.md)（官方原装
-> v1.0.2 + OneDay 插件）与 `spec/`。UI 方法论正本见
-> [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md)（2026-12-12 先生
-> 亲令立，冲突以其为准）。
+> 历史记录。章节保留当时的取舍和编号，后续设计可能已替代其中的方案。现行实现入口见[界面设计](../DESIGN.md)。
 
-
-> 0.2.3 前置产出：先读 skill、出定版、再写码。依据的 skill：
-> `local-swiftui-liquid-glass`（下称 LG）、`local-swiftui-design`（SD）、
-> `local-impeccable`（IM）、`local-hallmark`（HA）。每条决定标注出处；
-> 与方向冲突时以 skill 为准（简报口径与 skill 一致，无冲突项）。
-> 本版只换设计语言，功能与 IA 一律不动（0.2.2 功能面原样）。
+本档案保留代码注释所引用的章节编号。聊天协议已归入[接口清单](API-SURFACE.md)和[会话契约](chat-turn-contract.md)。连接问题见[握手与取票](spec/01-ws-connection-handshake.md)，发送期间的界面顺序见[气泡与思考](spec/03-segmentation.md)。视觉规范见[设计原则](DESIGN-PRINCIPLES.md)。
 
 ## 0. 总纲
 
@@ -950,14 +940,6 @@ System 家族图标资产选定后自托管 Lottie JSON 接入
   重写为三项本地点选。服务端默认管理（设置页
   setDefaultModel）与 ModelCatalog 原样保留、互不
   干扰。
-- 请求：chatStream 请求体对清单内模型加
-  "provider": "custom"（HermesClient 组包处按
-  ChatModels.providerField 决定）。
-- Qwen 冷启：超时沿用既有 600s（≥研究口径
-  240s）；runStream 对 chatModel==coldStartID 且零
-  增量失败时自动重试 1 次，重试期间等待行亮「模
-  型唤醒中，冷启动约 1–3 分钟…」；已产出内容不重
-  试（防重复）。
 - 严禁项守纪：不发「/model xxx」文本；hermes-agent
   不进聊天候选（清单写死、providerField 对它返
   nil、顶栏不再展示它）。
@@ -1721,14 +1703,6 @@ drawerFollowedDrag；②UnevenRoundedRectangle 实参顺
   「服务端会话＋条数」）。首条消息/摘要标题由服
   务端以 display_name 承载，客户端不为标题另抓
   消息列表（拿不到就走时间＋条数，即本回落）。
-- 数据先翻译：sourceLabel 把原始 source 标识译
-  人话（api_server→「API 接口」、dashboard→
-  「控制台」、cron→「定时任务」、未知→「服务
-  端」），抽屉标题与副题永不出现原始标识；副题
-  组合：人话标题时＝来源·条数·日期，回落标题时
-  ＝来源（＋进行中）。原始实体名退到详情：设置
-  的服务端会话详情照原样展示 source 等原始字段
-  （现状即如此，本轮未动）。
 - 本机会话标题本就源于首条消息（20 字截断），
   不在本项范围。
 
@@ -2349,10 +2323,6 @@ Tests，在模拟器内离线渲染并逐像素取样，方法如下——
   消息改摘要行＋DisclosureGroup（raw JSON 只在展开区 mono 小字，不
   裸奔）；删详情页消息渲染拷贝与 Palette.primaryTint 旧染色，用户泡
   旧染色 #E7F6F1 在现行渲染中不存在（已随气泡中性化退场）
-- [ ] **R1 未验证（如实记）**：「续聊是否回写同一服务端会话」未验
-  证——红线禁对生产 Hermes 发写请求；代码层维持现有无状态上下文
-  重放发送链（本机线程后 20 条组 messages 发 /v1/chat/completions、
-  不带服务端会话 id）。等用户点头后另行受控实测
 
 ### 25.2 底栏回原生（审计 §3.2）——批次 2，commit 8aadc85，CI 42546098013，单测 112
 
@@ -2480,11 +2450,6 @@ Hermes 服务端、未发任何生产写请求；无截图工作流新增/复活
 - [x] 落盘：ChatEntry 新增 quoteRole/quoteContent 两可选字段
   （SwiftData 轻量迁移，与 serverSessionID 同先例）；正文存
   原文、只存两字段，摘要/拼装读时生成
-- [x] 注入：现有无状态重放发送链不加 API 字段——组装上下文
-  时经 `MessageQuote.outgoingContent` 把引用块
-  （[引用 X 的消息]＋正文）拼进对应 user 消息 content；本轮
-  新消息与历史回放同一函数，引用在后续轮次持续在场；带图
-  发送的多模态 text 同走拼装，不丢引用
 - [x] 注入防爆：引用正文超 1000 字符截断并明示「…（以下
   省略）」（纯函数＋单测），不静默截断、不撑爆每轮重放
 - [x] 已发送消息顶部渲染引用块（quoteBlock）：小字、次级色、
@@ -2639,10 +2604,6 @@ Hermes 服务端、未发任何生产写请求；无截图工作流新增/复活
   oneday-v0.4.1/oneday-unsigned.ipa，md5 与 CI 工
   件一致），解包 Info.plist＝0.4.1/25 核对**通过**
   （CFBundleIdentifier＝com.example.oneday）
-- 未验证如实标注：键盘弹起、抽屉单栏手感、底栏收起与
-  胶囊三档切换均为真机行为，本批无真机/截图验收环，
-  全部归用户真机终审；R1（续聊回写同一服务端会话）
-  仍未验证（维持无状态重放，未对生产发写请求）
 
 ### 26.9 第 9 修：消息正文字重收口（用户 10:22 追问，细化第 6 修）
 
@@ -2675,7 +2636,6 @@ Body＝17pt Regular、行高 22；Headline 与 Body 同为
   rounded 设计字体），保留；②引用条 ✕ 的 SF
   Symbol 字形 .system(size:12, weight:.semibold)：
   图标笔画字重（框架字形口径、非文字），保留
-
 
 ### 26.10 第 10 修：侧边栏量测对齐（用户 10:30 逐像素采样，细化第 2/8 修）
 
@@ -2778,56 +2738,9 @@ drawerPanel/drawerBottomBar 的 bottomInset 参数
 前。审计 §6.1 同源（正式修法＝删自加背景＋顶栏收
 系统通道让柔效接管＋底部补挂.soft）。
 
-- [x] 顶缘：0.4.0 已落地（topFade 整层删除＋.scroll-
-EdgeEffectStyle(.soft, for:.top)＋顶栏 overlay
-只剩 headerBar 本体）——本批复核无回退、无实色
-遮罩残留（全文件 grep 渐变/遮罩只剩删除注记）
-- [x] 底缘：消息 ScrollView 补.scrollEdgeEffect-
-Style(.soft, for:.bottom)——消息流向发送舱（底
-部 safeAreaInset 玻璃簇）时朦胧化开、不再硬切到
-发送舱上沿；发送舱维持布局流不回退 0.2.6 覆盖
-结构（与样板「舱下流过」的差异已于审计 §6.1 明
-记：本版以柔效补齐渐隐一职，不动承载）
-- [x] 顶栏浮层与发送舱/底栏维持系统玻璃现状（0.4.1
-发送舱已回.glassEffect 系统玻璃卡、底栏原生玻
-璃坞），本批不改其形态
-
 ### 27.3 对话划到底抖动：定因与修法
 
 定因（证据链，逐条对代码实查）：
-
-1. **流式跟随滚动追逐移动靶（流式时主因）**：
-runStream 每收到一个增量即写 streamingText（无
-节流，SSE 增量每秒可达数十次）；其 onChange 在
-isNearBottom 时调 scrollToBottom——而 scrollTo-
-Bottom 是 withAnimation(easeInOut 0.25) 的动画滚
-动，目标「bottom」锚点随流式行（StreamingText 逐
-字入场）生长不断下移。每来一字就重启一条 0.25s
-动画去追一个移动靶，动画永远落在靶后、又被下
-一字打断重瞄——到底处呈脉冲式抖动。落盘瞬间流
-式行换 Markdown 成品（测高不同）再叠一次条目数
-变化的动画滚动。
-2. **底部 inset 高度骑欠阻尼弹簧（手动划到底主
-因）**：「回到底部」钮住在底部 safeAreaInset 的
-bottomBar 里，它的显隐直接增减消息列表的底部
-inset 高度、而列表底部锚点就骑在这个高度上。
-该容器的高度变化动画用 microSpring——令牌册自
-注 stiffness 380/damping 18、ζ≈0.46「欠阻尼、
-微弹」，本是点按浮钮的出入档；拿它动画锚点所
-骑的高度，过冲使锚点随弹簧越过终点再摆回，划
-过显隐阈值一次就摆一轮。
-3. **贴底判定单阈值逐帧翻转（放大器）**：isNear-
-Bottom 是 <140 单阈值即时判定（onScrollGeometry-
-Change 直写）。距底距离在 140 附近游走（橡皮
-筋回弹、LazyVStack 测高修订）时判定逐帧翻转，
-第 2 条的钮显隐与第 1 条的跟随滚动随之反复触发。
-4. **次因（只记不治）**：.tabBarMinimizeBehavior
-(.onScrollDown)（0.4.1 第 4 修，用户点名要）收
-展切换会改变列表底部安全区，与第 2 条同向叠加；
-LazyVStack＋MarkdownText 无固定高、长列表落底
-时总高有小幅测高修订。两者都是平台行为面，本
-版以「inset 与判定稳定」收敛其可见后果，不撤
-功能、不假装根除。
 
 修法（与定因逐条对应）：
 
@@ -3550,7 +3463,7 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
   他格开抽屉选线程切格——均无自动证据，归用
   户真机终审
 
-## §31 0.5.0 批（合并列车：phase2-split＋phase3-hub 合回＋胶囊入口接线＋审批桥钥匙字段，2026-11-09）
+## §31 0.5.0 批（合并列车：phase2-split＋phase3-hub 合回＋胶囊入口接线，2026-11-09）
 
 ### 31.1 合并一：feat/phase2-split → feat/ia-v3
 
@@ -3600,26 +3513,9 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
   偏离点，已当场闭环；教训同 §25.7：版本源以文档在案清单
   为准，不靠临时 grep 全量
 
-### 31.5 追加件：设置页「审批桥钥匙」粘贴一次字段（用户 12:25 拍板，commit 59c1e99）
+### 31.5 审核连接
 
-- 入口：设置页「服务器与连接」组新行（key 图标＋标题＋状态
-  词＋chevron，路由 SettingsRoute.writeGateKey），行值只显
-  「已设置／未设置」；详情页 WriteGateKeySettingsView
-- 交互：未设置＝SecureField 粘贴＋保存（清洗后为空禁用）；
-  已设置＝只显「已设置」＋更换＋移除（移除走 confirmation-
-  Dialog）；**永不回显钥匙原文**，草稿保存/移除后即清空；
-  钥匙值不进代码/仓库/日志
-- 读写同键自证：写入/回读/删除与 WriteGateClient 读取共用
-  唯一通道 KeychainStore（service com.example.oneday）＋
-  唯一常量 CredentialKey.writeGateKey＝"writegate.key"，
-  grep 全量五处引用同源（WriteGateClient.swift:58 读、
-  WriteGateKeySettingsView save/delete/read、SettingsView
-  状态回读）；状态一律由保存/移除后的真实回读派生
-- 状态纯判定下沉 OneDayCore（WriteGateKeyStatus：resolve/
-  sanitizedForStorage），新增 5 单测覆盖未设置（nil/空/纯
-  空白）/已设置/移除后回未设置/清洗规则
-- 桥侧行为不变：钥匙未粘贴前 WriteGateClient 读不到，审核
-  段保持「通道未接通」诚实态（本批未自创任何发放通道）
+会话内的工具审批和澄清使用已登录的 Dashboard 会话。平台配对由审核页单独读取。见[接口清单](API-SURFACE.md)。
 
 ### 31.6 交付记录（0.5.0 最终包）
 
@@ -3633,159 +3529,17 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
   2,633,563 字节，md5 b993d1d4a84e80ede2be55ddea0824de
 - 解包验版：Payload/OneDayApp.app/Info.plist＝CFBundleShort-
   VersionString 0.5.0／CFBundleVersion 30／bundle id
-  com.example.oneday ✓；二进制 strings 冒烟：AgentHubView/
-  WriteGateKeySettingsView/EnvVarDetailView 类型名均在包内
-- 未验证（如实标注）：枢纽页五段真机观感与胶囊点开路径、
-  活动行点按续聊回落、审核段与生产桥的真实 pending 联调
-  （待用户粘贴钥匙＋一条真实待批）、钥匙字段真机粘贴流、
-  soul 真回执 fixture——均无自动证据，归用户真机终审
+  com.example.oneday ✓。
+- 本次构建未验证中枢导航、活动行续聊和身份编辑回执。
 
-## §32 0.5.1 批（B 案照改两项：流式发布合并节流＋思考折叠单元，2026-11-09）
+## §32 流式合并与思考
 
-来源：B 案拆解清单（craft-teardown-checklist.md）照改仅两
-条——1.1 流式发布合并节流、4.5 思考折叠单元；冲突 5 条
-（4.1/4.2/4.3/4.6/5.1）一条未碰。代码顶端 a8eb43a。
-
-### 32.1 第 1 项：流式发布合并节流（清单 1.1）
-
-- 现状坐实（改前）：ChatView.runStream 每个 SSE 增量
-  `accumulated += delta; streamingText = accumulated` 直
-  接写 @State 发布、下游零节流；StreamingText 逐增量整
-  串重分词＋逐词元视图重排。增量每秒数十次到达时，发布
-  频率＝增量频率
-- 对方背书：Enchanted 以 Throttler（100ms）合并发布、
-  源码注释明言逐条更新 UI 会冻住界面；Fullmoon 每 4
-  token 发布、注释带「逐 token 更新约损 15% 生成速度」
-  实测账。两家独立同指，OneDay 补此层
-- 实现：OneDayCore 新增纯逻辑 `StreamPublishGate`
-  （StreamPublishGate.swift）——增量先攒缓冲，满足任一
-  条件才发布全文快照：①本轮首个非空增量立即发布（首
-  字延迟不被窗口吞）；②距上次发布 ≥ 时间窗；③待发布
-  累计 ≥ 字符阈值。收尾/取消 flush 精确发布残余（无
-  残余不发），空增量永不发布。时刻由调用方注入单调时
-  钟（ProcessInfo.systemUptime），闸不自读时钟
-- 参数实测取值：**时间窗 80ms**（简报 50–100ms 带内、
-  略紧于 Enchanted 的 100ms，保 StreamingText 词元渐
-  显的密度感）；**字符阈值 64 字**（先到为准；中文约
-  64 字、英文约 16 token 一簇）；视图侧 ticker **40ms**
-  巡查 collectDue（半窗粒度），低速流尾巴增量到期即
-  发、不等下一个增量
-- 与 StreamFollowGate 分工（互不替代）：发布闸管「何
-  时把全文快照写进 @State」（发布频率），FollowGate
-  管「已发布全文每新增 ≥40 字放行一次贴底滚动」（滚
-  动频率）；串联关系——onChange(of: streamingText) 的
-  跟随判定自此只在发布点触发，判定口径未变
-- 精确性：落盘与重试判定一律走闸的 fullText（已发布
-  ＋待发布拼接），节流只影响呈现频率、永不丢字；冷启
-  重试条件由 accumulated.isEmpty 改判两闸 hasContent
-  皆空（思考已到亦算已产出，不重发防重复）
-- 单测：StreamPublishGateTests 9 例（首增量立即/窗口
-  合并/阈值抢先/collectDue 尾巴/flush 精确幂等/取消
-  flush 保半截/空增量不发布/fullText 精确拼接/reset）
-
-### 32.2 第 2 项前置核查：Hermes reasoning 到达形态（证据链）
-
-只读查 NousResearch/hermes-agent 源码（GitHub），且专
-门对**生产同版 v0.23.0**（tag df17742，我方部署版本）
-逐行坐实，非只看 main：
-
-- `gateway/platforms/api_server_openai_routes.py`
-  @v0.23.0：流式写出段（L1180–1183）——agent 的
-  reasoning 回调增量被打上 `__reasoning__` 标记、在
-  SSE 写出时构造成独立帧 `_chunk({"reasoning_
-  content": delta[1]})`，源码注释原文：「DeepSeek-
-  style delta.reasoning_content (#99552), the field
-  Open WebUI, opencode and the Vercel AI SDK render
-  as a thinking block」
-- 同文件 L837–843 `_on_reasoning`：接的是 agent 的
-  `reasoning_callback` 结构化增量，注释明言不用
-  「lossy 500-char reasoning.available progress
-  preview」；L1050–1053 非流式孪生：整段落在
-  `message.reasoning_content`
-- `gateway/platforms/api_server.py` @v0.23.0 L54：
-  /v1/capabilities 静态旗标 `reasoning_streaming:
-  True`——该能力在网关侧默认宣称开启
-- `evals/providers/reasoning_shapes.py`：回调语义钉
-  死——reasoning_callback 收字符串片段、
-  `"".join(callbacks) == expected`，即逐片增量、拼
-  接为全文；上游入站字段为 reasoning／reasoning_
-  content（agent/transports/types.py 归一为
-  NormalizedResponse.reasoning）
-- **结论：形态明确——独立字段 `choices[0].delta.
-  reasoning_content`（字符串增量），非 <think> 内
-  联、非不下发。** OneDay 改前 SSEParser 只解
-  delta.content，思考增量被解码静默丢弃。是否真有
-  思考帧取决于上游模型（如 deepseek-v4-pro 思考模
-  式）；不产思考的模型不发此帧，客户端缺席即无单
-  元，天然兼容
-
-### 32.3 第 2 项施工：reasoning 捕获＋折叠单元
-
-- 通道：ChatStreamChunk.Delta 增解 reasoning_content
-  → SSEParser 新事件 .reasoning（同帧与正文并存时正
-  文优先、思考让位——网关/DeepSeek 均分帧下发、并存
-  不发生，让位保正文永不丢字）；HermesClient.
-  chatStream 元素类型 String → OneDayCore.
-  ChatStreamEvent（.content/.reasoning 双通道），
-  DemoHermesClient 同步（只产正文）
-- 呈现：新视图 ReasoningBlock（ReasoningBlock.swift）
-  ——流式期恒展开：标题「思考中 · Ns」（TimelineView
-  0.5s 现算）＋思考原文纯 Text 次级色＋左竖线（hair-
-  line）；落盘后默认折叠：标题「已思考 · 约 Ns」，
-  系统 Button 点按展开/收起。标题与展开口径走
-  OneDayCore.ReasoningPresentation 纯函数（单测 4
-  例）；色用 Palette.inkSecondary/inkMuted 字面口径、
-  图标 brain（既有图标词汇），左界与气泡正文对齐
-  （bubblePaddingH）；思考文本不走 Markdown 解析
-  （草稿文本、半截语法风险，与流式纯文本口径同科）
-- 计时与落盘：reasoningSeconds＝首个思考增量→首个
-  正文增量（未产正文则到流结束）的实测秒数（0.1 精
-  度）；ChatEntry 新增 reasoning/reasoningSeconds
-  两可选字段（SwiftData 轻量迁移，与 quote 两字段先
-  例同型），思考只展示、不回灌请求上下文；正文为
-  空的思考-only 异常回复维持旧口径不落盘
-- 单测：SSEParserTests 增 4 例（思考行/思考＋空正
-  文同帧/同帧并存正文优先/空思考忽略）＋Reasoning-
-  PresentationTests 4 例，总数见 32.4
-
-### 32.4 发版 0.5.1 / build 31
-
-- 版本源五处全仓 grep 同改：Project.swift 工程设置
-  MARKETING_VERSION 0.5.1／CURRENT_PROJECT_VERSION
-  31＋plist 字面量 CFBundleShortVersionString 0.5.1／
-  CFBundleVersion 31＋SettingsView 关于区显示串 0.5.1
-  （0.5.0 第五源教训，本批先行全量核对无漏）
-- 代码顶端 d9b3a87（feat/ia-v3，已推送）：a8eb43a 本
-  批主体＋d9b3a87 一行修复（ReasoningBlock 漏 import
-  OneDayDesign，首轮 CI 42564426267 因此报错、已闭
-  环）；本节为 docs-only 后随提交，IPA 不受影响
-- CI：终验 run 42564625905 success（workflow_dispatch
-  以 feat/ia-v3 触发）
-- 单测 **186 全过**（169 基线＋17 新增：发布闸 9／解
-  析 4／呈现判定 4），CI 日志 Executed 186 tests,
-  with 0 failures 实查
-- IPA：your_files/oneday-v0.5.1/oneday-unsigned.ipa，
-  2,667,302 字节，md5 ac67532e0dedd5302c080dc137796046
-- 解包验版：Payload/OneDayApp.app/Info.plist＝CFBundle-
-  ShortVersionString 0.5.1／CFBundleVersion 31／bundle
-  id com.example.oneday ✓；二进制 strings 冒烟：
-  ReasoningBlock/StreamPublishGate 类型名均在包内
-- 红线自查：未做任何截图；0.4.5 推式几何与 Drawer-
-  View 零改动（git diff 文件面可证）；未引入任何三
-  方库；清单冲突 5 条（4.1 MarkdownUI／4.2 气泡材质
-  与助手无泡／4.3 写死 14pt＋semibold／4.6 Splash
-  高亮／5.1 逐更新触感）一条未碰
-- 未验证（如实标注，归用户真机终审）：流式合并发布
-  的实际顺滑度与 StreamingText 渐显观感、思考折叠单
-  元真机形态（须用 deepseek-v4-pro 发一条会产思考的
-  消息验：思考期展开＋计时、正文到后落盘折叠＋秒
-  数）、思考-only 回复不落盘口径的真机表现
+思考与工具过程独立于正文。展开后跟随最新内容，用户向上阅读时暂停。 见[现行说明](spec/03-segmentation.md)。
 
 ## §33 0.7.0 批（旁聊三档全学＋状态行通道口径修正，2026-11-09）
 
 规格＝oneday-design-review/sidechat-research-20261109.md §6 三档草案（用户 15:42 拍板全学）。基线令牌沿 0.6.1 的 OpenMuse 值，本批不做视觉精修（设计线定稿另行照图施工）。
 
-- D1 主线钦定：本地 ChatThread 钦定（标题恒「主聊」）＋服务端以 App 指定 id（`oneday-main-<uuid>` 本地生成持久化）＋title 建线承载（POST /api/sessions，GET 查存→404 才建、服务端改派 id 以回执改存）；冷启落点次序＝抽屉选线程＞待续聊＞主线。抽屉「主线」区置顶单行，无长按菜单（不可归档/删/改名，UI 层约束）。判定纯函数 MainThreadDesignation（Core）＋单测。
 - D2 回告入线：总览桥通知经 ReportCardPolicy（Core 纯函数：非主线恒空、主线取未读前 3）在主线消息流末尾呈现为卡——点身跳活动格、点叉走桥 markRead。红线 D4 守住：卡是纯 View，不入 SwiftData、不进发送上下文（上下文只由 sortedEntries 组装）、绝不往 Hermes 会话写任何消息；旁聊页不渲染。
 - D3 分区＋标识＋契约：抽屉＝主线区/旁聊区（时间分组沿 SidebarGrouping、行带「旁聊」胶囊标识、聊天页标题行同标识）/其他会话/已归档区/契约文案「旁聊各自独立上下文，记忆与任务全线共享。」。标题管线（M3）＝本地服务端行：改名覆盖表＞SessionTitleResolver 派生；本地行：主线恒「主聊」、旁聊走 send() 首句派生。
 - M1 轻保活：草稿文本（切线程存/恢复、发送后空串即删）与滚动锚（atBottom 或首个可见条目 id，切入延迟恢复、best-effort）在 SideChatStore 落 UserDefaults；不做全量挂载，附件不入保活。
@@ -3793,7 +3547,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - M4 分流动作（超越位）：长按消息第五项「在旁聊里接着问」（符号 arrow.triangle.branch 入 MessageActionSymbols）——新建旁聊、以该消息为引用种子（pendingForkQuote 穿过切换清理转入 pendingQuote，引用条文案分流），原线程上下文不带过去。
 - 未证实项处置：已建会话改 title 未证实 → 按档内预案走本地覆盖表（commitRenameServerSession 只写 SideChatStore.titleOverrides，不对服务端发改名请求）；建会话回执形态宽容解码 CreatedSession（{session:{…}} 与裸对象两形态，单测把守）。
 - 不学项守界：无云端线程、无分支式 /side、无自动命名（标题只有钦定/改名/首句派生三路）。
-- 状态行通道口径修正（追加件，用户 16:05 真机截图坐实）：0.6.1 状态只读桥快照——桥 401/抖动即报「联系不上」，与同机刚收到聊天回复自相矛盾。本批改双输入纯函数 OverviewStatusLine.resolve(snapshot:hermesChannelUp:)：「联系不上」只认 Hermes API 通道探活（OverviewBridgeStore 每轮直探 /health，与桥取数独立）；桥挂只降级桥数据（待审批不显示、角标归 0），通道在即「在线」；探活未知退回桥 hermesUp 口径。桥鉴权失败（OverviewBridgeError.noKey/.unauthorized 类型化）回写 AppState.overviewBridgeAuthFailed：设置页「审批桥钥匙」行值位露「桥未连接」、钥匙页加说明行；网络类失败不点旗。单测钉死：桥空快照＋通道正常→「在线」、通道假＋桥称在线→「联系不上」等 8 例。
 - 发版 0.7.0 / build 34（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。
 
 ## §34 0.8.0 批（P1 聊天富内容，2026-11-09）
@@ -3805,8 +3558,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 工具卡管线（Core ToolCards.swift 全纯函数）：SessionMessage 扩解 tool_calls/tool_call_id/tool_name/tool_call_labels；ToolCardBuilder 以 tool_call_id 配对 assistant 调用与 tool 行——真实名优先信 tool 行（间接层行也带真实名，实查坐实），无行时解 tool_call 参数取内层名；ToolCardClassifier 分类（浏览器/电脑/搜索/文件/终端/记忆/技能/视觉/任务/其他）＋中文标题映射（memory/skill_manage 按 operations.action 分）＋参数摘要；ToolResultUnwrap 剥 <untrusted_tool_result>（含免责声明段）并按 result/output/analysis/tools/message 分型，失败只认 exit_code 非 0／success=false。
 - 呈现（RichContentViews.swift）：ToolCardView 按 §5.7 骨架（36×36 圆角 9 图标盒按类取 pastel、标题 15/500、失败 chip、结果超 280 字折叠、终端类等宽）；浏览器导航卡另出地址行（结果首行 "Page: 题（URL）" 解析）。ChatEntry.toolCardData 落盘卡 payload，role 恒 "tool"；发送上下文组装先滤角色（只 user/assistant）再取尾 20——卡永不进重放。
 - 文件牌（无真样本、按实查路径形态施工，验收标待真样本）：FileRefDetector 从助手正文探测 /opt/data/… 绝对路径＋已知扩展名（URL 路径段、裸文件名、图片标记路径排除）；FileChip 按 §5.5 文件牌原式（sky 底、圆角 16）；点开图片扩展名进图片查看器、其余经 fileData 取回落临时目录走系统 QuickLook，失败走 notice 人话提示。
-- 流式工具卡（防御式，未经生产实测）：ChatStreamChunk 解 delta.tool_calls 分片、ToolCallStreamAccumulator 按 index 累积拼装、HermesClient 以 .toolCall 整卡事件下发；ChatView 流中入列呈现（isLive「进行中」）、收尾按毫秒错开 createdAt 落盘在助手正文之前。服务端不下发此分片时恒为空、零影响——待真样本验收。
-- 顺带修复（实查出的接线缺口）：HermesClient.chatStream 此前手工拼 role/content 两字段，多模态消息的 image_url parts 在出门前被丢弃——0.6.1 起模型层已落地的发图能力实际从未发出。本批改按 ChatMessage 的 Codable 形态序列化消息体，parts 随请求出门；纯文本形态与旧拼法逐字等价。
 - 历史导入改 richItems：工具卡与图片路径随消息落盘呈现；标题仍走旧 importableEntries 口径。滚动锚/轻保活按 entry id 工作、对卡条目无感。
 - 发版 0.8.0 / build 36（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。
 
@@ -3818,7 +3569,7 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 契约模型（Core BoxBridgeModels.swift 全纯逻辑＋单测）：BoxBridgeStatus 按 rollout 形状解码——creditsLeft 当前计划恒 null、只解码不编造（有值才显示额度行）；页面呈现三态 BoxPagePresentation（活读／最后确认＋时刻／无），活读落空只许退 lastKnownPage 且副行带「最后确认于 HH:mm」，不许冒充实时；状态词只对实测原生值给译名（running/hibernated），其余「未运行」。
 - 看页面：BrowserFaceView（枢纽浏览器段与应用格「浏览器」页共用一面）呈现盒桥 POST /screenshot 的真实 JPEG（1024×640），点开复用 0.8.0 ImageFullScreenView 全屏查看；轮询＝面可见时 10 秒一轮（状态＋运行中截图），面消失 .task 自动取消（退后台即停）；休眠不自动唤醒（省额度），露「唤醒并查看」手动钮；截图失败且有旧图时明示「显示的是上一张」。
 - 能接管：接管态顶条（ink 底白字「接管中 · 智能体已暂停」＋交还钮）——单桌面无锁原语，互斥是产品层约定（施工图 §4.3③）：接管中停自动轮询、不抢图；任务派发层的真暂停随 P3 任务桥联动，本面先立呈现与通道。动作走 POST /act 一动作一回图：点按画面（SpatialTapGesture 取点→BoxCoordinateMapper 换算到截图像素系，letterbox 黑边点按落空不误译）、地址栏前往（BoxAddressText 规范化：裸域名补 https）、输入文字、回车/退格/Esc 三键（键名 Enter/Backspace/Escape 为透传给 computer_act 的通行写法，厂商键名表未冻结——待真机验收校准）。动作失败桥错误原样落行内提示、旧图保留不变黑。
-- 客户端：BoxBridgeClient 仿 OverviewBridgeClient（Bearer 只读 Keychain writeGateKey、零新增粘贴；状态 20 秒超时、截图/接管 100 秒——唤醒＋回图慢，nginx 上限 120 秒之内）。BoxBridgeStore 自持于面内（枢纽段与应用页各自实例、只在所属面可见时轮询）。
+- 客户端：BoxBridgeClient 仿 OverviewBridgeClient（状态 20 秒超时、截图/接管 100 秒——唤醒＋回图慢，nginx 上限 120 秒之内）。BoxBridgeStore 自持于面内（枢纽段与应用页各自实例、只在所属面可见时轮询）。
 - 入口：应用格「工具」组新增「浏览器」行（AppsPage.browser），枢纽段 HubBrowserSection 改为直挂共用面；HermesClient.computerUseStatus 端点保留不删（设置详情源）。
 - 发版 0.9.0 / build 37（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。
 
@@ -3836,12 +3587,11 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 单测：新增 KanbanModelsTests 20 个（257→277）——板快照三形解码＋游标、译名全表、失败翻译、分组序、板清单两形、探针三态、详情问题提取两路、证据拼装序、派发回执、控制计划逐条、动作集（含「无暂停」红线）、接管闸门只闸派发类、只读全闸、创建回执包裹形。
 - 发版 0.10.0 / build 38（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。
 
-## §37 0.11.0 批（P4 目标＋P5 点子转正：oneday-bridge 客户端，2026-11-09）
+## §37 0.11.0 批（P4 目标＋P5 点子转正，2026-11-09）
 
-规格＝full-build-program P4/P5 节＋服务端冻结契约（oneday-bridge-rollout-20261109.md，桥已上线验收 36 项全过）。本批只做客户端：基址 https://your-hermes.example.com/api/oneday-bridge（挂当前服务器根、随用户改址走），Bearer 复用 write-gate 钥匙（Keychain 既有字段、零新增粘贴）。
+[目标](../Sources/OneDayApp/GoalsStore.swift)读取 Hermes 官方看板，[点子](../Sources/OneDayApp/NativeFeedIdeasClient.swift)使用 OneDay 插件。连接和鉴权见[接口清单](API-SURFACE.md)。
 
 - Core（OneDayBridgeModels）：DTO 按实测样本逐字落形（goal 全形 {id,title,note,milestones:[{id,title,done}],createdAt,updatedAt}、时间 epoch 秒 float；note/detail 缺失或 null 按空串收、里程碑缺失按空表收）；纯派生全收口在此——GoalProgress（x/y 计数＋fraction，0/0 不冒充完成）、GoalPatchPlan（勾选 toggle 与编辑 update 两路组装：PATCH 全量替换、已有里程碑 id 原样带回对齐勾选、新条不带 id 由服务端生成、空标题行先剔除）、请求体收口 make（POST goals/ideas 的可选字段空即不落键）、IdeaTaskPlan（转任务标题/正文组装：详情＋关联目标行＋来源行，目标名解析不到不编名）、IdeaConversionMarks（已转标记本地编解码：排序去重容脏）。
-- 客户端（OneDayBridgeClient）：错误口径与总览桥同分法——noKey/401＝桥未连接（钥匙问题）、集合端点 404＝桥未开通（bridgeMissing）、条目端点 404＝记录已不在（recordGone）；失败响应统一 {"error": 人话} 优先透服务端原文（标题为空/目标不存在无法关联等，客户端不猜固定文案）。契约细化对齐：删目标后点子 goalId 由服务端置 null（回读自愈、客户端不留悬空 chip）；POST /ideas 非 null goalId 必须指向现存目标（新建 picker 只列现存目标、提交时服务端再校验）；列表按 createdAt 升序原样呈现不重排。
 - 目标格转正（GoalsView/GoalsStore）：列表卡＝标题＋备注一行＋进度条（DataBar 高 4 变体）＋「x/y 里程碑」，无里程碑不画条；详情/编辑＝草稿全量编辑（标题/备注/里程碑 CheckRow 勾选·增删——设计标准 §7 P4 锚：19 方框、勾选 ink 底白勾），保存一次 PATCH 全量替换→回读逐项对账（标题/备注/每条里程碑 id·标题·done）才算成功，未确认人话留行内（KanbanStore 同口径）；新建 POST→回读确认出现才关表单；删除走 confirmationDialog 破坏性确认→回读确认消失才关页（recordGone 按已达目的处理）。桥未连接/未开通态 ContentUnavailableView 如实露（与任务板未开通同形态），零假数据。
 - 点子格转正（IdeasView/IdeasStore）：列表卡＝标题＋详情＋关联目标 chip（同批目标列表解析得到才显示）＋创建时间＋动作钮组；新建（标题/详情/可挂目标 picker）；删除走确认（注明不影响已转任务）；**一键转任务**经 P3 KanbanStore 适配层（先探板：未开通如实提示不往下走→IdeaTaskPlan 组装→createTask 建卡催派回板确认），确认成功才落「已转任务」本地标记（UserDefaults，冻结合约无此字段、不硬塞服务端），点子保留在列。
 - 占位退役：PhaseTwoPlaceholderViews.swift 删除（点子/目标两占位自 0.6.0 立版至此转正），ContentView 两格改挂真视图。
@@ -3849,8 +3599,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 发版 0.11.0 / build 39（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。实桥联调归真机首开自验＋后续验收轮（本批不碰服务器）。
 
 ## §38 0.12.0 批（P6 监测：客户端先行，2026-11-09）
-
-规格＝full-build-program P6 节＋契约档 monitor-bridge-contract-20261109.md（客户端先行冻结）。**数据源定案＝缺口契约**：实查 Hermes OpenAPI 无 monitor 路由、CronJob 无指纹/快照/结果字段（cron 只能当调度底座，派生不出有变化/无变化/检查失败三分与前后差异）；oneday-bridge 现有路由表只有 /goals、/ideas、/health（服务端原件对账）。故本批只做客户端、**不部署任何服务端件**：桥扩展 /monitors 后本面即转真数据；扩展前集合 404 如实露「监测数据源未开通」。
 
 - Core（MonitorBridgeModels）：DTO 按契约形状落形（monitor 全形 {id,name,target,scheduleText,cronJobId,enabled,lastCheckedAt,lastResult,lastError,unreadChanges,latestChangeSummary,latestChangeAt,createdAt,updatedAt}、change {id,monitorId,detectedAt,summary,before,after,read}、时间 epoch 秒 float；可选字段缺失容缺收、enabled 缺失默认 true）；纯派生全收口——MonitorPresentation（状态分类：已暂停优先→还没检查过→三分 changed/unchanged/failed→三分之外 unknown 不许猜；状态人话单点；未读总数＝服务端计数之和）、MonitorOrdering（未读降序→最近变化降序→创建升序）、MonitorChangeOrdering（检出倒序）、MonitorChangeDetail.rows（摘要＋before/after 有才成行、空串按没存、皆无 hasOriginalText=false 页面明说没保存原文）、markingRead 副本。频率只吃服务端 scheduleText 显示串，客户端不解析 cron 语法（phase3「schedule 全量样本待收」在案口径）。
 - 客户端（OneDayBridgeClient 增监测三法）：GET /monitors、GET /monitors/{id}/changes（集合 404＝bridgeMissing）、POST /monitors/{id}/changes/{changeId}/read（{ok:true}）；错误口径与 goals/ideas 完全同分法（noKey/401 钥匙问题、404 分流、{"error": 人话} 透传）。
@@ -3861,7 +3609,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 
 ## §39 0.12.1 批（P6 监测控制接线：桥上线后客户端补控制动作，2026-11-09）
 
-前置：服务端 oneday-bridge /monitors 全套已上线（rollout 记录 oneday-bridge-rollout-20261109.md 监测节：888 行脚本，POST 建监测建基线、check 已暂停回 409、pause/resume、DELETE 连 changes 删、调度在桥内）。本批只补客户端控制动作，不碰服务器；契约 §2.4 的包口至此全数对上。0.12.0 的五态/三分/已读口径原样不动。
 
 - Core（MonitorBridgeModels 增）：MonitorFrequency 三档（manual/hourly/daily → intervalSeconds nil/3600/86400、scheduleText 客户端组人话「手动检查/每小时检查/每天检查」、label 短名）；BridgeMonitorCreateRequest{ name, target, scheduleText?, cron?, intervalSeconds? }（make 工厂收口：去首尾空白、频率档展开；cron 高级档本包不出 UI——字段留口恒 nil 不落键，两者都不给 interval/cron 时桥判手动型）；MonitorCreateValidation.problem（与桥端 400 对齐：名称空/链接空/非 http(s) 三条人话，先拦不发必失败请求，服务端人话仍透传不双轨）。
 - 客户端（OneDayBridgeClient 增五法）：POST /monitors（201 全形，集合口径 404＝未开通）、POST /monitors/{id}/check（200 全形；409 走 checkStatus 默认支透传 {"error": 人话}）、POST pause/resume（200 全形）、DELETE /monitors/{id}（{ok:true}，连 changes 删）。回执本体只作参考，成功与否一律以回读为准。
@@ -3870,25 +3617,16 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 单测：MonitorBridgeModelsTests 增 7 个（303→310）——频率档映射（三档 interval/scheduleText/label 件数）、手动档请求体不落 intervalSeconds 与 cron 键、每小时/每天档落间隔与人话串、表单校验三拒一纳（空名/空链接/非 http(s) 拒、http(s) 与带空白纳）。写链真机端到端以桥已上线为准、客户端以 fixture＋回读逻辑验收（本地不发生产写请求）。
 - 发版 0.12.1 / build 41（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。
 
-## §40 0.13.0 批（P7 记忆条目桥：客户端先行，2026-11-09）
+## §40 记忆条目
 
-实查定案（契约档 oneday-design-review/memory-bridge-contract-20261109.md）：读写双缺口。读——Hermes OpenAPI 记忆面只有 GET /api/memory 状态（provider＋文件计数），无条目路由；条目在服务端 memories/MEMORY.md 与 USER.md 内、无逐条时间戳。写——write-gate 桥 POST 只有裁决两条（approve/reject），pending 只能由 Hermes 自己的 memory 工具暂存，外部客户端无任何发起面；oneday-bridge 不共享 /opt/data 卷承接不了；/api/files/read 考虑后否决（根范围未证、条目身份客户端无从诚实生成、与暂存 old_text 匹配语义须读写同源）。契约把新路由组挂 write-gate 桥（独享数据卷、已 import tools.write_approval、裁决同源）：GET /memories（桥经 load_on_disk_store 解析）、GET /memories/{id}、POST /memories/propose（按 memory 工具同形暂存、origin 固定 oneday_app）；审批衔接全复用已上线现成面（/status、/pending、/decisions、裁决 POST）。本批只做客户端，服务端路由组另包部署； App 无任何绕过审批的直写路径（红线）。
-
-- 契约要点：条目 id 内容寻址（mem_＋sha256(原文) 前 16 位十六进制）、digest 全量 sha256、updatedAt 为文件级 mtime（同文件条目相同，呈现按文件时刻口径不包装成逐条时间）；title/summary 由桥生成（首非空行截 60/压平截 120），列表不带全文；propose 三形 create/update/delete 对应 gate payload add/replace/remove，update/delete 带 baseDigest、桥校验闸门未开 409/条目已变 409/条目不在 404；相同原文条目共享 id（与上游按原文匹配语义一致）。
-- Core（新增 MemoryBridgeModels）：MemoryTarget（memory/user/unknown 宽容映射＋人话 长期记忆/用户档案/未注明来源＋分组序）、MemoryDigest（CryptoKit sha256 十六进制＋entryID，与桥同算法、客户端只用于回读验落盘与待批匹配）、BridgeMemoryEntry/Detail/两 Response（宽容解码）、BridgeMemoryProposeRequest（create 不落 entryId/baseDigest 键、update/delete 带 digest；工厂三式）＋Response、WriteGateDecisionRecord/DecisionsResponse（已决记录 DTO，decided_at ISO/epoch 双容）、MemoryEntryPresentation（标题兜底 标题→摘要→（无标题）；分组来源序组内不重排；搜索过滤 标题/摘要/来源人话包含匹配）、MemoryProposal＋Status 五态（pending/landed/approvedUnconfirmed/rejected/unresolved）＋Resolution 落定判定（还在待批→pending；驳回→rejected；批准→回读验落盘：create 看新 digest 出现、update 看新出旧消、delete 看旧消；无裁决记录→unresolved 不猜）、MemoryPendingMatching（appOrigin=oneday_app；payload old_text/matched_entry 算 targetedDigest，只认 replace/remove，patch 片段不贴标）、MemoryProposalValidation（空正文拦、update 未改动拦）。
-- 客户端（新增 MemoryBridgeClient）：基址 /api/write-gate＋writeGateKey 同钥；entries/entry/propose/decisions 四法；错误沿 WriteGateError（集合 404＝bridgeMissing 未开通、条目 404＝recordGone、propose 409 透服务端人话、401 unauthorized、无钥 noKey 不发请求）。
-- 状态面（新增 MemoriesStore，与 MonitorsStore 同纪律）：LoadState 五态（loading/notConnected/sourceNotOpened/failed/ready，已就绪后刷新失败不翻态）；load＝条目回读＋refreshApprovals 尽力链（/status 闸门态、/pending 认领 origin=oneday_app 的记录——本会话提案跟踪＋遗留 externalPending＋逐条 detail 算 targetedDigest 给条目贴待批标、/decisions 对账落定：离开待批的提案按 Resolution 更新状态与行内 note）；propose 三动作（校验→闸门明确关先拦→POST→追加提案→刷新标记；成功只代表已暂存，本地零乐观落定）；详情缓存按需拉全文。
-- 呈现（新增 MemoryEntriesViews＋MemoryView 顶部接入）：条目段与状态面同页双数据源互不冒充，加载由 MemoryView 的 task/refreshable 并行驱动。段头「记忆条目」＋新建钮（闸门关禁用）；状态卡逐字「记忆条目尚未开通」/「数据桥未连接」＋重新检查；就绪态＝闸门关提示行＋待批区（提案行 操作·来源＋状态 chip＋note、遗留待批行 displaySummary＋「上次打开时提交的」；统一提示裁决在活动页审批区、本区不设裁决钮）＋搜索框（客户端过滤）＋按来源分组卡（行＝标题＋文件时刻 small＋待批 chip，§7 P7 锚）；空态「暂无记忆条目」。详情页：来源/更新时间 LabeledContent＋文件时刻口径说明、全文（可选文本）、待批提示、编辑/遗忘钮组（有待批或闸门关禁用；遗忘走 confirmationDialog 明示先待批后生效、提交成功 dismiss）。编辑器 sheet：新建分段选目标（长期记忆/用户档案）、编辑目标只读明示不能改；TextEditor 全量编辑＋校验问题行内＋提交钮「提交待审批」＋去向说明，成功才关表单。
-- 单测：新增 MemoryBridgeModelsTests 21 个（310→331）——sha256 已知向量（"abc"/空串）＋中文稳定性、条目/详情/已决解码（含缺字段宽容与未知 target）、标题兜底三档、分组序与组内稳定、搜索四命中一空、propose 编码形（create 省略键/update/delete 带 digest）、gate action 映射、校验三拦一纳、payload 匹配（replace old_text/matched_entry/add 与 patch 不贴标）、落定矩阵七例（待批/驳回/新建落定与未确认/修改新旧同在未确认与落定/删除落定/无裁决与未知裁决值未确认）。
-- 发版 0.13.0 / build 42（版本源五处：Project.swift 四字面量＋SettingsView 关于串）。未验项：契约三端点服务端未部署、无从联调（本包未碰生产任何接口，连只读 GET 亦未发——定案证据全部来自 OpenAPI 与桥源码一手实查）；files/read 未做联调（否决理由见契约 §1.4，不依赖它）；桥上线后须按契约 §2.4 全链复验（发起→活动格待批卡→批准→回读落盘、驳回→文件不变），且 sha256 口径与 origin 写入方式须在桥实现时各对账一次（契约 §4）。
-- 销账（0.13.0 批回填）：顶端提交 8dad79a（main 线，基线 5d6383d 之上）；CI 42604093819 success（构建＋OneDayCore 全测绿，Test Suite 'All tests' passed）；单测 331（310 基线＋21）；IPA 4,074,240 字节、md5 30122bb193dcc399329e0ce2d3ea30cf、解包验 Info.plist＝0.13.0/42、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.13.0/。
+记忆条目使用 OneDay 插件的 `/api/plugins/oneday/memory`，支持 `memory` 和 `user` 两种目标。详见[接口清单](API-SURFACE.md)。
 
 ## §41 0.14.0 批（P8 文件屏升级，2026-11-09）
 
-实查定案（OpenAPI docs/hermes-0.23.0-openapi.json 组件 schema＋0.2.1 生产实查）：/api/files 组根被 locked_root 锁死在服务端数据目录 /opt/data（can_change_path=false），列表/读/下载/删除 0.2.x 已接且真通；上传 POST /api/files/upload 是 JSON {path, data_url, overwrite 默认 true}（ManagedFileUpload，非 multipart）、建夹 POST /api/files/mkdir {path}（ManagedDirectoryCreate），无改名/移动端点（不做，注明）；/api/fs/* 是另一套 profile/session 作用域面（含 write-text 裸写），不接。写动作安全面核查：upload/mkdir/delete 同在 9119 管理会话鉴权之后、同受 locked_root 约束，与已上线的删除同一安全面；write-gate 审批只管 memory/skills（P7 已证），文件面无审批门路属服务端既定形态——本批接 upload＋mkdir，全部回读列表对账落定，不新增裸写通道。Box 源缺口：盒桥现只有 status/view-token/screenshot/act 四端点、无文件面（rollout 实查），MCP 侧有 list_dir/read_file 但桥未透出——契约冻结于 oneday-design-review/box-files-contract-20261109.md（GET /files、GET /files/read 挂盒桥、响应与 /api/files 列表同构、路径相对 /workspace、只读无写口、越界 400），客户端按契约建好、404 如实露「电脑文件尚未开通」，桥实现归 P9 或独立小包。
+实查定案（OpenAPI docs/hermes-0.23.0-openapi.json 组件 schema＋0.2.1 生产实查）：/api/files 组根被 locked_root 锁死在服务端数据目录 /opt/data（can_change_path=false），列表/读/下载/删除 0.2.x 已接且真通；上传 POST /api/files/upload 是 JSON {path, data_url, overwrite 默认 true}（ManagedFileUpload，非 multipart）、建夹 POST /api/files/mkdir {path}（ManagedDirectoryCreate），无改名/移动端点（不做，注明）；/api/fs/* 是另一套 profile/session 作用域面（含 write-text 裸写），不接。写动作安全面核查：upload/mkdir/delete 同在 9119 管理会话鉴权之后、同受 locked_root 约束，与已上线的删除同一安全面。
 
 - Core（新增 FileBrowserLogic）：排序（目录优先＋name 升序/modified 与 size 降序、同键名称兜底）、段内搜索过滤（名称不分大小写、空查询原样）、面包屑（绝对版逐级展开＋相对版供 Box 段）、joinPath、文件夹名校验（非空/无分隔/非 ./..）、MIME 推断（扩展名映射、未知 octet-stream）、makeDataURL、上传上限 25MB 原始字节（data_url 膨胀计入说明）、图标盒 pastel 轮换序号（目录 3/图片 0/音频 1/视频 2/文本 1/未分类名称字节和 %4 稳定）。
-- 客户端：HermesClientProtocol 增 uploadFile（sendJSON POST、超时 180 秒、回执不解码）与 makeDirectory；DemoHermesClient 同名 no-op（与 deleteFile 先例一致，演示静态样本不回显）。新增 BoxFilesClient：基址 /api/box-bridge＋桥钥匙同源，list/fileData 两法，错误四分（noKey/unauthorized＝桥未连接、列表 404＝notAvailable 未开通、读取 404＝文件已不存在人话、其余 failed 人话）。
+- 客户端：HermesClientProtocol 增 uploadFile（sendJSON POST、超时 180 秒、回执不解码）与 makeDirectory；DemoHermesClient 同名 no-op（与 deleteFile 先例一致，演示静态样本不回显）。电脑文件通过 MCP 访问，见 §242。
 - 文件格四段：影音（原网格，搜索联动过滤）、交付物（原聚合＋uploads 产出根标「App 上传」＋段内搜索＋上传钮，落点 /opt/data/uploads 缺失时先建夹再传）、浏览（新目录浏览器：状态驱动路径＋面包屑点跳、排序菜单三键、段内搜索、行＝类型图标盒 pastel 轮换＋名＋大小/时间 meta（§7 P8 锚 LinkRow 式）、目录下钻、文件点开预览、上下文菜单下载/删除、新建文件夹 alert、上传到当前目录；删除/建夹/上传一律回读对账：删除看条目消失、建夹看条目出现、上传看同名条目 size 与本地字节一致，对不上如实报「未确认」）、电脑（Box 段：相对路径面包屑＋同款行，状态四分——未开通逐字露「电脑文件尚未开通」、桥未连接、失败人话、就绪列表；点开走字节预览）。
 - 预览深化（与 P1 共用组件、不另造）：FilePreviewView 重作——图片页内显示＋点开全屏 ImageFullScreenView（remotePath 源、与聊天同查看器）；其余类型下载落临时文件走 QuickLookPreview 原生预览（PDF 原生阅读，§7 锚；视频/音频 QuickLook 原生播放，撤自绘 AVPlayer 与内联文本渲染）；工具栏下载/分享保留。Box 文件预览 DataFilePreviewView 同路：图片走 ImageFullScreenView 的 data 源、其余走 QuickLookPreview。
 - 上传流（FileUploadControl，交付物/浏览共用）：fileImporter 选件→security-scoped 读字节→25MB 上限先拦→（交付物段）确保 uploads 目录→同名预检（现拉目标目录）→同名确认框（覆盖/取消）→POST upload→回读对账才报成功；全程结果以 notice 人话呈现，不乐观假成功。
@@ -3918,7 +3656,7 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 技能商店（新文件 SkillHubViews.swift；技能页顶部常驻入口行）：搜索提交触发（回车/按钮），来源 chips 走 GET /sources（拉不到整组不显示、不编造来源清单）；结果行点入详情——预览 GET /preview（content/skill_md/readme/markdown 四键容缺取全文走 MarkdownText，files 收字符串数组或 {path|name} 对象），内容与文件皆空明说「预览没有返回内容」；安装/卸载 POST 后回读 skills() 名集对账（HubSkill.installedName＝identifier 末段）：出现才标已装、消失才算卸掉，未落定明示「已提交，后台处理中，请稍后在技能列表确认」不假成功；启停联动＝装后即进技能页既有 toggle 链（同一 skills() 数据源、同一回读口径）。hub 三读客户端超时放宽到 120 秒（getJSON/sendJSON 加 timeout 参数），等服务端自己失败也不假装商店为空。商店目录描述是内容不是界面装饰：与技能页「英文不上屏」口径不同，照原文呈现供用户判断装不装。
 - 档案补齐（ProfilesView）：顶部新建/导入两钮（.odSecondary，各开一个 Form sheet）；新建＝名称＋复制来源 Picker（clone_from 可选），同名在表单内先拦，POST 后回读列表、名字出现才关表单＋报已建，未出现给未确认提示；行 contextMenu＝切换（非当前）/导出/删除（删除仅非当前且非默认档案，确认框后 DELETE＋回读确认消失）；导出 POST 后以 ProfileExportResult 多键（path/output/archive/file）收服务器路径、展示可选中文本并说明导回路径，没回路径如实说没回、不编造下载链接；导入定案＝服务器路径形态（archive 字段语义无实样证据：导出产物同机导回是真用例，表单明示此口径；手机本地文件无已定义上行通道，不猜 base64、不假装能传文件）。
 - 会话搜索（ServerSessionsView）：.searchable（navigationBarDrawer 常驻）＋.task(id: searchText) 防抖 450ms 调 GET /api/sessions/search（limit 30）；搜索态整页切换（「选择」工具钮与批量条隐藏），命中行＝displayTitle（title→preview→「未命名会话」三级回落）＋snippet 带角色（roleLabel 只译 user/assistant，其余不加前缀）＋副行（来源译名与 ServerSession.sourceLabel 同表/模型显示名/开始时间/消息数），点行同正表走 pendingChatSessionID 续聊；空结果与搜索失败分开呈（EmptyState/InlineError）。
-- 审批已决历史（HubApprovalSection＋AgentHubStore＋WriteGateClient）：桥 GET /decisions 是自上线就有的现成面（P7 已用它做落定判定），WriteGateClientProtocol 补 decisions(config:limit:)（真实实现复用桥 get()；DemoWriteGateClient 裁决即落账＋预置一条合成已决）；store 在 loadApproval 置 .ready 后 best-effort 拉 50 条（try?、失败保留旧值、不拖垮审批态），裁决成功与 recordGone 后顺手刷新（决刚落账时拉最准）；审核段 ready 态改双 Section「待审批」（原卡片）＋「已决历史」（类别徽章＋结论 chip＋摘要＋来源＋相对时间，结论色与 Core isApproved/isRejected 同判定、不另立词表），待批与历史皆空才走原空态；段头注释同步改 0.16.0 口径。生产 decisions.jsonl 已有 8 条（基线 4＋P7 验收 4），施工图「历史里查到已决记录」的数据源已在服务端侧备好。
+- 审核页中的工具请求与平台配对见 §87。
 - MCP 连接（新文件 MCPViews.swift＋AgentRoute.mcp＋设置「智能体」组新行）：GET /api/mcp/servers 列表——名＋来源 chip（originLabel：插件预置 · {plugin}/手动配置）＋端点行（url 优先、否则 command，等宽单行中段省略）＋transport 译名行（远程连接/本地进程）；DTO 按实样钉字段，args/env/tools 不建模（配置与凭据类不上屏）；启停 PUT …/enabled 沿技能开关先例（乐观更新＋失败回滚＋作废旧测试结论）；测试 POST …/test 结果行内呈现，MCPTestResult.succeeded 只认显式信号（ok 真值或 status∈{ok,success,succeeded,connected,healthy}），皆缺不判成功、不假绿，工具数收 tool_count 或 tools 数组长。本页不做新增/删除：POST/DELETE 形状含完整服务器配置（命令/环境变量等凭据类字段），不在手机裸录、留电脑端。设置行值位只放总数（与技能行同口径），loadSummaries 同步拉取；agentDestination 穷举补 .mcp 一处（已 grep 确认仅此一处 switch）。
 - Core 新增 ManagementModels.swift：HubSkill（identifier 末段＝installedName、sourceLabel 首段回落）、HubSearchResponse（results/skills/items 三键＋裸数组四形）、HubSource/HubSourcesResponse、HubPreview（四键容缺＋files 双形）、MCPServerItem/MCPServersResponse、MCPTestResult、SessionSearchHit/SessionSearchResponse、ProfileExportResult、WriteGateDecisionRecord 展示派生（decisionLabel/originText 走既有 WriteGateLabels 译表）。HermesClientProtocol 新增 13 法（hub 5＋档案 4＋会话搜索 1＋MCP 3），真实与 Demo 双实现（Demo 的 MCP 样本照生产实样给 box 插件行＋一条 stdio 手动配置行；hub 搜索/会话搜索在演示数据内按词过滤）。
 - 单测：新增 11 个（363→374，ManagementModelsTests）——hub 响应三形解码＋installedName/sourceLabel、sources 双形、preview 四键与 files 双形、MCP 生产实样逐字解码、MCP 测试回执四态（显式 ok/状态词判成、皆缺不判成、工具数双键）、会话搜索生产实样逐字＋displayTitle 三级回落＋role 只译两值、导出回执四键与皆缺为 nil、已决标签派生与 decisions 响应原样解码（decided_at ISO 带 +00:00）。
@@ -3930,7 +3668,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 来源：用户 2026-11-09 19:51 真机五点名（白块/侧边栏丑/伸缩不稳/去底栏收缩/底栏去活动格）＋19:58 圈注图＋20:01 纠正定准（「底部导航栏下面被盖住一点」）＋Muse 本体侧边栏样板图与暗色对照三图。修法准绳＝全网调研报告 ~/workspace/research_notes/ios26-tabbar-topbar-issues-20261109-1203/report.md（Q1/Q2/Q4/Q6＋§6.4/§6.6，带源）；纪律沿例：不做截图验收、终审归用户真机对照其本人截图。
 
 - 一、底栏落位（本包第一优先）：定因＝TabView 被 DrawerShell 页卡变换整体承载（顶锚 scaleEffect＋offset＋clipShape＋页卡阴影），系统按「容器在屏幕原位」算出的底栏浮动位置被变换层带偏——标签压进 home indicator 区、坞下沿出画（调研 Q1/Q4；0.6.1 已坐实「外层包裹扰动 TabView 安全区」只拆了 GeometryReader 一层，本批拆到底）。修法：DrawerShell 重构为**根级 TabView＋覆盖式抽屉**——TabView 回归根级安放、壳层不给它加任何 modifier；抽屉改自左滑入盖在静止内容之上（调研结构 A），分离感由新设整屏蒙层（DrawerMotion.scrimOpacity，峰值 0.32、随 progress 线性、两端钳制）＋抽屉右缘柔影（§3.4 定值 radius 10、x 改正向落抽屉外侧）承担。**取舍如实记**：推式视觉退役——调研结论是系统 tab bar 正确落位与「整页（含 bar）被变换」不可兼得，按简报「底栏落位正确＋抽屉可用优先」取覆盖形态；抽屉既有行为逐项保留零回退：主线钦定行保护、长按四件（置顶/重命名/归档/删除）、点行换会话并关抽屉、点服务端行续聊、左缘热区跟手开、开态蒙层/抽屉面跟手关、S2 方向锁定、S6 吸附、S5 预挂载/迟卸载、S7 弹簧桥接、开抽屉先收键盘——位移三件纯逻辑（DrawerMotion.followedOffset/settleOpens/isDirectionLocked）零改动、旧单测全过为证。附带删 .tabBarMinimizeBehavior(.onScrollDown) 改 .never 写死（0.4.1 commit 95ab47e 为学 Muse 加的滚动收起，用户下令去掉；调研 Q2 证实最小化只剩左下角单图标胶囊是其设计结果、非 bug）。底栏本体不加任何自定义背景/容器背景，全仓核查无 UITabBarAppearance/toolbarBackground 残留。
-- 二、顶栏＋状态栏朦胧感：病根＝身份胶囊是白浮纸（odFloatPaper：实填充＋发丝边、无 backdrop 采样），带内除胶囊外的区域全透明、内容原样透出与胶囊文字相叠（调研 §6.0 第 1/3 种「透」）。注册面核对结果：消息 ScrollView 本人的 .scrollEdgeEffectStyle(.soft, for: .top/.bottom) 与顶/底双 .safeAreaBar 注册自 0.4.3 已在位、本批未动——缺的触发条件正是承载层（变换容器破坏安全区链与效果采样，一并由第一项治掉）。本批落点：胶囊本体换 .glassEffect(.regular)（调研 §6.1：浮件首选档、自带 backdrop 模糊＋明度调整；.clear 档为「让内容透出」而设计、聊天页禁用；.thickMaterial 回退未启用——胶囊文字短、regular 已含可读性调整，若真机仍透，回退路已定：胶囊换 thick 档或顶缘改 .hard，一行级改动）；发送舱本已 .glassEffect(.regular)＋safeAreaBar 注册、不动；顶缘风格维持 .soft 双缘（取舍：.soft 就是用户要的朦胧渐隐本身，.hard 是近不透明锐带、会把玻璃感换成实带，故不预先启用、只作回退）；其余三格（点子/目标/应用）为 NavigationStack＋系统 bar、边缘效果由系统自管、无自定义背景干扰（全仓 grep 证），无需注册动作；自制渐变带/实色补丁/假模糊层核查零残留（E11 已于 0.7.1 注销）；渐进模糊私有 API 未碰（调研定案：无公开 API、系统 scroll edge effect 即官方替代）。
 - 三、侧边栏照 Muse 样板重做（DrawerView，功能零回退）：居中病根定因＝名单 VStack 默认居中对齐、无全宽帧的组标题被居中——改左对齐栈＋组标题补全宽左对齐帧（x 线恒 drawerInset 20）；智能体名由 .largeTitle regular 回 0.3.6 立宪的 28 bold（.title＋bold，样板同形态）；会话行两行制（57pt）收敛为**单行制**（47pt 导航行档）：标题＋旁聊标识＋行尾小字时间（弱色 footnote），条数/来源下行（完整副题 LocalThreadSubtitle.text/humanSubtitle 在 Core 与服务端会话页等其他面照旧）；服务端行抽共用 drawerServerSessionLabel（可见行与归档行同型）并补选中浅灰垫（新派生 activeServerSessionID＝当前线程的 serverSessionID，此前只有本地行有当前位呈现）；选中垫形态（selectionFill 圆角整行垫、标题不变色不加粗）、组间发丝线、头尾实色固定条、底条三件套（齿轮圆钮＋搜索胶囊＋新聊圆钮、贴底 safeAreaBar）全保留；四分区数据源（主线/旁聊/其他会话/已归档）、长按四件、搜索行为、缘拖开关零改动。
 - 四、抽屉伸缩稳定性：抖源复查定因（结构层）——旧结构下同一变换层（页卡）同时承载 TabView 安全区传递、命中层与手势写入，drawerOffset 每帧写入牵动整卡合成层重排＋安全区重算，慢拖时即表现为帧抖与回跳感（0.7.1 的 S1–S8 只治了位移逻辑层、承载层未动，故真机手感仍不过）。新结构下跟手写入只动两个叶节点属性（抽屉 offset、蒙层 opacity），TabView 子树零参与重算，「状态只落在壳层」（S2）的隔离此时才真正成立；手势仲裁与弹簧参数**未再凭手感调**（S2/S6/S7 原样）。本项定性为结构定因、非真机自证——慢拖跟手/无回跳/无帧跳变的终审归用户真机（见未验项）。
 - 五、底栏四格＋胶囊开枢纽：MainTab 删 .activity（聊天/点子/目标/应用），TabBarSymbols.all 钉四格（activity 符号对与 overview/files/settings 同例作数据保留）；ChatView 删 onOpenActivity 切格注入，改 @State showHub——身份胶囊身份域与回告卡点按双入口开 AgentHubView(mode: .activity) sheet（自带导航栈、下滑关），承载与原 ActivityView 逐字一致（同一四段＋onApprovalChanged 刷新总览桥），ActivityView.swift 随活动格删除；全仓改道核查：跳活动格的深链仅上述两处、已全改道，总览页/应用格无跳活动入口，铃铛通知 sheet 原样保留；面向用户文案四处「活动页」改「枢纽（聊天页点顶部胶囊打开）」（IdeasStore 1 处＋MemoryEntriesViews 3 处）。
@@ -3975,36 +3712,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 
 - 返工后抽屉结构：名字头→「选项卡」导航组（不变）→发丝线→「管理全部对话」一行（不变）→发丝线→**「旁聊」区**：单个分区头＋平铺行（@Query updatedAt 倒序即呈现序），撤「站内」分区字、撤「今天」等分组字、撤每行「旁聊」角标、撤旧「主线」分区头与主线行；行型沿 0.17.0 单行制（标题＋行尾时间＋当前位浅灰垫），点行经 drawerThreadSelection 进会话续聊；长按四件恢复（重命名/置顶/归档/删除，与 0.18.0 本地行同序；置顶只落 isPinned 数据、抽屉呈现恒时间序）。底条搜索改回本地过滤旁聊区（标题＋条目内容，与 0.18.0 抽屉搜索同口径，搜索态只显命中行）；管理页呈现回滚为 0.18.0 的 Bool 形（ManageAllRoute 与 AllConversationsView 的 focusSearchOnAppear/searchPresented 接线全数回滚、该文件对 0.18.0 零 diff）。
 - 过滤落法（字段实查在前）：旁聊区名单本体收敛为**本地线程**——决定性事实：ChatThread.serverSessionID 注释与数据双证「本机发起的会话为 nil」，即用户在 App 里新建的旁聊恒为本地线程、根本不产生服务端行；服务端会话整类不单独成行即无误伤。本地线程若关联了服务端会话（从管理页点开导入者），其来源再过 Core 纯函数 **DrawerSideChatFilter.threadListed** 一道（SessionDisplay.swift，+3 单测）：主线/本地归档先撤；linkedSource 为 kanban 或任何非用户通道来源（用户通道集合＝{api_server, api, dashboard, web}，平台源 whatsapp/telegram/feishu/cron 等在其外）撤；无关联或来源未拉到（服务端不可达）恒放行、不藏本人旁聊。服务端侧只拉一路 archived=exclude 会话取 id→source 映射（limit 100），不作名单数据源。
-- 28 条服务端会话分类清单（2026-11-09 22:47 只读实查生产 state.db，字段：source/created_source/user_id/origin_json.platform；按 last_activity 倒序；「撤」＝不进抽屉、管理页仍全量可见）：
-  1. api-592647b9ae21ec54「友好问候」api_server/31 条——**主线**（活动最新、消息数最多，与钦定主线特征吻合；客户端以钦定 mainServerSessionID 排除、不依赖此推断）→ 不入旁聊区，由导航组「主线聊天」行覆盖。
-  2. local-ad7a71d6…「P3TEST review-reject 链验收任务（人工动词） #3」kanban → 撤（source=kanban）。
-  3. local-780be318…「P3TEST needs_input 链验收任务 #2」kanban → 撤。
-  4. local-9748b88a…「P3TEST needs_input 链验收任务」kanban → 撤。
-  5. local-d230d92e…「P3TEST review-reject 链验收任务（人工动词） #2」kanban → 撤。
-  6. local-3b4c5706…「P3TEST review-reject 链验收任务（人工动词）」kanban → 撤。
-  7. local-c9f402d9…「P3TEST review-approve 链验收任务（人工动词）」kanban → 撤。
-  8. local-df0c090c…「P3TEST review-approve 链验收任务 #2」kanban → 撤。
-  9. local-e6f6248f…「P3TEST review-approve 链验收任务」kanban → 撤。
-  10. api-340bdc44179f0a35「确认链路正常」api_server → 撤（R1 联调会话，0.16.0 会话搜索实证样本）。
-  11. combo-smoke-pro-1109 api_server → 撤（模型组合冒烟会话）。
-  12. local-1439bc1d…「SPIKE 测试任务（验后删除）」kanban → 撤。
-  13. audit-browser-20261109 api_server → 撤（浏览器能力审计联调）。
-  14. api-fb632d629e5f76cb「回答 1+1 等于几」api_server → 撤（联调探针）。
-  15. api-d7d8b6c7be6afef1「创建 writegate-test-skill-b 技能」api_server → 撤（write-gate 联调）。
-  16. api-039936dcfa7844c1「创建 writegate-test-skill 测试技能」api_server → 撤（联调）。
-  17. api-aad0ed449e6269d5「添加联调标记到长期记忆」api_server → 撤（联调）。
-  18. api-4d1e4d3ff5771ee5「调用 memory 工具写入联调标记」api_server → 撤（联调）。
-  19. api-d61e0d8baf68f0a4「介绍自己及背后模型名称」api_server → 撤出抽屉（**元数据与本人会话同构、不可逐条分**，靠兜底信号：无本地线程关联；管理页仍在，用户点开一次即建立关联回归）。
-  20. api-4ee003672dbabb7a「你说啥」api_server → 撤出抽屉（同 19，兜底信号）。
-  21. api-10bbb01cdf42b4a5「记住暗号蓝鲸42」api_server → 撤（R1 实测联调）。
-  22. api-3a6ba0f997d640a5「环境」api_server → 撤出抽屉（同 19，兜底信号）。
-  23. api-c960803d32202327「默认正常」api_server → 撤（模型联调）。
-  24. api-8e575fab3b3f0565「覆盖测试」api_server → 撤（测试）。
-  25. api-f8c59afaec6a5121「一句话介绍西安特色」api_server → 撤出抽屉（同 19，兜底信号）。
-  26. api-5f8ad71499cfeda4「一句话自我介绍及模型名」api_server → 撤出抽屉（同 19，兜底信号）。
-  27. api-836bf68b0af289e2「Run system info command in box shell」api_server → 撤（Box 联调）。
-  28. api-25f140a6575bf25c（无标题、1 条、created_source=null）api_server → 撤（空壳残缺会话）。
-  汇总：kanban 9 条字段可分全撤；api_server 19 条＝主线 1（旁聊区外）＋联调/测试/冒烟可识别 13 撤＋同构不可分靠兜底 5 撤。**留**：本地线程全体（不在此 28 条内，如「你好」）——即旁聊区名单本体；平台来源现存为零（Hermes 启用通道数零），规则已按 source 非用户通道预置。
 - 返工销账：代码提交 e33dcc6（基线 aba20bc 之上）；CI 42638839390 success（一轮绿，Executed 395 tests, 0 failures）；单测 395（返工前 392＋过滤 3，只增不减）；IPA 已覆盖同路径：4,770,991 字节、md5 c5d0f3169dd4c7927129625965c97ebd、解包验 Info.plist＝0.19.0/48、bundle com.example.oneday（**同版本重发，以此包为准，上文销账的 89b74d4 包作废**）。真机终审追加一项：旁聊区只见本人旁聊（「你好」在列、P3TEST/Kanban 类不见）、搜索过滤生效。
 
 ---
@@ -4037,25 +3744,14 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 
 ### 47.3 第三条·旁聊标题 AI 生成（定因＋修法）
 - 现状定因（代码实查）：本地线程 title 只在两处被写——导入时刻快照（SessionHistoryImport.threadTitle，ChatView 约 2190 行）与首条消息发送时的首消息前 20 字派生（ChatView.sendMessage，title==「新会话」分支）；此后服务端会话标题（title 字段、title_source=llm）刷新永不回流。且 ChatThread 此前无手改标记，纵使回流也无从分辨手改名与派生名。断环＝「服务端标题→本地线程显示」整段缺失，抽屉只读本地 title 即永远停在派生值。
-- 协议边界（如实）：发送链是无状态重放（/v1/chat/completions 不带会话 id），App 内新建旁聊永不建/链服务端会话（只有主线有钦定服务端会话，见 ensureMainThread）——纯本地线程没有服务端标题可回流，本条只能覆盖已关联线程（主线与导入续聊的线程）；纯本地线程保留派生标题＝v1 缺口，不冒充已解。
 - 修法：①ChatThread 加 titleIsManual（默认 false 轻量迁移），抽屉 commitRenameThread 置位（全 App 唯一的本地改名写入点；管理页改名走服务端 ServerSessionActions 通道、不写本地 title）；②DrawerView.loadDrawerData 在既有 source 映射同批保留全量 [id: ServerSession]（drawerServerSessions）；③新 Core 纯函数 DrawerThreadTitle.resolve（手改＞服务端 cleanedServerTitle＞本地），抽屉行/搜索过滤/beginRename 预填统一走 drawerDisplayTitle。列表出现（onAppear 预取）与开抽屉（drawerPresented onChange）都会重拉映射，服务端标题刷新在下次开抽屉即跟上。
 - 单测：DrawerThreadTitleTests 5 条（手改不覆盖/服务端压派生/无服务端回落/空白回落/去空白）。
 
-### 47.4 第四条·思考折叠硬规格＋发送失败分型与切后台恢复（23:36＋23:42 两条追加合并销账）
-**思考（硬规格五点）**：
-1. 有界容器：正文区限高 Core ReasoningPresentation.maxBodyHeight=240pt。锚点口径：iPhone 视高约 730–870pt，三分之一约 243–290，取 240 保守落带内；测试钉 240 且 ≤730/3。区内系统 ScrollView 独立滚动；流式期 defaultScrollAnchor(.bottom) 跟随最新一行＋顶部 18pt 渐变罩（chatSurface 色渐隐、只承视觉）；落盘展开 .top 锚从头读。容器仍在消息列表行内（左竖线＋bubblePaddingH 左界与旧形态同），不溢出行外——图 8BB51F25 里「正文透到输入舱/底栏之下」是无界 Text 在行内无限增高所致，限高后行高有界、该形态消除。
-2. 相位默认态（Core ReasoningPhase＋defaultExpanded，单测钉死）：streaming（纯思考期）默认展开；contentStarted（正文/工具卡起流）默认收起；finished（本轮结束与一切落盘条目）默认收起为一行「已思考 · 约 Ns」＋chevron。
-3. **历史载入同规**：落盘条目（ChatView 条目行 ReasoningBlock isStreaming=false）相位恒 finished→默认收起，由 defaultExpanded(.finished)==false 单测钉死（用户最刺眼一条）。代码实查附记：0.19.0 落盘路径本已默认折叠，截图里的满屏展开实为流式行在正文起流后仍以 isStreaming=true 恒展开（旧 showsText＝isStreaming||expanded、正文开始不改相位）＋无界生长两因叠加；本轮双修。
-4. 两态可点：标题恒为 Button（旧流式期标题非按钮、点不动已改），用户覆盖（userOverride）优先于相位默认、本视图生命周期内保持；动画 .default（与工具卡折叠同口径：头行 Button＋系统动画、无自绘曲线——同构结论：是）。
-5. 排版沿旧：footnote 小一号＋Palette.inkSecondary 次级色＋纯 Text 不进 Markdown（草稿文本口径）；流式打字 blur 渐显纪律在正文泡侧、本单元不承载（§14 条 4 落点不变）。
+### 47.4 思考阅读与断线恢复
 
-**发送失败分型（23:35 截图一）与切后台杀流（23:42 定性纠正）——同源合并说明**：两条是同一个横幅、两个触发器。横幅文案出自 HermesError.unreachable，旧 HermesClient.mapNetworkError 把 .networkConnectionLost/.notConnectedToInternet 一律塞进「网络不可用＋检查地址是否正确、服务器是否在线」——触发器 A（前台 Wi-Fi/代理路径瞬断）与触发器 B（生成中切后台、系统挂起进程掐断流连接，用户原话「我切换了一下显示有问题了，显示无网络」）在错误层同形、旧文案一律甩锅地址与服务器，与顶栏胶囊走 overview-bridge 轮询得出的「在线」当面打架。
-- 代码定因（B）：sendTask 是 ChatView 的裸 Task（约 2293 行建、2506 行清），ChatView 此前不观察 scenePhase——切后台无人记账、回前台无人对账；流一断即走普通失败收尾：横幅报错＋半截回复按正常条目落盘＋failed 触感，回复以错误态收场。
-- 分型（Core 单测把守）：HermesError.fromURLError 分型表——瞬断档（timedOut/networkConnectionLost/notConnectedToInternet/cannotConnectToHost/dataNotAllowed/internationalRoamingOff）→新 case .transientNetwork（文案「网络好像断了一下，这条没发出去。等网络稳一点，再发一次试试。」——不提地址）；地址档仅 cannotFindHost/dnsLookupFailed 留 unreachable；其余归 unreachable「网络错误」。HermesClient.mapNetworkError 收敛为只调 Core 分型。isTransient 只认 transientNetwork。
-- 再分一层（Core StreamFailure.kind＋wasBackgrounded）：瞬断∧本轮经历后台＝.lifecycleInterrupted；瞬断∧全程前台＝.transient；其余＝.fatal。
-- 前台瞬断修法：runStream 的既有重试闸泛化——未产出任何内容（正文/思考两闸皆空）＋未重试过时，瞬断自动重试一次（等 1200ms 再连）；Qwen 冷启重试并入同闸、口径不变（模型限定＋亮唤醒提示）；已产出不重试防重复。
-- 切后台修法（对账恢复，reconcileInterruptedStream）：ChatView 新增 scenePhase 观察——离开 .active 且 sendTask 在飞时记 backgroundedDuringStream（runStream 入口按轮归零）。中断轮收尾：不设 errorMessage、不给失败触感，半截内容照旧落盘（进程若被系统回收，回复不凭空消失），记 pendingRecovery（线程 id＋原上下文＋半截条目 ids，仅内存）。回前台（scenePhase→.active 或中断时已在前台的竞态自触发）执行对账：①client.health 探活（只读）——探不通才是真连不上，此时才报真错且注明环节为恢复探活、文案走分型口径；②线程有关联服务端会话（serverSessionID 非 nil）时拉 sessionMessages，取最后一条用户消息之后、本地没有的助手正文补齐（删半截→落完整版，notice「已重新连接，回复已补齐。」＋.success）；③无关联/服务端无此回复——发送链是无状态重放、服务端那次 run 的产物无 id 可按址取回（如实记：Hermes /v1 completions 的生成随请求连接走，客户端断开后不保证落进任何可寻址会话），删半截后以原上下文自动重发一次（用户消息已落盘、重发不新增消息，notice「已重新连接，正在继续生成…」）。发送未达阶段（刚发出未建流）被杀同走此路：本地消息在、上下文完整，对账重发即补齐，不静默丢失。
-- 服务端会话历史对本地线程标题的覆盖面同 47.3 协议边界：主线与导入线程可走②，纯本地旁聊走③。
+思考、工具和正文归属同一会话与轮次。展开时短内容完整显示，长内容可独立滚动。在底部时跟随新增内容，手动上翻暂停跟随。展开高度上限随可用空间和系统字号变化。见[气泡与思考](spec/03-segmentation.md)。
+
+连接中断后核对本轮的回执及历史，保留已显示内容。送达情况未知时先核实再决定是否重发。见[恢复机制](spec/02-incremental-sync.md)。
 
 ### 47.5 第五条·聊天页撤会话名
 撤除清单（ChatView 顶栏区）：①胶囊之下的「会话名次行」整行——已关联线程的 Button(thread.title＋info.circle→会话信息 sheet）与未关联的 Text(线程标题）两分支全撤；②showSessionInfo @State；③其 sheet 承载（ServerSessionDetailView 弹层）。头部只剩身份胶囊行（头像＋名＋状态点＋模型小胶囊）与左右圆钮。会话名只在抽屉旁聊区与管理页出现；会话详情入口经管理页 ServerSessionRow 承接（不失联核查：AllConversationsView 行→ServerSessionDetailView 路径原在）。
@@ -4073,7 +3769,6 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 | 服务器文件（托管根浏览） | 应用格·文件页「浏览」段 | **设置「管理」组**（sheet） |
 | 当前服务器→详情 | 服务器与连接组第 1 行 | 同组（下移至外观之后） |
 | 档案 | 服务器与连接组 | 同组 |
-| 审批桥钥匙（write-gate） | 服务器与连接组 | 同组（值位口径不变：状态词/桥未连接） |
 | 记忆/技能/定时任务/服务端会话/MCP | 智能体组 | 同组同序 |
 | 服务端默认模型/密钥/用量 | 模型与密钥组 | 同组 |
 | 网关状态/重启网关/日志 | 网关组 | 同组（重启确认弹窗不变） |
@@ -4108,54 +3803,13 @@ Tests 全表钉死；抽屉名单同符号源、18pt 既有
 - 施工期对生产零写请求（全程只读代码与本地仓库）。
 
 ### 47.9 真机终审项
-T1 抽屉长名单滚到底：底条后有被霜住的内容影、名单末行不被压；T2 抽屉字阶与 Muse 图并置复核（名字/行题/行距）；底条圆钮 52 与图中约 57 的差是否要点名再动；T3 已关联旁聊（主线/导入线程）标题跟随服务端 AI 名、纯本地旁聊保持派生名（缺口预期内）；T4 思考三态：流式限高区内滚动跟随、正文起流自动收起、打开旧会话思考全收起、展开态限高内读；思考区内滚动与消息列表滚动的手势分配；T5 聊天页头部只剩胶囊行；T6 设置页与图四五并置（底色/卡距/行题/红字行/页脚版本行）、管理组三页 sheet 开合与深链改道；T7 文件页分段/行 ⋮/影音网格与图六七并置、预览与分享真动作；T8 切后台恢复：生成中切走再回——无「无网络」横幅、回复或被补齐或自动续生成；前台 Wi-Fi 瞬断时未产出自动重试一次、横幅新文案不提地址。
+T1 抽屉长名单滚到底：底条后有被霜住的内容影、名单末行不被压；T2 抽屉字阶与 Muse 图并置复核（名字/行题/行距）；底条圆钮 52 与图中约 57 的差是否要点名再动；T3 已关联旁聊（主线/导入线程）标题跟随服务端 AI 名、纯本地旁聊保持派生名（缺口预期内）；T4 展开短思考和长思考，分别检查外层滚动、内层跟随及手动回看；T5 聊天页头部只剩胶囊行；T6 设置页与图四五并置（底色/卡距/行题/红字行/页脚版本行）、管理组三页 sheet 开合与深链改道；T7 文件页分段/行 ⋮/影音网格与图六七并置、预览与分享真动作；T8 生成中切后台再返回，核对同一会话能恢复且无重复提交。
 - 交付实录：功能提交 b1c9b75＋测试编译修复 65eada9（首轮 CI 42649039602 构建过、测试目标因 HermesErrorTests for-loop 类型标注写法编译失败，改先声明数组后复跑）；CI 42649862975 success，Executed 412 tests, 0 failures（395 基线＋17 新增，与 47.8 预估一致）；IPA 4,790,678 字节、md5 991267ade0a54ad8e71600c263409974、主代理独立解包验 Info.plist＝0.20.0/49、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.20.0/OneDay-0.20.0.ipa。
 
-## §48 0.21.0/50「旁聊建真会话·标题根治」（用户 2026-11-10 00:07 点选；基线 41f4247、单测 412 只增不减）
+## §48 旁聊建立与标题
 
-### 48.1 立项与技术定案
-- §47.3 缺口收口：App 内旁聊（ChatThread）此前走无状态重放、永不建服务端会话——服务端两段式 AI 标题（derived→llm）无从回流、DrawerThreadTitle 管线只覆盖主线/导入线程。本包把旁聊升为真服务端会话，标题、历史归属、切后台恢复一并根治。
-- **关键事实更正（探索期实查代码）**：仓库里从来没有 require_model_lock、也没有会话 chat 发送端点——主线现状＝钦定一条服务端会话记录（ensureMainServerSession）＋发送仍走无状态全量重放。故简报「走与主线同一条已验通的建会话路径」的落地形态定案如下（复用主线的通道与纪律、发送机制取研究档实测链）：①建会话复用主线同通道（AppState.performAdmin＋HermesClient 的 /api/sessions POST、服务端改派 id 以回执为准），body 按研究档实测链加 model＋require_model_lock:true（主线建线不带此二键，差异见 48.3 表）；②会话模式发送＝既有 chatStream 加可选 sessionID 参数→请求头 X-Hermes-Session-Id＋payload 只发本轮新消息（研究档两轮记忆探针实测：第二轮只发新问题、答出首轮数字——服务端持上下文成立）；不用 /api/sessions/{id}/chat/stream（OpenAPI 无此路径、事件 schema 未验、且只收纯文本装不下图片 parts）。主线默认 sessionID=nil、请求形态逐字不变（简报第七项「只复用不重构」）。
-- **施工纪律执行**：全程对生产零写请求——未在生产建任何会话、未发任何写请求；链接状态机全部 fixture/mock 验（Core 纯函数单测），真链接只发生在用户装机后自己的发送动作里。
+新旁聊由 `session.create` 创建。标题变更不改变持久会话 ID。 见[现行说明](chat-turn-contract.md)。
 
-### 48.2 链接状态机（OneDayCore.SideChatLink，新增文件）
-- 相位：未链接（serverSessionID 空＋失败计数 0）→链接中（瞬时相，单次发送内的建会话请求在飞、ChatView 任务内持有不落盘）→已链接（serverSessionID 非空，派生时压过历史失败计数）；链接失败→失败留痕相（linkFailed(attempts)），仍按未链接计划发送、下次发送再试。相位由持久字段纯派生（phase/phase(afterAttemptSuccess:)/phase(afterAttemptFailure:)），转移函数有单测钉。
-- ChatThread 新增三字段（均带默认值、SwiftData 轻量迁移，同 titleIsManual 先例）：linkFailureCount、linkLastError（失败留痕）、linkedModel（链接时落锁的模型；导入线程为 nil）。
-- 发送定形在 ChatView.prepareSendShape（send 起手、流开始前）：计划由 SideChatLink.sendPlan 定（主线恒 legacyReplay；已链接旁聊 .session；未链接 .linkAndSeed），载荷取形由 SideChatLink.payload 定。链接窗口内用户按停止：不进流、不记失败留痕、按停止语义静默收尾。
-
-### 48.3 与主线路径的复用/差异表
-| 环节 | 主线（不动） | 旁聊（本包） |
-|---|---|---|
-| 建会话通道 | performAdmin（401 静默重登）＋POST /api/sessions | 同一通道、同一客户端家族（新增 createLinkedServerSession） |
-| 建会话 body | {id: oneday-main-<uuid>, title: 主线} | {id: oneday-side-<uuid>, model: 建时胶囊, require_model_lock: true}，**不带 title**（占住标题位会挡两段式 AI 标题自生） |
-| id 落点 | SideChatStore.mainServerSessionID＋确认为准 | ChatThread.serverSessionID（回执 id 为准，同口径）；linkedModel=建时胶囊、失败计数清零 |
-| 发送 | /v1/chat/completions 全量重放、无会话头（**本包零改动**） | 已链接：同端点＋X-Hermes-Session-Id 头、payload 仅本轮新消息（引用拼装/图片 parts 在全量上下文尾条备好后取尾条）；种子轮：全量载荷＋会话头 |
-| 模型锁 | 钦定会话无确认锁（现状） | 建时 require_model_lock 落确认锁；胶囊改选且 linkedModel≠胶囊时发送前 best-effort POST /api/sessions/{id}/model 推一次（成功才更新 linkedModel、失败旧锁继续生效不挡发送）；导入线程 linkedModel=nil 永不代推（SideChatLink.needsModelRelock 钉） |
-| 失败回退 | 建线失败静默、下次进页重试 | 建会话失败不挡消息：回退无状态重放整份发出＋linkFailureCount/linkLastError 留痕、下次发送再试；用户主动停止不算失败 |
-| 恢复 | serverSessionID 在→补齐分支 | 同一分支（路线判定收敛 Core StreamRecovery.route，见 48.5） |
-| 删除 | 主线不在抽屉删除面内 | 抽屉删本地线程→关联会话 PATCH archived:true（见 48.6） |
-
-### 48.4 存量懒链接与种子轮载荷形态
-- 存量未链接线程下一次发送自动懒链接（与新建旁聊首发同一条 .linkAndSeed 路）：先建会话，成功后本轮为**种子轮**——载荷＝既有全量重放成品（最近 20 条 user/assistant、引用经 MessageQuote.outgoingContent 拼装、本轮带图时尾条为多模态 parts），另加 X-Hermes-Session-Id 头；落 id 后下一轮起转会话模式（仅新消息）。纯本地从未发送过的线程不动作（链接只由发送触发、无后台主动建会话）。
-- **种子轮未决风险（如实记，零写纪律下不可实证）**：服务端对「会话头＋全量 messages」的落库粒度（整段存入 vs 只存末轮）未验——模型当轮必见全上下文（载荷自带），落 id 后会话自种子轮起累积；本地 entries 恒为显示真源，抽屉/历史呈现不依赖该结论。用户真机首轮使用后可在管理页核对该会话 message_count 是否异常膨胀，若整段重复落库则下一包改「种子轮只发尾条＋历史由本地承担」口径。
-
-### 48.5 恢复路径升级
-- 路线判定从 ChatView 内联条件收敛为 Core 纯函数 StreamRecovery.route(linkedSessionID:)（completeFromServer/resendLocal，两分支单测钉），判定口径与 0.20.0 内联条件逐字等价：已链接先拉服务端历史补齐、拉不到本轮回复仍落重发兜底。
-- 旁聊链接后自动升补齐分支（此前本地旁聊恒无 id、只能重发）；PendingStreamRecovery 新增 sessionID——已链接线程落重发兜底时按中断轮原形态续发（原载荷＋会话头），不退回无状态另起炉灶。导入线程的 R1 未验注就此结案改写（续聊回合按实测链回写同一会话）。
-
-### 48.6 删除语义
-- 本地线程删除点全仓唯一＝DrawerView.deleteThread（核查结论：AllConversationsView 不持有本地线程、管理面删的是服务端会话本体，口径不变）。删前快照 serverSessionID，本地删除先行，关联会话随后 PATCH archived:true（尽力而为）：成功顺手销留痕账；失败不阻塞本地删除、会话 id 落 SideChatStore.failedArchiveSessionIDs 留痕账（该会话在管理页未归档段仍可见、可手动归档收尾；clearFailedSessionArchive 供对账销账）。
-
-### 48.7 标题刷新触发点（全集）
-服务端 llm 标题在首轮回复后数秒升级，触发点四路：①开抽屉（drawerPresented onChange，0.18.0 既有）；②壳层预挂载 onAppear（0.7.1 既有）；③**App 回前台**（0.21.0 新增 DrawerView scenePhase onChange→loadDrawerData——此前注释自称含回前台、实则无此触发，本版坐实）；④**已链接旁聊一轮完整落地**（0.21.0 新增：ChatView runStream 收尾顶 AppState.drawerRefreshTick，即时一次＋6 秒延迟一次兜 llm 升级时延；抽屉未挂载时由①②兜底）。解析口径不变：手改名（titleIsManual）＞服务端标题＞本地派生（DrawerThreadTitle，0.20.0 管线零改动、仅文件头补 0.21.0 闭环注）。
-
-### 48.8 版本与测试
-- 版本源五处同改 0.21.0/50：Project.swift 四字面量＋SettingsView.versionFooter「OneDay v0.21.0」，全仓 grep 验（余下 0.20.0 字样均为历史注释）。
-- 单测 412＋19＝431：新增 SideChatLinkTests 17（相位派生 6＋id 格式 1、发送计划 3、载荷取形 3、模型重锁 1、验收组合「链接状态→标题解析」三态 3——未链接恒派生/已链接＋llm 到手取 AI 名/手改名恒手改名）＋StreamRecoveryTests 恢复路线 2（已链接补齐/未链接重发）。演示客户端 createLinkedServerSession 恒抛错（演示走失败留痕＋重放回退、会话头永不进演示请求）。
-
-### 48.9 真机终审项
-U1 新建旁聊聊两轮：抽屉里该旁聊名从首消息派生名变为服务端 AI 名（发送完成回抽屉或等数秒）；U2 旧线程（0.21.0 前建的本地旁聊）续聊一轮后标题同样跟上（懒链接生效）；U3 已链接旁聊生成中切后台再回：走补齐路径（notice「回复已补齐」或自动续生成）、不整轮重发；U4 已链接旁聊里换胶囊模型再发：回复模型随新选（重锁生效、无报错横幅）；U5 抽屉删一条已链接旁聊：管理页已归档段出现该会话；U6 新建旁聊首轮带图发送：图片照常发出（种子轮多模态不回归）；U7 管理页核对新旁聊会话的 message_count（48.4 种子轮落库粒度观察项）。
-- 交付实录：功能提交 c36d3cb；CI 42653353346 success，Executed 431 tests, 0 failures（412 基线＋19 新增，与 48.8 预估一致）；IPA 4,813,686 字节、md5 f193ecb6cc4b8b3248238169aedd86f9、解包验 Info.plist＝0.21.0/50、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.21.0/OneDay-0.21.0.ipa。
 ## §49 0.22.0/51「视觉审计收官·对图对齐」（用户 2026-11-10 00:09 冷开点名＋00:25 审计 36 条 P0/P1 选包＋00:29 抽屉并排图追加＋00:30 设置图实测规格追加；基线 0157e1f、单测 431 只增不减；规格总源＝visual-direction-audit-20261110.md＋native-ios-design 技能）
 
 ### 49.1 冷开首屏压字（审计 C1，用户实机图）
@@ -4189,7 +3843,7 @@ U1 新建旁聊聊两轮：抽屉里该旁聊名从首消息派生名变为服�
 ### 49.6 设置页对图对齐（用户 00:30 实测规格，原审计 S2/S4 提前）
 - 大标题：navigationTitle 显式加.navigationBarTitleDisplayMode(.large)——sheet 内 automatic 档在小高呈现时可能被压成行内小字，显式钉死与大标题版参考图（34 bold 左对齐＋X 右上导航层）同形态。
 - 行题字重：20 semibold 两处（身份卡题「Hermes」、当前服务器题）→regular，全页行题统一 20 regular 单一字重（重启网关与两条外链行题由.body 17 同步归队）；强调只靠位置不靠加粗（参考图账户题即 regular）。
-- 行尾值位整件撤除：参考图导航行只有题＋chevron。撤除清单——档案名、记忆/技能/定时/会话/MCP 五计数、默认模型名、「环境变量」描述词、今日 Token 读数、agent.log、外观档名（值各自进详情页：档案页/各模块页/模型页/用量页/日志页/外观页内勾选）；连带退役：7 个摘要管理请求（打开设置请求面回到 status 1 个）、ValueStyle 值位组件与等宽 numericText 读数。状态两行走新 statusNavRow 降为题下副行 15 inkSecondary：审批桥钥匙（已设置/未设置/桥未连接——0.7.0「桥连不上要一眼看到」定案保住）、网关状态（运行中/已停止/异常）。
+- 行尾值位整件撤除：参考图导航行只有题＋chevron。撤除清单——档案名、记忆/技能/定时/会话/MCP 五计数、默认模型名、「环境变量」描述词、今日 Token 读数、agent.log、外观档名（值各自进详情页：档案页/各模块页/模型页/用量页/日志页/外观页内勾选）；连带退役：7 个摘要管理请求（打开设置请求面回到 status 1 个）、ValueStyle 值位组件与等宽 numericText 读数。网关状态行的副标题显示当前状态。
 - 小字清查：本页下限 15——关于组脚注 13 footnote＋inkMuted→15＋inkSecondary、消息行 13→15、外链字形 13→15、管理行 chevron 14→15、版本行颜色 inkMuted→inkSecondary（15 不变）。
 - 行图标：24→28 regular（参考图约 28–30 细线字形；槽 iconSlot 28 不变、对齐线不漂）；量测名单换现行 17 件、闸按 28pt 重新校准（FrameworkIcon.settingsGlyphSize 17→28 追认现行）。
 - 分区头：本地 settingsHeader 15 regular inkSecondary 无大写化（参考「你的账户」≈15 灰）；共享 SectionLabel（footnote 13）是全 App 旧档、归 0.23.0 角色表统一，本包不动它。
@@ -4317,7 +3971,7 @@ X1 设置页行题与苹果设置并排：同为 17 regular 观感、行图标�
 | 聊天·错误/提示条进出 | 低 | 修 | 无过渡（高度硬跳）→条 .transition(.opacity)＋容器补 errorMessage/notice 两条 swap 动画值（与 isNearBottom 同口径、高度单调）；两 ✕ 钮补 .odPressable |
 | 聊天·回到底部钮入场 | 中 | 修（小） | transition scale 起点 0.85→0.9【技能：入场缩放 ≥0.9、不自虚空出现】；高度驱动仍为容器 swap（单调） |
 | 聊天·流式上屏/打字点/光标 | 高 | 合规不动 | §14 条 4/条 10 定版（blur 6px/120ms/错峰 30ms、符号形变）；数值零碰 |
-| 聊天·思考块展开/收起 | 中 | 修 | 点按 withAnimation(.default)＋相位自动收展无动画，两路不一致→容器级 .animation(resolved(swap), value: expanded) 统一两路；chevron 上下硬切→contentTransition symbolEffect 形变 |
+| 聊天·思考展开或收起 | 中 | 已接入 | 标题控制原位展开，减弱动态效果时省去过渡。 |
 | 聊天·工具卡展开结果 | 中 | 修 | 无动画硬切（卡高跳变）→withAnimation(resolved(swap))；钮补 .odPressable |
 | 聊天·列表行/通知/胶囊/引用条 ✕ 等 6 钮 | 中 | 修 | .plain→.odPressable（ChatView 内扫荡，见 52.2） |
 | 文件·搜索开关/分段切换 | 中 | 修 | withAnimation(.default) 裸动画→swap（搜索）/liquidSpring（分段，令牌册明定选择指示器滑移归此档）＋resolved 出口（本面原无 reduceMotion 环境、本轮补） |
@@ -4332,7 +3986,7 @@ X1 设置页行题与苹果设置并排：同为 17 regular 观感、行图标�
 | 数字/符号形变族 | 中 | 合规不动 | Overview numericText、身份胶囊 chevron、发送键箭头、复制钮（§14 条 10）全走系统 contentTransition/symbolEffect |
 
 ### 52.2 按压反馈扫荡口径
-- 范围：Sources/OneDayApp 全部 .buttonStyle(.plain)（改前 50 处）＋无样式钮 3（错误/提示条 ✕×2、抽屉搜索清除）＋ReasoningBlock 头行（.plain→odPressable 随扫荡）。改后 OneDayApp 内 .plain＝0。
+- 范围：Sources/OneDayApp 全部 .buttonStyle(.plain)（改前 50 处）＋无样式钮 3（错误/提示条 ✕×2、抽屉搜索清除）。改后 OneDayApp 内 .plain＝0。
 - 唯一豁免（注册例外）：OneDayDesign/Components.swift 的 CopyButton 保留 .plain——它有自有反馈语言（复制成功符号形变＋触感，§14 条 10 定版面，0.2.5 已审），odPressable 的 0.92 缩放与之叠加反成双重反馈；登记为有据例外、非漏改。
 - 安全核查：被扫荡位逐文件抽查上下文——皆普通行/图标钮；List 整行钮的 .plain 本就绕过系统行高亮（原无反馈）、odPressable 只加 label 级缩放透明、不与 swipeActions/编辑模式冲突；系统控件（.bordered/.glass/Picker/Menu label）不在扫荡内。
 
@@ -4357,7 +4011,7 @@ X1 设置页行题与苹果设置并排：同为 17 regular 观感、行图标�
 - 版本源五处同改 0.25.0/54：Project.swift 四字面量＋SettingsView.versionFooter「OneDay v0.25.0」，全仓 grep 验。
 
 ### 52.7 真机终审项（Y 系列）
-Y1 按压手感抽查：抽屉导航行/管理行、设置任意行、枢纽行、总览卡——按下即回落（不等抬手）、松手回弹，无「点了没反应」感；Y2 发送舱右端：空输入麦克风→打出首字淡化成发送箭头、发送后圆盘内变停止键、流结束回落，全程无硬跳；Y3 错误/提示条：断网发送触发错误条——淡入＋底栏平滑长高，点 ✕ 淡出收起；Y4 回到底部钮：上滑后淡入带轻放（0.9 起）出现、点按回底；Y5 思考块：正文起流时自动收起为平滑滑动（不再突然消失）、点标题行重展、chevron 翻转有形变感；Y6 工具卡长结果展开/收起平滑长高收回；Y7 文件页：搜索框开关顺滑、分段切换白面滑移；Y8 管理页「选择」进出编辑模式顺滑；Y9 减弱动态效果开：Y2–Y8 全部变瞬时切换（无滑动无缩放）、抽屉拖动仍 1:1 跟手、松手瞬时到位；Y10 主按钮（连接/保存）：按压透明柔和过渡、不硬闪。
+Y1 按压手感抽查：抽屉导航行/管理行、设置任意行、枢纽行、总览卡——按下即回落（不等抬手）、松手回弹，无「点了没反应」感；Y2 发送舱右端：空输入麦克风→打出首字淡化成发送箭头、发送后圆盘内变停止键、流结束回落，全程无硬跳；Y3 断网待发或队列暂停时显示对应操作；Y4 回到底部钮：上滑后淡入带轻放（0.9 起）出现、点按回底；Y5 标题展开和收起后位置稳定，长思考可上下回看；Y6 工具卡长结果展开/收起平滑长高收回；Y7 文件页：搜索框开关顺滑、分段切换白面滑移；Y8 管理页「选择」进出编辑模式顺滑；Y9 减弱动态效果开：Y2–Y8 全部变瞬时切换（无滑动无缩放）、抽屉拖动仍 1:1 跟手、松手瞬时到位；Y10 主按钮（连接/保存）：按压透明柔和过渡、不硬闪。
 - 交付实录：功能提交 d0804c3，CI 42743391015 success，Executed 451 tests, 0 failures（447 基线＋MotionGateTests 4 新增、零删测零改值）；IPA 4,870,215 字节、md5 dbaa7ebf4620fa19270a2ad05cd86c23、独立解包验 Info.plist＝0.25.0/54、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.25.0/OneDay-0.25.0.ipa。施工期生产零写请求；未自截真机图；§14 十条/MotionTokens 九支数值零改动（冲突五项登记 52.5 待拍板）。
 
 ## 53. 外观页专包（0.26.0/55）
@@ -4436,49 +4090,9 @@ Z8 形象行 Menu：点开为系统菜单、三档带勾在当前档、选手感
 
 - 交付实录：功能提交 3b8b423，CI 42745926878 success，Executed 459 tests, 0 failures（451 基线＋ChatThemeTests 8 新增、零删测零改值）；IPA 4,926,466 字节、md5 bb58277b09ba7851ae75b428869181af、独立解包验 Info.plist＝0.26.0/55、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.26.0/OneDay-0.26.0.ipa。
 
-## 54. 主线/旁聊串话热修（0.27.0/56）
+## §54 主线和旁聊隔离
 
-根因（诊断档 oneday-design-review/main-sidechat-bleed-diagnosis-20261110.md＋step1-session-probe-20261110.md 双判死）：Hermes api_server 对无会话头对话按开头派生合并落库＋前缀去重续写；主线恒无头重放、旁聊建会话打 Dashboard 面必 405 被静默吞——主线与同开头旁聊在服务端实为同一条会话（合并桶 api-592647b9ae21ec54 39 条、api-e8c923beeaebed9c 150 条，均已导出留底、冻结不删洗）。用户 2026-11-10 10:55 批准五步序（含生产写操作授权）。
-
-### 54.1 服务端契约实证（源码＋活探针，不凭记忆）
-
-- 建会话端点只在网关面 8642（api_server.py 路由表）；Dashboard 9119 的 sessions 路由只有 GET——405 的根。
-- 带会话发送契约（api_server_openai_routes.py:899 起）：POST /v1/chat/completions＋X-Hermes-Session-Id 头＋Bearer；带头时历史以 state.db 为准、body 只取最后一条 user 消息；无头则按指纹派生（合并桶机制本体）。/api/sessions/{id}/chat/stream 是另一套类型化事件协议，本包不采用（沿用现有 SSE 通道）。
-- 种子唯一官方口子：Dashboard POST /api/sessions/import（sessions 字典带 messages 全量导入；model/model_config 为透传列可随导入落锁）；走 mutation 围栏：request_id 每发新铸＋expected_revision＝锚点 runtime_revision（新锚 0）。活探针：import 两条消息 200 落库（revision 1）、回读 message_count=2；重复导入同锚 expected_revision=0 回 409 revision_conflict（围栏按设计工作）。
-- Dashboard PATCH（改名/归档/置顶）无围栏必 409 client_upgrade_required（活探针判死）——0.18.0 以来管理页写动作与删除归档联动在生产从未真正落定，本包顺带修复：updateServerSession 内先 GET 取 runtime_revision、带围栏发、409 重读重试一次、落定仍靠调用方 GET 回读（O-4 口径不变）。围栏 PATCH 活探针：200、operation=sidebar、归档落值回读验。
-
-### 54.2 五件施工落值
-
-1. 送达改路：nginx your-hermes.example.com 新增 location = /api/sessions（POST 经 error_page 418 内部转 @gateway_session_create→8642、其余方法原样回 9119；改前备份 your-hermes.example.com.conf.bak-20261110-oneday027、nginx -t 过后 reload、动前内存 51%）；客户端 createServerSession/createLinkedServerSession 改带 App 既有 /v1 Bearer（sendJSONDecoding 加 bearer 形参），请求体组装收进 Core 纯函数（createSessionBody/linkedCreateSessionBody，单测把守形态）。不放宽其他 /api/*。
-2. 主线转真会话：ensureMainServerSession（失败全静默）退役→ensureMainLink：未链（SideChatStore 新增 mainServerSeeded、与 mainServerConfirmed 由 markMainLinked 一并置真）时走共用 performLink；失败原因原文落 mainLinkLastError 持久化，设置页「服务器与连接」新增主线会话状态行（statusInfoRow：已链接显 id、未链接显错误原文）。主线发送自此与旁聊同口径走 sendPlan（钦定 id＋双位代入）。
-3. 旁聊下线无头回退：SideChatSendPlan.legacyReplay 整类删除；sendPlan 改判 (serverSessionID, serverSeeded)：无绑定/绑合并桶/自有未种子→linkAndSeed，其余→session。链接共用 performLink 三路：不存在→无种子网关建、有种子 import 落行＋全量（围栏 0）；存在空行＋有种子→import 补种（围栏取 GET 的 runtime_revision）；存在有消息→认链。种子快照取本轮条目落盘前（防本轮消息在服务端落两份）；链接失败抛错→send() 删本轮条目、输入原样退回发送舱、错误横幅明示原因（旁聊失败计数/原因落线程既有字段）；用户链接窗口内停止抛 CancellationError 静默收尾（旧口径）。存量两条旁聊下次发送自动懒链接：绑桶者解绑覆盖为自有新 id（桶本体零动作）、各自本地条目成种。恢复链（reconcile）重发分支同步改判：旧待恢复账 sessionID 为 nil 时，已链接改带头只发尾条、未链接不硬发（留待下次发送一并种子）。
-4. 硬化两处：①currentThread 删除 ?? threads.first 静默回落→Core CurrentThreadResolution 精确解析（失配 nil/空态）；ensureThread 三路（useExisting/createFresh/mismatch），mismatch 置可见错误、整轮不发、输入退回。②删除联动加闸：Core mayArchiveOnDelete 只认 oneday- 前缀（DrawerView 接线）；管理页对两条合并桶的归档/删除加二次确认并写明牵连主线历史（Core mergeBucketWarning 单一文案；ServerSessionRow 归档/删除＋AllConversationsView 批量归档/删除四入口全覆盖，恢复方向不拦）。ChatThread 新增 serverSeeded（续聊导入线程落盘置真、自有会话链接收尾置真）。
-5. 收尾与生产验收：探针三条（oneday-probe-20261110、oneday-probe-20261110-main、oneday-probe-import-20261110）＋验收两条（oneday-verify-20261110、oneday-verify-seed-20261110）已全部 PATCH archived=true 落定（网关面）；两条合并桶本体未动。
-
-### 54.3 公网端到端复验证据（与 App 完全同形）
-
-- 公网 POST https://your-hermes.example.com/api/sessions（Bearer＋旁聊形态 payload）→ 201，会话 oneday-verify-20261110 落库（Dashboard 回读：model=deepseek-flash、model_config 含锁）。
-- import 种子（Dashboard cookie 通道）→ 200 imported=1；回读 message_count=2、model/锁随导入落；随后以 App 发送形态（/v1/chat/completions＋X-Hermes-Session-Id＋仅尾条）发问「我第一句问的是什么」，模型答「你的第一句是：验收种子问」——种子上下文真续上；该会话 message_count 2→4（本轮 user＋assistant 追加进同一会话）。
-- VM 本机出站链路当日多次连接重置（login 一发被断）——系本机透明拦截老毛病，服务端行为以服务器本机复测＋公网 201 双证为准，不归因服务端。
-
-### 54.4 已知残留（登记待拍板，本包未动）
-
-1. 会话内模型重锁端点 POST /api/sessions/{id}/model 只在网关面，公网现行路由（本包按简报只加 POST /api/sessions 精确一条）下达不到——已链接旁聊胶囊改选后的重锁仍为尽力而为、失败下轮再试（发送本体的逐请求 model＋provider 不受影响）。如需根治，另批一条 nginx 精确路由（POST /api/sessions/oneday-*/model 同式）即可。
-2. performLink「存在空行＋有种子」分支的 import-into-existing-anchor 语义未单独活验（生产首跑走的都是新锚路径）：该分支 payload 含全量种子＋锁，即使服务端按整行替换语义处理落值亦正确；若回 409/400 则链接如实报错、不产生无头发送。
-3. 绑合并桶的导入线程若本地条目本身即合并历史（经管理页续聊导入形成），解绑重链后种子内容仍含混杂——本地 entries 为真源口径下无客户端侧可行的再分割手段，登记备查。
-
-### 54.5 AA 系列真机终审项（验法逐项写明）
-
-- AA1 主线种子对账：装 0.27.0 后打开聊天页一次（触发主线链接预热）→设置页「主线会话」行应显「已链接 · oneday-main-…」；再到管理页（全部对话→主线段）看主线行 message_count——应与手机本地主线中 user＋assistant 正文条数一致（工具卡不计入种子、图片消息正文为空者不计）。不一致即报数回查。
-- AA2 旁聊分家：两条存量旁聊各发一条（如问一个只有本聊提过的问题）→回复不得引用另一条/主线的内容；管理页站内段应出现两条 oneday-side- 新会话，计数各为（该旁聊本地既往条数＋2）。
-- AA3 新旁聊首发：新建旁聊发一条→管理页即时出现对应 oneday-side- 会话且只有本聊内容；回主线发一条，主线计数只增本轮 2 条。
-- AA4 断网可见失败：开飞行模式在任一未链接过的旁聊/主线发送→应弹「会话链接失败，本条未发送：…」横幅、输入退回发送舱、条目不落盘；关飞行模式重发应成功。旧版此情形会静默发进合并桶。
-- AA5 删除闸：删一条绑 api- 的导入线程（或任一非 oneday- 绑定线程）→只删本地，管理页对应服务端会话仍在未归档段；删一条 oneday-side- 旁聊→其服务端会话转入已归档段。
-- AA6 合并桶确认：管理页对「友好问候」（api-592647…）点归档或删除→先弹带「混存着主线与旁聊的历史」说明的二次确认；取消后桶与主线记录无任何变化。
-- AA7 设置页状态：链接失败场景下（可用 AA4 的飞行模式在聊天页触发一次主线链接失败后）设置页「主线会话」行显「未链接 · <错误原文>」；恢复网络打开聊天页链接成功后该行转「已链接」。
-- AA8 主线历史连续性：装机链接后在主线问一件只有主线旧对话里提过的事（如某个旧决定），模型应答得上（种子上下文生效）；在「你好」旁聊里问同一件事，应答不上或明确无关（分家生效）。
-
-- 交付实录：功能提交 b7ebffc＋修复提交 1621c41（ServerSession.runtimeRevision 默认值，CI 首跑 42749072689 因此编译错、修复后重跑）；CI 42749644784 success，Executed 475 tests, 0 failures（459 基线＋SessionLinkHotfixTests 15＋SideChatLinkTests 改判净增 1，零删测）；IPA 4,948,355 字节、md5 6658834ff07419e1fd2a29ed02393fd3、独立解包验 Info.plist＝0.27.0/56、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.27.0/OneDay-0.27.0.ipa。§14/MotionTokens/0.26.0 外观成果零改动；未自截真机图。
+按账号、会话、受理标识和本地消息归属分发事件。切换界面不会改变在途消息的目标。 见[现行说明](chat-turn-contract.md)。
 
 ## 55. 连接器目录页（0.28.0/57）
 
@@ -4490,7 +4104,6 @@ Z8 形象行 Menu：点开为系统菜单、三档带勾在当前档、选手感
 | GET /api/mcp/servers | Dashboard 登录握手实测 200（容器内直连 9119） | 在册仅 1 条：box（transport http、url https://mcp.box.simular.ai/mcp、enabled=true、source=plugin、plugin=box） | 端点实活 |
 | /opt/data/plugins | 目录实查 | box、pairing——box 官方插件已装，与上行互证 | 配置层实查 |
 | channel_directory.json | 文件实查 | platforms＝{}，消息平台连接 0 条 | 配置层实查 |
-| 四桥（write-gate 8643/overview 8644/box-bridge 8645/oneday-bridge 8646） | 既有部署事实 | OneDay 自身内部设施——按简报不列作用户连接器 | 不列示 |
 
 结论：Hermes 现行真实「已连接」只有 Simular Box 一条（经官方插件预置的 MCP 连接）。目录页的已连接段只此一条，不凑数。
 
@@ -4546,23 +4159,14 @@ Z8 形象行 Menu：点开为系统菜单、三档带勾在当前档、选手感
 
 Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）、探活结局→状态映射、状态文案、搜索纯函数。瓷砖续 0.28.0 彩色字母/字形瓷砖语言（H/记/标/览，非品牌图标）。
 
-| 条 | 探活路径（既有客户端，与功能页同源） | 证据与读数口径 |
-| --- | --- | --- |
-| Hermes 服务 | GET /health（HermesClient.health，连接页探活一） | 200 且 status=ok 判正常；读数取回执 version（如「版本 0.23.0」），无版本不出 |
-| 记忆与技能 | GET /api/write-gate/status（WriteGateClient.gateStatus，枢纽/记忆页同源） | 200 判正常；详情另列闸门模块/记忆闸门/技能闸门原值；计数为尽力读数——记忆条数走记忆页的 MemoryBridgeClient.entries、技能数走技能页的 HermesClient.skills，任一取不到就不出该数、不编造 |
-| 目标与点子 | GET /api/oneday-bridge/goals（OneDayBridgeClient.goals，目标页同源） | **本桥无专用健康端点**，取最轻只读端点探活；读数＝目标数＋点子数（ideas 尽力而为） |
-| 总览数据 | GET /api/overview-bridge/overview（OverviewBridgeClient.overview，总览页同源） | **本桥无专用健康端点**，取快照端点探活；待批数 >0 时作读数；详情显快照 generatedAt 原值 |
-
-- 状态四档：正常（本次探活成功，绿点）／异常（本次探活失败，红点，详情显错误原文＋最近探活时间）／未配置（灰点，专指审批桥钥匙未设置——三桥共用同一把 Keychain 钥匙，各桥既有客户端在无钥匙时根本不发请求、以 noKey 结局回，映射到此档；判定与 WriteGateKeyStatus 同一把钥匙同一读法，App 层不另立第二套）／读取中（首帧小转圈，不拿灰点冒充已探）。
+- 服务状态以本次实际查询结果为准。无法读取时说明原因，不能直接当作已停止。
 - 无缓存口径：状态只存视图 @State（本页生命周期），进页 .task 整批探活、下拉刷新整批重探；重进页必从读取中起，不存在跨页缓存的绿色。
-- 详情 sheet：说明＋状态＋证据来源＋最近探活＋功能入口——记忆/技能/服务器详情/审批桥钥匙走既有 pending 路由（SettingsView 消费落位）；目标/点子经新增 AppState.mainTabSwitchRequest（ContentView 消费：关设置＋切底栏格，与 settingsSheetRequested 同式）；总览经 SettingsView 注入闭包回管理组 manageSheet 开总览（承载不另立第二份）。
+- 服务详情展示说明、状态、最近检查时间和相关功能入口。
 - 电脑口径：Simular Box 是 MCP 在册连接，留在「已连接」组原位，本组不重复列（组脚注与详情均有说明）；box-bridge（8645）是电脑页内部设施，同 0.28.0 口径不列。
 - 搜索：本机四条进搜索（名称＋说明＋状态词，Core 纯函数），命中恒列第一组（分组序：本机服务→已连接→可连接）。
 - 页面规范续 0.24.0/0.28.0：行题 rowTitleL、分区头 sectionLabel、行高 settingsRowHeight、瓷砖 40。
 
 ### 56.2 主线排除审计（逐面；口径＝用户 12:31 令）
-
-收敛点：Core `SideChatClassifier.isMain` 双信号单一函数族——本地线程版（钦定 id 命中 ∨ 关联会话为主线会话）与服务端会话版（钦定 id 命中 ∨ `oneday-main-` 生成前缀）；存量 zone() 两函数保留给非名单面（当前线程归类等），名单面一律改走 isMain。
 
 | 面 | 改前：主线在不在（代码证据） | 改后 |
 | --- | --- | --- |
@@ -4576,14 +4180,11 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 | 总览页「最近会话」 | 服务端名单含全部会话、本地回退 localThreads.prefix(3) 未过滤——该面名义为「最近会话」、不复用旁聊数据源 | 不在口径内，未动（仅登记） |
 | 抽屉导航组「主线聊天」行 | 主线唯一 sanctioned 入口 | 形态未动（简报明令） |
 
-单测钉死（MainlineExclusionTests 9 测）：钦定命中、绑主线会话的非钦定线程、前缀兜底三路判主线；无关联/绑 oneday-side-/绑 api- 桶的线程判非主线；旁聊集组装主线两形态全剔且集非空；服务端版钦定/前缀判主线、side/api/probe 判非主线。
-
 ### 56.3 CC 系列真机终审项
 
 - CC1 本机组齐全与落定：设置→连接器，进页第一组「本机服务」四条齐（Hermes 服务/记忆与技能/目标与点子/总览数据），首帧读取中、随后逐条变「正常」绿点；组脚注有 Box 不重复列的说明，已连接段里 Box 仍在原位。
 - CC2 状态与计数对账：四条的读数与功能页逐个对（技能数＝技能页「已装 N 个」、记忆数＝记忆页条数、目标/点子数＝两页条数）；任一功能页打不开时对应条不许显正常。
 - CC3 飞行模式异常：开飞行模式进连接器页或下拉刷新——四条应转「异常」红点、不显绿；点开详情有错误原文与最近探活时间；关飞行模式下拉刷新恢复正常。
-- CC4 未配置一档：在「审批桥钥匙」页清除钥匙后进连接器页——三条桥显「未配置」灰点（不是异常红点）、Hermes 服务不受影响仍正常；桥条详情有成因说明与「审批桥钥匙」入口；补设钥匙后下拉刷新转正常。
 - CC5 入口跳转：记忆与技能详情点「记忆」/「技能」落对应页；目标与点子详情点「目标」关设置并切到底栏目标格、「点子」同理；总览数据详情点「总览」打开总览；Hermes 服务详情点「服务器详情」达服务器详情页。
 - CC6 搜索覆盖：搜「审批」只出记忆与技能；搜「总览」出总览数据；飞行模式下搜「异常」出异常条目；本机命中恒排在已连接/可连接之前；搜乱码出空态。
 - CC7 主线不进旁聊：抽屉「旁聊」区与底条搜索里找主线对话——不出现（重点验历史上以「你好」开头的形态）；主线只从导航组「主线聊天」行进入；管理全部对话：主线只在「主线」段，「站内」「已归档」段无主线行；旁聊条目仍在、名单没被误杀空。
@@ -4640,70 +4241,17 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 版本五处同改＋grep 验：Project.swift 的 MARKETING_VERSION／CURRENT_PROJECT_VERSION／CFBundleShortVersionString／CFBundleVersion 四处＋SettingsView 页脚「OneDay v0.30.0」一处（本包未漏页脚）。
 - §14/MotionTokens/外观定版零改动；0.27.0 会话链与 0.29.0 主线分类器语义未动；施工期生产零写；未自截真机图。
 
-## §58 0.31.0 生成通道迁 /v1/runs（任务制：断线不取消、对账落定、真停止）
+## §58 生成、恢复与停止
 
-用户令（2026-11-10 13:26–13:28）：「大厂 AI 中途退出不会暂停/取消生成，咱们为什么返回/退出就取消＋网络错误一堆」→「直接看 Hermes 怎么做的，分析本质、然后针对修」。本质报告：~/workspace/oneday-design-review/hermes-generation-lifecycle-analysis-20261110.md。
-
-### 58.1 本质结论（先行销账）
-
-1. **断线并不真取消生成**：现 chat completions 通道下客户端断开，Hermes 的 interrupt 在本部署的 gateway runner 生命周期里落空——双探针实测断开后模型照常跑满并完整落库。用户痛点全在呈现层：流断被映射为网络错误横幅、没人回头对账。
-2. **结构正解是 Hermes 自带 /v1/runs 任务制**：提交返 run_id、生成与连接分家、events 可按 seq 重挂、status 可轮询、stop 真取消（admission interrupt）、Idempotency-Key durable 重放。GET /v1/runs/{completion_id} 记的是流命运（断开即恒 cancelled、真完成不回改）——**禁用作完成信号**；完成与否的唯一 oracle 是会话 transcript。
-3. **落库分段增量**：user 行轮次开始即落、工具行每批 flush、终答生成即 flush；但 assistant 文本轮末才整条可见——对账须按「等段出现」设计，段锚点＝transcript 最后一条 user 行之后。
-
-### 58.2 阶段 A 探针证据（2026-11-10，公网真实路径，探针会话 oneday-probe-runbind/runfree-20261110，事后已归档复验）
-
-- **会话绑定成立**：POST /v1/runs body 带 session_id；锁定会话内两轮 run 完成且第二轮准确复述第一轮暗号——历史以 state.db 为准，body 无需自带历史。
-- **模型语义与现通道一致**：逐请求 model 成立（自由会话 v4-pro 完成）；对 flash 锁定会话发 v4-pro 亦被接受并以 v4-pro 完成（源码核实：runs 面只有请求内 route/provider 歧义检查，无会话锁拦截，与 chat completions 现行口径相同——锁仍靠客户端纪律＋会话改模端点，不回退）；provider=custom 被接受并真路由（Qwen run 到达上游后因渠道 13 停用回 503 业务错误，非 runs 面拒绝）。
-- **事件形态实测**：message.delta 增量正文、tool.started/tool.completed（带 tool_call_id 与 ≤500 字 preview）、run.completed 终态带 output/usage。**思考直播缺失（唯一受管损项）**：reasoning.available 只是 500 字有损预览且生产 admission 路径未接线（探针 events 里没有）；但 transcript 的 reasoning_content 完整落盘且 Dashboard messages 接口带该字段——取舍：直播期无思考流、落定时从 transcript 全文回填（ReasoningPresentation 对 seconds=nil 只显示「已思考」不编秒数，现成口径）。流式呈现差别如实记：直播只有正文增量＋工具卡，思考盒在落定时出现。
-- **幂等成立**：同 key 同体重提回同一 run_id 且 replayed:true；同 key 异体 409。
-- **图片成立**：input 单元素消息数组（text＋image_url data: URL）被接受并正确识图。
-- **真停止成立**：sleep 30 工具 run 在约 4 秒 stop→200 stopping→终态 cancelled；transcript 停增（+12 秒复查不长），工具行留 [Command interrupted]。
-- **窗口限制如实记**：events 缓冲约 300 秒后被扫（已完成 run 的 events 回 404）；状态记录内存约 3600 秒；Idempotency-Key 保留 24 小时。重挂只作尽力，落定永远以「状态＋transcript」为准。
-- 探针副作用一条：Run A 的 memory 工具经 write-gate 暂存待审批（pending 59ba48f2，仅 staged 未落库），留用户在审批面处理。
-
-### 58.3 路线选择与施工（路线甲）
-
-关键项全过→路线甲：发送通道整体迁 /v1/runs，chat completions 发送路径就此退役（chatStream 客户端方法保留供他用，本版聊天不再走）。路线乙（现通道对账化）未启用，留档备查。
-
-- **状态机（Core RunTurnStateMachine，纯值类型）**：submitting→generating（受理）/failed（明确拒绝）/unknown（结果未知）；generating 流断→unknown→（前台）reconciling→（轮询活动）generating…；终态证据＋transcript 落定→finished/failed/cancelled。铁律落进转移表：断线/超时永不映射失败、落定后事件全忽略、预算耗尽停 unknown 不落失败。
-- **持久账本（Core RunLedger＋App RunLedgerStore）**：提交前先落账（threadID/sessionID/runID/idempotencyKey/userEntryID/停止意图），杀进程可恢复；受理回执丢失用同 key 重演取回 run（服务端幂等保证不双跑，重演输入从本地用户条目重建、不另存载荷）。发送互斥：本线程有未落定账本时新消息不叠发（输入退回＋提示＋先对账）——服务端无 per-session 锁、段锚点靠单飞成立。
-- **驱动（ChatView driveRun/followRunEvents/reconcileRun）**：提交（瞬断同 key 重试 ≤2、明确拒绝才真失败且消息留痕照实报）→events 订阅（增量过双 PublishGate、工具卡实时拼装、isWakingModel 沿用）→断线半截落盘＋进对账（状态轮询＋events 重挂＋transcript 段落定，10 分钟预算，耗尽给体面出口「生成仍在服务器进行中，稍后回来自动补齐」＋账本保留）。落定以 RunTranscriptSettle 整段替换半截（工具卡走 ToolCardBuilder、思考回填、failed_turn 行判失败不当答案、hidden 行排除）。
-- **停止＝真取消**：发送舱停止键走 requestRunStop——提交窗口内取消本地提交任务（账本已记停止意图、下次对账执行真停）、其余发 runs stop 并由订阅/对账等终态落定，文案可诚实写「停止生成」。
-- **合并删冗余**：0.20.0 的切后台记账（backgroundedDuringStream）＋内存待恢复账（PendingStreamRecovery）＋删半截以原上下文自动重发的恢复整类删除；Core StreamRecovery/StreamFailure 与其 6 测同删（职责被 RunTurn 吸收）；0.27.0 删除的无头重放不复活、本版亦无任何自动重发。恢复入口统一为 resumeRunIfNeeded（回前台＋进线程 .task 双触发，消费账本）。
-- **客户端**：HermesClient 新增 submitRun（202 宽容、Idempotency-Key 头、provider 透传）/runStatus（404→nil）/runEvents（AsyncStream、每行过 Core RunEventParser、断流只结束不抛错——定性归状态机）/stopRun（200/404/409 均按受理）；SessionMessage 补 reasoning_content/reasoning/display_kind 三字段（transcript 回填与失败段判定靠它）；DemoHermesClient 同步实现四方法（演示走 output 合成落定）。
-- **单测**：新增 RunTurnTests 40 测（状态机全转移/事件解析/DTO/输入编码/账本/段落定），删 StreamRecoveryTests 6 测，总数 528→563（净增、只增不减口径按总量守）。
-
-### 58.4 EE 系列真机终审项
-
-- EE1 杀进程见成品：发一条长回复，生成中途杀 App——重开进该对话，稍候（对账）应见完整回复落定，不报错、不出现重复用户消息。
-- EE2 切后台两分钟：生成中切后台两分钟再回来——直播续上或直接见成品（附「已重新连接，回复已补齐。」提示），全程无网络错误横幅。
-- EE3 真停止：发一条带长工具调用的请求，生成中点停止——提示「已停止生成。」；之后回服务端/管理页看该会话，transcript 不再增长（无睡醒续写）。
-- EE4 弱网提交：飞行模式下发送——明确失败提示（照实报错）、消息以用户条目留痕、无假「已发送」；关飞行模式后手动重发正常。生成已受理后开飞行模式再关——不报错、回来自动对账补齐。
-- EE5 思考回填：问一个需推理的问题，落定后思考盒出现（文案「已思考」、无秒数）；直播期间只有正文与工具卡、无思考盒属预期（58.2 取舍）。
-- EE6 工具卡对账：带工具调用的一轮落定后，工具卡与管理页 transcript 一致（张数/成败），无直播半截卡残留。
-- EE7 叠发守卫：上一轮未落定（切后台刚回来对账中）时发新消息——被拦下并提示「上一条还在生成中…」，旧轮落定后可正常发送。
-- EE8 模型面回归：三候选（flash/v4-pro/Qwen）各发一轮可正常落定（Qwen 以渠道恢复为前提，渠道停用时应得服务端失败原文而非客户端网络错误）。
-
-### 58.5 交付实录
-
-- 功能提交 458f6a6＋测试修正两笔（72a9918 相位比较关联值、e940d3a 提交中流断归未知——均为测试对齐状态机转移表，实现未改）；CI 42768305956 success，Executed 563 tests, 0 failures（528 基线－StreamRecoveryTests 6＋RunTurnTests 40，净增 35）。
-- IPA：5,164,319 字节、md5 ea044f360e00e75e41cb9c1c88879b9f、独立解包验 Info.plist＝0.31.0/60、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.31.0/OneDay-0.31.0.ipa。
-- 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION／CURRENT_PROJECT_VERSION／CFBundleShortVersionString／CFBundleVersion）＋SettingsView 页脚「OneDay v0.31.0」。
-- 施工期生产零写（仅阶段 A 探针：两条 oneday-probe-run* 会话已归档复验；write-gate 待审批一条 staged 未落库，见 58.2）；未自截真机图；EE1–EE8 待真机终审。
+同一会话的发送、补帧、回执和停止均经 Dashboard 的 `/api/ws`。保留未结束的消息及已生成内容。 见[现行说明](chat-turn-contract.md)。
 
 ## §59 0.32.0 三页工程 P1（点子生成管道＋点子页升级＋底栏 tint 修正）
 
 用户 2026-11-10 14:19 逐条拍板（设计档 feed-ideas-goals-benchmark-design-20261110.md）：本包落 3A 点子每日晨间生成一轮、4A 采纳落点 kanban、8A 生成用 deepseek-flash、2A tint 随包改（案甲＋）。1A 五格与 7B/9B 属 P2/P3，本包不动。
 
-### 59.1 桥（oneday-bridge，888→1509 行，生产已部署验收）
+### 59.1 点子数据来源
 
-- **idea 五字段**：source（generated/manual）、evidence、evidenceRef、status（pending/adopted/dismissed/expired）、taskId、expiresAt（生成卡 createdAt+14 天、手记 null）。POST /ideas 接受 source；source=generated 且 evidence 空 → 400（无依据不落卡的硬门，API 与生成器共用同一校验口径）。新增 PATCH /ideas/{id}：只许改 status/taskId，流转 pending→adopted/dismissed（adopted/dismissed/expired 终态），taskId 落字即置 adopted，假 id 404、非法流转 400 人话。
-- **过期口径定版**：调度 tick（20 秒）清扫落盘——pending 且 expiresAt 到期的生成卡置 expired 持久化，读时不计算，存储状态即唯一真源。
-- **brief 实体**：GET/PUT /meta/brief（桥 meta 单字段，三页共用方向文本，横切 D）；PUT 上限 4000 字。
-- **生成管道**：桥内调度（复用监测的 20 秒 tick 范式，非 Hermes cron——监测 rollout 已判 cron 无非 agent 触发通道、钥匙不进 prompt），每日 07:30（Asia/Shanghai）一轮，nextRunAt 持久化于 meta、重启不丢。素材只读拼装：brief＋目标（里程碑进度）＋监测近 7 天变化＋已忽略 30 天标题避让清单＋Dashboard cookie 登录（四字段契约，缺 provider 回 422）读近 7 天会话标题（排除归档/probe/生成会话自身）。生成走 Hermes POST /v1/runs（model=deepseek-flash、Idempotency-Key 按轮、优先无会话提交、网关要求会话时自动落 oneday-ideas-gen 专用会话重试），status 轮询至终态（600 秒上限；waiting_for_approval 滞留 60 秒即 stop 本轮——无头生成不等人审批）。产出严格折叠：JSON 数组逐卡校验（标题/正文/evidence 非空、标题不与存量重复、goalId 不认识则置 null、上限 3 张），不合格计数 dropped；失败/跑空只记账不落卡。账面 GET /ideas/generation（lastRunAt/nextRunAt/running/history 30 轮）＋ POST /ideas/generate 运维手动触发（生成中 409）。
-- **首轮实录（生产，2026-11-10 下午手动触发）**：第一跑因登录缺 provider 回 422、且失败注记曾漏进素材正文被模型当事实凑出一张卡——两处已修（登录四字段；注记只进 round record 的 materialNote、永不进素材），凑数卡已删。第二跑 status=ok、produced=3/dropped=0：三卡依据各引真实会话编号（S5 复盘 150 条、S1 登录 422 排查、S11 P3TEST 验收批），字段全形、expiresAt=+14 天。下一轮已排 2026-11-11 07:30。
-- **部署与回滚**：env 增 HERMES_API_KEY/HERMES_DASH_USER/HERMES_DASH_PASSWORD（自 credentials.txt 管道注入 env 文件、0600；`docker compose restart` 不重读 env_file、须 `up -d` 重建——本轮实证并记档）。备份 oneday_bridge.py.bak-20261110-ideasgen、data.json.bak-20261110-ideasgen（桥目录内）；回滚＝还原两备份＋up -d（旧脚本 _load 不认 meta 键、会保留未知键？——实测口径：旧 _load 只读四表、写入时 meta 丢失，生成账面随之清零，ideas 五字段被旧 _idea_view 吞掉但数据本体在盘上，升回新版即恢复呈现）。只重启 oneday-bridge 本体，其余容器与内存（52.6%）无扰动。
-- **生成提示词资产**：IDEAS_GEN_PROMPT 常量（桥源码内，~/workspace/hermes-deploy/oneday_bridge.py 生成节首）——素材编号 S/G/M、evidence 必填、0–3 张、禁工具/禁外发类提议，改词即改该常量后重启桥。
+当前点子的列表、创建、修改和执行由 [NativeFeedIdeasClient](../Sources/OneDayApp/NativeFeedIdeasClient.swift) 调用 OneDay 插件的 `ideas` 系列接口。执行请求返回的聊天提交按[会话契约](chat-turn-contract.md)处理。
 
 ### 59.2 App（点子页升级）
 
@@ -4727,17 +4275,10 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 功能提交 010f14a（10 文件，+1150/−161）；CI 42771107158 success，Executed 574 tests, 0 failures（563 基线＋11 新测：五字段全形解码/旧载荷默认/PATCH 编码/生成信息解码/待阅排序/已采纳 30 天窗/空态二分/过期天数/任务状态派生/任务正文带依据）。
 - IPA：5,247,107 字节、md5 32cddbfaed5b11580aa74ecf6aa860bb、独立解包验 Info.plist＝0.32.0/61、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.32.0/OneDay-0.32.0.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION／CURRENT_PROJECT_VERSION／CFBundleShortVersionString／CFBundleVersion）＋SettingsView 页脚「OneDay v0.32.0」。
-- 桥侧生产验收（59.1）：公网契约 13/13 PASS（401/空表/下一轮时刻/brief 往返并复原/临时卡全链 PATCH 流转与 400·404 门/generated 无 evidence 400）；本地桩测 31/32（唯一 FAIL 为断言本身写反、已单独核实请求体）；过期清扫本地验过；首轮真实生成 produced=3（卡 id 与依据见 59.1），下一轮 2026-11-11 07:30 已排。
-- 施工期生产动作仅 oneday-bridge 本体（部署/env/重启/首轮触发/凑数卡删除各一次），内存峰值 52.6%，其余容器未动；未自截真机图；FF1–FF7 待真机终审。
 
 ## §60 0.32.1 旧思维审计整改（F04 止血＋F05 止血＋F03 App 侧）
 
 缘起：2026-11-10 旧思维全面审计（oneday-design-review/legacy-thinking-audit-20261110.md）17 条发现，用户 15:13 拍板「必改两件（F04/F05）＋五桥凭据分权（F03/R8）一起修」。本版只做止血与 App 侧，F04 的迁 SQLite（R15）与 F05 的服务端目录（正道）均不在本轮。
-
-### 60.1 F04 止血（桥侧，先于本版独立部署）
-
-- oneday_bridge.py 的 `_load()` 解析失败路径重写：原文件改名隔离为 `data.json.corrupt-<时间戳>`（原件永不删除）；进程以内存空库＋只读降级启动——`_dispatch` 对一切非 GET 请求统一回 503（文案明示只读降级），`_save_locked()` 加硬闸（降级态 raise，内部/调度写路径同样不许把空库回写正式文件）；`/health` 附 `degraded` 标记与 `degradedReason`、`writesEnabled:false`。正常路径行为零变化。
-- 验证：本地桩测 13/13（损坏启动：隔离文件存在且内容完好、正式文件未被重建、读端点 200、写端点 503；正常启动回归：种子可读、写落盘、无隔离文件）。生产部署：备份 `oneday_bridge.py.bak-20261110-f04`、`data.json.bak-20261110-f04`，只重启 oneday-bridge；公网实测 /health `degraded:false`、目标/点子读端点正常、今晨 3 张生成卡俱在、数据与备份逐项一致、无 corrupt 文件产生。
 
 ### 60.2 F05 止血（Qwen 下线呈现）
 
@@ -4746,51 +4287,30 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 落回如实提示：已存选择恰是 Qwen 时，选择经 initialSelection 落回 deepseek-flash，AppState 派生一次性 `modelFallbackNotice`（文案在 Core `retiredFallbackNotice`），聊天页经现行 notice 条呈现一次；消费时落回值同步落盘、永不重现。
 - **正道待办指针**：模型目录改服务端下发（id/展示名/状态位：可用/降级/停用＋不可用原因），App 只渲染、静态表降为离线兜底——排后续版本，本轮不做。
 
-### 60.3 F03 App 侧（五桥凭据分权，R8）
+### 60.3 连接凭据
 
-- Core 新立 `BridgeKeyScope` 五值（overview 只读/oneday 业务写/writegate 审批写/box 执行/device 设备工具）＋`BridgeKeyImport` 解析器（格式每行 `scope: 钥匙`，半角/全角冒号、标签归一、说明行跳过、未识别行计数上报、同 scope 后行覆盖；与服务器侧 bridge-keys.txt 逐字对齐）。
-- Keychain 分项存：`bridge.key.<scope>` 五键；`BridgeKeyStore.read(scope)` 分项优先、**未配置时临时回退旧共用钥 writeGateKey**（仅过渡：服务器轮换后旧钥在各桥 env 退役、回退值被桥拒绝而自然失效；**回退与 writeGateKey 键在轮换完成后下一版删除**，代码注释与本节双记）。七个客户端各改读自己 scope（Overview→overview、OneDay→oneday、WriteGate/Memory→writegate、Box 三客户端→box；device 尚无客户端、仅导入与状态位）。
-- 设置页「桥钥匙」（原审批桥钥匙页改版）：钥匙组逐项状态（**只认分项本体**，不许拿回退冒充已分权）＋钥匙组导入（多行粘贴框一次填满五项、导入结果如实报写入项与未识别行数、草稿导入后即清）＋旧共用钥区（过渡，粘贴/更换/移除保留）。设置汇总行文案同步诚实化：已分权 N/5、已配置 N/5、旧钥匙（过渡）、未设置四档。未配置的功能面沿用各客户端 noKey 诚实态（连接器页/浏览器/云电脑文案已同步改指桥钥匙分项）。
+聊天和工具审批复用 Dashboard 登录会话。见[握手与取票](spec/01-ws-connection-handshake.md)。
 
 ### 60.4 GG 系列真机终审项
 
 - GG1 Qwen 下线：模型选择器只剩 DeepSeek Flash / V4 Pro 两行，无 Qwen、无「冷启/唤醒」字样；发送等待只有打字点。若原选恰是 Qwen：首次进聊天页应见一次性提示「原选模型 Qwen3-30B 已停用，已自动切回 DeepSeek Flash」，重进不再出现。
-- GG2 未导入前回归：不做任何导入，现装使用——总览/目标点子/审批/Box 各面照常工作（旧钥回退）。
-- GG3 导入全链：设置·桥钥匙粘贴 bridge-keys.txt 整段导入——五项状态全变「已配置」，设置汇总行显「已分权 · 5/5」；各桥功能照常（此时走分项钥）。
-- GG4 部分导入诚实态：只导入一两项时，逐项状态与汇总行如实报数（如「已配置 2/5」），未配项不许显已配置。
 
 ### 60.5 交付实录
 
 - 功能提交 a7589ef（23 文件，+560/−112）；CI 42774943285 success，Executed 582 tests, 0 failures（574 基线＋8 新测，只增不减：ChatModels 改写 4 测＋新增下线名保留/落回提示 2 测、BridgeKeyImport 新立 6 测）。
 - IPA：5,266,243 字节、md5 9e975e4cc1c7f61c3fe989b7f24c481c、独立解包验 Info.plist＝0.32.1/62、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.32.1/OneDay-0.32.1.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION 0.32.1／CURRENT_PROJECT_VERSION 62／CFBundleShortVersionString 0.32.1／CFBundleVersion 62）＋SettingsView 页脚「OneDay v0.32.1」。
-- F04 桥止血同批独立交付（见 60.1）：本地桩测 13/13、生产已部署实测。五桥凭据分权服务器侧（R8 后半）于本 IPA 出包后执行，钥匙组文件 bridge-keys.txt 交付用户导入（GG3）；过渡期影响：装 0.32.1 前各桥照常（服务器尚未轮换）、装后未导入前靠旧钥回退照常、导入一次即完成分权。
-- GG1–GG4 待真机终审（本版终审代号 GG，承 §59 的 FF 序）。
-
-### 60.6 服务器侧轮换落账（R8 后半，同日执行）
-
-- 执行序：本 IPA（0.32.1/62）出包后才动服务器钥匙。五桥逐桥轮换（备份 *.bak-20261110-f03 共 10 份、只重建该桥容器）：各桥独立随机钥＋各自 env 变量名（OVERVIEW_/ONEDAY_/WRITE_GATE_/BOX_/DEVICE_BRIDGE_KEY），旧 WRITE_GATE_KEY 从五桥 env 全数退役（0 残留）；验收矩阵 30 格全对（每桥仅己钥可通、余四新钥＋旧钥全 401）；Hermes 本体未动。全程记录见 ~/workspace/hermes-deploy/bridge-keys-rollout-20261110.md。
-- 服务端例外一处：overview 内部调 write-gate /status 改用 write-gate 钥作服务凭据（仅服务器 env、App 不持有），待批数与源端 counts 实测一致。
-- **过渡期真实影响（更正 60.3 的乐观口径）**：轮换完成后，旧共用钥已被各桥退役——现装 0.32.0 的桥功能即刻 401（聊天本体不受影响）；装 0.32.1 后、导入钥匙组之前，回退读到的旧钥同样被拒、桥面呈未连接诚实态；粘贴 bridge-keys.txt 导入一次即全恢复并完成分权。回退机制保留至下一版删除的口径不变（其价值在轮换前的窗口与单桥再轮换场景）。
-
 ## §61 0.33.0/63 三页工程 P2（目标补深：状态/进展/子目标/每周简报）
 
 缘起：三页对标设计（oneday-design-review/feed-ideas-goals-benchmark-design-20261110.md §2）P2 期；用户拍板 5A 每周简报一封／7B 子目标一期做界面／9B 对话式创建。守审计新规矩（legacy-thinking-audit R 档）：目标数据以桥为唯一真源、不在 App 侧建副本账；新端点先在桥侧落契约再接 App。桥于本版开工前刚落 F04 只读降级闸与 F03 新钥（ONEDAY_BRIDGE_KEY），本节全部写路径在降级闸之后（降级态非 GET 一律 503、不动）。
 
-### 61.1 桥契约（oneday-bridge P2 扩展，先于 App 落）
+### 61.1 目标数据
 
-- goal 加四字段：`status`（active|completed 两态，学 Muse 无暂停；旧记录读作 active）、`completedAt`（桥在流转时落字、客户端永不自写；重开清空）、`parentId`（子目标恰好一层：父必须存在且为顶层、已有子目标者不得再成为子目标、自指拒绝，违者 400 人话）、`source`（manual|chat，默认 manual——9B 的桥侧面先行落字，见 61.4）。PATCH /goals 支持增量 status/parentId（与既有全量编辑体并存）；goal 视图另嵌 `latestEntry`（最新条目只读穿嵌入，供列表摘要免 N+1，不是第二份存储）。
-- 进展条目集合 goalEntries：{id, goalId, body, source: user|agent, createdAt}，端点 GET/POST /goals/{id}/entries、DELETE /goals/{id}/entries/{eid}；append-only 不可编辑（纠错＝删单条或补新条）；正文空 400、上限 2000 字；目标不存在 404。
-- 简报集合 briefings：{id, goalId, period（ISO 周，Asia/Shanghai）, title, body, createdAt}，端点 GET /goals/{id}/briefings（降序）；只由简报管道写、客户端永不改。
-- monitor 加可选 `goalId`（建单校验存在、删目标置 null，与设计档 §2.4 定版一致）；删目标级联：子目标/条目/简报随删，点子与监测只解绑（goalId=null）。
-- 进度百分比不设生成面：里程碑计数是事实、App 自 GoalProgress 派生，桥与模型都不许编造百分比。
+目标读写使用 Hermes 看板。创建和修改后按服务端回读确认，实时更新使用 `/api/plugins/kanban/events`。详情见 [GoalsStore](../Sources/OneDayApp/GoalsStore.swift)。
 
-### 61.2 每周简报管道（桥内调度）
+### 61.2 简报
 
-- 节奏：桥内 20 秒 tick（与监测/点子生成同纪律），每周一 08:00（Asia/Shanghai）一轮；账面 GET /goals/briefings（lastRunAt/nextRunAt/history，保留 30 轮）；手动触发 POST /goals/briefings/generate（202/409，与点子生成同形）。
-- 范围：仅 active 顶层目标（子目标是父目标档案的一部分、不单独成信）。素材只读拼装：近 7 天进展条目＋关联任务状态（由本目标点子采纳而生的 kanban 任务，经 Dashboard cookie 通道读任务板现值——与会话标题同一通道）＋挂靠监测近 7 天变化（monitor.goalId 归属）。**无素材的目标跳过并在账面记 skippedNoMaterial，绝不硬凑信**（与设计档原「无变化也出信」分歧点：从用户 5A 落地口径——无进展如实 0 封）。
-- 生成：每目标一次 POST /v1/runs（deepseek-flash，Idempotency-Key＝goal-brief-<周期>-<目标 id>），产出严格解析 {"title","body"} 才落库；(goalId, period) 唯一、重跑幂等（already-exists 记账）；失败注记（如任务板读不到）只进账面 materialNote、永不进素材（P1 教训）；每轮上限 20 个目标。
-- 部署实测：桥备份 oneday_bridge.py.bak-20261110-p2／data.json.bak-20261110-p2，只重启 oneday-bridge 本体（内存 51%）；本地自测 34/34（契约＋桩测整轮）；生产公网契约实测全过，手动一轮真产 1 封（临时目标＋一条进展，信体如实写「本周只有一条进展记录」、零编造），验后临时数据删净、生产回 0 目标/3 点子原状。施工中修一真 bug：简报 DTO 视图与账面视图同名 `_briefing_view` 互相遮蔽致 GET 简报列表 500，已改名分立并补回归测。
+以下保留早期简报的界面设计。当前目标数据以看板为准。
 
 ### 61.3 App 落点
 
@@ -4799,11 +4319,9 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 详情改呈现页（分区序定版）：①头部（标题＋状态 chip（完成带 completedAt 相对时间）＋所属目标回链＋备注＋里程碑进度条＋「里程碑已全部完成，可以标为完成了」事实提示——只提示、不自动完成）②简报（最新一封信卡：标题/正文 3 行/日期＋周期，点开 GoalBriefingsView 读全部信件全文，只读）③里程碑（CheckRow 就地勾选，走既有全量 PATCH＋逐项对账的 saveEdits，不新开写路）④进展（顶部记一条输入＋时间线倒序，来源标 你记的/智能体记的＋五档时间，长按删单条纠错；POST/DELETE 后回读确认）⑤子目标（子行勾选切状态＋点进子详情；底部新增一行，POST parentId＋回读确认；子目标详情无此区＝一层封顶明示，完成子目标不自动完成父目标）⑥状态与危险区（标为完成/重新打开、删除——确认文案同步级联口径）。编辑收进 GoalEditView 独立 sheet（原详情编辑器整段迁入，草稿全量口径一字不变）。
 - GoalsStore：goals 仍是唯一目标状态面；详情面 entriesByGoal/briefingsByGoal 只做按需拉取与写后回读刷新（detailLoadedIDs 区分「未拉」与「拉过为空」），不建本地副本账；setStatus/addEntry/deleteEntry/toggleMilestone 全走回读确认、失败留 notes 人话。
 
-### 61.4 9B 对话式创建：本版停下（实查判不可行）＋结构性替代方案
+### 61.4 对话中提及目标
 
-- 设计定版机制＝「由 Hermes 建目标」（设计档 §2.4：选类别＋一句话、智能体落桥）。实查证据（2026-11-10 15:4x 服务器一手）：Hermes config 的 mcp_servers 只有 notion、github 两条，**没有 oneday-bridge**；桥的写路径只认其 scope Bearer 钥，该钥只在桥 env 与用户 App Keychain 里，智能体侧无任何工具/技能持有它（skills 目录全文检索 8646/oneday-bridge/goals 仅命中 hub 索引缓存、非技能本体）；且桥端口绑宿主机回环、Hermes 容器另一网络命名空间。故智能体在对话里**没有任何能落桥建目标的路径**——9B 按简报纪律停下，不许自创土办法（解析聊天散文拼 POST 属土办法，不做）。
-- 本版落的只有桥侧契约面：goal.source 已支持 chat 落字与校验（61.1），未来智能体写路径接通时契约零改动；App 创建入口保持表单（列表底创建区文案按真实机制写，不冒充对话式）。
-- 结构性替代方案（待用户拍板）：给 oneday-bridge 加 MCP 门面（与 device-bridge 预建同形：/mcp 端点 goals_create 工具、独立 scope 钥、只许建目标＋记进展两件写事），随已排队的「Notion/GitHub 验活→重启 Hermes 一次收官」同一生产窗口注册进 Hermes config；接通后 App 目标页加「对话创建」入口＝开一条专用旁聊，用户说一句话、智能体调 goals_create(source=chat) 落桥、App 回读列表确认出现才报成。本版不预注册、不动 Hermes 配置。
+用户在聊天中提出创建需求后，只有看板回读确认存在时，才能将目标显示为已创建。
 
 ### 61.5 HH 系列真机终审项
 
@@ -4824,60 +4342,9 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 9B 对话式创建本版未落（见 61.4）：桥 source=chat 契约已备，App 入口保持表单；替代方案待用户拍板。
 - HH1–HH7 待真机终审（本版终审代号 HH，承 §60 的 GG 序）。
 
-## §62 0.33.1/64 凭据体验纠正（用户只持一把登录密钥）＋底栏通透/字形修正
+## §62 登录凭据与连接
 
-### 62.1 用户定版口径（2026-11-10 16:08–16:11 三连纠正）
-
-- 原话：「谁家的密钥这么多？不需要懂吗？能不能提高用户体验，就一个单独的 Hermes 登录密钥就行，其他不需要」「底部导航栏仍显实心」「人家的灯泡不是实心的」。
-- 定版：**用户永远只持一把 Hermes 登录密钥**——分权（F03/R8）是对的、但那是服务器内部的事；产品级原则（大厂逻辑：一次登录、内部服务凭据用户不可见）。0.32.1 的 App 侧五分项钥＋粘贴导入整套作废退役。
-- 落法：App 桥请求统一以聊天同一份登录密钥（api.key）作 Bearer；服务器 nginx 入口以 auth_request 向 Hermes 网关面验这把钥、通过后在服务器内部换成各桥自己的服务钥（桥钥只存服务器 env、轮换不再打扰用户）。服务器段见本版交付实录与 hermes-deploy/bridge-keys-rollout 追记；nginx 过渡双模（旧桥钥直通）在用户装 0.33.1 确认后撤除。
-
-### 62.2 App 退役清单（本节代码面）
-
-- 删除：`OneDayCore/BridgeKeyScope.swift`（BridgeKeyScope 五值＋BridgeKeyImport 解析器整件）；`OneDayApp/WriteGateKeySettingsView.swift`（「桥钥匙」设置页整件）；`Tests/BridgeKeyImportTests.swift`（6 测随解析器退役，由 62.3 新测等量接替、总数只增不减）。
-- 设置页：删「桥钥匙」导航行＋汇总四档文案（已分权 N/5／已配置 N/5／旧钥匙（过渡）／未设置）＋状态回读（refreshWriteGateKeyStatus/bridgeKeyGroupStatusText/两枚 @State）；路由 `.writeGateKey` 自 SettingsRoute 退役；连接器目录 writeGate 服务的「桥钥匙」入口行删除；`navigationDestination` 对应分支删除。
-- 取钥统一：七个桥客户端（WriteGate/Memory/Overview/OneDay/Box/BoxFiles/BoxShell）的 `bridgeKey` 一律改读 `BridgeCredential.read()`＝聊天同一份 api.key（WriteGateKeyStatus.sanitizedForStorage 清洗口径复用）；`BridgeKeyStore`（分项优先＋旧钥回退）整件删除；`CredentialKey.bridgeKey(_:)` 删除；`CredentialKey.writeGateKey` 键名保留作档案（无人读写、存量值不删、回滚 0.32.1 仍可用）。
-- 启动清理：`OneDayApp.init` 调 `RetiredBridgeKeyCleanup.purge()`——按 OneDayCore `RetiredBridgeKeyAccounts` 清单删 Keychain 五条 bridge.key.*（只删本 App 写过的这组键；api.key/auth.*/server.baseURL/writegate.key 一概不动）；每次启动幂等执行。
-- 保留：`WriteGateKeyStatus`（Core）整件保留——其 sanitizedForStorage 仍是凭据清洗的单一口径，枚举的桥钥匙状态用途退役已在文件头注明。
-
-### 62.3 新测（等量接替、只增不减）
-
-- 新增 `Tests/RetiredBridgeKeyAccountsTests.swift` 6 测：清单恰五条且与 0.32.1 scope 序逐字一致／全带 bridge.key. 前缀／无重复／全在场时 purge 全量返回／登录凭据与 writegate.key 永不入 purge（只回 bridge.key.box）／canonical 顺序与空集。删 BridgeKeyImportTests 6 测，总数与 0.33.0 基线 595 持平起步（以 CI 实测为准）。
-
-### 62.4 底栏查证与落值（16:10/16:11 追加项）
-
-查证（先查机制、只用官方开关；红线：不自绘底栏）：
-- ①外覆写残留：全仓 grep toolbarBackground/UITabBarAppearance/scrollEdgeAppearance/standardAppearance——**零命中**；Assets.xcassets 无 AccentColor（只有 AppIcon/LaunchBackground/SangouPartner）→ App 无全局强调色，栏件 tint 无来源时回落系统蓝，此即 0.33.0 选中字形呈系统蓝的机制根源。
-- ②背景层：DrawerShell 不给 TabView 加任何 modifier（0.17.0 定案）；聊天页背景 Palette.chatSurface（#FCFCFC）全出血到屏底——栏下采样源是平色画布，与 Muse 同构（其画布同为近白平色），非本 App 独有的「垫底」问题；各页 ScrollView/List 在 iOS 26 本就从栏下穿过。结论：栏身材质就是系统玻璃、无任何覆写把它压实；「发实」观感的主因在字形（蓝＋填充观感），不在材质层。
-- ③符号名：四格现行名 message/lightbulb/checklist/tray 全为 outline 原名、selected≡normal、零 .fill（TabBarSymbolsTests 钉死）——用户所见「实心灯泡/实心蓝气泡」不是选名问题：SwiftUI 宿主构建栏件时对选中态自动派生 .fill 变体（苹果对齐资料口径：SwiftUI applies .fill for you in TabView items），既有双锁（label 内 .symbolVariant(.none)＋TabView 根环境 symbolVariants .none）保留并继续钉。**（0.34.0 更正：本条的「选中态派生」定性被 WWDC24 session 10147 官方机制与用户 16:32 真机图证推翻——自动选 fill 作用于全部标签、与选中态无关，且 .symbolVariant(.none) 是累积语义非清除、TabView 外层环境未罩住标签渲染点；正解见 §63.4。）**
-- ④选中色机制：栏件字形吃 TabView 本层环境的 tint（内容根的 tint 到不了宿主构建处，0.4.3 已证）；选中垫是玻璃透镜本体、呈中性——0.33.0 在默认蓝 tint 下真机垫已是中性浅灰（用户截图自证），故「垫随 tint 派生变深」的 0.32.0 旧判因更正为：当年深观感是根 tint 把字形与标签同染的整体效果。
-
-落值（全为官方修饰符、零自绘）：
-- ContentView.tabView 修饰链加 `.tint(.primary)`（TabView 本层）——只达栏件宿主：选中字形回深色（.primary 标签色）；内容根各自 .tint(.primary) 同值覆盖、内容区观感不变；设置 sheet/抽屉在本层之外不受影响。
-- tabLabel 的 Image 补 `.symbolRenderingMode(.monochrome)`——单色模板渲染对齐系统栏件惯例，杜绝 hierarchical/palette 派生。
-- 符号名零改动（已合规，见③）；ContentView 内 0.32.0 tint 注与 tabLabel 注已加 0.33.1 口径更新、旧判因在原处标注更正。
-
-### 62.5 II 系列终审项（凭据）
-
-- II1 设置无桥钥匙：设置页「服务器与连接」组里不再有「桥钥匙」行；连接器目录 writeGate 服务详情不再有「桥钥匙」入口。
-- II2 零配置恢复：从 0.32.1（或更早）覆盖装 0.33.1 后，不做任何粘贴/配置，总览/审批/目标/点子/Box 五面桥功能直接可用（与聊天同钥）。
-- II3 聊天不受影响：登录态、会话列表、发消息全程与升级前一致；断开重连仍只填 Hermes 登录信息一处。
-- II4 残项清理：装后启动一次，旧桥钥匙文件 bridge-keys.txt 即使留着也无用武之地（App 不再读分项钥）——文件由我方在用户确认后删除（服务器段纪律）。
-
-### 62.6 JJ 系列终审项（底栏，与 Muse 并排）
-
-- JJ1 栏身通透：聊天页滚动时内容从栏下滚过、栏身呈玻璃层次而非整块实白，与 Muse 并排对（同为浅色画布场景）。
-- JJ2 选中字形色：选中格字形为深色（非系统蓝），与 Muse 并排对。
-- JJ3 图标描边逐格对：气泡（message）/灯泡（lightbulb）/清单（checklist）/文件（tray）四格，选中与未选两态的线宽与空心形态与 Muse 并排逐格对——重点看选中态灯泡与气泡是否仍呈填充观感（宿主 .fill 派生若双锁压不住，在此项如实记并回主线议 UIKit 路线，不自绘）。**（0.34.0 更正：本项后半的 UIKit 后手指针作废——论坛调研以两处真机证据判死 UITabBarAppearance 路线（iOS 26 玻璃栏整体忽略 appearance、且 appearance 本不管符号变体）；根因与正解见 §63.4，终局备选为模板图资产（备选 B）。JJ 终审口径本身不变。）**
-- JJ4 选中垫明度：选中垫保持中性浅灰玻璃（不回 0.32.0 前的深垫），与 Muse 并排对。
-
-### 62.7 交付实录
-
-- 功能提交 42e328b（21 文件：15 改＋3 删＋2 新＋DESIGN 本节）；CI 42781449131 success，Executed 595 tests, 0 failures（595 基线：删 BridgeKeyImportTests 6 测、增 RetiredBridgeKeyAccountsTests 6 测，等量接替、只增不减守恒）。
-- IPA：5,400,401 字节、md5 d8c0445aa7c28c039bfb00a39fbfdb5b、独立解包验 Info.plist＝0.33.1/64、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.33.1/OneDay-0.33.1.ipa。
-- 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION 0.33.1／CURRENT_PROJECT_VERSION 64／CFBundleShortVersionString 0.33.1／CFBundleVersion 64）＋SettingsView 页脚「OneDay v0.33.1」。
-- 服务器段（nginx 单钥入口＋过渡双模）与本节同批交付且已先于用户装机生效，实录见 hermes-deploy/bridge-keys-rollout-20261110.md 的 0.33.1 追记（验矩阵全绿、备份 bak-20261110-singlekey、内存 51.6%）；fallback 撤销条件＝用户装 0.33.1 并确认桥功能正常后另行派单撤除。
-- II1–II4、JJ1–JJ4 待真机终审（本版终审代号 II＋JJ，承 §61 的 HH 序）。
+使用 Dashboard 账号登录，应用负责续期和获取 WebSocket 票据。聊天不要求用户提供独立服务密钥。 见[现行说明](spec/01-ws-connection-handshake.md)。
 
 ## §63 0.34.0/65 本机连接器批一（工具调用制 App 接线）＋底栏填充正解 A
 
@@ -4885,11 +4352,8 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 
 ### 63.1 服务器段：device-bridge 公网路由（严格单钥）
 
-- nginx `your-hermes.example.com` 新增 `location /api/device-bridge/` → 127.0.0.1:8647，照 0.33.1 单钥入口同形：`auth_request /__bridge_auth` 验 Hermes 登录钥 → `proxy_set_header Authorization` 注入 device 桥自己的服务钥（钥在服务器内从容器 env 直读直注、未经过任何本地文件/聊天）；`proxy_read_timeout 120s`＋`proxy_buffering off`（长轮询 ≤25s、转发调用 ≤30s）。
-- **直接严格单钥、无过渡双模**：本桥新立、唯一客户端就是 0.34.0 的 App（持登录钥），不存在旧桥钥客户端要保——与四桥的双模情形不同，不留 fallback。
 - **Hermes config 注册 MCP 门面不在本版**（留收官窗口与 Notion/GitHub 验活同批）：`/api/device-mcp` 路由未启用，智能体本版尚调不到设备工具——App 呈现按此诚实口径（见 63.5）。
 - 备份：`your-hermes.example.com.conf.bak-20261110-devicebridge`（0600，改前整份）；回滚＝覆盖回备份＋`nginx -t`＋reload。改前内存 51.6%、改后 51.6%，未触红线，未动 Hermes 本体与其余桥。
-- 验矩阵（公网实测全绿）：`GET /api/device-bridge/health` 登录钥 200（`{"ok":true,"service":"device-bridge",...}`）／随机错钥 401／无钥 401；会话全环冒烟（登录钥）：POST `/device/session` 201 得 sessionId → GET `/device/poll?wait=1` 回 `{"call":null}` → POST `/device/heartbeat` `{"ok":true}` → POST `/device/disconnect` `{"ok":true}`、断后 health 的 sessionOnline 回 false（冒烟会话已断净、不留残会话）。
 
 ### 63.2 Core 落值（纯逻辑，单测钉死）
 
@@ -4898,7 +4362,6 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 
 ### 63.3 App 落值
 
-- 会话通道：`DeviceBridgeClient`（注册/心跳/长轮询/回执/断开五口，Bearer 走 BridgeCredential＝api.key 与其余桥同口径；轮询专用 session 超时 45s）；`DeviceSessionController`（@MainActor @Observable，AppState 持有，RootView 按 scenePhase＋连接态驱动 activate/deactivate——前台＋已连接才注册、退后台断开、演示模式恒不激活；权限/开关变更在线时重注册即时生效；心跳 20s 兜轮询停顿期，404 即重注册）。
 - 执行器（`DeviceExecutors.swift`，App 层框架面）：EventKit 日历＋提醒同 store（`requestFullAccessToEvents/Reminders`）、Contacts 现查。写纪律四条落点：①确认在对话内完成（桥/智能体侧纪律，App 不二次弹确认）；②幂等双层——桥 write-keys 之外 App 侧 `WriteKeyLedger` 落 UserDefaults，命中回原对象回读、不真写第二次；③回读验证——create/update/complete 写完必 `event(withIdentifier:)`/`calendarItem(withIdentifier:)` 取回对象才许报 success，取不到回 failed 人话；④离线即失败在桥侧（device_offline）＋App 执行时复查（权限/开关以当下为准，不认注册快照）。红线：update 他人组织的日程回 update_not_allowed、只读日历同理；删除不进任何工具；提醒勾完成对已完成项回已完成态（天然幂等）。
 - 权限双层：Info.plist（Project.swift extendingDefault）加 NSCalendarsFullAccessUsageDescription／NSRemindersFullAccessUsageDescription／NSContactsUsageDescription 三键（人话用途＋现读现回口径；健康/家庭/蓝牙键不加，entitlements 待批二签名核查）；逐件「允许智能体调用」开关默认关（UserDefaults `device.agentCall.*`），申请时机逐件用到才问（详情页「开启」触发系统弹窗，启动零索权）；通讯录 limited 在目录行与详情页如实显「部分联系人」与子集人数。
 - 呈现：连接器目录新增「你的设备」恒显组（本机服务之后、分段控件之前，SF Symbol 瓷砖与行规格同本机服务；批一三件点进详情、健康/家庭行在但无入口、状态「待签名权益」；搜索纳入五件）；三件详情页共用状态头骨架（系统权限行＋动作、调用开关＋粒度口径、设备会话态、最近调用元数据、口径脚注）＋各自内容区（日历＝今起 14 天议程按日分组＋系统 EKEventEditViewController 新建；提醒＝按清单分组未完成在前、过期红字、行内点勾完成、新建小表；通讯录＝搜索现查列表＋联系人详情卡、离页不留副本）；设置页「设备与权限」总览行（紧随连接器行）＋总览页（五件状态汇总＋会话态）。
@@ -4939,19 +4402,13 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - 服务器段实录见 63.1（nginx 路由已生效、验矩阵全绿、备份 bak-20261110-devicebridge、内存 51.6%）；施工记录追记 hermes-deploy/device-bridge-rollout-20261110.md。
 - KK1–KK7 待真机终审；JJ1–JJ4 续审（本版底栏正解 A 是否回描边以 JJ3 逐格对 Muse 为准，灯泡先看）；KK8 待收官窗口（Hermes 注册门面）后另验。
 
-
 ## §64 0.35.0/66 三页工程 P3（动态流＋底栏五格，三页工程收官）
 
 依据：三页设计档第三章与 P3 节、九条拍板（1A 五格/6A 晨报联网/8A flash）。本版把动态页从 0 建到 1：桥端双生产者上线并各跑过真实首轮，App 动态页与底栏五格落地。
 
-### 64.1 桥（oneday-bridge，P3 段）
+### 64.1 动态
 
-- 数据面：`feedPosts` 存储＋端点 GET /feed（?days=30 窗口、createdAt 倒序、过期不回）、GET /feed/{id}、POST /feed/{id}/read（readAt 桥落字）、DELETE /feed/{id}、POST /feed/generate（晨报手动触发，202/409）、GET /feed/generation（双账面＋未读数）。帖 schema＝{id, kind, title, body(Markdown), refs:[{type,id}], links:[{title,url}], why, createdAt, expiresAt(+30 天), readAt}；简报类 refs 在读视图富化 goalId（App 点达所属目标，不靠猜）。
-- 段一·确定性汇编（零模型）：调度 tick 折叠当日真实事件为一篇 digest 帖（事件集变化才重建、新事件重置未读）——事件源五路：新点子/目标简报/监测变化（桥自有数据）、kanban 任务状态变化（Dashboard 通道 300 秒节流轮询＋快照 diff，首快照静默基线）、待审批（经公网单钥网关路径 /api/write-gate/status 读计数，只增成事件、基线静默）。无事件的日子不发帖、只记账面计数。轮询失败只进账面注记、永不编事件。
-- 段二·晨报（模型帖）：每日 08:30（Asia/Shanghai；点子 07:30、周一简报 08:00 之后）一轮 /v1/runs（deepseek-flash、幂等键按日、waiting_for_approval 滞留处置与点子管道同规——共用 _hermes_submit_run/_hermes_poll_run）。素材＝brief＋近 7 天带 id 素材（目标/点子/简报/监测变化/任务板/会话标题背景）＋联网调研指令（链接只许真返、桥侧滤非 http(s)）。严格解析 {"title","body","why","links","refs"}：why 必填、refs 至少一个且逐个验存在（idea/goal/task/monitor/briefing 对桥内真源＋kanban 快照）、**一个假引用整帖退回**；模型可回 {"skip": true} 如实记 empty 轮。账面 GET /feed/generation。
-- 与设计档的口径差（逐项记账）：①排序——简报口径「按有用度以设计档为准」，设计档 §3.4 定版为发布时间倒序、有用度排序登记缓办，本版从设计档；②已读——设计档原案本地派生，本版从施工简报改服务端真源（readAt＋标记端点，多设备一致）；③页头胶囊——设计档原案 brief 摘要行，本版从施工简报落「今日 digest 摘要/未读数、点开落对应帖」，brief 编辑入口未在本版 App 落（brief 实体 P2 已在桥，编辑面另排）；④出厂三篇介绍帖——施工简报明令不许假帖填充，未做，空态改二分如实文案；⑤点赞/讨论/删帖动作——设计档列了全集，本版 App 只落读与已读（施工简报范围），loved 与讨论预置、删帖 UI 登记缓办（桥 DELETE 端点已备）；⑥晨报时刻设计档未定值，本版定 08:30 并记账于此。
-- 首轮验收（生产实测，2026-11-10）：段一汇编出《今日动态 · 3 件》（当日 P1 首轮 3 张生成卡，refs 三个 idea id 全真）；段二手动触发一轮 status=ok、produced=1（run_9a824d76edb24a28bb1ab60809ae60f5），晨报《自托管助手的三件新事：发布通道、沙箱底座、密钥护栏》落库——refs 1 个真 idea、links 6 条真返（PR Newswire/TechCrunch/Google Cloud 等）、why 在位。生产终态：帖 2 篇（digest＋morning）、未读 2，晨报下轮 2026-11-11 08:30。kanban 现状实测为空板（8 列 0 任务——任务事件通道待有任务时自然生效，基线已立）；待审批基线 0（59ba48f2 已不在待批列）。
-- 部署：备份 oneday_bridge.py.bak-20261110-p3＋data.json.bak-20261110-p3，只重启桥本体；内存全程约 51.6%。自测 oneday_bridge_p3_selftest.py 25/25（HTTP 契约＋段二桩轮三态＋轮询 diff/基线/只增口径）。
+当前读写使用 OneDay 插件的 `feed` 系列接口。动态讨论返回提交信息后由聊天会话处理，见[接口清单](API-SURFACE.md)。
 
 ### 64.2 App
 
@@ -4976,7 +4433,6 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 - CI 42789983434 success（首轮 42788898202 构建过、单测三处红：newspaper 密度两闸＋相对时间恰 60 秒边界，均已修），**Executed 637 tests, 0 failures**（基线 624＋新测 13：FeedBoardTests 13，只增不减）。
 - IPA：5,855,761 字节、md5 1c616691ccffe68d2705bf247984c3b2、独立解包验 Info.plist＝0.35.0/66、bundle com.example.oneday，落 ~/workspace/your_files/oneday-v0.35.0/OneDay-0.35.0.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION 0.35.0／CURRENT_PROJECT_VERSION 66／CFBundleShortVersionString 0.35.0／CFBundleVersion 66）＋SettingsView 页脚「OneDay v0.35.0」。
-- 桥侧实录见 64.1（备份 bak-20261110-p3、双生产者首轮真跑、自测 25/25、内存约 51.6%）；施工记录追记 hermes-deploy/oneday-bridge-rollout-20261109.md。
 - LL1–LL7 待真机终审；JJ/KK 系列续审并行。
 
 ## §65 0.36.0/67 全局整改批一（组件止血）＋违规台账建立（2026-11-10）
@@ -5044,7 +4500,6 @@ Core 新 `LocalServices.swift` 单一真源：名册四条（序＝呈现序）�
 
 - Haptics 枚举扩三函数：error()、selection()、impact(_:)（与 success/warning 同形、即用即建）；头注改《动效宪法》表 D 口径——0.3.2「只挂结果」纪律（§17）退役，防腻清单成文写入头注防回潮。
 - 新增感知点：①分段切换 selection（.sensoryFeedback trigger＝segment）；②GoalCheckBox＋MilestoneCheckRow 勾选完成 success（.sensoryFeedback 条件边沿：仅未完成→完成响，done 为回读确认后真状态、响在落定刻；取消勾选不对称不加）；③点子采纳 success（IdeasStore.convertToTask 回读确认 taskId 落字分支，未确认分支只留 notes 不响）；④审批批准 success／驳回 warning（AgentHubStore.decide 的 response.success 落定分支，未生效/异常不响；驳回取 warning 本义＝需注意类决定）；⑤删除确认落锤 impact heavy（FilesBrowserView 与 DeliverablesView 两确认弹窗的「删除」钮）＋两处 delete() 的事后 success 撤销——同一因果链只震一次；失败时 error 照常（结果事件、非同响）。
-- 改判 error 共 13 处（逐处按语义核、非无脑全替）：ChatView 会话链接失败／driveRun sessionExpired／finishRunPresentation(failed:)（含其文档注同步）、ConnectView 地址无效／连接失败、GatewayView 操作失败、ServerDetailView 地址无效／保存失败、SettingsView 重启失败、FilesView 上传／新建文件夹／删除失败、DeliverablesView 删除失败。**保留 warning 一处**：FilesView 删除后回读「删除未生效、仍在目录中」——请求已发、结果未确认，属 warning 本义（需注意未失败），是本批「逐处判」的明证。
 - 保持 success 不动：消息完成有正文、上传回读确认、新建文件夹回读确认、连接成功、网关指令成功、服务器保存成功、设置重启指令成功、复制（CopyButton 既有 .sensoryFeedback）。
 - 防腻清单执行（代码审计口径）：普通点按／行点击／tab 切换／页面进出／滚动／键盘／抽屉开合／下拉刷新／翻页／系统 Toggle 与 Picker 均未新增触感；impact light 条件项（抽屉手势吸附／拖放落位）本仓无对应手势实现、无落点，如实记账不硬造。
 - 与规格的出入（如实记）：规格 §2.5 把点子采纳落点写作 IdeasView、审批写作 AgentHub/Overview——实际完成信号在 Store 层（回读确认／裁决落定），落点下沉至 IdeasStore/AgentHubStore，语义更准（响在真落定刻而非点按刻）；Overview 无独立审批动作面（同一 HubApprovalSection），无第二落点。
@@ -5135,9 +4590,8 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 
 ### 70.3 C 部·铃铛角标语义（裁决回执联动消账）
 
-- **数据流实查**：overview-bridge 通知两源——write-gate decisions.jsonl（只在已裁决时生成 kind=write_gate_decision 回执、通知 id 为行哈希）与 oneday-bridge 监测账。病根：在 App 内批准后 pendingApprovals −1、桥却随即生成一条未读回执 +1，角标不降；回告卡（ReportCardPolicy 只取未读）与通知列表同源续显已决事项。decisions 条目本体带记录 id，但桥的 _make_notification 没把它带进通知——联动键缺失点在桥。
-- **App 侧**：OverviewNotification 加 `refId: String?`（旧 payload 缺失解码为 nil）；Core `ApprovalResolution.receiptsToResolve` 纯函数（未读＋kind 逐字等于桥端 `write_gate_decision`＋refId 命中本人裁决集，三条全中才消）；AppState 加本机持久化本人裁决集（UserDefaults `selfDecidedApprovalIDs`、上限 200）；AgentHubStore.decide 成功分支（非 recordGone）在 removeRecord 后登记；OverviewBridgeStore 每次拉通知成功后逐条走既有 markRead 通道消账（桥确认才改本地、三处同源同消）。他人/自动审核（kanban review）裁决不在本人集内、回执仍作未读重要事件呈现。单测 +5（refId 解码有/缺、联动只匹配本人、跳过已读·非回执·无 refId、空集不消）。**存量出入登记**：既有测试夹具里 kind 写 `write_gate_decided`、与生产桥真实值 `write_gate_decision` 不符（旧账）——本批未擅改夹具，新判定逐字对齐生产值。
-- **桥侧（仅本地、待部署）**：hermes-deploy/overview_bridge.py——_make_notification 增 `"refId": entry.get("id") or None`、_public 透出 refId（monitor 件恒 None）；新增 overview_bridge_selftest.py（子进程＋临时账本）**8/8 PASS**（回执带 refId＝记录 id／空 id 降 None／monitor 恒 None／未读计数）。**未部署**：部署前 App 联动不成立、角标按旧行为呈现（回执继续提示），部署与否待主会话/用户拍板。
+- 站内通知通过 `GET /api/plugins/oneday/notifications` 获取。使用 `POST /api/plugins/oneday/notifications/receipts` 查询和更新已读、移除状态，详见 §385.1。
+- 通知回执只影响收件箱。待办数量根据仍在等待处理的会话请求计算，聊天送达状态由聊天回执决定。
 
 ### 70.4 D 部·抽屉三件（0.36.4 装机实拍点名）
 
@@ -5153,7 +4607,6 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 - IPA：6,412,196 字节、md5 77a562cae7a7364278e1474d8cdf8f88、独立解包验 Info.plist＝0.36.5/72，落 ~/workspace/your_files/oneday-v0.36.5/oneday-unsigned.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（0.36.5/72）＋SettingsView 页脚「OneDay v0.36.5」。
 - 台账/总纲：宪法 §4 修订文本已落总纲（ui-design-philosophy §三.4，标 19:19 修订）；台账 C7 升级注、D 节 0.36.5 五件补登、H 节本批六条补记；C16 底栏终审同日经用户 19:34 真机通过销项（非本批施工）。
-- 桥侧：overview_bridge.py refId 改动与 overview_bridge_selftest.py 在 ~/workspace/hermes-deploy 本地完成、自测 8/8；**未部署生产**（待拍板），部署前 C 部 App 联动不成立。
 - 待真机（并入终审积压）：发送后贴底实感（含长线程）；回底钮在事实信号下消失时机；胶囊新序与默认落地；权限开关五态实点（未定请求弹窗/已授权拨关跳设置）；设备五件图标辨识度（日历动态日期、通讯录彩签、健康渐变心对版）；详情页下拉关闭与 ✕ 并存手感；抽屉标题浮层下名单穿行与右缘无指示器观感、Dynamic Type 极端档标题压首行边界；角标联动待桥部署后才可验。
 
 ## §71 0.36.6/73 语音输入（端上路线，用户 2026-11-10 18:37 点批；规格 voice-input-spec-20261110.md）
@@ -5179,7 +4632,6 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 
 ### 71.5 验收与诚实边界
 - 提交链：6920e2d（整包）→2b0f049（CI 修一：DictationViews 补 import OneDayDesign；assetInstallationRequest 实为 throws 补 try）→81602be（CI 修二：波形断言 bars.last 为 Optional 改下标）→本节回填补记；代码顶端 81602be。首轮 CI 42812243954 failure＝上述两类编译错，第二轮 42812742797 failure＝测试编译一处，第三轮绿。
-- CI：42813499346 **success**，独立计数 **696 tests 全过、0 failures**（基线 677＋新增 DictationTests 19，只增不减；日志逐条 Test Case passed 去重计）。
 - IPA：6,529,378 字节、md5 e69fe9b69b36731f665cbc35882af249、独立解包验 Info.plist＝0.36.6/73、NSMicrophoneUsageDescription 与 NSSpeechRecognitionUsageDescription 两条均在包内且为定版文案，落 ~/workspace/your_files/oneday-v0.36.6/oneday-unsigned.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（0.36.6/73）＋SettingsView 页脚「OneDay v0.36.6」。
 - 总纲：动效宪法表 D 已增五行（开始/取消 impact light、落稿无、达上限 warning、失败打断归 error 行），motion-interaction-philosophy-20261110.md。
@@ -5211,15 +4663,14 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 
 ### 72.4 预登记出入（如实）
 
-1. **左滑「标未读」不落**：规格 §3.1 列左滑标已读／标未读二选一，但 overview-bridge 只有 POST /notifications/{id}/read 一个写端点、无标未读落点；且 §3.5 定角标以桥为准、本地不自算——本地假标未读会在下次拉取被覆盖且与角标打架。本版左滑只给未读条目的「标已读」；待桥补端点后再补，不在本版造假态。
+1. 通知回执支持查询、标为已读和移除。没有标为未读的写入字段，界面不提供该动作。
 2. **技能驳回形为类推落法**：规格模板表只给了技能 approved 形与 M4 的「未生效」驳回式；技能 batch 驳回按 M4 同式落「技能「…」的 N 处改动未生效」（完成式动词不进驳回句，守 §9 如实），已单测钉住；若桥侧将来给出官方文案再对平。
-3. **§3.6 断桥有缓存态不适用**：施工核对——现行 OverviewBridgeStore 失败即清空 notifications、无缓存保留，本版未新增缓存层，该态按规格注记以「断桥、无缓存」呈现为准。
+3. 请求失败时区分未能读取和列表为空，不能把错误当作已读确认。
 4. **DrawerSelection 加 .none 空态**：§10.2 值域三值未含「聊天表面且无对象可派生」的极端情形（无线程/落点未定），加 .none 表「不画假当前」；稳态不可达、单测钉住。
 
 ### 72.5 验收与诚实边界
 
 - 提交链：2181348（整包）→本节补记提交；代码顶端 2181348。
-- CI：42816201615 **success**，独立计数 **736 tests 全过、0 failures**（基线 696＋新增 40：NotificationSummaryTests 23＋DrawerSelectionTests 9＋DisplayDateRelativeTests 8，只增不减；逐条 Test Case passed 去重计）。
 - IPA：6,585,988 字节、md5 c75fe5fc91e3d1e524a4d0330e9c9a99、独立解包验 Info.plist＝0.36.7/74，落 ~/workspace/your_files/oneday-v0.36.7/oneday-unsigned.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（0.36.7/74）＋SettingsView 页脚「OneDay v0.36.7」。
 - A 部模板表覆盖通知类型：write_gate_decision 的记忆四文法（add/remove/replace/apply）＋技能 batch 一文法（含 create/write_file 分列计数）、monitor_change 直通、未知 kind 直通兜底；截图 8 条实样逐条入单测（M1 驳回实样、M2 实样、M4 实样、S1/S2/S3 实样）。
@@ -5267,7 +4718,6 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 ### 74.2 验收
 
 - 提交：770cbd9（整包，代码顶端）；本节为补记提交。
-- CI：42819802613 **success**，独立计数 **741 tests 全过、0 failures**（基线 739＋新增 2：testMicPermissionGateThreeBranches／testMicPermissionGateNeverRequestsWhenDecided，两条新测日志逐条 passed，只增不减）。
 - IPA：6,595,556 字节、md5 ee5afbd221a6e12af1651c9f25e97ca1、独立解包验 Info.plist＝0.36.9/76、双 UsageDescription 键仍在包内，落 ~/workspace/your_files/oneday-v0.36.9/oneday-unsigned.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（MARKETING_VERSION/CURRENT_PROJECT_VERSION/CFBundleShortVersionString/CFBundleVersion＝0.36.9/76）＋SettingsView 页脚「OneDay v0.36.9」。
 
@@ -5295,7 +4745,6 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 - 单测 741 → **751**（+10，只增不减）：ToolCardPresentationTests 7（卡级状态三分支/无意义判定/状态语六例/组头四例/累积器中文兜底/旧卡解码兼容/arguments 往返）、RichContentTests +2（connection/device 分类与标题、复合命令摘要含实拍样本）、DeviceSourcesTests +1（会话离线三断言）；另 combo 夹具 1 条旧断言按 D3-5 迁移（计数不变）。
 - CI：首轮 42822808738 红（仅上述夹具断言 1 条，属口径迁移漏网），迁移提交后 **42824509891 绿**（head f04d08e），Executed 751 tests, 0 failures。
 - IPA：~/workspace/your_files/oneday-v0.36.10/oneday-unsigned.ipa，6,635,541 字节，md5 77f5e19ce793d839a5a2cc973f16e770，解包 Info.plist = 0.36.10/77/com.example.oneday；二进制内验到本包新文案长字面量（channelNote 两句在 OneDayApp 内命中；≤15 字节短串走 Swift 小字符串立即数编码、不以连续字节存，此为 Release 常态）。
-- 发送链与 0.31.0 任务制语义零改动：本包只动呈现层判定与文案，followRunEvents 的落盘/对账/重试逻辑未改（仅在既有挂点记事件序与净化直播结果）。
 
 ### 75.3 诚实边界
 
@@ -5353,7 +4802,6 @@ ChatView.modelMenu 每行改同构 HStack：固定对号槽（ModelMenuSpec 进 
 
 - 提交：fa5a977（整包）＋55504d7（补 import os 修复提交）；文档回填为其后补记提交。
 - CI：首轮 42827566841 **failure**——构建错 `cannot find 'OSAllocatedUnfairLock' in scope`（Core 的 Dictation.swift 未 import os，App 侧文件本有此 import 故未暴露），55504d7 补一行 import 后重跑 42827880912 **success**。
-- 单测：**755 全过、0 failures**（基线 751＋新增 4，只增不减）：DictationTapFeedBoxTests 四条（testIngestFromConcurrentQueues／testIngestFromDetachedTask／testIngestEmptySamples／testResetClearsState）逐条 passed。
 - IPA：6,638,465 字节、md5 77dc4c965e35ce07a78f6c3917e63f73、独立解包验 Info.plist＝0.36.11/78、双 UsageDescription 键仍在包内，落 ~/workspace/your_files/oneday-v0.36.11/oneday-unsigned.ipa。
 - 版本五处同改＋grep 验：Project.swift 四处（0.36.11/78）＋SettingsView 页脚「OneDay v0.36.11」；grep 复验 requestRecordPermission 全仓唯一实现一处、progressObservation/rmsBox 旧符号零残留。
 
@@ -6233,372 +5681,15 @@ UIPanGestureRecognizer shouldBegin 方向锁／生产级滑动
 滚动侧状态）。⑤来电/下拉通知中心等系统手势中途夺
 走滑动时，气泡只复位、不误触发引用。
 
-## §86 连接稳固五件（0.36.20/87，P-14 终修；与 §85 合并一包）
+## §86 连接恢复
 
-起因：用户 2026-11-11 00:56 点题「还时不时说网络断开」。
-内部审计 disconnect-audit-20261111.md 定案残余三路：
-R1 探活单点无迟滞（30s 一发 /health、一次失败即翻「联
-系不上」、业务成功不回写）、R2 发送链接步单发无重试、
-R3 切网瞬间全链裸奔（无 NWPathMonitor、无 waitsFor-
-Connectivity）；外部调研 disconnect-solutions-20261111
-与审计对账一致（通行解＝服务端心跳＋断≠死＋客户端静默
-退避重试＋可达性只作触发器＋呈现分档），冲突处以审计的
-代码实查为准。用户 01:02 拍板连接包插队、01:12 再拍板
-与 §85 热修合并为 0.36.20 一包一次交付。
+断线后重新签发一次性票据，在新连接上完成握手，恢复原会话并补足遗漏事件。 见[现行说明](spec/02-incremental-sync.md)。
 
-### 86.1 静默流探针（⓪，只诊断、未动生产）
+## §87 工具审批与澄清
 
-施工前实查：服务器内存约 51%（红线 80% 内）；凭据自
-hermes-deploy/credentials.txt 取、未落盘未外传；测试请
-求共 2 条 run（首条因探针进程被外壳回收、日志丢失，重
-跑 1 条，合计未超最少量口径）。方法：建会话→提交一条
-指令（终端工具 sleep 45、执行期零输出）→拉 /v1/runs/
-{id}/events 全程逐行记字节时序。实测（run_615fd293…
-会话 api_1794331381_df931abd，探针日志留会话工作区）：
-- 流一建立即有 `: open` 注释行；tool.started 后工具实
-  跑 45.2s，静默期 **`: keepalive` 每 10.00s 一发**（全
-  程 4 发在静默窗内）；tool.completed→message.delta→
-  run.completed 依次到达，流以 `: stream closed` 正常
-  收尾。**全程最长无字节间隙＝10.00s，流未中途死**。
-- 结论：**生产 Hermes 的 events 流已有心跳**（10s 间隔，
-  优于外部调研的 15–25s 通行带），且开流先发注释、终态
-  后关流——调研 A 组（服务端心跳）现状已达标，**无需
-  任何生产变更，本包未动服务器**。nginx /v1/ 段 600s
-  基线与 10s 心跳相差 60 倍，中间层掐流不成立为当前
-  「断开」体感来源；与 86.5 互印：即便会话级 30s 空闲
-  超时支配流（R5 的悲观分支），10s 心跳也永不让流空
-  闲到 30s。建议主线：心跳事项就此销项，不再另行报批。
+聊天与中枢审核页读取同一批会话内工具审批。重连后使用 `session.resume` 核对仍有效的请求。应答前核对会话、执行代次与请求标识，避免切换会话时把决定发到别的对话。
 
-### 86.2 在线判定多信号＋迟滞（①，治 R1＋R4）
-
-- 判定抽 Core `ConnectionLiveness`（新文件 Connection-
-  Stability.swift，单测把守）：连续失败满 **3 次**才定
-  版离线；阈值前失败只累加、isUp 保持上一结论；任一
-  成功立即清零回写在线。阈值取 3 的理由：探活 30s 一
-  轮、轮内另设快速重探（下条），单次抖动（负载尖峰/
-  旁路由节点切换/TLS 建连失败）只吃 1 次计数永不达
-  阈；真断时快速重探数秒内连失 3 次即定版，不等三轮
-  30s。取 2 则两次相邻抖动（同一旁路由切换窗口内并
-  非独立事件）即可误翻，取 4 以上真断呈现又迟到——3
-  是「独立抖动不达阈、真断一轮内定版」的最小值。
-- OverviewBridgeStore.refresh 的探活步改走 probe-
-  Channel：失败按 Core `RetryBackoff`（base 1.0/cap
-  4.0 全抖动）在**轮内快速重探**，连失满阈才写
-  hermesChannelUp=false；任务取消不记账（退后台不是
-  失败）。呈现位置与文案不变、只换判据：Overview-
-  StatusLine.classify 与状态行/状态点零改动。
-- 业务成功回写（治 R4）：HermesClient 的 dataRequest
-  漏斗在任一**业务端点**收到完整 HTTP 响应（任何状态
-  码——收到响应即通道可达的实证）时回调 onTransport-
-  Success（/health 除外，防探活响应先把自己的失败计
-  数洗掉）；AppState 转为 hermesBusinessSuccessTick，
-  ContentView 观察即调 store.noteBusinessSuccess()
-  清零回写。聊天刚收发成功、胶囊还挂旧「联系不上」
-  最长约 30s 的词与事实打架自此消除。
-
-### 86.3 发送链接步退避重试（②，治 R2）
-
-- ChatView.send 的链接步改走 prepareSendShapeWith-
-  Retry 包装：只对 `HermesError.isTransient`（既有失
-  败分型——瞬断类）重试，总尝试 = Core RetryBackoff.
-  maxAttempts（首发＋2 次，与提交步同 key 重试同量
-  级）、全抖动退避（base 1.2/cap 5.0，AWS full
-  jitter 式，与提交步固定 1.2s 间隔同量级且更防齐
-  发）；鉴权/业务失败不重试、原样上抛；取消即转
-  CancellationError 走既有静默收尾。重试语义与用户
-  手动重按发送完全一致（主线 ensure 幂等；旁聊每次
-  尝试内现铸定 id，极端时序可能在服务端多留一个空
-  会话——无消息落入，与手按重发同性质，不另造跨尝
-  试 id 托管）。
-- 与提交步的 ambiguous 口径对齐说明：链接步没有服
-  务端 run 可对账，瞬断重试耗尽即由调用方既有分支
-  出失败横幅——此时本条消息从未进入提交步、「未发
-  送」属实，属 86.5 呈现三档的第三档（重试耗尽才
-  出失败文案），不是提前翻脸。
-
-### 86.4 网络变化只作触发器＋waitsForConnectivity（③，治 R3）
-
-- 新增 NetworkPathObserver（NWPathMonitor，全 App
-  单例、只启一次、与 App 同寿）：path 由不可达变可
-  达、或可达状态下接口集合变化（WiFi↔蜂窝）时触发
-  一次——ContentView 据此立即重探活一轮、ChatView
-  据此走 resumeRunIfNeeded 续对账。永不预判/拦截
-  请求、永不凭 path 单独置离线呈现（苹果 WWDC19-
-  712/713 官方口径：可达性只作信号不当判决书）。首
-  次 path 回报只播种基线、不触发。
-- **回调隔离验收**：NWPathMonitor 在自家队列投递
-  pathUpdateHandler——NetworkPathObserver 是非隔离
-  普通类，handler 闭包不继承任何 actor 隔离，只碰
-  OSAllocatedUnfairLock 护着的转手盒；跨界通知走注
-  册方 @Sendable 闭包，AppState 侧以 `Task { @Main-
-  Actor in }` 显式跳回主隔离写计数。全仓 grep 自查：
-  本包新增的跨隔离回调共两处（path handler 与
-  HermesClient.onTransportSuccess），均为「非隔离
-  转手＋显式跳回」形态，无第三处同类新形态。
-- waitsForConnectivity：短请求开——HermesClient 短
-  请求会话与 OverviewBridgeClient 会话均置 true
-  （探活/总览/通知取数/提交/状态查询在无路径时先等
-  连通再开始，不立刻失败；WWDC17-709 官方推荐）。
-  流式长连接不开：waitsForConnectivity 只管「开始之
-  前」，流在进行中的掉线不在其覆盖内，且让订阅在
-  离线时悬等会搅乱失败/重挂时机——流的生死归既有
-  对账链管。
-
-### 86.5 流式超时口径定谳（⑤，R5）＋呈现三档（④）
-
-- **定谳**：NSURLRequest 的 timeoutInterval 与
-  URLSessionConfiguration.timeoutIntervalForRequest
-  的关系，苹果文档口径为请求级覆盖配置级
-  （URLRequest.timeoutInterval 文档：请求自带值优
-  先），但社区对 AsyncBytes 流式任务有不同实测报
-  告，光凭文档不能对 events 流的空闲判死打包票。
-  **修法是把争议从构造上掐死**：HermesClient 拆双
-  会话——短请求会话（timeoutIntervalForRequest=30
-  ＋waitsForConnectivity）与流式会话（timeout-
-  IntervalForRequest=**600**、waitsForConnectivity=
-  false），runEvents 与遗留 chatStream 改走流式会
-  话；请求级本就是 600，两层同值后无论哪层支配、
-  空闲判死都是 600s 口径。再叠 86.1 探针实证（心跳
-  10s），流空闲判死在事实上永不触发。cookie 走
-  .shared 存储、双会话共享，登录态不受影响。
-- **呈现三档**（判定与重试共用同一策略源：Core
-  ConnectionLiveness＋RetryBackoff）：一档静默期
-  ——探活连失未满 3 次、链接步重试未耗尽期间，不
-  出任何断开文案，状态词保持上一结论；静默窗口算
-  式：探活侧＝轮内 3 次尝试（快速失败时≈退避 0–3s
-  ＋尝试耗时，通常数秒内定版；全超时极端 ≤15s×3＋
-  退避≈48s 上限），链接侧＝3 次尝试＋退避期望约
-  3.6s（快速失败）——与「约 10–15s 量级」的典型窗
-  口对齐，极端值如实记上限。二档进行时——run 链断
-  流走既有对账 notice（「生成仍在服务器进行中…」/
-  「已重新连接，回复已补齐」），不造第二套横幅。三
-  档失败——仅服务端明确终态或重试耗尽才出失败文
-  案（链接步横幅、提交步明确拒绝、探活定版离线后
-  的状态词）。单一信号（一次 URLError、一次 path
-  unsatisfied、一次桥失败）永不单独翻脸。
-
-### 86.6 错题本与单测
-
-- 错题本新增 P-14（在线判定单信号无迟滞＋关键前置
-  步零重试）与 P-15（见 §85），同包入册。
-- 单测：ConnectionStabilityTests 新增 9 测（连失计
-  数/阈值翻转/成功清零/抖动不翻/静默期标志/全抖动
-  公式与帽/自定义 base·cap/重试上限），§85 的 4 测
-  另计；831 → 844，只增不减。
-
-### 86.7 合并包总账与真机复验口径
-
-- 版本 0.36.20/87 五处同改（Project.swift 两处＋
-  plist 两处＋SettingsView 页脚），grep 验毕。
-- 交付数字：提交 `7f2cc45`（整包）＋`9855bb7`（本
-  §85/§86 文档）＋`d3123ee`（CI 修：AppState 信号接
-  线移至 init 末尾——首轮 CI 42865024065 的 Build 步
-  报 self 未初始化先用，Tests/Package 步 skipped；
-  修后终验 CI **42866756617** 全步 success）；CI 总
-  计行 Executed **844 tests, 0 failures**（831＋手势
-  4＋连接 9，只增不减）；IPA 6,919,048 字节，md5
-  `eb8bad838ac9b78c6256a48c8912dc24`，独立解包自验
-  Info.plist＝0.36.20/87、bundle `com.example.oneday`；
-  落 ~/workspace/your_files/oneday-v0.36.20/
-  oneday-unsigned.ipa。
-- 连接面真机复验：①聊天页停留不动，旁路由/路由器
-  制造一次数秒抖动（或短暂断开 WiFi 再恢复）：胶囊
-  不许闪现「联系不上」；抖动后业务照常、状态保持
-  「在线」。②飞行模式开 1 分钟再关：关后数秒内胶
-  囊自行回「在线」（path 触发重探），不许等满 30s。
-  ③发消息瞬间切网（发送同时切换 WiFi/蜂窝）：消息
-  应发出或静默重试后发出，不许一点发送就弹「会话
-  链接失败」。④长工具/长思考一轮（1 分钟以上）：
-  回复完整到达、无「已重新连接」notice 反复出现
-  （心跳＋600 口径下流应全程不断）。⑤真断网（服务
-  器不可达持续 1 分钟以上）：胶囊最终落「联系不
-  上」——迟滞不是永不报，恢复后回「在线」。
-
-## §87 审批卡包：对话流就地审批＋「总是允许」规则面＋审批文案人话化（0.36.21/88，2026-11-11）
-
-起因：用户 2026-11-11 01:17 发 Muse 审批卡截图点题——
-审批卡就地长在对话流里、人话标题、三档裁决（允许一
-次／总是允许／拒绝）、裁决后有结果痕迹；01:18 拍板
-插队成本包；01:55 再点第三件：枢纽已决历史的条目全
-是英文运维串（「batch(3 ops: patch, patch, patch) on
-…」「add to memory: …」）、来源漏原始标识「oneday_
-app」、相对时间也是英文——「现在的审批都是英文，普
-通用户怎么看的懂？」规格 approval-card-design-2026-
-1111.md；本节与 §88（右滑再修）同属 0.36.21 合并包。
-
-### 87.1 数据前提结论（决定挂卡形态，实查定案）
-
-- **无会话归属字段 → 退位形态**。三处对齐实查：桥
-  `write_gate_bridge.py` 的 `_norm_record` 只出 id/
-  subsystem/action/summary/origin/created_at(/payload
-  详情)；方案文档 write-approval-bridge-plan.md 字段
-  清单相同；App `WriteGateRecord` CodingKeys 同构。
-  origin 是来源标签（foreground/background_review/
-  assistant_tool/oneday_app/cli…），不是会话 id。
-- 定案形态：**待批卡置于当前对话流末尾**（全部未决
-  汇到用户正在看的流）＋**枢纽兜底**（总账/历史/规
-  则）。给桥补 thread_id 属上游改造（stage_write 的
-  记录结构没有该字段），本包不做。
-- **「暂不支持在 App 内审批」枚举定案**：即
-  `WriteGateRecord.canDecide == false` ⟺ subsystem
-  ∉ {memory, skills}（解码落 `.unknown`——桥将来新
-  增子系统、或枚举外字符串）；桥 decide/detail 路由
-  对非这两类返回 400（App 侧 pathSegment 为 nil），
-  故既不能裁决也不能拉详情。现行桥只产出 memory/
-  skills 两类，此分支为纯防御。处理：卡面保留只读
-  ＋明示「请在 Hermes 中处理」，不静默缺失（聊天卡
-  与枢纽卡同口径，本包已把枢纽旧文案补齐去向）。
-
-### 87.2 就地卡形态（ChatApprovalCards.swift）
-
-- 挂载：ChatView 的 LazyVStack 中回告卡之后、空态
-  之前——只在呈现层拼装、绝不写入会话（0.7.0 红线
-  D4 先例）；仅 `approvalState == .ready` 时渲染，
-  未接通/未启用/失败态不在聊天里闹（枢纽如实呈现）。
-- 卡面：徽章＋相对时间（zh_CN，§87.5）、人话标题问
-  句（Core `ApprovalCardCopy.question`：动作＋对象走
-  结构化字段模板）、结构化头条（§87.5）作说明行、
-  内容预览、来源人话、一句后果说明、canDecide 时示
-  「总是允许范围：<子系统·来源>（可在枢纽撤销）」。
-- 「查看详情」就地 inline 展开：按需拉桥 detail，
-  内容体与枢纽 sheet 共用 `ApprovalReviewContent`
-  （自 HubDiffView 抽出，含 notes 警示/patch 原文失
-  效提示/diff 正文＋原始信息折叠区），不跳 sheet。
-- 三档全宽堆叠：批准（.borderedProminent）／总是允
-  许这一类（先确认弹窗）／驳回（末位、确认弹窗）；
-  裁决中态、失败留痕沿用 store 的 decidingIDs/
-  cardNotes；裁决后卡原地收成结果行（已批准/已驳
-  回/已批准 · 已记住这一类/已按规则放行，上限 20
-  条、按记录 id 去重）。
-- 刷新触发四点：进/切对话（.task id: 线程）、回前
-  台（scenePhase.active，与 resumeRunIfNeeded 并
-  行）、网络路径变化（networkPathEpoch）、生成结
-  束（isStreaming 下降沿——写入最可能刚被暂存的时
-  刻）。聊天侧走 `refreshApprovalForChat` 静默刷
-  新：ready 态不回 loading、不闪卡；失败保留现态。
-
-### 87.3 共享 store（同数据同路径，规格 §6）
-
-- `AgentHubStore` 自此由 `AppState.sharedHubStore()`
-  懒建单例持有（客户端按 isDemo 选，onApproval-
-  Changed 改 var、由 AgentHubView 注入——全 App 唯
-  一枢纽呈现点仍是 ChatView 的 sheet）。聊天卡与枢
-  纽卡读同一份 /pending、走同一 decide 路径。
-- 一致性代价与对冲：loadApproval 的「枢纽已打开就
-  跳过重拉」缓存语义不变，但 AgentHubView 打开时改
-  走 force:true——保住「每次打开枢纽必刷新」的既有
-  语义，防共享后枢纽数据发陈。
-- 结果行对账：每次成功拉取后，用「上一轮 ready 快
-  照 − 本轮 pending」∩ 已决历史补结果行（via_rule
-  →已按规则放行）。覆盖关键生命周期：卡已显示→用
-  户建了规则（或规则早已存在）→桥 sweep 自动放行
-  →卡消失但结果行如实出现，不无声蒸发。
-
-### 87.4 桥侧规则面（只施工未部署，部署另行报批）
-
-契约（companion/modules/write_gate_bridge.py，本包
-新增；自测 tests/write_gate_rules_selftest.py 22/22，
-全套回归除 device_sync 一项既有时间敏感失败外全过
-——该项种子数据按「今天」算到期数、跨日漂移，与本
-包文件零交集，已核时间戳为 11-10 旧文件）：
-
-- 存储：`<HERMES_HOME>/write-gate/rules.json`（与
-  decisions.jsonl 同目录），tmp＋rename 原子写；
-  **规则键＝（subsystem, 原始 origin）**；rule id＝
-  `"rule_" + sha256(subsystem + "\x00" + origin)[:16]`；
-  建规则幂等（同键回既有、created=false）。
-- 放行：staging 发生在 Hermes 内部 `wa.stage_write`、
-  不经桥，唯一钩子是 sweep——`_sweep_rules()` 在
-  GET /pending、GET /status 前先跑，另有 main() 起
-  的 5 秒后台 sweeper 线程兜底；命中规则的 pending
-  走与 HTTP decide 完全同一的 `_apply_decision`
-  路径（批准→执行→落账），decision 记 "approved"、
-  另带 `via_rule=<rule id>`——历史/台账/面板据此显
-  示「按规则放行」，不与人工批准混同。
-- 端点（全 Bearer）：GET /rules；POST /rules（校验
-  subsystem ∈ {memory, skills}、origin 非空 ≤200 字
-  无控制字符；新建 201/已存在 200）；DELETE /rules/
-  {id}（200/404 不存在/400 id 格式非法）。规则端点
-  在写闸 SUPPORTED=False 时也可达（桥本地状态）。
-- App 侧失败语义：`decideAlways` **先建规则后批
-  准**——建规则失败→cardNotes 留痕「没能记住」、不
-  批准、记录留待批（不许假装已记住）；建成→刷新规
-  则镜像→打 always 标记→走既有 decide(approve)。
-  建成后、批准前记录被 sweep 抢走的，按 recordGone
-  路径据账本补「已按规则放行」结果行，如实。
-- 撤销面同批落地（无撤销不交付）：枢纽「审批规则」
-  区列 scope（子系统 · 来源人话）＋建立时间＋撤销
-  （确认弹窗）；撤销失败保留并留人话、按桥真值重
-  拉对账。规则只存桥侧，App 本地零存储。
-- **部署清单（待主线报用户批准）**：文件仅
-  modules/write_gate_bridge.py 一个（＋自测文件不
-  上生产）；回滚基线＝现行生产 write_gate_bridge.py
-  原文件；动作＝替换文件＋重启伴生容器（write-gate
-  模块随容器重启加载）；数据面新增 rules.json（首
-  次建规则时生成，删除即全量回滚规则面）；App 侧
-  在桥未部署前：/rules 404/501→规则列表保持空、
-  「总是允许」走 bridgeMissing 留痕失败、既有两档
-  裁决不受影响。
-
-### 87.5 文案人话化（宪法 §8 在审批面的收口，P-16）
-
-- 头条模板 `ApprovalHeadline`（Core）：由结构化字
-  段拼中文——batch(3×patch) on 技能 X→「修改技能
-  《X》：共 3 处改动」；create→「新建技能《X》」；
-  add＋预览→「新增一条记忆：〈预览〉」；remove＋
-  user 目标→「从个人资料删除：〈预览〉」。待批卡、
-  就地卡、已决历史、记忆页待批行四处同口径（历史
-  行 Text(item.summary) 与枢纽卡 displaySummary 直
-  用原串的两处漏点已改 headline）。
-- 字段来源在桥侧补齐（同 §87.4 文件，未部署）：
-  `_structured_fields` 从 replay payload 提取 op
-  （有效动作）/target_name/op_count/op_kinds/mem_
-  target/content_preview（≤120 字），_norm_record
-  与 _append_decision 同源输出——**不许 App 对英文
-  串做字符串替换凑数**；桥未部署前字段缺失，模板
-  退通用中文句（动词＋类别），任何情况下头条不回
-  落英文原串。说明行（previewLine）：内容预览优
-  先；无预览且原摘要中文主导才用摘要；英文摘要→
-  无说明行。原始串只许进详情「原始信息（排障用）」
-  折叠区（摘要/来源原值/记录编号，默认折叠）。
-- 来源映射：`WriteGateLabels.originLabel` 新增
-  oneday_app→「本机 App」；**未知值口径修订（用户
-  点名，覆盖 0.36.x 旧「回落原始值诚实呈现」）**：
-  未知 origin →「其他来源」，原始标识只进详情折
-  叠区。规则键仍用 origin 原值（桥侧匹配），映射
-  只管呈现。
-- 相对时间：审批面三处改走 `ApprovalTimeText`
-  （RelativeDateTimeFormatter 钉 zh_CN locale），
-  不再 `.formatted(.relative)` 跟随设备口径。
-  **审批面之外的同类漏点清单（本包不扩围、留后续
-  包）**：HubCronSection.swift 1 处 `.relative
-  (presentation:)`（定时任务段的相对时间，同病同
-  源，建议随下个枢纽相关包一并收口）。全仓仅此一
-  处余量（已 grep 核清：HubApprovalSection 2 处已
-  改、ChatApprovalCards 新增即用新口径）。
-- 钉测（Tests/OneDayCoreTests/ApprovalCopyTests
-  .swift，13 个用例）：四类真实串形态＋兜底分支＋
-  「英文原串永不当头条」＋via_rule 解码与同模板头
-  条＋问句模板（含结构化 op 优先于顶层 action）＋
-  规则模型解码＋相对时间中文断言；既有 HubGate-
-  AndBrowserTests 的未知来源断言同步改新口径。
-
-### 87.6 复验口径（真机，五条＋一条）
-
-1. 对话中触发一条待批写入：当前对话流末尾就地出
-   卡，不用去枢纽页找；
-2. 点「查看详情」：差异在卡内就地展开，不跳页；
-3. 点「总是允许这一类」：该条批准生效；再触发同
-   类（同子系统、同来源）写入：不再出卡、自动放
-   行，已决历史里标「按规则放行」；
-4. 枢纽「审批规则」撤销该规则后，再触发同类写
-   入：重新出卡等待审批；
-5. 点「驳回」：写入不生效，卡原地收成「已驳回」
-   一行；
-6. 文案：打开枢纽已决历史，最近几条头条全中文可
-   读，英文只在点开详情的「原始信息」折叠区里。
-   （前置：§87.4 规则面部署获批并完成后第 3/4 条
-   才可验；未部署前第 3 条会如实报「没能记住」。）
+普通审批和澄清分别用 `approval.respond` 和 `clarify.respond`。服务端发起的 JSON-RPC 请求使用原请求 ID 回答。审核页通过 `GET /api/pairing` 单独获取平台配对。详情见[聊天契约](chat-turn-contract.md)及[接口清单](API-SURFACE.md)。
 
 ## §88 右滑再修：shouldBegin 生死判据改速度域（0.36.21/88，P-15 续修）
 
@@ -7189,99 +6280,9 @@ def greet(name):
 3. 枢纽：状态页（及任意推入页）右滑能返回上一层；枢纽**根页**左缘右滑能退出（0.36.24 口径不回退）；浏览器段内右滑不误退；四段切换与开会话深链无回归。
 
 §95.6 交付回填（0.36.26/93）：合并提交 cd8000f（DESIGN 尾部冲突 §94.6 与 §95 两段并存）；CI 42889197747 全步 success、单测 913（分支 grep 口径、CI 全绿为准）；IPA 7,169,351 字节、md5 ed7d50c0dc9538fba1582aedb2d667fd、主线独立解包验 Info.plist＝0.36.26/93。真机复验按 §95.5（右滑途中触发＋纵滚不受扰／附件条贴左／状态页返回＋枢纽根页退出＋浏览器段不误退）。
-## §96 工作台账 App 半（源分支 feat/ledger-app，0.36.27/94 合并入；伴生 1.0.3 部署随后报批）
+## §96 中枢活动来源
 
-### 96.1 落点
-
-- 枢纽「活动」段（HubSection.activity，段名保留）换真
-  台账：新 `HubLedgerSection` 自持 `LedgerStore`，替换
-  旧「会话+待办拼装」内容（拼装的视图代码已删；
-  `AgentHubStore` 与 Core `HubActivity` 拼装代码保留
-  不动——「最近动态」可能在别处复用，删改面收至视图
-  层）。行的打开会话走既有 pendingChatSessionID 通道，
-  与旧活动行同路（sheet 模式关页回对话、活动模式
-  只置位）。
-- 新文件：Core `LedgerModels.swift`（DTO）、
-  `LedgerBoard.swift`（呈现纯逻辑）；App
-  `LedgerBridgeClient.swift`（与 OneDayBridgeClient
-  同构：自有 session、单钥、/api/oneday-bridge 前缀）、
-  `LedgerStore.swift`、`HubLedgerSection.swift`、
-  `LedgerDetailView.swift`。钉测
-  `LedgerModelsTests` 31 条（基线 912 → 943）。
-
-### 96.2 呈现口径（规格 work-ledger-design §3/§4.3）
-
-- 页首计数行：进行中＝queued＋running 合计；待审批
-  单列；数字只取桥 counts（summary 优先、列表 counts
-  兜底），两面都缺才现算；全 0 给「现在没有进行中的
-  工作」。collector 心跳龄分三档：≤30 秒正常、≤5 分钟
-  弱标注更新时刻、其余（或无心跳）横幅「台账已停更 ·
-  最后更新 HH:mm」且列表降透明度明示陈旧；summary.
-  degraded 与断连另有横幅；失败条目不隐藏、陈旧不假
-  转（四点超 Muse 原样落）。
-- 行：类别图标盒（与看板任务同形）＋状态层叠加——
-  进行中＝系统小号 ProgressView 转圈（偏差见 96.4）、
-  排队小点、待审批盾勾、完成勾、失败红叹号、失联斜杠
-  wifi、取消整行降透明；对账补记行带「补记」小标；
-  副题按态：活跃态带已运行/已等秒级跳动（TimelineView
-  1 秒、时刻以服务端 serverNow 校准时钟偏移求差）、
-  终态带结束时刻或失败/取消原因分类、失联带最后确认。
-- 下钻「工作详情」：概况（类别/来源/开始/结束/最后
-  确认＋耗时）、工作量（toolCalls/subTasks 有才显）、
-  失败原因全文、打开会话钮（link.kind=session 或
-  sessionId）、事件时间线（detail 的 history，人话流
-  转＋记录者＋对账纠正/证据冲突标）、技术信息区（原始
-  枚举只进此区）。状态人话全量收敛 Core `LedgerText`
-  单点：排队中/进行中/等待审批/已完成/失败/已取消/
-  失联待核；未知枚举面显「状态未知」、原文只进技术区。
-
-### 96.3 读面契约对账表（逐行核 companion 源码定版，防御归一列明）
-
-| 面 | 实形（ledger.py／front server.py） | App 侧处理 |
-|---|---|---|
-| GET /ledger | {items, snapshotSeq, ledgerUpdatedAt, collectorHeartbeatAt, serverNow, counts}；items 剥 history | LedgerListResponse；counts 与 summary 同形 LedgerSummary |
-| GET /ledger/summary | counts＋degraded＋collector{lastRunAt, sources, ambiguousDeviceCalls} | LedgerSummary 一形双吃：list 来的无 degraded→false、collectorLastRunAt→nil |
-| GET /ledger/{id} | 裸条目（带 history）；不存在 404 | detail 404 → 「这条记录已不在」如实明示 |
-| POST /ledger/report | runId 必填；terminal∈{completed,failed,cancelled}；failReason.category 须六类内 | LedgerReportRequest 按实形编码；**客户端已落、发送链挂点未接线**（96.4） |
-| GET /api/companion/info | {companionVersion, apiLevel, minAppVersion, hermesUp, modules{}}，在面板鉴权之后 | 只作未上线文案旁证（App 单钥不保证可读）：探不到不翻案、探到版本点名版本；台账上线判据仍是 /ledger 404 |
-| 条目字段 | id/kind/source/title/titleSource/status/startedAt/endedAt/lastEvidenceAt/origin/link{}/counts/failReason{category,excerpt}/evidenceLagging/lastSeq＋可选 sessionId/runId/correctedBy | 正形 camelCase 逐字对；防御归一：snake_case 同义键候选、时刻 >1e11 按毫秒 ÷1000（与桥 _ledger_norm_ts 同阈值）、counts 键缺省不填 0、failReason category 空→「原因未明」、未知 kind/source/status 保留原文 .other（面人话降级、技术区可查）、可选字段全缺给诚实默认 |
-| 未验口径 | Dashboard sessions/messages 字段名、kanban 状态映射、write-gate /pending.records 均为桥侧防御归一 | App 只消费台账统一形，不受影响；部署后以真数据复核一次 |
-
-### 96.4 偏差与欠账（两条，明示）
-
-1. 进行中指示：规格 §3.2 字面「来源 glyph 旋转」未
-   采用——非圆形 SF 符号（消息气泡等）旋转读作晃动、
-   语义不清；改系统 ProgressView 转圈，与状态同帧启
-   停、Reduce Motion 自动降级，满足「真转、不假转」
-   的判据。如用户真机不认可再回 glyph 方案。
-2. report 挂点：客户端与编码钉测已落，但 ChatView 的
-   run 开始/终局发送链未接线——接线点牵动发送主链
-   （0.36.20 刚收口的断开专项面），主线合并时定挂点
-   与开关；台账在接线前靠伴生采集器对账兜底成立
-   （规格三源之一），不阻塞本包。
-
-### 96.5 未部署呈现口径
-
-伴生未部署/台账面 404 时段内显「台账还没上线」整面
-（ContentUnavailableView：服务更新后这里会显示智能体
-经手工作的完整记录）＋「重新检查」钮，段内每 10 秒
-自重试、服务上线页面自活；401 等非 404 读失败如实
-给错误文案不伪装未上线；已加载后断连保留旧快照＋
-「台账暂时连不上」横幅，不清空、不造数。版本文件
-本包未动，版号合并时定。
-
-### 96.6 真机复验清单（部署 1.0.3 后）
-
-- 一次真实对话运行：行出现、转圈真转、已耗时秒跳、
-  完成后转已完成且页首计数回落。
-- 审批挂起：行显等待审批＋页首待审批计数；已决后
-  状态跟变。
-- 杀 App 中途结束的运行：采集器对账后行落终态或
-  失联（不永久假转）；对账补记行带「补记」标。
-- 失败运行：行与详情如实显失败分类＋摘录，不隐藏。
-- 下钻时间线与详情 history 一致；打开会话跳回
-  对应会话。
-- 伴生停机再启：段显停更口径、恢复后 10 秒内自活。
+普通聊天和思考标记留在对话内，中枢只显示实际工作和待处理事项。 见[现行说明](hub-activity-retention.md)。
 
 ## §97 0.36.27/94 组合包：台账合并＋发送舱上方收一档＋抽屉纯系统朦胧（2026-11-11）
 
@@ -7352,36 +6353,25 @@ def greet(name):
 - 落法（一处）：包装栈改 `VStack(alignment: .leading, spacing: 0)`（ChatView.swift 约 2553 行）；第 4 轮挂在包装栈上的 frame claim 经定案属无效修饰、一并删除。条本体、HStack、卡根栈零改动（报告「不要再动的」清单全守）。
 - 错题本 P-13 同步订正：现行「真定案」条（第 4 轮口径）作废标注＋新定案条（见错题本续案五）。
 
-### 98.2 件二·首句消失自愈（题 B，等级中）
+### 98.2 首句恢复
 
-- 定案边界（诊断报告题 B）：服务端没丢——问题会话 `oneday-side-9fcba1db…` 存档里 user「你好」（id 899）完好；丢失在 App 本地呈现层。发送/落盘/导入/落定四链静态逐行排除，剩余嫌疑收敛到「新建旁聊＋线程切换＋首发同瞬间」的本地时序缝，**未证死**（等级中）：能确定的边界是「服务端有、App 显示线程没有、已知链路都不删」。
-- 修法（自愈式，不赌竞态）：落定时已拉取的 transcript 为锚做对账补缺——Core `RunTranscriptSettle.missingUserMessages`（内容去空白＋时间窗 600s、按时间序贪心配对、同文重复靠配对消耗区分；hidden/空白行不作锚；**只补 user、助手条目永不补造**）；App 在 `settleRunFromTranscript` 拉到 transcript 后、段落定之前调 `healMissingUserEntries` 补回呈现层（createdAt 以存档时刻为准）。发送链、落盘删除面不动。
-- 留证：补缺发生时经 `ChatDiagTrace` 记一条（会话 id＋补回条数，Logger＋UserDefaults 快照双写、沿听写诊断口径），供回收一轮后升格定案或排除时序说。
-- 钉测 +5（RunTurnTests 对账组：缺条补回/无缺不动/助手不补造/同文时间窗/hidden 与空白跳过）。
+恢复会话和处理完成事件时，依照同一会话的历史核对本地用户消息。保留待确认的原行，避免同文连发被合并或重放时多出一份。见[增量同步](spec/02-incremental-sync.md)。
 
 ### 98.3 件三·选文件静默失败改出声（题 C①）
 
 - 定案断点：`loadPickedFiles` 首行 `guard case .success = result else { return }` 把 `.failure` 静默吞掉（iCloud 未下载文件、第三方云盘提供方出错时系统回 Error 而非 URL）——全函数唯一无声出口，与「选了没反应」精确吻合。
 - 落法：failure 分支改写 notice 人话（「这个文件没能读取，可能还在云端未下载到本机，请先在「文件」App 里把它下载到本机再选。」）＋错误原文经 ChatDiagTrace 落诊断面；success 空数组同处理（notice 出声）。**防线口径：该函数所有 guard 出口必须有声**——本轮逐一自查：failure ✓出声、空数组 ✓出声、读取失败 ✓原有 notice、超 20MB ✓原有 notice、成功 ✓入条即反馈，无剩余无声出口。
 
-### 98.4 件四·文件真发送（题 C②，契约冻结后开放）
+### 98.4 附件发送
 
-- 契约（实测冻结）：原预设端点 `/api/chat/file-upload` 本部署未启用（404）——**不用它、不提启用**。走现成通道：`POST 9119 /api/files/upload`（文件页已持的仪表盘会话同款，`performAdmin` 通道），JSON `{path:"attachments/<文件名>", data_url:"data:<mime>;base64,…", overwrite:true}`，回执取 `entry.path` 绝对路径；发送 run 的 input 文本尾逐个拼 `@file:<绝对路径>`（网关入站展开：文本全文内联、二进制给路径块供智能体自取；含空格/括号的路径按 `_format_ref_value` 规则引号包裹）。
-- 落点：Core `FileSendAssembly`（落点路径/data_url/@file 引用/文本尾拼接/尾条消息拼装，钉测 +10）；HermesClient 新增解码版 `uploadAttachment`（与文件页 uploadFile 同端点同 180s 超时、只差解码回执；Demo 客户端同形回执）；ChatView send 链——sendTask 起手逐个上传攒回执路径、shape 定形后拼进尾条（引用只属本轮、不进本地落盘条目与历史重放）、3485–3492 一带「文件直发尚未开放」notice 退役。
-- **失败必须有声且整条拦下**：任一文件上传失败或回执无落点 → 删本轮条目、输入与附件原样退回发送舱、errorMessage 点名文件＋人话原因（与链接失败同舞步）；不许丢下文件只发文本。选文件侧 20MB 闸保留（服务端托管路上限 100MiB，本轮不改闸）。
-- 边界记账：服务端 `attachments/` 副本**无自动过期**，本轮只记账、不做清理策略，后续如需清理另立项。
+图片经 `image.attach_bytes` 暂存，提交时只携带图片路径和 MIME 类型。其他文件先用 `POST /api/files/upload` 上传，再将服务端路径交给 `file.attach`。把它返回的 `ref_text` 放入 `api_text`。任一附件准备失败，保留整条消息，避免只发送文字。见[聊天契约](chat-turn-contract.md)。
 
-### 98.5 单测与状态
-
-- 单测 944 → **959**（+15：对账 5＋文件拼装 10；本机无 Swift 工具链，grep 点清、终判等主线合并后 CI）。
-- 四件状态：均已修待真机验。复验口径：①附件条挂 1 图/3 图贴左（起点与引用块左缘对齐）、8+ 图横滚始端锚定、文件宽牌同验；②新建旁聊首发一句、回复落定后首句在列；③从 iCloud 选一个未下载文件——出声提示而非没反应；④选本地文件发送——智能体能复述文件内容（口令级验证），上传失败场景（断网选发）整条拦下且点名文件。
 ## §99 频道与对话整理包（方案 A 一期）：三层分类＋抽屉频道区＋Hermes 频道页＋全部对话页分段换代（0.36.30/97，2026-11-11）
 
 版本五处同改 0.36.30/97＋grep 验（Project.swift 四处＋设置页脚；本包施工时自设 0.36.29/96、与插队的 0.36.29 热修包撞号，合并时统一改 0.36.30/97；本节原编号 §98 因热修包先行占用、顺延为 §99）。规格＝`~/workspace/oneday-design-review/channels-conversations-design-20261110.md`（用户 2026-11-10 20:02 拍板方案 A）；与规格冲突处以规格为准、本节逐条对账。**时序依赖已满足**：台账 App 半已随 0.36.27 合入、伴生 1.0.3 已部署（规格 §6「本包不得先于台账单独发版」成立）。**生产全量分类人工对账（规格 §9-6）是主线合并前置，本包未做、未碰生产**；施工验证只用本地构造数据（单测）。
 
 ### 99.1 Core 分类器（新文件 SessionClassification.swift）
 
-- **规则链 R0→R9 逐条落点**（`SessionClassifier.classify`，命中即定）：R0 主线＝`SideChatClassifier.isMain` 双信号（与各名单面同一函数）；R1 合并桶＝`SideChatLink.isMergeBucket` 钦定两条（先于 R2——绑桶线程在分类侧恒只读特例，发送侧「按未链接处理」是 0.27.0 发送口径、两事分开）；R2 本地关联（入参 `linkedThreadSessionIDs`）＋例外谓词（有效来源非用户通道则不升级、分类跟随会话续判）；R3 `oneday-side-` 前缀（常量 `appSideSessionPrefix`，与 `SideChatLink.newSessionID` 生成式同源注释）；R4 `oneday-` 前缀余部（复用 `SideChatLink.ownSessionPrefix`）；R5 结构性系统源集合 {kanban, cron, cron_job, scheduler}；R6 平台源集合→`.channel(平台名)`；R7 {dashboard, cli}→`.channel("hermes")`；R8/R9 同归 Hermes 频道。
 - **有效来源**：source 归一（去空白/小写/空归 nil）优先，缺失时以 session_key 第三段（平台段）回落（`SessionSources.sessionKeyPlatformSegment`，形如 `agent:main:<平台>:dm:<id>`，state.db 留底形态）。
 - **R5 parent 分支未启用（如实）**：`parent_session_id` 不在 ServerSession 列表解码模型内，规格 §2 本就标「实测可得才启用」；§9-1 列表回执字段实测归主线发版前置，本包不依赖未证字段。
 - **R8 前置闸守住**：自由形态 id（人类可读名/纯 uuid）在 Dashboard 形态实测（§9-2）出结论前默认归 Hermes 频道，未写死为系统——单测 `testR8APIServerFreeFormIDsDefaultToHermesChannel` 钉住此闸。
@@ -7539,14 +6529,11 @@ def greet(name):
 
 ### 103.1 施工前实测（2026-11-11，只读，服务器内存 51%）
 
-- **伴生 connections 契约在产可用**：GET /api/companion/connections 以 App 单钥 Bearer 回 200，记录含 box（simular_box、configured=true）与 vps_agent-1（用户先前建的、未配置）；POST 创建/credential/verify/disconnect 与 front 源码逐项对齐（凭据验活＋失败回滚在服务端）。云电脑配置面的数据来源即此，不新造。
-- **网关渠道只读面未开通**：GET /api/companion/gateway-channels 回 404；New API /api/pricing（公开）只有模型定价与厂商、无渠道名/状态/优先级；渠道管理 API 须管理员凭据、App 永不持有（三问档 §3.2）。结论：渠道区按契约留位，待伴生线补「桥持凭据的只读代理端点」后零改动点亮。
 - **组合激活写面有落点（三问档附 B-1 销账）**：Dashboard GET /api/config 规范化回执顶层含 auxiliary（22 键）/delegation/fallback_providers/moa/providers/model——组合拼装可走既有 performAdmin 全量写回通道。仍未测：写回后热生效范围（附 B-3），激活后提示文案已如实带「若没立刻变、随下次重启生效」，终验归收官窗口。
 - **组合存储面未建**：oneday 桥只有 /meta/brief，/meta/model-combos 未上线——客户端按三问档 §5.3 契约先行，404 走 bridgeMissing 如实空态（台账 App 半同先例）。
 
 ### 103.2 接入层
 
-- **提供商名册**（Core `ProviderRegistry`）：条目自 config providers 字典解（name/base_url/key_env/models）；添加表单四件套（三问档 §6.2）——名称/接口地址/SecureField 密钥/模型；**连通性检查＝拿刚填的密钥直连对方 GET /models**（ProviderProbeClient，密钥只过手不留存），拉到默认全选可取消，拉不到降级手填（§6.4 OpenWebUI 口径）；保存顺序＝先 PUT /api/env 落钥（env 名自提供商名派生 `ONEDAY_PROVIDER_<SLUG>_KEY`，仅 ASCII slug、纯中文名回落兜底段且有碰撞闸）→再写 config 条目（只存 key_env 引用）；删除连 env 钥一并删（失败如实带注）。config 明文不存钥、App 本地不存钥（单钥原则不破例）。
 - **网关渠道只读**（Core `GatewayChannel(s)`＋`GatewayChannelsFace` 四态）：面未开通/读失败/空/有数据分开露面；ready 时行＝名＋状态人话（使用中/已停用/出错后自动停用/状态未知）＋「可用模型 N 个·优先级·分组」；全区零按钮（启停/排序是管理面写操作，本包只留位，不明示可点）。
 - **云电脑配置面**（Core `CompanionConnection(s)`/`ConnectionStatusWording`/`ConnectionPayloads`/`CredentialFlowPhase` ＋ `CompanionFrontClient`/`ConnectionsStore`）：连接器目录新增「云电脑」组（云电脑档 §6.1）——每台一行（名＋类型＋状态词，词表与伴生面板同源、优先服务端 effective 原文）；Simular Box 自已连接组迁入本组（同机只出现一处，记录没读到时不滤、避免两处皆空）；添加流＝选类型（托管/VPS）→名字→建记录→就地凭据验活：托管类只填密钥（端点常量在服务端、不让用户填，§3.1），VPS 类地址＋令牌＋**配置串整串粘贴自动拆分**（JSON/两行/空格三形态，Core 解析钉测）；公网明文 http 地址给一次性钥匙风险明示（§5.5 口径）；详情页＝状态/最近验活原文/凭据已配置布尔/更换凭据/测试连接/断开（断开文案明示厂商侧吊销与 VPS 侧卸载是用户在那边的事）。验活成败与回滚全在服务端，App 状态机只回显 detail 原文。
 
@@ -7569,21 +6556,18 @@ def greet(name):
 ### 103.6 钉测与欠账
 
 - 新增 41 法（ProviderRegistry 13＋ModelCombos 12＋CompanionConnections 11＋ProgressCapsule 5；基线 995 → 预期 1036，终判等合并后 CI，本机无 Swift 工具链）。
-- 欠账/未决：①渠道只读代理端点待伴生线（契约已定：GET /api/companion/gateway-channels → {channels:[{id,name,status,models,priority,weight,group}]}，App 已按此解码）；②组合 meta 面待伴生线（契约 GET/PUT /api/oneday-bridge/meta/model-combos，文档 {combos, activeComboID}）；③aux/delegation/fallback 写回的热生效范围未测（收官窗口）；④具名 provider 的选用语法（会话锁/逐请求引用）未实测——本包只做到名册与候选呈现，聊天里实际选直连模型走哪条路归窗口实测后另包；⑤providers 条目里 models 字段经 Dashboard 规范化往返是否无损未实测（若被规范化剥掉，清单层直连标注退化为「条目在、模型清单空」，添加流不受影响）；⑥VPS 能力面（shell/文件/状态卡）与默认台语义随云电脑档 P1 后段另包，本包只到连接配置面。
 
 ## §104 动态换代包 0.38.0：简报驱动调研五步链＋简报两层制＋来源嵌入卡＋未读角标（2026-11-11，预制包；§101 留文件页 v2 包）
 
 > 规格真源：`three-pages-mechanism-v2-20261110.md` 第一章＋附记（2026-11-10 17:42 用户「按推荐全定」、17:43 附记简报两层制）。用途论证（产品经理令）：动态＝替用户盯世界——用户只定「我关心什么」，系统每天替他去看、验真、成帖，他只读结果。本节与规格冲突时规格优先。
 
-### 104.1 生成链换代（伴生 oneday_bridge.py 段二）
+### 104.1 动态生成的历史记录
 
-- **退役**：P3 段二「晨报」整链删除（MORNING_PROMPT／单轮 /v1/runs 写稿／`_assemble_morning_material`／`_parse_morning_post`／`_start_morning`，grep 零残留）。旧 kind=morning 帖只读保留、呈现不改。
-- **新链五步**（桥内线程，`/meta/brief` 执行层为输入）：①**规划**——一次 /v1/runs 把简报拆成 ≤4 个方向、每方向 ≤2 条检索词（JSON 严解、条数上限在解析层钉死）；②**检索**——Tavily 逐词检索（武装库 TAVILY_API_KEY，每词回 5 条），候选按规范化 URL 去重（去 fragment／utm 等跟踪参数／尾斜杠，host 小写），并剔除近 30 天已发帖的标题与链接（避让集）；③**深读抓图**——Tavily Extract 逐篇深读（正文 ≥400 字才算读到），正文图与 og 图入图池（每篇 ≤2 张、与来源 URL 绑定）；深读失败的候选用 Firecrawl 抓取兜底（FIRECRAWL_API_KEY）；④**著帖**——逐方向一次 /v1/runs，材料＝该方向候选的真标题／URL／正文摘＋图池清单＋避让标题，产出 {title, body, why, links, images, refs, skip}；⑤**验真落库**——links 必须 ⊆ 本轮候选集（集外一条整篇退回、不落库）；images 必须 ⊆ 深读池且 HEAD 可达（不可达剔图、不断帖）；refs 给了才验（`_clean_refs` 旧纪律：假一整帖退回）；why 必填（空＝无理由不落）。落库帖 kind=**research**，带 direction、images:[{url, sourceUrl}]、sourceCard（可空）。
 - **节奏与上限**：每日 08:30（沿旧晨报时隙与 meta.feedGen 账面）＋简报执行层真变更触发（见 104.2）；每方向 0–1 帖、整轮 ≤3 帖；账面 directions[] 逐方向记 produced/candidateCount/note，顶层 status 沿 ok/empty/skipped/error 四态、dropped 计数单列。生成账面视图双键：`morning`（旧 App 兼容别名）与 `research` 同指一份账面。
 - **来源嵌入卡**：著帖链接命中 GitHub 仓库 URL（两段路径、保留段名排除）时，桥侧以 api.github.com/repos/{owner}/{repo} 真抓成卡 {kind:"github", name, description, url, imageUrl（仓库主头像）, facts:[星标/复刻/语言]}，每帖至多一张；抓不到就不带卡，绝不拼造。
 - **通道缺位如实**：TAVILY/FIRECRAWL 密钥经 companion.env 注入（env.example 已补空位行）；检索通道未配时整轮记 skipped「通道待接通」，Hermes 钥缺位同旧纪律记 skipped，都不产帖、不假造。
 - **工作台账**：轮次 job kind 沿用 "morning"（台账历史不断链），显示名改「动态调研」。
-- **自测**：p3 Phase B 改测新链三态（集外链接整帖退回／skip 如实记账／有效落库含死图剔除）检查数与旧版持平（26）；新 p4 自测 19 项（两层简报 HTTP 契约＋扩写落盘/过期不落盘＋URL 规范化＋避让集＋GitHub 卡桩测＋计划上限＋视图新字段）并登记 run_bridge_selftests.sh。全套结果：overview 8／p2 34／p3 26／p4 19／write-gate 22／ledger 60／model-combos OK／device OK；device_sync 一例失败为其自测按 `datetime.now()` 对固定种子算「今日/逾期」的跨日界既有问题（该自测不引用 oneday 模块），非本包引入。
+- **自测**：p3 Phase B 改测新链三态（集外链接整帖退回／skip 如实记账／有效落库含死图剔除）检查数与旧版持平（26）；新 p4 自测 19 项（两层简报 HTTP 契约＋扩写落盘/过期不落盘＋URL 规范化＋避让集＋GitHub 卡桩测＋计划上限＋视图新字段）并登记 run_bridge_selftests.sh。全套结果：overview 8／p2 34／p3 26／p4 19／ledger 60／model-combos OK／device OK；device_sync 一例失败为其自测按 `datetime.now()` 对固定种子算「今日/逾期」的跨日界既有问题（该自测不引用 oneday 模块），非本包引入。
 
 ### 104.2 简报两层制（落点＝桥 meta 扩展，App 只呈现）
 
@@ -7601,20 +6585,17 @@ def greet(name):
 
 ### 104.4 架构取舍与未决项
 
-- **生成侧落点**：规格 §1.4 已定论＝生成住桥（伴生 oneday 模块），本包从规格未自创；两段模型调用仍走 /v1/runs（规划＋逐方向著帖），与点子/简报管道同底座。
-- **版本位**：五处版本本包未动（预制包口径，合并时主线定 0.38.0 号）。
-- **未决**：①Tavily/Firecrawl 生产密钥注入 companion.env 后须实跑一轮真调研验产出质量（本包只验桩链）；②扩写轮与调研轮的真实耗时（/v1/runs 同步等待）待生产实测，App 侧已按异步对账设计、不阻塞呈现；③深读图池的图源版权口径沿「来源页真图＋详情标来源链接」现状，未另设过滤。
 ## §105 点子扩容（0.39.0 预制，源分支 feat/ideas-v2，2026-11-11）：素材七源＋落卡三门＋锚点级去重
 
 规格源＝three-pages-mechanism-v2-20261110.md 第二章（2026-11-10 17:42 用户「按推荐全定」）。本包只动点子机制层：管道骨架（桥内调度／07:30 节奏／0–3 张／状态机／采纳链／expiresAt）全部保留，换的是素材装配、证据校验与去重。版本五处未动（合并时主线定 0.39.0 号）；伴生改动在 hermes-deploy 工作树（非 git 仓），随合并后按自动部署规矩上线。
 
-### 105.1 桥（oneday_bridge.py 生成段换代）
+### 105.1 点子生成的历史记录
 
-- **素材四源→七源**：brief 不变；S 由「近 7 天会话标题」升两段式——`_ledger_sessions` 列近 14 天主线/正经旁聊（cron/archived/probe/生成会话自身排除），逐会话经 `_ledger_messages` 取正文节选（仅 user/assistant、尾部 4000 字），一轮 flash 摘要（SESSION_DIGEST_PROMPT，明令保留日期/专名/数字锚点）压成一句，摘要按 (会话 id, messageCount) 缓存于 meta.sessionDigests（同日手动轮复用、48 条上限）；摘要失败降级为标题行＋注记只进账面（沿首轮「注记不进素材」纪律）。G 补近 14 天 entries（每目标 ≤3 条）＋最近一期简报标题。M 不变。K 新源 `_fetch_kanban_details`：经 `_ledger_dash` 读 oneday 板实质（标题/状态/body 摘录/最近活动），三类信号定版——blocked＝「卡住」、done 且 7 天内＝「已完成待收尾」、未完成且 ≥7 天无活动＝「长期未动 N 天」；板不给时间戳的字段不编信号。R 新源 `_fetch_memory_excerpts`：经 write-gate 桥 `GET /memories`（契约 memory-bridge-contract-20261109，Bearer WRITE_GATE_BRIDGE_KEY，既有通道）取条目，只入桥生成的 title+summary 摘录；选取＝文件 30 天内更新或命中目标/任务标题关键词，≤10 条。
+- **素材四源→七源**：brief 不变；S 由「近 7 天会话标题」升两段式——`_ledger_sessions` 列近 14 天主线/正经旁聊（cron/archived/probe/生成会话自身排除），逐会话经 `_ledger_messages` 取正文节选（仅 user/assistant、尾部 4000 字），一轮 flash 摘要（SESSION_DIGEST_PROMPT，明令保留日期/专名/数字锚点）压成一句，摘要按 (会话 id, messageCount) 缓存于 meta.sessionDigests（同日手动轮复用、48 条上限）；摘要失败降级为标题行＋注记只进账面（沿首轮「注记不进素材」纪律）。G 补近 14 天 entries（每目标 ≤3 条）＋最近一期简报标题。M 不变。K 新源 `_fetch_kanban_details`：经 `_ledger_dash` 读 oneday 板实质（标题/状态/body 摘录/最近活动），三类信号定版——blocked＝「卡住」、done 且 7 天内＝「已完成待收尾」、未完成且 ≥7 天无活动＝「长期未动 N 天」；板不给时间戳的字段不编信号。
 - **落卡三门**：①硬门不变（generated＋evidence 空→400，POST 与生成共用；POST 另加 evidenceRef 形状校验 ^[SGMKR][0-9]+$）。②锚点门（新）：`_assemble_material` 同步产出锚点注册表（ref→真实对象），`_parse_generated_cards` 逐卡验——evidenceRef 必须在注册表内（＝对象存在校验），且 evidence 句须含具体事实（日期/数字/对象 id/锚对象标题特征词任一；ref 记号本身先剥除防冒充）。③动作门（新）：生成提示改版（双标杆样例＋「我可以……」式明令）＋著卡后自检轮 `_self_check_cards`（同模型按标杆逐卡复判、不过自删；基础设施失败保留卡片只记 selfCheckNote、产出不可解析不采信）＋『太泛』回流（见 105.2）。
 - **锚点级去重**：落卡时把 ref 解析为 anchorId（"<kind>:<对象 id>"）存进卡面——轮内编号跨轮无意义，去重必须以对象为准。pending/adopted 卡的 anchorId 封该锚点（adopted＋taskId＝事已在办/已办完，同口径封存至卡删除）；dismissed 锚点歇 30 天（以 statusAt 计、旧卡回落 createdAt）；标题层保留作第二层（全存量标题精确去重）。账面新增 droppedReasons 分计（noAnchor/noAction/dupAnchor/other）＋materialNotes 按源分记＋selfCheckNote；materialNote 旧键保留（会话源注记镜像）。
 - **卡面新字段**：anchorId、dismissReason（null|"tooGeneric"）、statusAt（状态落定时刻，PATCH 与过期清扫都落）。PATCH /ideas 只多收 dismissReason：仅转 dismissed 时可带、词表外 400；`_idea_view` 三字段全形输出，旧卡缺失按 null 呈现。
-- **自测**：新增 tests/oneday_bridge_p5_selftest.py 21 项全过（A 相位 HTTP 契约 9 项：硬门/编号格式门/太泛落定与两处 400/视图新字段；B 相位整轮 12 项：七源装配断言含 S 摘要入素材、cron/probe/旧会话排除、K 三信号、R 旧条目剔除、太泛标记入避让素材，三门各落一类 dropped、锚点去重跨轮、摘要缓存不重跑）。全套其余与基线一字不差（overview 8／p2 34／p3 26／p4 19／write-gate 22／ledger 60）；device_sync 既有跨日界 1 例失败与本包无关（基线同挂）。
+- **自测**：新增 tests/oneday_bridge_p5_selftest.py 21 项全过（A 相位 HTTP 契约 9 项：硬门/编号格式门/太泛落定与两处 400/视图新字段；B 相位整轮 12 项：七源装配断言含 S 摘要入素材、cron/probe/旧会话排除、K 三信号、R 旧条目剔除、太泛标记入避让素材，三门各落一类 dropped、锚点去重跨轮、摘要缓存不重跑）。全套其余与基线一字不差（overview 8／p2 34／p3 26／p4 19／ledger 60）；device_sync 既有跨日界 1 例失败与本包无关（基线同挂）。
 
 ### 105.2 App（呈现与字段，卡面形态零变化）
 
@@ -7625,7 +6606,6 @@ def greet(name):
 
 ### 105.3 核查与取舍（如实记账）
 
-- **R 源落点已核实存在**：write-gate 桥 `GET /memories` 已上线（契约 §4 的「未部署」已过期），字段 {id,target,title,summary,updatedAt,digest} 与契约 §2.2 一致，故 R 源本包全量接入、不缓上。注意 updatedAt 是**文件级**时刻（契约明示条目无逐条时间）：「近 30 天更新」实为「所在文件 30 天内动过」，同文件条目同进同退——选取口径如实如此，不包装成逐条新鲜度。
 - **kanban 卡面不能承载 goalId（已核）**：KanbanTask 生产字段面（App 解码器逐字对过的字段集）无 goalId、无通用 metadata 键，建卡 POST 同。本包不需要该载体（点子↔目标关联已由桥侧 idea.goalId＋taskId 回写承载）；规格第三章的委派载体按其定案顺序走桥侧 goal_task_links 映射，留 0.40.0 施工时落，本包不往卡面塞未验字段。
 - **三门落点与任务单的口径对齐**：三门按规格 §2.1 落桥侧（模式校验/存在校验/自检轮都在桥），App Core 只落锚点模型与呈现映射——规格 §2.3「App 基本不动」与此一致；动作门本质是语义判断，本包是「提示明令＋自检轮＋太泛回流」组合防线，不宣称全自动质检（规格诚实注记同口径）。
 - **摘要是二次压缩**：锚点靠提示纪律保留、仍可能丢细节；摘要只作生成素材，不落任何用户可见面（规格诚实边界同口径）。记忆摘录是启发式挑选，会漏，不宣称读全。
@@ -7634,13 +6614,13 @@ def greet(name):
 
 缘起：规格 three-pages-mechanism-v2-20261110.md 第三章（2026-11-10 17:42 用户「按推荐全定」，开放问题 4 选 A 案）。§61 有目标态呈现已对齐，所缺三件：无目标时的分类创建流（现行普通空态）、桥 goal.category 字段、设计档 §2.4 原案欠账的委派与关联两件。本包全量补落；B 案对话式创建仍随收官窗口 9B 门面另行切换（桥 source=chat 契约 §61 已备，本包不动）。
 
-### 106.1 桥（oneday_bridge.py，契约先行）
+### 106.1 目标关联的历史记录
 
 - **category 字段**：GOAL_CATEGORIES＝health|relationships|finance|career|interest|efficiency|other。goal 视图新增 category（存储值在枚举内原样回、否则 null）；POST 校验（缺省/null 合法、枚举外含非字符串 400 人话）；PATCH 增量支持 category（显式 null 清回未分类）。**存量不自动归类**：旧记录无此字段一律读 null，桥与 App 都不做标题关键词推断（规格 3.4）；补分类的唯一路径是用户在编辑 sheet 自选。
 - **goal_task_links 集合**：{id(gl_), goalId, taskId, milestoneId|null, createdAt, completionEntryAt|null}。端点 GET/POST /goals/{id}/task-links（POST：taskId 必填非空、milestoneId 须为该目标真实里程碑否则 400、目标不存在 404；(goalId, taskId) 重复 POST 幂等回既有记录——委派回写重试不双记）。载体定案：kanban 卡面无 goalId 字段、无通用 metadata 位（0.39.0 已核查），不往卡面塞未验字段，关联只住桥侧本集合。
 - **级联**：删目标（及子目标）时其 links 随删；kanban 任务本体不动（沿 §61「点子/监测只解绑、目标自有物随删」口径，links 属目标自有物）。
 - **完成自动记一条**：feed 的 kanban 轮询（_feed_poll_remote）在快照差分同轮扫 links——关联任务现值落入 done 态集合且 completionEntryAt 未落戳时，给目标追加一条进展条目（source=agent、正文只写可验证事实「任务《标题》已完成（任务号 id）」），并落戳保证恰好一次；规格 3.4 事实门：不写「进展顺利」式感想句。
-- **自测**：新 p6 自测 26 项（Phase A HTTP 契约：类别校验/旧目标 null/links 建查校验/幂等/删目标级联＋点子监测只解绑；Phase B 进程内桩板轮询：done 落一条、复轮不重记、后完成者各自落条），登记 run_bridge_selftests.sh。全套：overview 8／p2 34／p3 26／p4 19／p5 21／p6 26／write-gate 22／ledger 60／model-combos OK／device OK；device_sync 仍 1 例失败（reminders 种子跨日界既有问题、与本包无关，与前几包同）。
+- **自测**：新 p6 自测 26 项（Phase A HTTP 契约：类别校验/旧目标 null/links 建查校验/幂等/删目标级联＋点子监测只解绑；Phase B 进程内桩板轮询：done 落一条、复轮不重记、后完成者各自落条），登记 run_bridge_selftests.sh。全套：overview 8／p2 34／p3 26／p4 19／p5 21／p6 26／ledger 60／model-combos OK／device OK；device_sync 仍 1 例失败（reminders 种子跨日界既有问题、与本包无关，与前几包同）。
 
 ### 106.2 App
 
@@ -7748,7 +6728,6 @@ def greet(name):
 
 ### 109.3 App 层收编
 
-- Stores（赋给状态的串在赋值时以 uiLocale 解析，无 locale 注入面）：AgentHubStore（21，含关键修复——statusText/isOnline 与 gatewayState 返回值的「运行中」比较改与 L10n 同源取词比对，两侧同出 uiLocale 才恒等）、GoalsStore（42）、MonitorsStore（28）、MemoriesStore（25）、IdeasStore（19）、ModelManagementStore（17）、DeviceSyncStore（15，含已送行改用新补正确键，见 109.5）、ConnectionsStore（14）、LedgerStore（9）、KanbanStore（7）、FeedStore（4）、DeviceStore（4）、AppState 探针步 label（3）、BoxBridgeStore（3）、ServerSessionActions 执行层（5）、DictationController 到限提示（1）、ChatStore 默认标题「新会话」（1，本地存量标题）、SideChatStore 主线名（1）。
 - Clients：endpoint 人话名参数与自有错误模板全转——HermesClient（100）、OneDayBridgeClient（39）、DeviceBridgeClient（23）、WriteGateClient（21，演示桩 DemoWriteGateClient 整类未动）、CompanionFrontClient（17）、MemoryBridgeClient（11）、LedgerBridgeClient（10）、OverviewBridgeClient（9）、BoxFilesClient（9）、ModelComboClient（8）、BoxBridgeClient（8）、BoxShellClient（5）、ProviderProbeClient（4）。模板族统一 `%@` 形键（「%@返回 %@」「%@返回格式无法识别」等），状态码实参统一 String(statusCode) 与 Core 先例同形。
 
 ### 109.4 补键与单测
@@ -7764,34 +6743,10 @@ def greet(name):
 - GoalsStore.delegateBody「为目标《%@》安排的一件事。」是 App 生成的卡面模板（键已入目录）已转；它与用户自拟的任务标题的区别在于是模板而非内容，标题本体仍原样直通。
 - ConnectorCatalog 的分类搜索语料仍为简体 rawValue：非简体界面下按分类名搜索不命中（按名称/说明搜索随条目构造语言），属搜索语料口径、留后续。
 - 英文计数单复数 stringsdict 仍按 §108.4 另包；App 层 Store 串在赋值时以当时 uiLocale 定格，运行中切换系统语言需相关页面重拉才换语言（与 0.42.0 既有属性形口径一致）。
-## §110 伴生探测契约包（2026-11-11，预制分支 feat/companion-probe；§109 已被国际化长尾包预占，本节自选 §110，合并时主线终审顺延）
 
-缘起：服务端收口形态定版（双容器）的 App 侧欠账——「App 登录后自动探测伴生存在与版本」此前只有台账包的旁证式探测（LedgerBridgeClient.probeCompanion，只服务台账「还没上线」的说明），没有面向设置页版本组的正式消费点。本包补齐：探测时机、派生口径、缓存与呈现。
+## §110 能力检查
 
-### 110.1 契约与真源（亲查实证）
-
-- **伴生面**：GET /api/companion/info（front 8650、公网经 your-hermes.example.com 同源、单钥 Bearer），build_info() 实产字段＝companionVersion／apiLevel／minAppVersion／hermesUp（布尔）／modules{writeGate, overview, box, oneday, device → {state, detail?, degraded?（仅 oneday 恒带）}}／generatedAt。模块状态词表据 aggregate()＋probe_module() 实产：up／degraded／down／crash-loop／disabled／unknown。
-- **Hermes 本体版本真源（实情）**：info 面**没有** hermesVersion 字段（只有 hermesUp 布尔）——拿不到，不许从 info 编。真源在 Hermes 自家面：GET /api/status 的 version（实测样本 "0.23.0"，ServerStatus.version，设置页 loadSummaries 既有读数）；/health 亦带 version。本包版本组 Hermes 行即用前者。
-- **顺带销账**：设置页关于组旧「服务端」行在 status 读不到时写死兜底 "Hermes v0.23.0"——拿已知生产版本冒充现读，本包废除：新版本组读不到如实显「未知」，旧行移出关于组（与伴生行成组，避免同页两处版本）。
-
-### 110.2 Core 派生（新件 OneDayCore/CompanionProbe.swift，逐项钉测）
-
-- **CompanionVersionForm**：定版形态＝三段数字（可带 v 前缀）；两段/四段/后缀（-beta）/非数字＝格式异常。异常串显示照原文（服务器自报），但 compare 不给结论（nil）；比较走数值序（1.10.0 > 1.9.0）。
-- **CompanionModuleHealth**：disabled 单列不算异常；state=degraded 或 degraded 旗 → 降级；up → 正常；其余一切（含未见过的词）→ 不可用；info 缺席的模块不下结论。名单恒按 front 名册序（writeGate→overview→box→oneday→device）、未识 id 殿后字面序。模块人话名与 front MODULE_META 的 name 对齐（审批/总览通知/云电脑/目标点子/手机设备），未识 id 原样显。
-- **CompanionStatus**：presence 三档（present/absent＝info 面 404/unknown＝读不到不下结论）。现读派生给健康与升级门；**缓存派生 health 恒 nil、isStale 恒 true**（旧健康不冒充现况）。升级门：minAppVersion 格式正常且严格大于 App 版本才给出（相等不算、异常不给结论）。
-- **CompanionProbeResolver**（结果×缓存→状态＋缓存动作）：detected → 现读＋落盘新记录（CompanionProbeRecord，Codable 快照形——CompanionInfo 本体只有 Decodable 不能直接落盘）；missing → absent＋**清缓存**；unreadable/unreachable → 有缓存回落 stale、缓存保留，无缓存给 unknown。
-
-### 110.3 App 接线（CompanionProbeStore＋RootView＋设置页）
-
-- **时机**：登录成功（RootView onChange phase==.connected）无条件探一次；回前台（scenePhase .active）与冷启恢复（RootView .task）走节流版——距上次尝试 <60 秒跳过；设置页打开时再节流补探一次。网络动作复用 LedgerBridgeClient.probeCompanion（不另起第二套请求），App 层枚举 1:1 映射 Core 的 CompanionProbeOutcome。演示模式不探（探针走真网络、不许把演示态探成真结论）。
-- **缓存**：UserDefaults 键 companionProbeRecord.v1（JSON，只存 info 事实＋探测时刻）；冷启先由缓存派生 stale 态占位、现读回来替换。
-- **呈现**：设置页服务器组后新增「版本」组（无组题、沿本页语法）——Hermes 行 LabeledContent（等宽值 vX.Y.Z／未知）；伴生行题＋副行（现读：「v1.0.7 · 运行正常」／异常分段「云电脑降级运行；目标点子暂时不可用」；缓存：「v1.0.7 · 上次读到 3 小时前」；absent「未检测到」；unknown「暂时读不到」；未探「尚未检测」）。脚注只在 absent（点名受影响功能＋去服务器确认启动＋回来自动重测）或需升级 App（点名目标版本）时出现。不弹警告、不阻断聊天。
-- **文案**：全走 L10n，目录补 15 键（伴生服务/运行正常/未检测到/尚未检测/暂时读不到/上次读到 %@/%@降级运行/%@暂时不可用/总览通知/目标点子/版本未知/Hermes 暂时联系不上/Hermes＋两条脚注），三语齐备、validate_i18n.py 通过（2264 键）。
-
-### 110.4 单测与未决
-
-- 单测：新增 CompanionProbeTests **30 法**（版本形态/比较 4＋健康派生 7＋现读派生 4＋升级门 2＋解析 4＋记录互转 1＋呈现文案 8），既有测试零改动。本机无 Swift 工具链：括号配平/键对账/签名衔接静态自查已做，编译与全套单测终判等合并后 CI。
-- 未决：①minAppVersion 的服务端现值（front 默认 0.37.0、env 可覆盖）App 侧只消费不校验服务端配置；②探测失败不进台账/通知（安静口径，设置页一行说清即可）；③伴生 apiLevel 的消费（App 侧桥面兼容判断）未立项，info 已回、暂不消费。
+通过 `gateway.ready` 与 `client.hello` 判断会话能力。产品功能独立读取插件 `context`。 见[现行说明](spec/04-plugin-capabilities.md)。
 
 ## §111 设备扩容批一（预制分支 feat/device-x1，基线 main 4ce2df1；节号自选 §111，合并时主线终审如撞号顺延）
 
@@ -8247,9 +7202,9 @@ Core 新增/扩：IdeaEmoji 兜底映射（桥值优先、按 kind 兜底、手�
 
 ### 118.1 五条处置
 
-1. **S2-01 审批卡按钮形态（聊天＋枢纽）**：弃 .bordered/.borderedProminent 家族——旧机理是 frame 写在 buttonStyle 之后、背景只按标签内容绘制，三钮 hug 成内容宽药丸且默认居中（主钮还吃环境 tint 漂移）。新形态自绘通栏胶囊钮（新文件 ApprovalCardFace.swift 内 ApprovalCardButton）：标签 Text 在背景内层 `.frame(maxWidth: .infinity)`，三钮同宽同高；主钮恒 Palette.primary 实心＋白字「批准」，次钮 Palette.selectionFill 浅灰填充＋墨字「总是允许这一类」「驳回」（驳回不预红、仍走既有 confirmationDialog，与参照「拒绝」中性灰同口径）。几何单源＝Core 新增 ApprovalCardSpec（钮高 48、钮距 10，参照 Muse 审批卡真机量测带：高约 50、距约 10）；动作集/次序/主次角色单源＝Core ApprovalCardAction（actionStack(canDecide:)：可裁决恒三档全栈、不可裁决零钮）。
-2. **S2-02 聊天卡面文案收敛**：标题下最多五段灰字收成一行说明＋句尾行内蓝链——Core 新增 ApprovalCardCopy.summaryLine（头条为主体；内容预览存在、与头条不同且未被头条包含时以「：」衔接在后，记忆类头条已内嵌同一预览、包含判定防拼两遍）；视图层单行截断＋链接 fixedSize 钉行尾不被截掉，点按走既有 SmoothExpand 就地展开（展开区 ApprovalReviewContent 与两只确认弹窗不动）。删：来源行（只进详情原始信息区）、后果行（裁决钮与确认弹窗已表意）、「总是允许范围」行（确认弹窗文案 :161 已有同一信息，重复陈述）、徽章行「待审批」橙字与子系统胶囊（与问句/头条重复表意，二选一留时间）。
-3. **S2-03 审批卡双面统一**：抽共用卡面组件 ApprovalCardFace（时间行＋问句标题＋说明行＋钮栈），聊天（ChatApprovalCards）与枢纽（HubApprovalSection）同实现同几何同句式——枢纽标题自此同走 ApprovalCardCopy.question 问句（旧为 headline 陈述句）。两面只差详情入口一参：聊天＝就地展开（链接文案随态换「查看详情/收起详情」、展开区注入）、枢纽＝「查看改动」打开既有 diff sheet（链接恒「查看改动」、展开区恒空）；确认弹窗与 store 裁决路径两面各自原样（聊天自持 showReject/showAlways、枢纽走段级 rejectTarget/alwaysTarget）。已决历史行徽章收敛：至多两件（子系统＋结论胶囊），「按规则放行」由第三颗胶囊降为结论后的普通灰字后缀（via_rule 标注义务不变）。
+1. 审批与澄清按原会话关联。
+2. 对话中的操作只作用于匹配的待处理请求。
+3. 中枢审核页同时列出会话内的工具审批和独立的平台配对请求，详见 §87。
 4. **S2-04 文件页 v2「更多」菜单**：组1 显示/组2 排序的手工对勾（Label 塞 checkmark 图标位、选中行文字右移、无勾行贴边，与模型双勾 P-04 同根）整段删除，改系统 Picker 塞进 Menu 的 Section 承载——勾由系统按 selection 绘制、占固定左槽、文字同 x 对齐；分组小标签（显示/排序）沿用 Section header；组3/组4 动作行（系统文件/上传文件）不动。正道据：ChatView.swift 模型菜单注释（FB16679936：菜单带勾正道只有 Toggle/Picker）＋AppearanceView 形象大小 Picker 先例。喂 Picker 的 selection 恒经新增 Binding（读＝Core LibraryDisplayMode.resolved/LibrarySort.resolved 解析落盘原值、未知回落默认档，写＝回写 rawValue），解析口径入 Core 钉测（同 ModelMenuSelection 恰一勾口径）。
 5. **S2-05 服务器文件页排序菜单**：同病第三处同法——sortRow 菜单改 Picker 承载（$sortKey 直绑，选项集 FileBrowserLogic.SortKey.allCases 单源）；锚点由纯文字裸锚补 chevron.down 展开指示（caption2 bold＋inkSecondary，与聊天页模型菜单锚点同式），与文件页 v2 菜单形态一致（宪法 §9 可点必有指示）。
 
@@ -8259,8 +7214,7 @@ Core 新增/扩：IdeaEmoji 兜底映射（桥值优先、按 kind 兜底、手�
 
 ### 118.3 未验与知悉
 
-- 真机终验点（合并出包后）：聊天/枢纽两面审批卡三钮等宽满宽、主钮恒蓝；展开任一待批菜单（文件页更多/服务器排序）看恰一勾且文字同线；枢纽已决历史行「按规则放行」为灰字后缀。
-- 冲突面自查：本包只动 ChatApprovalCards.swift 的审批卡区段，未碰 0.46.1 §116 的解析/文件牌/回底钮代码段；ApprovalCardFace 为新文件、零交叠。基线 2ed1d4f 已含 0.46.1 全部代码，本包在其上施工。
+- 验收时检查文件页和服务器文件页菜单的选中项只有一个对勾，且文字同线。
 - 审计余项不在本包：S2-06～S2-09/S2-13（令牌卫生小包 B）、S2-11（并入 0.47.0 对标包与否由主线定）、S2-10/S2-12（只登记不排期），均按审计切分表原样保留。
 
 ### 118.4 S2-11 落地（合并单续办补入，2026-11-11）
@@ -8273,7 +7227,7 @@ Core 新增/扩：IdeaEmoji 兜底映射（桥值优先、按 kind 兜底、手�
 - **合并**：合并提交 3a82ae2（--no-ff，零冲突）；定版提交 c2748f0（版本五处＝Project.swift 四处 0.49.1/119＋SettingsView 页脚「OneDay v0.49.1」，grep 验无 0.49.0 残留）即合并后 main 顶端。
 - **合并后 CI**：run 42970583976 success（build-native success，head c2748f0）；单测 1296、0 failures（只增不减）。
 - **独立验包**：IPA 9,197,811 字节、md5 `add8ce495c9918d4fceb925b3616566a`、Info.plist 实读 0.49.1／119／bundle id com.example.oneday；交付件 `~/workspace/your_files/oneday-v0.49.1/OneDay-0.49.1.ipa`（落盘 md5 一致）。
-- **真机待验**：§118.3 三点（两面审批卡三钮等宽满宽、主钮恒蓝；两处菜单恰一勾且文字同线；已决历史行「按规则放行」灰字后缀）＋S2-11 两钮（简报编辑器主钮蓝实心通栏、次钮浅灰同高、禁用态变淡、保存中转菊花）。
+- **真机待验**：§118.3 菜单对勾＋S2-11 两钮（简报编辑器主钮蓝实心通栏、次钮浅灰同高、禁用态变淡、保存中转菊花）。
 
 
 ## §120 人话收口包（2026-11-11，预制分支 feat/human-copy，基线 main 669e5bb；节号自选 §120，合并时主线终审如撞号顺延）
@@ -8284,7 +7238,6 @@ Core 新增/扩：IdeaEmoji 兜底映射（桥值优先、按 kind 兜底、手�
 
 - **D3-02**：点子详情「依据」区 `Text("素材编号 \(ref)")` 整行按报告首选删除（IdeasView.swift evidenceSection）；evidenceRef 数据字段保留在桥模型里，只是不再上用户面。
 - **D3-03**：失败文案收两制。①远端读取类统一为「X没读出来，可能是网络或服务暂时没响应」（无尾巴轮换，动作交给页面重试钮/下拉）；同义键合并——动态/台账/目标/点子/监测/任务/定时任务/改动各对并一，另及待批列表、记忆条目/状态、变化记录、运行记录、详情、电脑列表、云电脑状态、产出目录、人设、档案、会话、状态、连接状态、用量、日志、配置、网关状态、审批状态、技能、内容、密钥、通讯录、文件夹、目录、电脑文件、组合清单（报告点名「请下拉重试」证据）共 36 组。②动作失败尾巴统一「请稍后再试。」（存量多数制 42:35），「请稍后重试。」25 条改名/合并（含保存/删除两对同义合并）。本地读取分开处置不套远端因由句：读取文件失败→「文件没读出来。」、所选文件/照片→「所选文件没读出来。」/「所选照片没读出来。」、通用标题「读取失败」→「没读出来」、图片加载失败→「图片没加载出来」。提交类回读好范式（「已提交…请刷新核对」族）原文保留不动。目录键 2422→2406（合并删 18、新立 2）。
-- **D3-04**：「桥」族 16 条全改人话：数据桥未连接→「还没连上你的服务」（含带句号/带原因三形）、桥未连接→「还没连上」、接管失败→「还没连上，这次操作没有发出去。」、同步批次「桥没有收」→「没有收下」、桥侧提示→「额外提示」、「服务器上的数据桥还没有开通。」→「服务器上这项服务还没有开通。」、监测/记忆两条开通面文案去「桥/面」重写、总览桥副题→「总览 · 总览页与通知角标的数据来源」、审批桥副题并入 D3-05 新文案。**桥钥匙核实结论（报告待核项）**：AppRoutes.swift:29 与 SettingsView.swift:372 双处代码注释实证——0.33.1 已删除设置页「桥钥匙」整节与粘贴页路由，用户只持 Hermes 登录密钥；三条指向「设置 · 桥钥匙」的文案确属**死指引**，按现行单钥路径重写：电脑文件/执行命令两条改既有定版式「还没有可用的登录信息：……用的是你的 Hermes 登录。先到「设置」里确认已经连接并登录，就能用了。」（与 GoalsStore/LedgerStore/MemoriesStore 同式），云电脑状态卡一条改「云电脑还没连上：先到「设置」里确认已经连接并登录，再回来刷新状态。」。
 - **D3-05**：「闸门」族 6 条按报告改后文案：闸门模块→「写入审批」、记忆闸门→「记忆写入先审批」、技能闸门→「技能改动先审批」、闸门未启用→「写入审批没开」、副题→「记忆和技能的写入，先经你批准再生效」、证据行→「检查的是写入审批的工作状态（打开本页时当场问的）」。
 - **D3-06**：「未落定」族 8 条按报告改：归档/改名/置顶/删除四条逐条给「没X成＋服务器现状＋稍后再试一次」、汇总句→「%lld 条已改好，%lld 条没改成——列表已按服务器现状刷新，你核对一下。」、保留项句→「没改成的项先按你改的样子显示，下次打开本页会自动再试。」、操作未落定→「没改成」、模板键「「%@」%@未落定：%@」→「「%@」%@没改成：%@」；AllConversationsView 两处插值字面量（批量汇总、迁移失败行）同步改；族外同词一条（聊天发送守卫「落定后可继续发送」）顺改「确认完就能继续发送」。
 - **D3-07**：DeviceBridgeClient 两条轮询错误合并为一条人话：「这一步的结果没确认回来，请再试一次；如果反复这样，把这条记录发我看。」（内部细节只进诊断，不再直达用户面）。
@@ -8313,14 +7266,13 @@ Scripts/validate_i18n.py：黑名单 7 词扩至 16 词（增槽位/验活/闸�
 
 XCTest 无新增、只减不增红线守恒：跟改断言 8 处（ConnectorCatalogTests 在册文案 1、LedgerModelsTests 补记 1、BoxBridgeTests 页面占位/未连接/状态失败 3＋镜像 imageLine 3），均系文案变更的同值跟随。validate_i18n.py 通过（2419 键三语全覆盖、占位符一致）。代码侧字面量替换 118 键命中调用点，另手工 8 处（点子素材编号行删除、AllConversationsView 插值 2、BoxBridgeModels 镜像插值 2、DeviceExecutors 错误前缀插值 3 类共 5 行）。
 
-
 ### 120.5 合并与验包记账（2026-11-11，主线合并单，0.50.1/123）
 
 - **合并**：feat/human-copy（顶端 bfddcbd，基线 669e5bb）并入 main（0.50.0 顶端 3885578），合并提交 288dbe4；定版 e39a20f（版本五处＝Project.swift 四处 0.50.1/123＋SettingsView 页脚「OneDay v0.50.1」，grep 验无 0.50.0 残留）；测试跟改 3af9674（见下 CI 段）。冲突 6 文件，逐处裁决如下。
 - **Localizable.xcstrings 三方并集（本单最细一环）**：基线 2422／§120 侧 2406（删旧键 123、新立 107，净 −16）／main 侧 2627。以 main 为底：§120 有意删除的 123 键确认删除（三方核对：main 侧值与基线逐字同、未被 main 改过；合并后代码精确字面量复查零引用，残留命中全为注释与子串）；main 已删的 4 键（§126 孤儿）保持删除；§120 新立 107 键全入。撞名 1 键「默认服务商（经网关）」两侧同 zh-Hans/en、仅 zh-Hant 差一字（§120「經閘道」／main「經網關」）——§120 侧 zh-Hant 全册统一用「閘道」，取 §120 值。合并后 Localizable 2603 键＋InfoPlist 13 键＝2616 键。
 - **§119.4 遗留处置（校验器扩版复跑＋槽位豁免销账）**：扩版校验器（16 词黑名单＋源串同查）对合并后目录复跑通过（2616 键×三语、占位符一致、零漏网；--check-code 同过）。合并前对 main 目录试跑的 49 条违规＝41 条 §120 已改名旧键（随并集删除消解）＋槽位 8 条。槽位豁免组 8 条删除销账：§119.4 已逐条改写、8 键在合并后代码零引用（「辅助槽位」仅剩 ModelCombos.swift 一处代码注释、不上用户面），系孤儿键，随豁免一并删（目录 −8 已计入上数）。余豁免 4 条（D3-12 解释句 2＋台账记录者标签 1＋闹钟连接器说明文 1）仍在效、校验器未报失效。
 - **代码冲突 4 文件**：①DocumentReaderView——§120 唯一改动行（loadError 兜底句）的宿主已被 §125 在 main 侧整段换代为 FileOpenFailure 五分文案，旧串在 main 已不存在，取 main、§120 改动自然消解。②FilesView——§120 五处改串中四处自动合并在位；第五处宿主 FilePreviewView 已被 §125 整支删除，取 main 的退役注释。③ModelCombos——取 main（§119 的 main/custom 双 case＋D3-13 注释为 §120 侧超集，§120 的「默认服务商（经网关）」改名 main 已含）。④ModelSettingsView——§119 名词与 §120 句式合裁：定为新串「预设清单没读出来，可能是网络或服务暂时没响应」（§119「预设」名词×§120 统一失败句式；三语齐备入目录，+1 已计入上数；§120 原串「组合清单没读出来…」与 §119 串「预设清单读取失败，请下拉重试。」均成孤儿键保留待后续清）。
-- **CI 两轮**：首轮 run 42979607534（head e39a20f）build-native failure——唯一失败 LocalServicesTests.testSearchByBlurb：其搜索词「审批桥」正是 D3-05 改掉的 writeGate 旧简介，§120 预制时漏跟改此断言（实算 []、期望 [writeGate]）。同值跟改搜索词为新简介词「批准」（新简介中唯一命中）提交 3af9674；二轮 run 42980936511（head 3af9674）jobs API 逐项终判 build-native **success**。单测 **1336、0 failures**——与合并前 main 口径（0.50.0）分毫不差，合 §120 无增删、断言跟改合 9 处（预制 8＋合并跟改 1）的对账。
+- **CI 两轮**：首轮 run 42979607534（head e39a20f）build-native failure——唯一失败 LocalServicesTests.testSearchByBlurb：其搜索词仍取自改版前的服务简介，§120 预制时漏跟改此断言（实算 []、期望 [writeGate]）。同值跟改搜索词为新简介词「批准」（新简介中唯一命中）提交 3af9674；二轮 run 42980936511（head 3af9674）jobs API 逐项终判 build-native **success**。单测 **1336、0 failures**——与合并前 main 口径（0.50.0）分毫不差，合 §120 无增删、断言跟改合 9 处（预制 8＋合并跟改 1）的对账。
 - **独立验包**：IPA 9,408,803 字节、md5 `17d841be973cb7097bb187215939d9d9`、Info.plist 实读 CFBundleShortVersionString 0.50.1／CFBundleVersion 123／bundle id com.example.oneday；交付件 `~/workspace/your_files/oneday-v0.50.1/OneDay-0.50.1.ipa`（落盘 md5 与取件一致）。
 - **真机待验**：各页失败提示已换人话口径（远端读取类「X没读出来，可能是网络或服务暂时没响应」、动作失败尾巴「请稍后再试。」）；连接面「桥/闸门」词族清零（还没连上你的服务／写入审批）；会话批量操作回执「没改成」族；设置页页脚 v0.50.1。
 
@@ -8348,11 +7300,6 @@ XCTest 无新增、只减不增红线守恒：跟改断言 8 处（ConnectorCata
 - **OneDay 属实隐患**：①`openChatFile` 下载成功后无条件把临时文件交给 QLPreviewController——外部通行做法是呈现前先 `QLPreviewController.canPreviewItem` 验资格（不可预览类型硬呈 QL 只剩空白/死页）；.ipa 这类应落「下载/分享」档。②三处取文件失败（聊天 openChatFile、文件页预览 load、阅读页 load）都只给一句 HermesError.userMessage 兜底（「文件下载 返回了状态 404，请稍后再试」式），无原因分类——ekko 五分文案原排后续文件包，因本案提前。
 - **正修**：Core 新增 `FileOpenFailure` 分类器＋人话文案（输入 HermesError＋路径预检）：404→不存在「服务器上没有这个文件，可能已被移动或删除」；413→过大；400/空路径→路径无效；403→服务器拒绝（五分外加一档，如实分开）；5xx/登录态/连不上→服务不可用；transientNetwork→超时/网络不稳。三处失败落点统一消费。QL 资格门：ChatFilePreviewItem 加 `canPreview`（QLPreviewController.canPreviewItem）——聊天牌点开：可预览才进 QL sheet，不可预览改出分享单（保存到文件/分享，即下载档落点）；文件页预览 load()：不可预览不写 QL 件、直接落失败页＋unsupportedType 文案，动作仍走 failureActions 按类出项（.other/.archive＝下载＋知道了）。电脑文件面（BoxFilesView，自有错误族 BoxFilesError）不在本包。
 
-### 121.4 题三 · 智能体旧说法（只查结论：旧会话未加载新说明，无需改服务端）
-
-- 会话 oneday-side-c60d7bfd（即截图会话）state.db 实查：started_at＝2026-11-10 23:07:43 CST；SOUL.md 本次写入 mtime＝2026-11-11 11:40:23——会话比说明早生约 12.5 小时。
-- 该会话冻结的 system prompt（sessions.system_prompt_hash＝37d811…，system_prompts 表对应行 15,333 字）不含新说明的任何痕迹（特征词零命中）；且实查 11:40 之后无任何新会话创建——至今没有会话带过新说明。12:26 的旧说法出自此旧会话的冻结提示，属按会话冻结口径的预期行为；新开会话即带新说明。服务端不动。
-
 ### 121.5 外部解法核查汇总
 
 - 回底钮：见 121.1（苹果无跨 safeAreaBar 发布保证、FB23732628 同族问题、通行替代＝宿主本地量/onGeometryChange）。
@@ -8370,6 +7317,7 @@ Core 新增/改：BackToBottomPlacement 新签名落位族（旧「frame 未发�
 - **合并后 CI**：run 42962305282 success（build-native success，head 53f0e86）。
 - **独立验包**：IPA 9,098,746 字节、md5 `220c983db9cd480bf4f6ba2988f5493f`、Info.plist 实读 0.47.1／115／bundle id com.example.oneday；交付件 `~/workspace/your_files/oneday-v0.47.1/OneDay-0.47.1.ipa`（落盘 md5 一致）。
 - **真机验收点**：见 §121.6 五条（回底钮出现/落位/点按、自发文件立即出牌、.ipa 落分享单、失败五分文案、旧消息 GestaltX 补牌）。
+
 ## §122 三页修正包（2026-11-11，预制分支 feat/three-pages-fix，基线 main 5a9e1a1；§118–§121 在各自预制分支，合并时主线按序拼接）
 
 起因：用户 2026-11-11 12:41 装 0.47.0 后 6 张截图报障三题，12:45 再发 Muse 动态页真机截图作对尺标准；同日审计（similar-issues-audit-20261111.md）附录 A 给出 kanban 事件 kind 生产全集与「执行：default」实证、N1 把详情页图列为题二同根扩围。版本五处未动（合并时主线定号）。
@@ -8378,7 +7326,6 @@ Core 新增/改：BackToBottomPlacement 新签名落位族（旧「frame 未发�
 
 - **覆盖声明**：§105「采纳落点 kanban（4A）」与 §117 详情主钮「打开任务」口径就此作废——采纳落点改旁聊。与 2026-11-11 12:48/12:55 闭环标准 C1 定版同向（用户亲手发起的执行会话进旁聊；纯系统/定时/探针仍归台账，不在本包）。
 - **kanban 照旧后台建**：IdeasStore.convertToTask 全链一字不动（探板→建任务→回写 taskId→回读确认→触感），台账记账不动；开旁聊的落定判据与 store 回读确认同口径——回读后 taskId 已落字且无失败留痕才开，未落定留在详情页看 notes 原因。
-- **旁聊走既有创建链**：本地插入 ChatThread 即出生记录（DrawerView.createThread／动态「讨论」同形），服务端会话由该线程首发时经 SideChatLink 铸 oneday-side- id 走 8642 建会话（0.21.0 既有链）——采纳点不另建第二套建会话代码。
 - **上下文＝预填不代发**：Core 纯函数 IdeaChatPrefill.make 拼标题／说明／依据（仅生成卡，与详情依据小节同口径）／交付物清单，写入输入舱草稿（SideChatStore.setDraft），用户点发送为准。核对结论：§105 旧账无「采纳自动发送」的批准口径（当年只定落点），全仓发送红线为不代发，故只预填。
 - **「打开任务」改「打开对话」**：关联存 SideChatStore.ideaThreadIDs（点子 id→线程 id，UserDefaults 落盘）。存量已采纳点子无关联、或关联线程已被删——点按时补建旁聊＋预填＋改写关联（本包定版处置）；回既有线程不覆盖其草稿。详情页原 showTask 任务详情 sheet 入口撤销（任务详情仍可从动态 refs 与枢纽到达）。
 - **连带·事件人话化**：Core KanbanEventKind.label——映射表按附录 A 生产全集 10 种建（created 任务已创建／claimed 已认领／spawned 已开始执行／owner_admitted 已确认接手／worker_bound 执行者已就位／worker_result 已交回结果／review_requested 已发起复核／commented 有新留言／completed 已完成／heartbeat 过滤），不凭枚举猜；未知与空 kind 落「有新进展」兜底、不直印英文。heartbeat 占样本 10/38、无用户意义，映射为 nil＝整条不进证据列表（只译不滤会被心跳淹没）。evidenceItems 接线，其旧注「event.kind 原样直通不译」同步更正。P-16 同族复发面收口。
@@ -8410,6 +7357,7 @@ Core 新增/改：BackToBottomPlacement 新签名落位族（旧「frame 未发�
 - **合并后 CI**：run 42963437267 success（build-native success，head bc58930）。
 - **独立验包**：IPA 9,112,272 字节、md5 `a0df82ed32b5b25e61cd743676e586ff`、Info.plist 实读 0.48.0／116／bundle id com.example.oneday；交付件 `~/workspace/your_files/oneday-v0.48.0/OneDay-0.48.0.ipa`（落盘 md5 一致）。
 - **真机待验**：点子采纳全链（任务后台建成＋旁聊打开＋上下文预填在舱未代发）、存量已采纳点「打开对话」补建、长帖行内截断＋展开全文、整页截图类图片在行与详情均 16:9 不撑高、动态页静止位胶囊不遮首行、任务详情事件人话（heartbeat 不显、「执行：default」不显）。
+
 ## §124 热修：回底钮落位过高（0.47.1 真机复报，键盘态多扣一截键盘高，2026-11-11 13:11）
 
 起因：用户装 0.47.1 后两图＋原话——钮已渲染（§121「整钮消失」已修），但键盘升起时钮浮在消息区右上方约屏幕五分之一高处，用户「找不到那个按钮」「这个按钮怎么这么上？应该和图二一样，在输入框上面的位置」（图二参照＝Muse：钮紧贴输入舱上沿）。落位不变量（本包验收标准）：钮底缘＝输入舱顶缘＋既有 gap、右对齐、未读角标形态不变，键盘升/降两态恒成立；显隐政策与点按回底＋清角标行为不变。
@@ -8465,7 +7413,7 @@ Core 新增/改：BackToBottomPlacement 新签名落位族（旧「frame 未发�
 ### 123.2 题二 · H2 通知中心点达对象（C3：保留汇集定位、不搬结果进对话；伴生 1.0.14）
 
 - **落点解析**：Core `NotificationDestination.resolve`（纯函数钉测）——审批回执（write_gate_decision）带 refId→枢纽审批段聚焦该条已决记录；无 refId→审批段。监测变化（monitor_change）带 refId→监测详情、带 changeId→续达具体变化；无 refId（存量）→监测段。其余 kind→无落点、行面不带箭头。
-- **「审批→回原会话」为何不成立（如实记账）**：write-gate 记录契约没有 thread/session 字段（ChatApprovalCards.swift 文件头注为据：裁决记录只有 origin 来源类标签），裁决可来自后台审查/网页端/自动规则，根本不存在「原会话」；聊天内待批卡本就是全局退位形态。本人裁决的 recordId→thread 映射现无留痕。故落点定为记录的家——枢纽审批段已决历史（带 id 时滚动聚焦＋行底色点亮；记录不在已载历史时聚焦落空、停在段内，不假装定位）。若将来要真回原会话，须先在聊天内裁决时新增本地留痕，另立项。
+- 工具审批按会话和请求标识匹配。缺少可靠绑定时不能将审批关联到当前打开的其他对话。
 - **伴生 1.0.14**：监测通知此前无任何 id（_notify_locked 记录只有派生切片 id）——oneday_bridge 补 refId=监测 id＋changeId=变化 id，overview 透传＋出口白名单加 changeId。存量通知无字段、落点降级监测段。部署与验收见 CLOSURE-114-REPORT.md（生产监测变化现为 0 条，端到端待第一条真变化＋真机验收）。
 - **呈现**：有落点的行带 chevron（宪法 §9 可点必有指示）；点按＝标已读（不等待）＋关通知 sheet＋枢纽接力开启（ChatView 通知 sheet onDismiss 置 hubOpenRequested，避免 sheet 与 fullScreenCover 同帧抢呈现）；AgentHubView 开时消费 hubDestinationRequest 切段并清零，各段消费各自聚焦字段（审批段 hubApprovalFocusID、监测段 monitorDeepLink——监测段验目标在列表才推、详情页按 monitorID 对号消费 changeID 并清零，死链就地清）。
 - **原文折叠**：机器原文（rawDetail）从「点整行展开」改行内独立「原始记录」折叠钮——默认折起、与导航点按互不干扰；行面只留人话摘要（既有口径不变）。
@@ -8600,12 +7548,9 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **§121 落点修订声明**：§121「不可预览点牌直落分享单」收编进中间页——QL 资格门与五分文案机制不变，落点由分享单升级为中间页失败态（unsupportedType＋failureActions）；§116 文件面口径（网关五形态出牌、GBK 转码）不动，牌面形态按 125.1 升卡。
 - FileActionPolicy.category 收名称口径为原语（category(forFileName:mediaKind:)），条目口径委托之、逐格同果（钉测对账）；WorkspaceFileEntry 补公开 memberwise init（解码路径不变）。
 
-### 125.4 表格转码二期（伴生 1.0.15；版本号顺延注：施工中发现并行线已先行部署 1.0.14，本地原拟 1.0.14 改 1.0.15；源码基线以生产 build-114 的 oneday_bridge.py 实测 diff 对账——本地补丁为纯增 330 行、零删改，恰为超集）
+### 125.4 表格文件
 
-- **端点**：oneday-bridge 新增 GET /files/spreadsheet?path=（Bearer 单钥鉴权走既有 _authed）。路径合规照 Hermes files 下载同规：根锁 /opt/data（SPREADSHEET_ROOT 可覆盖）、不存在 404、非文件 400、敏感 403（名单与 App SensitiveFilePolicy 逐项镜像：protectedNames/敏感扩展/词元＋子串兜底）、超 100MiB 413、旧版 .xls（OLE 魔数）与不可解析 422。
-- **转码口径**：零依赖 stdlib（zipfile＋XML，镜像内无表格库、不新引依赖）；值口径——公式取缓存值、无缓存值渲染空并计数进 notes 如实标注；合并单元格值只在左上格（格式本身如此存，CSV 即此读法，无格式还原）；日期经 styles.xml 数字格式识别渲 ISO（内置日期格式 id 集＋自定义格式码启发式；Excel 序列 60 的虚构 1900-02-29 折叠至 1900-03-01，只读呈现妥协、记账在此）；数字整数去尾 .0。单 sheet 500 数据行截断（total_rows 报实数、truncated 明示，App 侧已显示行数由回带 CSV 实算、上限不写死端上）；sheet 上限 50。
-- **App 侧**：SpreadsheetReaderView——OneDayBridgeClient.spreadsheet 状态码保真（不走 checkStatus 人话收敛，422/413/404 原样包 HermesError 交 FileOpenFailure.classifySpreadsheet 分型：422 转码专档新文案、余与下载同规；无钥匙/桥未通归 serviceUnavailable 档）；呈现走 DocumentReading csv 块＋DocumentBlocksView（由 DocumentReaderView 抽出共用，渲染单源），sheet 分段切换，桥 notes 原样带出。csv 文件不经转码、直接走阅读页（规格口径）。
-- **自测**：新增 oneday_bridge_spreadsheet_selftest 20 测全过（鉴权/类型值/公式缓存与无缓存/日期/CSV 转义/多表/截断/路径六分），已挂 run_bridge_selftests.sh；全套自测绿（基线只增不减）。
+文件来源和下载方式见 §146。预览只使用可访问的文件内容。
 
 ### 125.5 行号锚点搭车（ekko #L 形态）
 
@@ -8714,7 +7659,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **真机待验**：见 §128.5（待发筹码／聊天文件卡／打开页文件头／文件页行与网格四面新图＋深色亮砖＋code/app/unknown 落枚）。
 ## §129 引用文件牌 404 修复包（2026-11-11，预制分支 feat/file-ref-404，基线 main 18c6b39；诊断唯一依据 file-ref-404-diagnosis-20261111.md，本包只做其 App 侧修法 4.1）
 
-用户报障（2026-11-11 14:49）：旁聊里点文件牌「通讯录-总人数」落 404 失败页。诊断定因：下载链没坏、坏在成牌没门槛——助手正文里任何长得像路径的字符串（拟议未落盘 1、探测器截断假路径 3、设备路径 1，生产抽检助手侧 13 张牌 5 张必死、约 38%）都被正则做成指向服务端文件的卡。本包按诊断 4.1 五条逐条落地 App 侧；服务端治本（4.2 交付登记制、SOUL 引用纪律补条）不在本包，登记待后续拍板。
+用户报障（2026-11-11 14:49）：旁聊里点文件牌「通讯录-总人数」落 404 失败页。诊断定因：下载链没坏、坏在成牌没门槛——助手正文里任何长得像路径的字符串（拟议未落盘 1、探测器截断假路径 3、设备路径 1，生产抽检助手侧 13 张牌 5 张必死、约 38%）都被正则做成指向服务端文件的卡。本包按诊断 4.1 五条逐条落地 App 侧。
 
 ### 129.1 成牌口收紧（Core FileRefDetector 分层）
 
@@ -8727,7 +7672,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 - **通道**：复用既有文件列表通道——FileMetadataStore.verifyExistence 走 performAdmin 的父目录列表回读（与 §125 元数据回填同源同趟：列表吸收时兄弟文件的 size/mtime 与 exists 一并入账，不另发请求）。
 - **判定口径**：列表成功且有此文件＝exists（出牌）；列表成功但没它（含它只是目录条目）＝missing（降纯文本）；列表没查成（网络/登录态等一切错误）＝**unverified**——同样先按纯文本呈现、不阻塞渲染，但账上不记 missing、下次出现可重查，**绝不把网络故障误判为不存在**（简报口径钉死）。校验中（账未落）同按纯文本落位，查实后原地升级成牌。
-- **缓存口径**：进程内按路径记账、不落盘；exists/missing 为终局缓存（本进程内不重查），unverified 非终局。呈现载体＝RichContentViews.AssistantFileChip（只裹助手侧探测牌；用户侧 @file: 登记制牌不走本门、健康口径不动）。历史消息同享判定——存量坏牌不改数据、渲染层自动降级（诊断 4.3.8）。
+- **缓存口径**：进程内按路径记账、不落盘；exists/missing 为终局缓存（本进程内不重查），unverified 非终局。呈现载体＝RichContentViews.AssistantFileChip（只裹助手侧探测牌；用户侧 附件卡片不走本门、健康口径不动）。历史消息同享判定——存量坏牌不改数据、渲染层自动降级（诊断 4.3.8）。
 - 分层钉死：单独成行且在根内的拟议路径在 Core 层仍是候选，它死在存在性校验、不由 Core 越权判存亡（钉测 testStandaloneRootPathIsCandidateForExistenceGate）。
 
 ### 129.3 失败页回路（§125 FileOpenView 失败态）
@@ -8742,7 +7687,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ### 129.5 守界
 
-- 未动用户侧登记制成牌链（ChatView remoteFilePaths 段）、未动 §124 回底钮承载、未动 FileActionPolicy 策略表本体（404 适配只在 FileOpenView 呈现层）、未动伴生与 Hermes 本体；版本号未改（合并时主线定号）。
+- 未动用户侧附件显示（ChatView remoteFilePaths 段）、未动 §124 回底钮承载、未动 FileActionPolicy 策略表本体（404 适配只在 FileOpenView 呈现层）、未动伴生与 Hermes 本体；版本号未改（合并时主线定号）。
 
 ### 129.6 真机待验
 
@@ -8761,7 +7706,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **交付定版**：0.50.3／125。分支 feat/file-ref-404（顶端 5b240cf，基线 18c6b39）分支 CI run 42976295338 success（分支单测口径 1329）；合并提交 2bb6e1d（冲突两处：Localizable.xcstrings 按 key 三方并集——分支纯增 4 键、零删除零改值，main 2603＋4＝2607 键，validate_i18n 通过 2620 键含 InfoPlist 13；DESIGN-V4.md 顺序拼接，§129 节顺接于 §128（图标）之后全保留。ChatView/RichContentViews 自动合并，接线 grep 复核 detectStandaloneAnchored／verifyExistence／AssistantFileChip／FileResendPrefill 均在位）；定版提交 7265879（版本五处＝Project.swift 四处 0.50.3/125＋SettingsView 页脚「OneDay v0.50.3」，grep 验无 0.50.2 残留）。
 - **合并后 CI**：run 42983985572，jobs API 逐项终判 build-native success；单测 Executed 1353、0 failures（合并前 main 口径 1341＋§129 新增 12，只增不减；分支口径 1329＝其旧基线 1317＋12，差额为分叉后 main 侧增量）。
 - **独立验包**：IPA 9,951,874 字节、md5 `f566ed0d5ca916f2325a7d943f9b8dd9`、Info.plist 实读 0.50.3／125／bundle id com.example.oneday；交付件 `~/workspace/your_files/oneday-v0.50.3/OneDay-0.50.3.ipa`（落盘 md5 与取件一致）。
-- **遗留口径**：真机待验见 §129.6 五条；诊断 4.2 服务端治本（交付登记制）仍登记待拍板，不在本包。
 ## §130 已发图固定高度卡（2026-11-11，用户 15:09 附 OneDay 与 Muse 双图点题；预制分支 feat/image-card-fixed，基线 main 18c6b39；§129 在飞文件牌包同动聊天呈现层，合并串行、基线先到先得，节号顺延取 §130）
 
 - **点题实证**：OneDay 里用户发的竖长截图按旧口径缩成 110×240 的细长条、每张图高度随原图比例变；Muse 同一张图是统一卡片——高度固定、图完整装进卡内。用户原话「含有发送的图片还是没有固定高度吗？我记得昨天不是说改了吗？」——旧改（0.36.19 §84.5 双封盒）只封了顶、没定高，本包正之。
@@ -8844,19 +7788,15 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **App 呈现（与 §116/§130 同源同形态）**：ChatView 助手分支渲染前先拆分——正文只喂摘除后的文本；标记图片走新视图 AssistantMediaImage（RichContentViews，紧挨 AssistantFileChip）：存在性确证后以 ServerRemoteImage 出图（§130 定高卡、点开全屏查看器、无障碍与 remoteImagePaths 行同口径），位置同既有图片行（正文上方、remoteImagePaths 之后）。正文摘空时不渲染空气泡（无标记旧消息行为逐字不变）。
 - **存在性三分（§129 同源）**：出图与否由 FileMetadataStore.verifyExistence 判——exists 才出图；missing 与 unverified 一律不出图；因标记行已在拆分时摘除，查无/查不成时整行就此不显示，**绝不退回露 `MEDIA:` 原文**；unverified 非终局账，下次渲染重查、查实原地出图。与 §129 文件牌的差别仅在降级形态：牌降为纯文本一行（路径本身对用户有信息量），标记行整行消失（标记原文对用户零信息量、只剩噪声）。
 - **连带收口**：文件牌探测 detectStandaloneAnchored 的 excluding 增补 mediaSplit.imagePaths——MEDIA 图片路径不再重复成一张文件牌。
-- **边界（不在本包）**：落盘数据不改（entry.content 原文保留标记，呈现层拆分，与 §129 渲染层降级同层）；复制/引用仍取原文；流式生成中途不做拆分，落定入 entry 后生效（与 §129 文件牌同层级）；服务端把 MEDIA: 转正式附件（与 §129 登记制终局同题）仍登记待议，不在本包。
+- **边界（不在本包）**：落盘数据不改（entry.content 原文保留标记，呈现层拆分，与 §129 渲染层降级同层）；复制/引用仍取原文；流式生成中途不做拆分，落定入 entry 后生效（与 §129 文件牌同层级）。
 - **真机待验**：让智能体再拍一张云电脑截图——回复里直接出图（定高卡）、正文无 MEDIA: 原文残留；连发两三张图逐张成卡；引用一条不存在的图片路径——整行不显示、无原文漏出；断网打开含标记的历史消息——先不出图、恢复网络重进后出图。
 - **单测与 CI**：分支 CI run 42986530074 success（jobs API 终判 build-native success、steps 零失败），单测 Executed 1369、0 failures（基线 1355＋MediaMarkerTests 新增 14，只增不减）。三语零新增文案（复用「查看大图」既有键）。
 - **分支终局**：feat/media-marker（worktree pkg-media-marker），顶端以记账补录提交为准；版本号未改（合并时主线定版）。
 - **合并与验包记账（2026-11-11，主线合并单）**：交付定版 **0.50.7／129**。merge 9627359（feat/media-marker 3d30148 → main，基线 main 607ec4f／0.50.6；分支 CI run 42986530074 success、分支单测口径 1369＝其基线 92640fc 口径 1355＋14）。冲突一处：DESIGN-V4.md 尾部——HEAD 侧 §130 合并记账行＋§131＋§135 三节全保留在前、本节顺接其后；ChatView.swift 与 RichContentViews.swift 自动合并（接线复核：MediaMarker.split／AssistantMediaImage／FileRefDetector excluding 增补 mediaSplit.imagePaths 与 §135 的 BottomStickCoordinator／renderPlan 单口双在位，verifyExistence 三分在 RichContentViews 两处呼叫点在位）。**节号改注**：本节标题 §133→§136（分支自选 §133 与 cx-misc 预占撞号、§134 已被 cx-model-storage 预占、§135 已由发送空屏包占用，自选号作废），分支代码注释内的 §133 引用同步改注 §136（4 文件 7 处：ChatView 3／MediaMarker 2／RichContentViews 1／MediaMarkerTests 1，改后代码内 §133 零残留）。xcstrings 本包零改动，三方并集无冲突，validate_i18n 通过（2633 键含 InfoPlist 13，三语全覆盖）。定版 e37de91（版本五处＝Project.swift 四处 0.50.7/129＋SettingsView 页脚「OneDay v0.50.7」，grep 验无 0.50.6 残留）。CI run 42991017262：jobs API 逐项终判 build-native **success**。单测 Executed **1410、0 failures**（0.50.6 合并后 main 1396＋本包 MediaMarkerTests 14，只增不减）。IPA 落 ~/workspace/your_files/oneday-v0.50.7/OneDay-0.50.7.ipa，10,054,999 字节，md5 `408074eb50cc84b5d4c2a111aee9ef6e`（落盘与 CI 产物一致），Info.plist 实读 0.50.7／129／com.example.oneday。真机待验沿本节「真机待验」条清单。
 
-## §137 复杂化收口包：服务探测收一＋演示模式冻结（2026-11-11，复杂化全清第 9 项＋第 4 项，用户 16:08 点名全清、审计 complexity-audit-20261111.md；预制分支 feat/cx-probe-demo，基线 main 7265879／0.50.3；分支未自选节号、合并时主线新立 §137，现行已用节号至 §136、无撞号）
+## §137 连接状态与演示
 
-- **第 9 项·服务探测收一（单一出处）**：三套探测（连接硬门／本地服务状态／伴生状态与提供商探针）此前各拼一套状态词、Overview 另有「/health 不抛错即算活」的宽松判活。Core 新 `ServiceHealth.swift`：统一词表八档（checking/up/degraded/down/absent/notConfigured/unknown/stale）＋四路派生 `from(local:)`／`from(companion:)`／`from(health:)`／`ProviderConnectionOutcome.serviceHealth`，状态词全经词表出词（新补「降级运行」「上次读到」两键）、钉测防回潮。/health 五处消费收口：AppState 三处连接硬门、ConnectorsView.probeHermes、OverviewBridgeStore.probeChannel 全改经 `ServiceHealth.from(health:) == .up` 派生判定；HermesClient.health 是探针本体（派生输入生产者）不收，DemoMode 命中为种子文案字符串不收。**一处行为变化**：Overview 探活改与连接页同判词——回执 status 非 ok 不再算活、进退避重探（此前算活）。提供商探针失败→呈现结局的三目分流此前三处调用方各写一份，收一为 `ProbeFailure.connectionOutcome`；ProviderProbeClient 本体保留（存前验钥、目的不同于服务探测），只并词表。CompanionStatus 的富呈现（settingsLine 版本＋模块明细行、footerNote）保留，其健康词与词表同档。
-- **第 4 项·演示模式冻结（清单外统一空态）**：冻结口径 demo-surface-freeze-20261111.md（连接页／对话主面只读／动态／点子／目标／文件六面）。DemoHermesClient 清单外 **64 个接口的逐个假实现全删**（样本 JSON、静默成功写方法、假计数等；文件 1256→942 行、净删 314 行），统一抛专用空态信号 `HermesError.demoLimitReached`，文案单一出处＝三语键一条「演示模式到此为止，连接你的服务器后可用。」；吞错面专项补口 7 处（SkillHubViews 搜索/预览/安装/卸载、ModelManagementStore 测连接/清单刷新、ProviderEditorView 测连接，只认 demoLimitReached、不改生产文案）。连带穷举收口：`FileOpenFailure.classify` 补 demoLimitReached 归 `.other` 兜底（分支首轮 CI 红点在此，5580b4a 已修后重跑全绿）。冻结六面种子路径逐面走查保留（连接页假探活三步、对话只读浏览＋种子会话补完 run 通道四件、点子 kanban 全组样本、文件种子目录树与 fileData；动态/点子/目标的桥面演示下走既有 notConnected 如实态、非本包职责面）。**如实记账**：全仓 `isDemo` 分叉施工前后同为 36 处、收敛 0 处——它们守的是落盘/钥匙串/网络时机、不是假实现，与本项砍的对象（客户端方法级假实现）不同层；后续再收须逐处单独裁。
-- **单测与 CI（分支口径）**：新增 ServiceHealthTests 11 法（词表八档、本地四档映射、伴生七路、/health 两路、提供商三路、同源防回潮）＋DemoLimitTests 2 法（统一文案 zh 源串钉死、信号非瞬断不被自动重试），合计 +13 法。分支 CI run 42986131831 success（jobs 全 step success，首轮 42985894128 构建失败＝HermesError 新增 case 后 FileOpenFailure 穷举未补，5580b4a 修复）。三语新增 3 键、零删键（逐键核对：分支相对其基线 Localizable 仅增「降级运行」「上次读到」「演示模式到此为止，连接你的服务器后可用。」3 键、无删无改值）。
-- **真机待验（合并后随版）**：①演示模式走查（-odDemoMode/-odDemoConnect 各开一遍冻结六面：清单内可走通、清单外动作落统一空态文案、无假数据冒充）②Overview 探活新口径（伴生 status 异常时设置版本组进退避重探、不再误报活）③设置版本组、连接器页、提供商编辑页三处状态词同源一致（同一故障同词同档）。
-- **合并与验包记账（2026-11-11，主线合并单）**：交付定版 **0.50.8／130**。merge 170a813（feat/cx-probe-demo 5580b4a → main，基线 7265879／0.50.3；分支 CI run 42986131831 success、分支单测口径 +13 法）。**零冲突**：AppState.swift 与 Localizable.xcstrings 自动合并，接线复核双在位——AppState 三处连接硬门改判 `ServiceHealth.from(health:) == .up` 与 §131 的 fileRevealPath 并存；DemoHermesClient 内 demoLimitReached 抛点 65 处、HermesError 定义与 FileOpenFailure 归类在位；ServiceHealth 消费面七文件齐。**节号**：分支未自选节号，主线新立 §137（已用至 §136、无撞号、无代码注释改注）。**删键核对**：分支相对其基线 Localizable 零删键零改值、仅增 3 键（降级运行／上次读到／演示空态文案）；三方并集＝主线 2620＋3＝**2623 键**，validate_i18n 通过（2636 键含 InfoPlist 13，三语全覆盖）。64 个演示假实现的删除均为 DemoHermesClient 客户端方法体、无对应单测随删（删除面由新增 DemoLimitTests 2 法反向钉住），单测只增不减成立。定版 2d6240d（版本五处＝Project.swift 四处 0.50.8/130＋SettingsView 页脚「OneDay v0.50.8」，grep 验无 0.50.7 残留）。CI run 42992703627：jobs API 逐项终判 build-native 及全部 steps **success**（head b895f32）；单测 Executed **1423、0 failures**（0.50.7 合并后 main 1410＋本包新增 13，与预期分毫不差）。IPA 落 ~/workspace/your_files/oneday-v0.50.8/OneDay-0.50.8.ipa，10,044,299 字节，md5 `43cd8731e7950ca5aa2c13f0c7de76fd`（落盘与 CI 产物一致），Info.plist 实读 0.50.8／130／com.example.oneday。真机待验沿本节清单三条（演示六面走查、Overview 探活新口径、三面状态词同源）。
+服务端连通、登录已验证和会话已就绪分别判断。演示模式只使用本地数据。 见[现行说明](spec/01-ws-connection-handshake.md)。
 
 ## §138 复杂化收口包：文件回填收口＋听写残件退役（2026-11-11，复杂化全清第 6 项＋第 8 项，用户 16:08 点名全清、审计 complexity-audit-20261111.md；预制分支 feat/cx-files-dictation，基线 9565d12／feat/file-present-align 顶端；分支未自选节号、合并时主线新立 §138，现行已用节号至 §137、无撞号）
 
@@ -8915,7 +7855,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ## §140 提示纪律第一包：重连播报摘除＋notice 分档自消（2026-11-11，预制分支 feat/notice-discipline，基线 main a003384；用户 15:12 点题、15:14 拍板「改」，规格唯一依据 notice-response-audit-20261111.md 第一包范围；节号改注：分支自选 §131 已被文件呈现对齐包占用（该包先合并），且现行已用至 §139，合并时主线顺延改注 §140、原自选号作废，代码注释同步改注 §140）
 
-- **140.1 N1 整条摘除**：`applySettledTurn` 里「已重新连接，回复已补齐。」赋值删除，`runWasDetached` 整旗退役（声明、发送起手复位、driveRun 断流置旗、resumeRunIfNeeded 置旗四处全清，代码零残留、仅落定处一句墓碑注释记出处）。断流/切后台/杀进程回来对账成功全程静默——纪律第 1 条「成功不报」。xcstrings 三语键随唯一引用一并删（键数较基线 -1，见 140.5 对账）。
 - **140.2 notice 机制分档自消**：Core 新增 `ChatNotice`/`ChatNoticeTier`/`NoticePresentation`（ChatNotice.swift）——档位两档：brief 5s（中性告知）、extended 8s（重要告知），秒数单点在 Core；呈现状态机以条目 `id` 为代号，`expire(id:)` 仅代号吻合才清。App 侧 `notice: String?` 退役，赋值唯一口 `showNotice(_:tier:)`（赋值即起计时、换代先取消旧计时，模式沿听写行先例）、关闭唯一口 `dismissNotice()`（✕ 与发送起手共用）；noticeBar 渲染与 ✕ 保留，自清前仍可手关，自清后不留残影（显隐键改当前条 id、随既有 swap 动画淡出）。错误族（errorMessage/E1–E6）本包不动：常驻保留、动作位归第二包。
 - **140.3 甲组转档逐项对表**（审计表 N2–N8）：N2 已停止生成→brief；N3 对账预算耗尽→extended；N4 叠发被拦→brief；N5 模型落回默认→brief（保留「在场不抢占」语义，判定改 `isPresenting`）；N6 选文件汇总（汇总拼接＋图片超限＋空选三处，同族）→extended；N7 频道收养→brief；N8 文件牌非法路径→brief。乙组（状态面）、丙组（静默机制）未动。
 - **140.4 纪律入宪**：五条提示纪律（成功不报／进行中只报状态／告知瞬时自消／常驻只留给需要用户动手且带动作位／失败必须带出路）已写入设计宪法文档（ui-design-philosophy-20261110.md）§8 续节，验收按是非题引用「宪法 §8 续第 N 条」。
@@ -8924,6 +7863,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **第二包候选（登记不施工）**：E 族动作位（按档重试/填回输入/去设置/重选文件）、M2 消息级失败标记＋原地重发、M1 限流专档（读 Retry-After＋倒计时出路）。
 - **140.7 预制验收**：分支 CI run 42978653095（workflow_dispatch，head 2a0ecce）build-native success；单测 Executed 1345、0 failures（基线 a003384 口径 1336＋本包 ChatNoticeTests 9，只增不减）；validate_i18n 与 --check-code 本地双过（2639 键×三语，删「已重新连接」键后仍全覆盖）。未合并、版本号未改，待主线按合并序接入。
 - **140.8 合并与验包记账（2026-11-11，主线合并单）**：交付定版 **0.50.11／133**。merge 3956b23（feat/notice-discipline 0208249 → main，基线 a003384／0.50.0；分支 CI run 42978653095 success、分支单测口径 1345）。**冲突三处**：ChatView.swift 仅一处——N4 叠发被拦文案，§120 已在主线把措辞由「落定后可继续发送」改作「确认完就能继续发送」（代码与词条同步），分支沿基线旧文案转档，**合裁取主线现行文案＋分支 showNotice 形态（缺省 brief 档，与 140.3 的 N4→brief 对表一致）**；Localizable.xcstrings 用入仓脚本 merge_xcstrings.py 三方并集（base 2627／ours 2623／theirs 2626 → 2622、**零冲突**），逐键核对仅删 N1 键「已重新连接，回复已补齐。」、无其他键增删改；脚本输出键序与现行文件序不同，成品取 main 现行文件做同键外科删除（23 行，与分支原 diff 同尺寸，语义与脚本结果逐键断言全等）；DESIGN-V4.md——HEAD 侧 §119.6–§139 全保留，本节順接文末改注 §140。**节号改注（消歧）**：分支自选 §131 与文件呈现对齐包 §131 撞号（该包先合并占用），现行已用至 §139，顺延改注 **§140**、原自选号作废；140.1–140.7 小节号随迁、本条为 140.8；代码注释同步改注 8 处（ChatNotice.swift 2／ChatNoticeTests.swift 2／ChatView.swift 4），改后三文件 §131 零残留（均为本包自引、无正牌 §131 混入）。**接线复核**：showNotice 呼叫点全在位（N2 已停止生成 brief／N3 对账耗尽 extended／N4 叠发 brief／N5 模型落回 brief＋isPresenting 不抢占／N6 文件汇总三处 extended／N7 频道收养 brief／N8 非法路径 brief），notice 裸赋值全仓零残留、runWasDetached 仅落定处一句墓碑注释；§135 BottomStickCoordinator／renderPlan／ChatDiagTrace、§138 听写收口接线未动。**归档判断终审复核**：140.3 中「没有选到文件」空选提示归 N6 同族 extended——合并后代码复核（loadPickedFiles 空数组出口与图片超限、汇总拼接同函数族同档）仍成立，维持原判。**单测对账**：Tests/ 仅新增 ChatNoticeTests.swift 一文件 9 法、既有测零删改（与分支 diff 逐项一致）；合并后 CI 单测 Executed **1441、0 failures**（合并前 main 1432＋本包 9，只增不减，与预期分毫不差），无例外项。validate_i18n 通过（2635 键含 InfoPlist 13，三语全覆盖）。定版 d7b669b（版本五处＝Project.swift 四处 0.50.11/133＋SettingsView 页脚「OneDay v0.50.11」，grep 验无 0.50.10 残留）。CI run 42998383233：jobs API 逐项终判 build-native 及全部 steps **success**（head d7b669b）。IPA 落 ~/workspace/your_files/oneday-v0.50.11/OneDay-0.50.11.ipa，10,044,777 字节，md5 `e02dcf6d719a25c387f14eaa2add15d6`（落盘与 CI 产物逐字一致），Info.plist 实读 0.50.11／133／com.example.oneday。真机待验沿 140.6 清单五条（断网恢复无条残留／停生成 5s 自消／超限文件 8s 自消／✕ 即消不复活／恢复对账顶栏与内容如常）。
+
 ## §141 具名服务商设为默认（2026-11-11，预制分支 feat/provider-default，基线 main 3af9674；用户 15:30 点题，核实报告 named-provider-default-check-20261111.md 结论档位①）；节号改注：分支自选 §132 已被发送空屏修复包改注占用脉络（§133–§140 均已排满），合并时主线顺延改注 §141、原自选号作废，代码注释同步改注 §141
 
 ### 141.1 定案：机制本来就有，§119 是被拍平的 GET 形态误导
@@ -8933,8 +7873,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ### 141.2 服务端前置（已上线，纯加法）
 
-- 先把内联网关注册成注册表具名条目 `Gateway`（base_url=http://172.18.0.1:3000/v1、key_env=ONEDAY_PROVIDER_GATEWAY_KEY、models=网关实拉 61 个），钥值由现行 model.api_key 内联值在服务器内复制进 /opt/data/.env（不打印、不外传），使默认可在网关↔具名服务商间双向互切、可回滚。备份：/opt/data/config.yaml.bak-20261111-gateway-reg、/opt/data/.env.bak-20261111-gateway-reg。
-- 回读验证（2026-11-11 实测）：与备份做结构化 diff，结果只有 `/providers/Gateway ADDED` 一处；model.default/provider/base_url 逐字不变（deepseek-flash／custom／http://172.18.0.1:3000/v1）、内联 api_key 未动、Ailey 条目未动；解析器 resolve_requested_provider() 仍为 custom、具名 gateway 命中且钥在；options 清单里 Gateway 行取代裸 custom 行且 is_current=true（同址匹配）、顶层 provider/model 不变；Hermes 健康 ok、StartedAt 未变（未重启）、内存约 53%。
 - 已知形态变化一处：裸 custom 的解析来源标签变为 pool:custom:gateway（凭据池按同址匹配到 Gateway 条目，钥值与原内联钥同值、路由逐字等价）。
 
 ### 141.3 App 落法（本包）
@@ -8949,12 +7887,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - §119.5 原文：「**具名服务商「设为默认」不落**：Dashboard config 表示里 model 只有模型名字符串、没有 provider 指向，具名模型的选用语法未实测（§103.6 旧账④）；硬写名字会把默认指去网关路造成坏配置。故具名卡不给「设为默认」钮……待收官窗口实测具名 provider 会话锁/默认语法后再议。」——**本节销账**：前提（config 只有名字字符串）经源码＋生产实测证伪，正式机制与写端点俱在（141.1），App 已落地（141.3）；§119.6 记账里同条呈现位置说明（「设默认只在默认服务商卡」）随之失效。
 - 预设编辑器错误文案已改：旧「只有经网关的模型能设为全局默认；直连服务商的模型请在下面给具体用途指定。」→新「预设的默认模型从网关清单里选；要把某家服务商设为全局默认，在它的卡片里点模型即可。」（旧键已删、新键三语齐）。预设本身的主模型仍只存名字、仍从网关清单选——那是预设快照的既有语义，不在本包扩围。
 - 约束②（网关卡地址/密钥只看不改）与本案独立，维持不动。
-
-### 141.5 知悉与真机待验
-
-- /api/model/set 保存前会实探目标端点，端点不可达时服务端拒写（400）——是保护不是故障；App 侧失败走既有「切换失败」提示。
-- 服务商改名＝换身份（§119 既有口径）：已设为默认的具名服务商若在服务端被改名，默认指向需重设；App 内改名本就锁定（删后重加），重加后回本页重设默认即可。
-- 真机待验：①Ailey 模型行点设默认→确认→Ailey 卡亮「默认」徽、主卡徽灭、主卡默认模型行显示「在服务商「Ailey」」；②主卡点任一模型→切回网关（徽标互换、聊天新会话实走网关）；③杀 App 重进本页，徽标仍与回读一致；④Ailey 端点不可达时设默认被拒且有提示、默认不乱动。
 
 ### 141.6 预制坐标（分支侧记账，合并时主线补合并记账）
 
@@ -9005,7 +7937,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 - 用户 2026-11-11 18:04 拍板「5 个一起合」：本包与 §143/§144/§145 三包一次合进 main、只发 **0.50.13/135**（0.50.12 已单独先行）。合并序 1→4 本包第一：merge commit `52ee1d6`（feat/cx-model-storage `359947c`，基线叠 provider-default `886437e`）；中间 CI run 43001975560 jobs 逐项终判 build-native **success**、单测 Executed **1458、0 failures**（1451＋本包 7，只增不减）。
 - 冲突两处：DESIGN（HEAD §141.7 全保留、分支 §134 改注 §142 顺接文末、134.1–134.4 随迁 142.1–142.4）＋Localizable.xcstrings（入仓脚本三方并集 base 2607／ours 2626／theirs 2602→2621 键零冲突；分支有意删 5 键逐键核对精确落入、无新增；成品按 §141 先例取 main 现行文件外科删 5 键、与脚本并集逐键断言全等）。
-- **伴生收尾同单办结**：/meta/model-combos 端点本体已删（路由＋handler＋两助手函数＋自测文件与登记，diff 删 75 行/改 1 行），伴生 **1.0.24** 已部署（镜像 sha256:b3eb47365625…、构建 /root/build-1.0.24、回滚 /root/companion-124-deploy-20261111/）；回读验收：GET/PUT /meta/model-combos 均 **404**、/meta/brief·/feed·/deliveries·/health 全 200、Hermes StartedAt 逐字不变、内存约 53%。删前只读核查：生产 meta.modelCombos 文档 combos=0、activeComboID 空——用户从未存过服务端预设，删端点零数据损失，App 迁移读 404 按空文档落本地，与实情一致。本地树已同步改毕（companion 仓 modules/oneday_bridge.py、tests、Dockerfile/compose 版本位 1.0.24）。
 - 发版总账见 §145.7（四包同版 0.50.13/135）。
 
 ## §143 助手侧裸路径图片内联包＋聊天文件卡封面规格增补（2026-11-11，用户 17:13 两问附双图点题；预制分支 feat/inline-images，基线 main b895f32／0.50.8，只预制不合并；节号说明：任务单下达时现行末尾为 §136，施工时 §137 已被复杂化收口包占用，顺延取 §138；合并时 §138 已被复杂化收口包占用、主线顺延改注 §143）
@@ -9013,7 +7944,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 ### 143.1 报障与定因（证据链，不许猜）
 
 - **用户两问**：①OneDay 里智能体发来的 PNG 截图呈现为通用文件卡（图标＋文件名＋「PNG · 68 KB」），要点开才看得见——微信里图片消息直接内联显示，为什么咱们不是？②Muse 发来的交付物是「渲染封面＋标题」的卡，咱们只有光秃秃一个文件卡（第二问处置见 §143.4）。
-- **服务端原文实证**：hermes 容器 state.db 消息 **1775**（session `oneday-side-e389ad26`，2026-11-11 17:10:25，role=assistant）原文为「文件已经保存到磁盘上，就在这个路径。如果 App 能显示文件卡片，点它就能打开：\n\n/opt/data/screenshot_20261111_1709.png\n\n这次发的是 ASCII 文件名，…」。两点定案：**路径在原文里是独立成行**（自成一段，前后空行）——任务单「路径在段落中部、非独立行」的前提与原文不符，以原文为准；同轮工具消息 1770 证文件真实存在（68026 字节），与卡面「68 KB」对得上——存在性门当时是通过的，**这是一张真牌、不是 §129 那类 404 坏牌**。
 - **呈现路径追踪**（ChatView 助手分支，main b895f32 源码）：内联出图只有两条通道——`entry.remoteImagePaths`（落盘登记的服务端图片）走 ServerRemoteImage、§136 的 `MEDIA:` 标记行走 AssistantMediaImage；其余一律走 `FileRefDetector.detectStandaloneAnchored`（**与扩展名无关**）→ AssistantFileChip 统一出文件牌。该分支注释只承诺图片牌「点开直接进图片查看器」，从未有内联一路。
 - **根因结论**：内联与否是按**投递通道**分流的（登记附件／MEDIA 标记），不按**文件类型＋存在性**分流；智能体在正文里裸写的一条图片路径没有任何内联路线，落文件牌是现行设计的必然结果——不是回归、也不是 §136 漏改（§136 只收 `MEDIA:` 形态）。修法即把分流口径改掉：图片按类型＋存在性内联，与通道脱钩。
 
@@ -9053,7 +7983,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **定因一·首帧无图（呈现 bug，源码实锤，两路共同）**：查看器单页（ImageViewerPage）打开时图面状态从空起步，加载完成前整页只有卡态浅色底 Palette.pageBG＋居中一个小 ProgressView——**不带入任何已到手的图**：影音格里正显示的 360px 缩略图（FileThumbnailStore 已解码、有磁盘缓存）、聊天气泡里已显示的那张图，进查看器时全被丢弃（载荷 ChatImageViewerItem 只携带路径、无图面）。第一帧必然空白，正撞 §33 规格 §6.1/§6.3 明文禁止的「白屏＋转圈作第一帧」。此项与「慢」分开定级：**白屏无首帧、无进度形态属呈现层状态机缺位，不是等久了的同义词**。
 - **定因二·白屏时长（源码＋§33 实测实锤）**：首帧之后须把**整张原图**经公网下完再全尺寸解码才出图（旧 load 直调 fileData＋UIImage(data:)；服务端无变体端点、App 无磁盘缓存——旧 ServerImageCache 只是进程内 [String: Data] 字典、无上限不落盘）。§33 实测吞吐 92–390 KB/s、2.52MB 样本总耗时 6.46–16.03s，白屏时长与文件大小成正比。
 - **定因三·「第二下才出图」机制（机制推断，明标未复现断言）**：第一开若把原图下完，字节落进程内字典，关掉重开时 load 首行同步命中、零网络出图——用户感知为「要点第二次」；第一开若没下完就关，.task 随页面销毁取消、store 在 await 返回后才执行故永不落缓存，第二开仍是冷的（与「有时第二下也不行」相容）。放大器（次因）：ZoomableImageView 的 updateUIView **从不回写 imageView.image**——首显靠宿主分支切换（ProgressView 分支→图面分支）时 makeUIView 新建承载，图面一旦在树上、后续换图永不生效；本包递进链的前置缺口在此，一并补上（见施工④）。
-- **施工①·伴生变体端点（1.0.23，modules/oneday_bridge.py）**：`GET /media/rendition?path=<abs>&w=<360|1080|2048>&kind=<image|poster>`，照 §125 表格端点先例挂 _dispatch 全局锁**之前**的只读短路径。路径纪律同 §125（RENDITION_ROOT 默认 /opt/data 包含判定、敏感名 403、缺失 404、非文件 400、>100MiB 413）；图片走 Pillow（EXIF 方向校正、长边 ≤w 永不放大、JPEG q80；pillow-heif 在位、HEIC 可解），视频海报走 ffmpeg 取第 1 秒帧（subprocess timeout 10s→502）；首次生成落盘缓存（键＝sha256(路径＋mtime_ns＋size＋档位＋kind) 前 32 位，目录 RENDITION_CACHE_DIR 或 DATA_PATH 旁 renditions/），后续直读；单飞（per-key 锁）＋全局并发 ≤2；内存占用 >85% 拒生成回 503；响应 image/jpeg＋ETag（键本身）＋Cache-Control: private, max-age=31536000, immutable，If-None-Match 命中回 304；格式不支持 415（App 回落原图通道）。二进制发送复用既有 _send_bytes（本包为其加可选 etag 参数——施工中曾自建同名方法被后定义覆盖致 500，自测当场抓获已删，记账在此）。**如实注记**：Pillow 进程内生成无法硬超时（10s 预算只对 ffmpeg 子进程成立）；图片解码在 ≤100MiB 上限内通常 <2s，风险可接受。模块自测新增 tests/oneday_bridge_rendition_selftest.py（22 检全过：鉴权/路径四档/参数 400/非图 415/ETag/304/不放大/海报/视频当图 415），已登记进 run_bridge_selftests.sh；全套自测在干净环境复跑全绿（容器内直跑时 ledger/device_sync 两红系端口与在跑生产模块相撞＋已知跨日界 flaky，本机复跑 60/60 与 ALL PASS，与本包无关）。
+- 图片文件使用当前可访问的文件来源，见 §146。
 - **施工②·App 统一管线 RemoteImagePipeline（新文件）**：收编三处消费面（ServerRemoteImage／ImageViewerPage／FileThumbnailStore 播种），ServerImageCache 整支退役。三级缓存：内存＝已解码图 NSCache（cost 按像素×4、总上限 256MB、300 条）；磁盘＝变体字节 Caches/RemoteImages（键＝Core RemoteImageKey：path 的 FNV-1a 哈希＋mtime＋档位；上限 512MB 按 mtime LRU 淘汰）；网络＝变体端点（原图仅显式档位/放大越界时才下）。同键请求合并（一笔在途、多消费者等同一结果）；解码一律 ImageIO 降采样到档位像素，**全仓远端图 UIImage(data:) 直解清零**（查看器与气泡两处点名点已改；本地刚发送图的 .data 分支是原图本体、不在远端之列，保留直解）。取舍记账：共享请求不随单个视图消失而取消（多消费者合并的必然，结果落缓存供后来者）；预取走 utility 优先级、可 cancelPrefetches 批量撤。聊天图拿不到 mtime 以 0 占位作键（一次性文件为主、写一次读多次，可接受）。
 - **施工③·查看器递进链（ImageViewerPage 重做＋Core 状态机）**：Core 新 ViewerImageProgression（纯值型状态机：种子先到即显／档位只升不降／有图失败只记 degraded 不毁图／无图失败才进 failed／retry 仅 failed 有效且计 attempt）＋ImageRenditionTier＋RemoteImageKey，钉测 ViewerImageProgressionTests 11 法。页面链：种子（管线 seedImage：内存高→低档→磁盘 360）→1080（网络新到且有种子在显时淡变、Reduce Motion 关）→2048 静默换→原图只在首次放大时下（触发点取「首次进入放大态」：缩放回写只有 Bool 口径，精确像素比判定不在本包）。三态成形：有图永不菊花；真冷开 300ms 后仍无图才许菊花（body 级 .task 延时门、重试同键）；无图失败＝原失败文案＋**「重试」钮**（旧实现无重试是「再点一次」的另一半成因）。父视图翻页预取：当前页 ±1 预取 2048、±2 预取 1080（.task(id: 页索引））。
 - **施工④·ZoomableImageView 换图落位**：updateUIView 补 imageView.image 回写（同对象判等跳过），crossfadeOnSwap 位控制交叉淡变（时长 0.2 对齐 MotionTokens.swap；规格 §6.3 写 ≤150ms 与令牌 0.2 的自相出入按令牌为准，记账在此）。此缺口不补，③的递进换图全部无效。
@@ -9101,34 +8031,13 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **xcstrings 四方并集总断言（最终统一）**：以 0.50.12 定版 `ea6509f` 的 2626 键为起点——cx-model 删 5、media-perf 增 1、i18n 增 4、inline 零动——期望 2626 键与成品文件逐键全等断言 **PASS**；validate_i18n 与 --check-code 双过（2639 键含 InfoPlist 13、三语全覆盖）。单测总对账：1451＋7（§142）＋23（§143）＋11（§144）＋4（§145）＝**1496**，与发版 CI 实测逐位一致、只增不减。
 - **定版与验包**：版本五处同改 0.50.13／135（Project.swift 四处＋SettingsView 页脚）commit `9119674`，grep 验 0.50.12 零残留；CI run **43008586093** jobs 逐项终判 build-native **success**、单测 Executed **1496、0 failures**。IPA 落 ~/workspace/your_files/oneday-v0.50.13/OneDay-0.50.13.ipa：**10,148,909 字节、md5 `7125d4c33b3d9506f65b278d02f4a4fd`**，主线独立解包复核 Info.plist 实读 0.50.13／135（本记账即复核记录）。
 - 真机待验汇总：§142.3 迁移三条、§143.5 五条、§144 验收七条、§145 验点四条（切 English 即时变/杀进程保持/切回跟随系统复原），随本版一并回收。
-## §146 登记制 App 半边：交付标记消费（2026-11-11，预制分支 feat/delivery-registry，基线 main fa2bf24／0.50.12；用户 17:14 定调「不要位置，要的是真实的文件」；规格唯一依据 delivery-registry-spec-20261111.md §11 冻结接线清单，服务端已上线伴生 1.0.23；节号分支自选 §142 已被打包线占用（§142＝预设本地化），合并时顺延改注 **§146**、原自选号作废）
+## §146 对话中的交付文件
 
-### 146.1 落法总览
+目录文件通过 `GET /api/plugins/oneday/files/catalog` 获取。按目录返回的文件 ID 请求 `POST /api/plugins/oneday/files/catalog/{id}/ticket`，凭票据下载指定文件。工作区文件按有效路径走 Dashboard 的 `GET /api/files/download`。已下载的本地副本可继续查看。
 
-- Core 新增 `DeliveryMarker` 纯函数：按规格 §4.1 定版正则的等价判定逐行拆 `[[deliver:dlv_<20 位小写十六进制>]]` 独立行（围栏内不摘、行内嵌写不摘、坏号形态整行原文保留、同号去重取首现），产出正文＋登记号序；摘行收拾与 §136 MediaMarker 同法。钉测 17 法（DeliveryMarkerTests）＋元数据解码 3 法（BridgeDeliveryDecodeTests，形状照部署验收两样本实形）。
-- Core 新增 `BridgeDelivery`（OneDayBridgeModels）：meta 全形（status 三态 ok/stale/gone、kind、实测宽高、cover 两档有无），字段全由端点回读实文件生成、App 不采信正文自述；`DeliveryImageVariant`（thumb/cover，与 §33 阶梯同名）。
-- Client（OneDayBridgeClient）新增三口：`delivery(config:id:)`（条目 404＝recordGone）、`deliveryImage(config:id:variant:)`（二进制不走人话收敛，404/410 原样包 HermesError.unexpectedStatus 交调用方分型，spreadsheet 口径同理）。
-- App 新增 `DeliveryStore`：meta 按 id 进程内永久缓存（规格 §7.2；404 同落账、网络类失败不落账下次重查；status 刷新口径＝进程生命周期内首次取数、重启全量复核，规格允许 App 决定）；快照字节同店缓存（404/410 记 miss 不重试、其余失败可再试）。
-- 呈现 `AssistantDeliveryItem`（DeliveryViews.swift）：meta 未到不显（不露标记原文、不占位造假卡）；查无此号→标记纯文本原样一行；gone→「<文件名>（文件已删除）」安静一行不可点；stale 照常渲染不加警示；image→`DeliveryImageView`（§130 定高卡、卡宽先按 meta 实测宽高定版式，图源登记快照 thumb→cover 递进，无快照/全取不到回落 ServerRemoteImage 原图管线）；其余 kind→`DeliveryFileCard`（§125 白卡形态：登记 cover 通栏封面区＋名＋「类型·大小」，大小为登记实测真值不走回填链；cover 无/取不到→§32 FileThumbnailStore 客户端管线回落→再无落 C8 FileIconBox 行，不留白卡）。
-- 点开：图片进既有查看器（openImageViewer，meta.path 远端图单图集合回落既有口径）、文件落 openChatFile（§125 FileOpenView 中间页、既有 download 通道），与 §136/§129 两路同入口。
-- ChatView 接线：助手分支先 `DeliveryMarker.split` 再 `MediaMarker.split`（两层各摘各的、正文只喂双摘后文本）；交付项呈现位与 §136 图片行同列（正文气泡上方）；气泡空判据增交付项（正文摘空但有交付项时不渲染空气泡）；fileRefs 探测仍走原文＋既有 excluding（标记无路径、天然不入牌）。复制/引用沿用现行（原文口径，规格 §7.5）。
+会话里的文字标记不能单独作为下载凭据。接口范围见[接口清单](API-SURFACE.md)。
 
-### 146.2 与兜底层的分工（规格 §10 落实）
-
-- 有标记走登记、无标记的老消息走 §129（路径＋存在性）/§136（MEDIA）兜底，两层不互相干扰：登记拆分只摘标记行，兜底探测的 excluding 与判据未动；新纪律下智能体新消息只出标记（SOUL 已落），兜底自然退居存量。
-- 验收样本（服务端已登记在案）：图 dlv_93c016547852c522bbba、文档 dlv_db244d5043c8ed612ac8、试验 dlv_a6fc654739fd597ff861（会话 delivery-registry-trial-20261111，state.db 已坐实标记原文）。
-
-### 146.3 i18n 与真机待验
-
-- 新增键 2：「交付内容」（端点名）、「%@（文件已删除）」（gone 降级行）；validate_i18n 通过（2641 键含 InfoPlist 13，三语全覆盖）。
-- 真机待验：①试验会话打开——试验文件成白卡（纸面封面＋名＋大小）、点开进打开页可读；②让智能体新发一张图（新会话走登记）——图直接内联成 §130 卡、点开查看器递进清晰；③手写一个假号独立成行发给自己看——只显一行符号文本不成卡；④删掉已登记文件再进会话——该项落「（文件已删除）」一行不可点；⑤老消息（MEDIA/裸路径）呈现与本版前一致（兜底不回归）。
-
-### 146.4 预制记账（分支侧，合并时主线补合并记账）
-
-- 分支 feat/delivery-registry（worktree ~/workspace/oneday-worktrees/pkg-delivery-registry，基线 main fa2bf24／0.50.12），未合并、版本号未改。基线取开工时 main 顶端；主线五合一版本若先行落地，合并时以主线合裁为准（ChatView 接线点与 §136 相邻、xcstrings 纯新增 2 键，预判冲突面小）。
-- 分支 CI：workflow_dispatch run 43001417390 **success**（jobs API 终判 build-native 及全部 steps success）；单测 Executed **1472、0 failures**，其中本包新增 DeliveryMarkerTests 18 法＋BridgeDeliveryDecodeTests 3 法两套全 passed；既有测试文件零删改（Tests/ diff 仅新增一文件）。
-
-# §147 附件面板改版（2026-11-11，用户 19:01 点题附双图；预制分支 feat/attachment-panel，基线 main 6042a77／五合一合并中口径，只预制不合并，节号分支自选 §146 已被登记制占用，合并时主线合裁顺延 §147）
+# §147 附件面板改版（2026-11-11，用户 19:01 点题附双图；预制分支 feat/attachment-panel，基线 main 6042a77／五合一合并中口径，只预制不合并，节号分支自选 §146 已有记录，合并时主线合裁顺延 §147）
 
 ### 147.1 用户点题与定版形态
 
@@ -9161,19 +8070,9 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 分支 feat/attachment-panel：代码提交 1a32428，基线 main 6042a77（五合一合并序中口径：0.50.12 的 1451＋cx-model 7＋inline 23＋media 11＋i18n 4＝1496）。validate_i18n 本地实跑通过（2644 键）。分支 CI run 43009070440（workflow_dispatch 触发，head 1a32428）jobs 终判 build-native **success**，单测 Executed **1506、0 failures**（基线 1496＋新增 AttachmentPanelTests 10 法，逐法 passed 日志在案；既有测零删改，只增不减）。未合并、版本号未动，待主线按序合并定版（合并时与五合一后 main 的 ChatView/xcstrings 冲突由主线合裁；§146 已被占、本次合并已顺延改注 §147 并同步代码注释）。
 - 合并后真机待验：点「+」升起面板形态与截图对版；相机格点开相机、照片条点图直接入待发条、查看全部开多选选图器、添加文件走文件桥、添加视频入文件形态附件；未授权相册时资源库区不显、动作行照常；AX 最大字号档与深色模式各一帧。
 
-### 146.5 合并与验包记账（2026-11-11，主线合并单）
-
-- **交付定版**：0.50.14／136。merge 70cac12（feat/delivery-registry 5774243 → main，基线 fa2bf24／0.50.12；分支 CI run 43001417390 success、分支单测口径 1472＝基线 1451＋21）。**节号改注**：分支自选 §142 已被打包线占用（§142＝预设本地化），顺延改注 **§146**（146.1–146.4 随迁、本条 146.5），代码注释同步改注（DeliveryMarker/DeliveryStore/DeliveryViews/DeliveryMarkerTests 全量、OneDayBridgeClient 与 OneDayBridgeModels 的登记 MARK、ChatView 接线注）。
-- **冲突三处合裁**：ChatView——§143 内联图块与 §146 交付项块并集（呈现序 MEDIA 行→§143 裸图行→§146 交付项行同列），空气泡判据三路并集（displayText 空且 MEDIA/内联/交付三者皆空才不渲染）；接线复核在位——`DeliveryMarker.split`（2244）先于 `MediaMarker.split`（2251，在其 text 上）、inlineImages（2263）、displayText（2269）序与 §146.1 一致。OneDayBridgeClient——§144 rendition 与 §146 delivery/deliveryImage 两节并集。DESIGN——HEAD §141.7–§145.7 全保留、§146 接文末。
-- **合并修复一处**：首轮中间 CI run 43010703033 failure——BridgeClient 并集时 rendition 与 deliveryImage 的共用收尾被当作单份，rendition 函数尾（状态码收尾＋return data＋闭合）被吞，编译断在 462 行；修复 1a43812 补回（+6 行、括号配平深 0），非功能改动。二轮中间 CI run 43011077709 **success**（jobs 逐项全 success）。
-- **xcstrings 并集**：自动合并后逐键断言——HEAD 2626 键零丢失、新增精确 2 键（「交付内容」／「%@（文件已删除）」）→ 2628；validate_i18n 通过（2641 键含 InfoPlist 13，三语全覆盖）。
-- **单测总对账**：1496（0.50.13）＋21（DeliveryMarkerTests 18＋BridgeDeliveryDecodeTests 3）＝**1517**，中间 CI 与发版 CI（run 43012492950，jobs 逐项终判 build-native 及全部 steps **success**）双实测 Executed 1517、0 failures，只增不减。
-- **定版与验包**：定版 0b80e01（版本五处＝Project.swift 四处 0.50.14/136＋SettingsView 页脚，grep 验 0.50.13 零残留）。IPA 落 ~/workspace/your_files/oneday-v0.50.14/OneDay-0.50.14.ipa：**10,209,072 字节、md5 `7e46699465779f05f83b60c434b3ee12`**，主线独立解包复核 Info.plist 实读 0.50.14／136／com.example.oneday。真机待验沿 §146.3 五条（试验会话白卡／新图登记内联／假号纯文本／删文件 gone 行／老消息兜底不回归）。
-
 ### 147.7 合并与发版记账（2026-11-11，0.50.15/137）
 
-- 前置清理：§146 合并遗留的冲突标记残行（`>>>>>>> feat/delivery-registry`，随 70cac12 误入 main）已单独记账清除，commit `7d2059a`（仅删该一行）。
-- 合并：merge commit `e46df60`（feat/attachment-panel `80a99d9`，基线 6042a77）。冲突两处合裁：①xcstrings 走并集脚本三方并集零冲突（base 2626→结果 2633＝main 2628＋本包新增 5 键，validate_i18n 通过 2646 键含 InfoPlist 13、三语全覆盖）；②DESIGN 本节自选 §146 已被登记制占用，整节顺延改注 **§147**（小节号 146.x→147.x 随迁），代码注释自引同步改注 11 处（新文件 3 处＋ChatView 本包引入行 8 处，按与基线 diff 精确圈定；ChatView 内 §146 登记制接线注释逐字未动）。ChatView 自动合并，接线复核：showAttachPanel sheet／afterAttachPanelDismiss／ingestPhotoData 三点在位、旧浮窗 Menu 退役口径与分支一致。
+- 合并：merge commit `e46df60`（feat/attachment-panel `80a99d9`，基线 6042a77）。冲突两处合裁：①xcstrings 走并集脚本三方并集零冲突（base 2626→结果 2633＝main 2628＋本包新增 5 键，validate_i18n 通过 2646 键含 InfoPlist 13、三语全覆盖）；②DESIGN 本节自选 §146 已有记录，整节顺延改注 **§147**（小节号 146.x→147.x 随迁），代码注释自引同步改注 11 处（新文件 3 处＋ChatView 本包引入行 8 处，按与基线 diff 精确圈定）。ChatView 自动合并，接线复核：showAttachPanel sheet／afterAttachPanelDismiss／ingestPhotoData 三点在位、旧浮窗 Menu 退役口径与分支一致。
 - 定版：版本五处同改 0.50.15／137（Project.swift 四处＋SettingsView 页脚）commit `35e350c`，grep 验 0.50.14 零残留。CI run **43013170866** jobs 逐项终判 build-native **success**；单测 Executed **1527、0 failures**（0.50.14 的 1517＋AttachmentPanelTests 10，只增不减）。
 - 验包：IPA 落 ~/workspace/your_files/oneday-v0.50.15/OneDay-0.50.15.ipa：**10,249,115 字节、md5 `0a7816a4e29ab6276e9d454a56fa9b0e`**，主线独立解包复核 Info.plist 实读 0.50.15／137／com.example.oneday 一致。
 - 真机待验（随本版回收 §147.6 清单）：点「+」面板形态与点题截图对版；照片条点选直达附件条；相机格开相机；查看全部开多选；添加文件走文件桥；添加视频入条；未授权相册时资源库区不显、动作行照常；AX 最大档＋深色各一帧。
@@ -9189,13 +8088,12 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ### 148.2 题二：cloud_pc.jpg 独行消息纯文本——§143 失效全因用户当时未装 0.50.13
 
-- **真消息原文（state.db 实读）**：session `oneday-side-e389ad26-bfb9-4e68-9dd1-e1b69c3aff7e`，消息 **id 1852**（assistant，ts 1794396104.34＝2026-11-11 19:21:44 CST，active=1、compacted=0），content 原文整条恰为 `'/opt/data/cloud_pc.jpg'`（单引号为取证表示、内容本体 21 字符、无前后缀、无换行）；服务端环境证据：/opt/data/cloud_pc.jpg 实存 57,102 字节（19:21，与任务单一致）；同会话 id 1851 工具消息证转码产出该文件。
 - **候选命中性（逐行真跑判定）**：按 ToolCards.swift:1286-1410 `inlineImageCandidates` 对原文逐步执行——单行非围栏；`detectStandaloneAnchored`（:1097-1130）：standaloneLineCandidate 剥离后整行即路径、scan 命中 1 条（正则 :1048-1063：前置字符无、尾界断言通过——行尾其后无字符）、candidate.hasPrefix(path) 且 remainder 为空 ✓、isInDownloadRoot（:1088-1091，前缀 /opt/data/＋无 .. 段）✓ → standalone 计数 1；degluedPathPieces 单片不进粘连支（:1312）；isImagePath（:1224-1227：扩展名 jpg ∈ imageExtensions :1034-1036）✓ → 候选 **[(path: /opt/data/cloud_pc.jpg, isStandaloneLine: true)] 命中**。ChatView 接线在位（现行 main：ChatView.swift:2263-2275 候选、:2344 呈现 AssistantMediaImage、:2380-2395 空气泡判据「正文摘空但有图片行不渲染空气泡」）。**「候选未命中」排除。**
 - **存在性三分（可查成、不会降级）**：verifyExistence（FileMetadataStore.swift:110-131）走 `client.files(path: "/opt/data")`＝Hermes GET /api/files（openapi List Managed Files，path 查询参）；父目录列表成功且含 cloud_pc.jpg → absorb（:136-145）记 .exists → AssistantMediaImage（RichContentViews.swift:1016-1017）门开出图。仅当列表请求抛错才落 .unverified（纯文本降级、账不终局可重查）。此为代码路径推演＋端点/文件双实证（本机无 Swift 工具链、未能真机跑一遍，如实标注）。**「存在性查不成降级」在网络正常时排除。**
 - **消息来源（哪条导入路都不绕管线）**：两路最终都落 ChatEntry 进同一渲染口——流式落定：HermesAdminModels.swift:527/561 有 display_kind 解码、RunTurn.swift:563 仅过滤 hidden、532 对 failed_turn 特殊处理，均在消息构造层、不绕呈现层；历史回读：/api/sessions/{id}/messages 带 inline_images 参数（默认 true），§143 本就是渲染层判定（§143.5 真机待验第 5 条「重进历史会话自动升级为内联图」即此口径）。消息 1852 是流式新消息、19:21 落库、用户 19:22 即见——无论走哪路，0.50.13 的渲染层判定都会命中。**「来源没走管线」排除。**
 - **版本时间线（断点落此）**：§143 入版唯一点＝**0.50.13/135**——定版 commit 9119674（2026-11-11 19:10:47 CST），IPA 19:16 交付；其前 0.50.12 及更早无 §143（再前 §136 只认 MEDIA: 行、§129 只成文件牌）。用户报障截图 19:22；服务器日志线：19:21:03 他在该会话问「发我呀？」、19:21:44 智能体回独行路径、19:22:47 他在主聊发截图报障。0.50.13 交付（19:16）早于截图仅约 6 分钟、且 0.50.14 当时尚未定版（合并 agent 19:16 派工在飞）——**消息发生与报障全程落在「0.50.13 刚交付、未及安装」的窗口内，其在装版本（≤0.50.12）根本不含 §143 管线，纯文本是该版本设计的必然输出**。
-- **附带实证（解释「智能体这次为什么没走登记/MEDIA」）**：同会话 id 1848（19:18）智能体用的是 `MEDIA:/opt/data/cloud_pc.png` 标记行（§136 形态、0.50.7 起认）；用户追问后它改发裸路径 jpg 独行——裸路径内联恰是 §143 才补的最后一块，旧版无路可走。非本案断点（智能体后续应走 §146 登记制、已由 SOUL 纪律覆盖），仅记账备查。
 - **断点结论**：四选一落**「用户当时版本未含 §143」**；其余三项（候选未命中／存在性降级／来源绕管线）逐项排除、证据如上。推论（供主线呈报参考、不代用户验收）：装 0.50.13（或其后版本）后重进该会话，消息 1852 应按 §143.5 第 5 条自动升级为内联图——该重进验证即本案的真机验收点。
+
 ## §149 聊天文本可选包：气泡正文原地选字（2026-11-11，用户 19:04 真机报障两条；预制分支 feat/chat-text-selection，基线 main 9119674／0.50.13，只预制不合并）
 
 用户报障（附 Muse 对照双图）：①Muse 里双击消息文字出蓝色选字手柄、拖光标选段、弹系统菜单（拷贝／全选／查询／翻译），OneDay 气泡文字怎么点都选不中；②「咱们的好像还是英文」——消息相关菜单疑有英文漏出。本包两条一并处理。
@@ -9251,7 +8149,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 分支 feat/chat-text-selection：代码提交 d1144d3＋并发修复 af7563b，基线 main 9119674（0.50.13/135）。validate_i18n 本地实跑通过（2639 键含 InfoPlist 13，三语全覆盖；本包零新增词条——消息面英文清查结论为代码内无硬编码英文、系统编辑菜单不在词条层，见 §149.4）。
 - 首轮 CI run 43010565851 failure：唯一 error 为 Swift 6 并发检查（InlineTextRenderCache 单例非 Sendable），af7563b 标 @unchecked Sendable（内部仅 NSCache、系统保证线程安全）后二轮 run 43011084769 **success**，jobs API 终判 build-native conclusion=success。
 - 单测 Executed **1509、0 failures**（基线 1496＝0.50.13 四包合账 1451＋7＋23＋11＋4；本包新增 InlineRunBuilderTests 13 法逐法 passed、既有测零删改，只增不减）。
-- 未合并、版本号未动，待主线按序合并（合并时节号以主线为准，本包分支自记 §146 已被登记制占用、合并时主线顺延改注 §149）。
+- 未合并、版本号未动，待主线按序合并（合并时节号以主线为准，本包分支自记 §146 已有记录、合并时主线顺延改注 §149）。
 
 
 # §147 多图消息只显一张：本地单槽落盘定因与多图成行（2026-11-11，用户 19:09/19:11 真机报障；预制分支 feat/multi-image-row，基线 main 9119674／0.50.13；只预制不合并，节号顺延现行末尾——§146 已被附件面板分支占用，合并时主线合裁）
@@ -9265,7 +8163,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 1. **选图入口（排除）**：ChatView.swift:548 `.photosPicker(isPresented:selection:matching:)` 绑 `[PhotosPickerItem]` 数组（0.36.23 多选形态）；onChange（:552）整组递 loadPickedPhotos（:3692）——逐个 `loadTransferable` 并 append，顺序即点选序；单张超 20MB 只报不收、汇总 notice。唯一静默口：`try? … else { continue }` 的解码失败张无声跳过（登记为已知残留，本包不动——本案两张均已入条并发出，与此口无关）。
 2. **附件条（排除）**：PendingAttachment 每张独立 UUID（ChatView.swift:5894），attachmentsStrip 以 ForEach 全量渲染筹码（:3500），无内容去重、无单值假设——发送前两张都在条上。
-3. **发送拼装（排除）**：send() 的 imageDatas＝pending 全量 compactMap（:4224）；尾条改多模态 parts 时 urls＝imageDatas 全量映射（:4270）；SideChatLink.payload 只取尾条但整条透传（SideChatLink.swift:168）、FileSendAssembly.appendingFileRefs 对 parts 只搬运不增删（FileSendAssembly.swift:61）；ChatMessage.encode parts 在场时按数组编码（HermesModels.swift:190）。出门即两张，与智能体「两张都买的」回复互证。
+3. **发送拼装**：核实每张图片都有对应的服务端路径和 MIME 类型，见 §98.4。
 4. **本地落盘（断点一，主）**：ChatEntry 只有一个图片槽 `imageData: Data?`（ChatStore.swift:79），字段注释自认旧口径「多图发送时其余图片不落盘（只走当次请求）」（:77-78，0.2.1 遗留）；send() 落盘只传 `imageDatas.first`（ChatView.swift:4234）。第 2 张图在本地条目里**无任何表示**——不是丢在路上，是落盘时就没给它留位置。本地图片以 Data 直存 SwiftData、无文件路径/缓存键，同名互覆形态不存在（任务单 ④排除）。
 5. **回填/对账（排除且无救援通道）**：§121 的 remoteFilePathsData 写回只覆盖文件路（uploadPendingFiles 的回执集，ChatView.swift:4383 起）——写的是全集数组、非单值；Core reconcileUserMessages/PathBackfill 的 filePaths/imagePaths 同为全集集合口径（RunTurn.swift:627/672），无单值假设。但图片路**没有对应写回**：自发图片以 data: URL parts 出门、本地正文里不存在图片路径标记，normalizedUserContent 的 imagePaths 只从正文标记解析（SessionHistoryImport.swift:95），对自发图片恒为空集——回填永不触发，救不回第 2 张。
 6. **呈现（断点二）**：用户气泡本地图是单个 if-let 块（ChatView.swift:2073），只认 entry.imageData 一张；§130 固定高卡（ChatImageSizing）只接了这一张的入口——落盘即使有多张也无成行布局可渲染。截图里那张「竖长条」实测约 101×183pt，与 §130 对竖长截图的卡形（宽钳 96/高 190、图以高定尺）相符——§130 本体没坏，是多图形态缺位让孤张看起来不成卡。查看器集合（:2413）与同 key 重演输入 runReplayInput（:5147）同为首图口径，多图在查看器翻页与回执丢失重演时同样丢张（三处同根）。
@@ -9376,7 +8274,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 ### 153.1 前置核查：/api/model/options 原始回执生产定型（报告点名项，已抓实）
 - 通道：ssh 118 → docker exec hermes 容器内 python 自调 Dashboard 9119（Bearer 取进程 environ 只进变量、未打印未落文件；宿主机内存 53% 未触红线；未动任何服务）。GET http://127.0.0.1:9119/api/model/options → 200。
 - 结构与报告预期一致、且超出预期：顶层键 {default_label, model, provider, providers}；provider="custom:ailey"、model="gpt-5.6"（与 §148 诊断回读互证）。providers 是数组、每行恰四键 {slug, label, is_current, models}：行 1 slug=custom（label=Custom endpoint、is_current=false、models 132 个＝New API 全目录）；行 2 slug=Ailey（label=Ailey、is_current=true、models 恰 61＝注册表 Ailey.models 61 逐字全等）；行 3 slug=deepseek（label=deepseek、is_current=false、models=[deepseek-chat, deepseek-flash, deepseek-reasoner]）。
-- 三条定型结论：①分组齐全且由服务端按注册表拼装（具名行 models 与注册表逐字同），B1 的主数据源就是回执 providers 行，注册表只补 Gateway 具名条目（服务端注册时已在网关行内、回执无独立 Gateway 行）；②默认模型 gpt-5.6 同时在网关行清单里——默认标记必须「默认模型×is_current 行」同中才算，禁按名全局标（否则网关组同名行冒充默认）；③label 字段在册但与 slug 同值（Ailey/deepseek），段头用注册表原名/回执 slug 即可，不另设显示名层。回执全文未落盘（含目录全量、无密钥字段，已逐键核对 providers 行只有 slug/label/is_current/models 四键，无 api_key 下发——与报告对 Studio 的警示点不同，Hermes 本端点干净）。
 
 ### 153.2 B1：顶栏全量分组清单
 - Core 新 ChatModelGroups（ChatModelGroups.swift）：ChatModelChoice{model（执行值）, providerField, isDefault}＋ChatModelGroup{title, choices}＋build 唯一拼装口＋filtered 搜索口。拼装序：网关组（回执 custom/Gateway 行＋注册表 Gateway 条目清单合并、回落 availableModels 扁平候选）→具名组（注册表序、providerField=custom:<归一 slug>）→回执注册表外行（如 deepseek 官方行，providerField=nil、发送走服务端自理路）。硬排除网关别名、空组不呈现；默认标记按 149.1 结论②。
@@ -9385,10 +8282,8 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ### 153.3 B2：本会话作用域＋chatModel 私有层退场
 - AppState：私有全局 chatModel 与 selectChatModel 整层删除；新账 sessionModelChoices 按会话键落盘（UserDefaults chatModelBySession 一份 JSON；键＝服务端会话 id 优先、否则线程 id、主线未链接＝main）。解析单口 sessionModelChoice(serverSessionID:threadID:)（Core SessionModelResolution：会话自选（须仍在清单）＞服务端默认播种＞分组首项；分组未就绪回落旧口径保顶栏有值）。
-- 发送同源：ChatView 全部发送点（driveRun 首提/重演、relock 判定与推送、linkAndSeed 建会话与落账）改读本会话 choice 的 model＋providerField；ChatModels.providerField(for:) 不再被发送链消费（Core 内标记退役，显示名/退役名映射/落回提示三职保留）。
 - 枢纽模型区（AgentHubView.modelZone）与分享摘要（AgentHubStore.shareText）同批收口：模型区改全量分组拍平呈现＋按主线键读写（枢纽语境＝主线）；不再有任何面读已删的全局值。
 - 迁移：refreshModelCatalog 内一次性把旧 chatModelID（仅写死清单内值）播种给主线键（标记 chatModelMigrated149），旧键此后只读不写；modelFallbackNotice 改读旧键原值、消费不再回写。
-- 会话锁既有机制（linkedModel/POST /api/sessions/{id}/model）不动：relock 判定输入由全局值换成本会话值，语义是「本会话选了什么就锁什么」，比旧全局口径更准。
 
 ### 153.4 B4：别名单源收口
 - Core ModelDisplayNames 新增 canonicalID（消费 ModelCatalog.aliasRuntime 唯一登记，不另存副本）＋triggerLabel（短名只出 ChatModels 单源表、清单外回落全名/原文，禁字符串截断）。触发器、displayModelName、selectSessionModel 落账、离线回落四处全经归一——服务端默认若是别名，顶栏与发送自动同为规范名，「Flash/deepseek-flash 双名」在结构上不再可能（§148 诊断里顶栏短名 Flash 的来源即此）。
@@ -9434,7 +8329,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ### 154.3 题二定因：图其实出了，漏的是正文里的重复裸行
 
-- 同一录屏的第二异常（/opt/data/cloud_pc_small.jpg「还是纯文本」、同消息 cloud_pc_2.pdf 正常成卡）：服务端逐项实查（state.db 消息 1878 原文＋伴生账本＋实文件）——文件真实存在（22,828 字节、20:48 落盘）；交付哨兵 1.0.25 已自动登记（dlv_8a5fcd1f9b2ffd2e27a9，kind=image、封面双档俱全、关联消息 1878；PDF 同轮登记 dlv_50e5bde39d60cc7b9c02）。App 尚未消费 by-message 索引（接线待排、非本案断点）。
+- 同一张图片既有媒体标记又有独立路径时，图片卡只显示一次，正文去掉重复路径。
 - 消息 1878 形态：同路径先写 `MEDIA:` 行、又在正文裸写独立成行。逐环回放 App 管线：MEDIA 行被 §136 拆分摘除并承接出图（录屏全分辨率帧核对：气泡上方确有该图 §130 卡——用户读作「没出图」的是正文里那行裸路径）；PDF 走 §129 成牌（正文行＋文件卡并存为文件类既定形态）。**断点在 §143 摘行集**：正文摘行只收 §143 候选，而候选探测的排除集含 §136 已承接路径——同路径的裸行永远轮不到摘除，图已出、气泡还留一行生路径。1852 号消息（只有裸行、无 MEDIA 行）走 §143 全程正常（§148 已验），是「双写」形态独有的漏口。
 
 ### 154.4 题二修法（同包）
@@ -9475,11 +8370,9 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 浏览器段：段本体与盒桥数据面本已真，零代码改动随全量模式接通；既有两条纪律随段生效（接管态全局旗与任务段派发互斥、左缘右滑在本段被 `segment != .browser` 门排除），代码在位未动。
 - 定时段：段本体只读概览＋行跳 CronJobsView 未动；数据同源核对——HubCronSection 读 AgentHubStore 的 cron 读链、管理面 CronJobsView 读同一 `client.cronJobs`，两面同源、分组计数与管理页条数结构上一致（运行期对读列真机待验）。
 
-### 155.3 审核段改记录制（覆盖规格 §2.3——规格写于用户定版之前）
-- 依据：用户 2026-11-11 15:02 定版「枢纽里的审批只有记录、不能审批，审批只在聊天界面；待批只给点达原对话、已决按记录呈现」覆盖规格 §2.3「审核段不动」与 §4.5 的旧分工口径。
-- 落法：HubApprovalSection 删除待批裁决卡（ApprovalCardFace 实例、批准/驳回/总是允许三路与两只确认弹窗全撤），待批改记录行（子系统徽章＋Core ApprovalCardCopy 问句头条＋一行说明＋时间，与已决历史行同视觉语言），段头「待审批」改「待批记录」＋脚注「这里只留记录，批准或驳回请在聊天里处理。」；已决历史只读呈现不动；gate 三态与空态文案同步改记录口径。裁决路径本体（AgentHubStore.decide 等）不动——聊天就地卡仍是唯一裁决面、经共享 store 同源。
-- 规则撤销保留（本包判断，合并时请主线复核）：审批规则是长期设置而非单条裁决，且 0.36.21 硬口径「没有撤销面不许交付」、全 App 只此一处可撤销；若按记录制一并撤掉，规则将无处可撤。规则区文案已同步改「在聊天里的待批卡上点『总是允许这一类』」。
-- 锚点留口（不越界）：待批记录无会话定位字段（WriteGateRecord 只有 origin 来源标签、无 session 字段），「点达原对话」依赖审批锚点包的伴生时序关联数据；本段行级点按位（现开只读「查看改动」）即锚点包落点，本包不自造定位、不动 §123 落点链与审核段 force 重拉。
+### 155.3 审核页
+
+会话内工具审批、已处理记录和平台配对各自展示。详见 §87。
 
 ### 155.4 身份段＋soul 编辑六环链（规格 §2.7，本包核心新链）
 1. 读真源：沿现行读链（冻结 profile 名→GET soul→SoulSectionParser 分段呈现）未动；段内新增明示一行「当前档案：{name}」（读 store.frozenProfileName）。
@@ -9622,8 +8515,8 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 ## 158.6 文件边界与真机待验
 
-- 本包动：Core 新 `SectionCollapse.swift`＋`CollapsibleSectionHeader.swift`、ChatModelGroups 网关标题单点化、DrawerView 分区头与折叠态、ChatModelPickerView 分段折叠＋隐藏长按、AppState 呈现组过滤接线（chatModelGroups 拼装后过 visibleGroups）、ModelSettingsView 服务商折叠行组＋隐藏恢复区、ModelManagementStore 隐藏名单转发、xcstrings +9 键、Core 单测新 `SectionCollapseTests`。
-- 真机待验：抽屉三区逐个折叠/展开动画顺滑＋杀 App 重进保持；选择面内置区默认收起、展开见 nous/deepseek 等行且可选；长按 nous 组隐藏后选择面与设置面均不见、设置页恢复区可恢复；隐藏当前默认组先弹确认、隐藏后已开对话照常发消息、新对话默认走网关；AX 大字号折叠头不裁字＋深色一帧；VoiceOver 读「已折叠/已展开」。
+见[接口清单](API-SURFACE.md)。
+
 ## §159 设置页身份卡改造：头像＋整卡编辑菜单＋版本号构建号并列（2026-11-11，用户递交全维度审计 P0/P1；预制分支 feat/settings-identity-card，基线 main 866a5c8／0.50.16 定版后顶端，只预制不合并；节号分支自选 §154，合并时主线合裁顺延 §159 并同步代码注释）
 
 ### 159.1 审计实证与断点
@@ -9654,9 +8547,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 单测日志总账行实读：**Executed 1562 tests, with 0 failures**＋`** TEST SUCCEEDED **`——与基线 866a5c8（§153.7 发版总账 1562）逐字同值，本包净增 0 法、零删改（159.5 口径成立）。
 - 分支顶端：代码 `20a9602`＋记账两提交，工作区干净、已推送。合并注意：仅 SettingsView.swift 与 DESIGN 文末两处可预期冲突面（DESIGN 节号 §159 若被在飞包占用则顺延改注＋代码注释 §159 标记同步；SettingsView 与抽屉呈现包/HUB 包无同文件交叉）。
 ## §160 三层命名分工落地：只讲清、不改名（2026-11-11，用户 21:04 递全维度审计、21:06 拍板；预制分支 feat/naming-three-layers，基线 main 866a5c8／0.50.16 定版后顶端，只预制不合并；节号分支自选 §155——HUB-1 分支已自选 §154，合并时主线合裁顺延 §160 并同步代码注释）
-
-### 160.1 定案口径（审计 P0 的裁决，钉死勿重开）
-三层各司其职：**OneDay＝客户端产品名**（只指本 App：欢迎语、版本号、权限用途说明、OneDay 文件夹）；**智能体名＝解析链**（服务器 soul 身份名→本机覆盖→回落，唯一出口 `AppState.agentDisplayName`）；**Hermes＝服务端**（用户自部署的开源服务：密钥、版本、重启、服务端配置、网页端）。内部频道 ID（hermes）、会话前缀（oneday-）、接口字段、Bundle ID、仓库名一律不动；全改名与「回落改 OneDay」两案已被用户否决。
 
 ### 160.2 回落名处置
 `AgentName.fallback` 值保留 "Hermes" 不改，语义成文钉入其代码注释：回落＝**服务端未给身份名时的默认身份**（服务端软件自带的名），不是客户端产品名，不构成双名并存；既有单测 `AgentIdentityTests` 本就钉住此值，改值即红测，天然守案。欢迎页无把回落当产品名展示的面：标题是产品名 OneDay（客户端层、正确），副标题「你的 Hermes，随时在身边。」指用户自托管的 Hermes 服务整体（服务端层），裁定保留，消歧由 160.3 的分工句当场承担。
@@ -9710,9 +8600,8 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 材质方向：守浅色与减法（设计宪法总纲「高级感多来自做减法——更少的边框与效果」），不引深色、不引新色、不引新令牌。
 
 ## 162.2 层数盘点（减法前的实账）
-- 面板底 drawerBackdrop：单层 thinMaterial（Reduce Transparency 时 Core TransparencyFallback 裁决落实色 chatSurface）。双层材质是 0.36.5 标题带时代的病、当时已删，本体无可再减。
-- 底条区域（自下而上）：面板底材质 → 名单 soft 边缘效果（0.36.27 注册）→ 三件控件，每件叠三层分离装饰：glassEffect 玻璃本体＋发丝描边 overlay（0.5pt Palette.hairline）＋柔影（shadowBase 0.06/r8/y2），三件共 6 处叠加装饰。
-- 对标实证：同仓发送舱玻璃卡与身份胶囊、聊天页圆玻璃钮均为裸 .glassEffect(.regular)——无描边 overlay、无影。0.4.1 给底条三件加描边＋影时注释自称「与发送舱同式」，与发送舱实码不符（当时就不成立），底条是全 App 唯一在玻璃上再叠两层的浮件。
+
+见[接口清单](API-SURFACE.md)。
 
 ## 162.3 落法一：底条三件去描边去影，回裸玻璃
 - 搜索胶囊与左右两枚圆钮（设置/新建）：删除 hairline 描边 overlay 与柔影，三件只剩 .glassEffect(.regular, in: Capsule()/Circle())，与发送舱/身份胶囊真正同式。
@@ -9742,43 +8631,9 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 
 
-## §163 引导线整线：欢迎／双方式登录一步制／四步真检查／成功／帮助（2026-11-11，用户 21:34 亲递原型 oneday-prototype.html 拍板「引导页做上、所有功能都实现」；预制分支 feat/onboarding-guide，基线 main 2ca568b／0.50.17，只预制不合并；节号分支自选 §157——§155 已被命名包、§156 已被折叠治理包自选，合并时主线合裁顺延 §163 并同步代码注释）
+## §163 登录与帮助
 
-### 163.1 密码一步制的链路查证（本包地基，先查后建）
-- 原型两步（面板验证→再填 API 密钥）与定版冲突（2026-11-10 凭据体验纠正：用户永远只持一把凭据；服务端收口定版：默认密码登录、密钥作后门），按用户本单口径改一步制。
-- 伴生 front 8650 双方式登录查毕**不可复用**：POST /api/companion/login（password/key 两法）只发面板会话 cookie＋csrf，其文件头明示「Never returns any stored credential value through any API」——没有任何端点在验密后下发登录密钥；且其密码是单部署者密码、无账号概念，与本单「地址＋账号＋密码」形态不合。
-- 可复用链在 Hermes 本体、且全是现行生产在用端点：①GET /health（8642，可达判定＋版本＋延迟实测）②POST /auth/password-login（9119，HermesClient.login，2026-11-08 实测契约 provider=basic 四字段）验账号密码得面板会话 ③POST /api/env/reveal {key:"API_SERVER_KEY"}（EnvVars 面同端点）由服务端下发登录密钥 ④GET /v1/models 以该钥验真＋GET /api/status、/api/model/options 读服务信息。全过才落 Keychain 四件套（与 legacy connect 同口径，performAdmin 静默重登靠它）。reveal 取不到钥＝OnboardingFailure.keyUnavailable 诚实失败面，绝不假装连上。
-- 密钥登录（后门单步）：/health→/v1/models 验钥→/api/status 读版本；无面板会话，模型目录数取不到——成功面整项不显示（ConnectionServiceInfo 口径：取不到不编造）。
-
-### 163.2 四步真检查与失败分型（Core Onboarding.swift）
-- OnboardingStep 四步：地址格式（本地 ServerConfig 归一化，未过不发请求、留表单层报错）／服务器可达／凭据有效／读取服务信息（密码链该步含换钥动作，行尾注「换取登录密钥」）。每步状态只由真实请求结果驱动（onStep 回调逐点推进），无任何定时动画。
-- OnboardingFailure 五型（classify 只认步位＋HermesError 种类）：invalidAddress／unreachable（含 transientNetwork、healthCheckFailed）／credentialRejected（loginRejected、apiKeyRejected）／keyUnavailable（密码链自抛、classify 直通不被洗成 other）／other。失败面按型给标题＋说明，三出口恒在：重新连接／修改连接信息／查看连接帮助（返回落点按入口回原处）。
-
-### 163.3 五面落法（ConnectView 整页重写）
-- 欢迎：品牌区（沿现行三狗图＋欢迎语）＋三层分工句（与命名包连接页**同一词条逐字同文案**，合并时并集不冲突）＋演示对话预览卡（卡头明标「对话预览」、示例文案不冒充真实对话）＋开始连接＋「还没有服务器？」进帮助＋钥匙串信任行。
-- 登录：原生分段控件默认密码登录；密码面＝地址＋账号＋密码＋显隐切换＋一步制说明 notice；密钥面＝地址＋密钥（演示态圆点占位沿 0.1.3 旧口径）。
-- 连接中：四步列表（沿旧 probeGroup 行形态）＋失败分面（157.2）。
-- 成功：**不自动跳主界面**——connectWithPassword/connectWithKey 只落盘备 config、不置 phase；成功面数据全取本次实测（host、Hermes 版本、模型数仅密码链、延迟），「开始聊天」才 activatePreparedConnection 翻态；杀进程停在成功面时 restore() 凭 Keychain 照样成立。原型「先去设置看看」钮未落：设置在主界面内、标此名点进去落主界面是 mislabel，删。
-- 帮助：连接帮助三行（地址形态／密码登录真实口径／密钥来源）＋部署段（只给 Hermes 官方仓库真实链接，不编造部署步骤）＋GitHub Issues 反馈入口＋勿贴密钥提示。
-- 出现时机不变：根层 phase == .needsConnection 才呈现（首启/断开后），已连接直进主界面。
-
-### 163.4 首次聊天空态对账合并（ChatView）
-- 标题由写死「和你的 Hermes 聊聊」改走解析链 L10n.format("和 %@ 聊聊", agentDisplayName)——与命名包同改法同词条，合并时二选一即可（语义一致）；不另建第二套空态。
-- 补原型式建议条三条（Core EmptyChatSuggestions 单一出处：今天服务器状态怎么样？／把这周的会议整理成纪要／有哪些定时任务在跑？），点按＝input 落值走现行 send() 全链发送，不另建发送路。
-
-### 163.5 单测与词条
-- 新增 Tests/OneDayCoreTests/OnboardingTests.swift 13 法：四步顺序、classify 五型映射（含直通与未知归 other）、五型标题互不相同、summaryLine 全项/缺项/全缺/空版本四态、建议条三条同序。只增不减。
-- xcstrings +69 键（另 2 键与命名包逐字同文案同译，1 键「返回」存量已存），validate_i18n 通过：2727 键三语全覆盖。
-
-### 163.6 真机待验清单（合并后回收）
-1. **密码登录真连自家 Hermes 全程**：输错密码→凭据型失败面；输对→四步逐个真亮、成功面版本/模型数/延迟与实测对得上、开始聊天进主界面可正常对话。
-2. 断网（飞行模式）→找不到服务器型失败面；地址乱填→表单层地址报错不进连接中面。
-3. 密钥登录：错钥→凭据型失败面；对钥→成功面无模型数行（取不到不显示）。
-4. 断开连接后重进 App→回到欢迎面；杀进程停在成功面→重启直进主界面。
-5. 首次聊天空态：标题显当前智能体名、建议条点按真发送。
-6. AX 最大字号＋深色各一帧：欢迎/登录/成功三面不叠字；三语各切一帧看新句不溢出。
-
-
+使用 Dashboard 地址和账号登录。连接诊断区分登录、取票、WebSocket 升级和会话握手。 见[现行说明](spec/01-ws-connection-handshake.md)。
 
 ## §164 设置页重塑：原型 IA 落地＋功能零丢失对账＋协议正式全文（2026-11-11，用户亲递原型 oneday-prototype.html 拍板；预制分支 feat/settings-reshape，基线 main c9a2392／0.50.17＋HUB-1 合并顶端，只预制不合并；节号自选 §160——§156–§159 留在飞包序位，合并时主线合裁顺延 §164 并同步代码注释）
 
@@ -9797,7 +8652,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 | 5 | 服务器组·当前服务器 → ServerDetailView（地址/密钥编辑、保存并测试、重新测试连接、连接状态行） | 连接组·当前服务器（特型两行行） | 页面本体零改动 |
 | 6 | 服务器组·档案 → ProfilesView | 智能体组·**配置档案**（改名迁组） | 页面本体零改动（列表/切换/新建/删除/导入/导出全在） |
 | 7 | 服务器组·主线会话状态行（已链接 id/未链接＋错误原文） | 连接组同行续存（服务器行下） | 文案函数 mainSessionStatusText 不动 |
-| 8 | 智能体组·记忆 → MemoryView | 智能体组·记忆 | 本体零改动（条目段 write-gate 流、提供方切换/配置、内置文件计数、重置 all/memory/user 三档全在） |
+| 8 | 智能体组·记忆 → MemoryView | 智能体组·记忆 | 本体零改动（提供方切换/配置、内置文件计数、重置 all/memory/user 三档全在） |
 | 9 | 智能体组·技能 → SkillsView | 智能体组·技能 | 本体零改动（技能商店、行内启停开关、详情/锁定全在） |
 | 10 | 智能体组·定时任务 → CronJobsView | 智能体组·定时任务 | 本体零改动 |
 | 11 | 智能体组·服务端会话 → ServerSessionsView | 智能体组·服务端会话 | 本体零改动 |
@@ -9826,7 +8681,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 | 原型项 | 验真结论 | 落法 |
 |---|---|---|
 | 配置档案（Hermes profiles） | **真接口、已生产在用**：ProfilesView 全套（POST /api/profiles/active 切换、新建/删除/导入/导出、写后回读对账）即 Hermes 9119 档案面 | 非新建：迁组改名（对账 6），原型的新建/导入行与现行页内动作重复、不另建 |
-| 记忆页（条目列表/清空） | **真接口、已生产在用**：条目走 write-gate 桥契约、状态/提供方/重置走 Hermes 管理面（reset target ∈ all/memory/user） | 非新建：入口续存（对账 8）；原型「清空全部记忆」单按钮是现行重置三档的子集，不降级 |
+| 记忆页（条目列表/清空） | 状态/提供方/重置走 Hermes 管理面（reset target ∈ all/memory/user） | 非新建：入口续存（对账 8）；原型「清空全部记忆」单按钮是现行重置三档的子集，不降级 |
 | 技能启停 | **真接口、已生产在用**：SkillsView 行内开关真写、锁定技能禁用、技能商店已接 /api/skills/hub | 非新建：入口续存（对账 9） |
 | 外观·聊天配色 | **现行已落**：AppearanceView 聊天主题色板（ChatThemes）＋实时预览 | 非新增：归外观页对账（对账 20） |
 | 外观·形象大小 | **现行已落**：AppearanceView 虚拟形象大小（AvatarSizeTier 三档） | 非新增：同上 |
@@ -9858,60 +8713,9 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 
 
 
-## §165 审批锚点 App 包（2026-11-11，预制分支 feat/approval-anchor，基线 main c9a2392／0.50.17＋HUB-1 已合并顶端，只预制不合并；节号分支自选 §156——基线末节为 §155（HUB-1 合并顺延后），合并时主线合裁顺延 §165 并同步代码注释；规格唯一依据 approval-anchor-spec-20261111.md §3/§4，任务三件＝点达原对话定位／已决记录一致呈现／聊天卡「收起」下移；用户 15:02 定版「枢纽只有记录、审批只在聊天」与 HUB-1 §155.3 的锚点留口在此销账）
+## §165 审批归属与定位
 
-### 165.1 前置事实（开工实查，与任务简报的出入如实记）
-- 本包开工时 main 已前进：HUB-1 已于 c9a2392 合入 main（§154→§155 顺延完成、HubApprovalSection 已是记录制形态），基线实际取 c9a2392 而非 0.50.17 定版点 2ca568b。任务件 2「已决记录呈现与聊天内卡状态一致」在枢纽侧已由 §155 落地（结论 chip＋时间＋只读），本包不重做枢纽行，只补其点达与聊天侧呈现收敛（见 165.4）。
-- 伴生侧证据：ANCHOR-128-REPORT 实证 1.0.19 已上线、anchor 恒输出键（null 或 {sessionId, tier}），生产回放 background_review 7/7 命中 T3；现行伴生 1.0.26 只在其后叠加，无回退。decisions 行 anchor 按其 created_at 同算（规格 §3 出口契约），created_at 字段在 decisions.jsonl 行内本有（报告样本列含 created_at），App 侧 DTO 此前未声明、本包补上。
-
-### 165.2 数据层（Core，纯加法）
-- `WriteGateAnchor{sessionId, tier}` 新模型；`WriteGateRecord.anchor` 与 `WriteGateDecisionRecord.anchor` 两 DTO 补可选字段（旧桥无字段/显式 null 均解 nil，行为与今天逐字一致）；`WriteGateDecisionRecord` 补 `created_at` 解码（已决锚定条目落位时刻）。
-- `ApprovalAnchor`（新文件）：key 拼装（wg:<子系统>:<id>）、物化规划 plan（pending 无时刻门、decisions 回溯窗 30 天且须有时刻、两集同 id 只规划一条、existingKeys 命中即跳过＝冻结口径的执行点）、行呈现态 rowState（pending＞decided＞stale，数据未就绪/缺席未满两轮＝loading 不提前判死）、缺席计数（满 2 轮才 stale）、anchoredRecordIDs/recordID 键解析。
-- `ApprovalAnchorNavigation`（新文件）：点达解析三档——已物化条目（最硬证据）→定位；anchor 会话有本地线程→只达线程不定位；皆无→none 降级。`ApprovalNotificationRouting`：审批回执先查锚、未命中回 §123 resolve 原样。
-- `NotificationDestination` 新增两落点：`.approvalAnchor(threadID, approvalKey)`、`.approvalThread(threadID)`；文件头注按规格 §4.4 修订 §123「不回原会话」表述（契约无字段仍为真、归属由伴生关联补出——H2 的枢纽落点降为未关联时的降级落点，不推翻）。
-
-### 165.3 物化与单源呈现（App）
-- `ChatEntry.approvalKey` 新字段（可选＋默认 nil、轻量迁移，与 echoKey 同例）；init 增参；createdAt 落盘后由物化方改写为记录 created_at（sortedEntries 排序定位、不做中段手术）。四处守卫谓词统一为 `ChatEntry.isSystemAnchored`（echoKey||approvalKey）：发送上下文排除、落定整段替换跳过、半截名单排除、半截回填排除——一处定义、四处引用。
-- 物化器 `ApprovalAnchorMaterialization`（新文件）：共享 store 每次审批刷新成功（loadApproval 与 refreshApprovalForChat 两路尾部新增 notify）后由 ChatView 注入的回调触发（store 不碰 SwiftData、与 onApprovalChanged 同分工；回调在 ChatView.onAppear 幂等接线）。找线程只认 serverSessionID 绑定、找不到不建空线程；thread.updatedAt 不动（物化不顶抽屉序）；回写 store 两份派生状态（anchoredRecordIDs、anchorMissCounts）。
-- 回溯宽集：日常 decisionHistory 只取最近 50 条，30 天回溯窗内的带锚记录可能在窗口外——store 新增 anchorDecisions（WriteGateClient.decisionsForAnchor，limit 500，10 分钟节流，best-effort 保持旧值），物化与通知反查优先消费它、未就绪回落 decisionHistory。日常 50 条口径（枢纽历史/角标对账）零改动。
-- 锚定行渲染（ChatView.bubble 首分支）：状态走 store.anchorRowState（内部调 Core rowState）——pending＝与流末尾区同一张 ChatApprovalCard（ChatApprovalCards 里由 private 改 internal、双宿主共用，裁决同一路径）；decided＝结论行（图标＋headline＋结论词/「已按规则放行」，与枢纽历史行、流末尾 resolvedRow 同句式）；stale＝快照标题＋「已失效」灰行；loading＝转圈占位行。ChatApprovalZone 新增 anchoredRecordIDs 排除参：已锚记录的待批卡与结果行都从流末尾区撤下（单源，规格 §4.3），默认空集时行为不变。
-
-### 165.4 点达（任务件 1/2）
-- 枢纽（§155 记录制形态上）：待批记录行在「查看改动」旁、已决历史行在行尾，各加「查看原对话」钮——仅当 Core 解析命中（已物化或锚会话有线程）才出现，无锚不出钮、不给假入口；点按落 AppState.approvalAnchorRequest 后 dismiss 枢纽，ChatView 消费（切线程→滚动定位→primaryTint 点亮 2.5 秒）。已决行呈现零改动（§155 已与聊天卡同口径：已批准/已驳回＋时间、无裁决入口）。
-- 通知：NotificationsView 对审批回执改走 destination(for:)——refId 经共享 store 已决集（含宽集）反查子系统与 anchor，再经 Core 路由：命中物化→approvalAnchor、只命中线程→approvalThread、未命中→§123 原落点（枢纽段聚焦）逐字不变。落点分发 AppState.requestHubDestination 对两新落点改落 approvalAnchorRequest 且不进 hubDestinationRequest（枢纽不消费锚点落点）；ChatView 在通知 sheet onDismiss 优先消费锚点请求、不开枢纽。AgentHubView 落点 switch 补两新 case 的防御性落空（穷尽性）。
-- 降级总口径（规格 §4.5）：anchor=null／有锚无线程／桥未升级——全部退回现行形态（流末尾出卡＋枢纽兜底＋通知达枢纽段）；本包全部机制只做加法。
-
-### 165.5 卡面修订（任务件 3＋与规格 §5 的一处明示偏离）
-- 「收起」下移：ChatApprovalCard 详情展开区在内容（或错误行）下方新增「收起」钮（与顶部详情链同一 toggleDetail 收起路、形态沿卡面链句式）；顶部链展开后文案「收起详情」保留（双入口、同动作）——按任务件 3「移至展开内容下方」落为下方主位＋顶部保留，未删顶部以免收起路径在短内容时反而变远，合并时请主线复核此取舍。
-- 规格 §5「删卡面相对时间」本包未执行：该条与现行 §155 枢纽记录行/历史行的时间呈现（台账信息）及卡面现形态的冲突取舍归主线合裁，本包不擅动卡面其余部分；记账明示、不静默丢规格项。
-
-### 165.6 已知边界（如实记）
-- 锚定行的滚动定位在消费时以「切线程＋点亮」实现，LazyVStack 对已渲染条目的实际滚动帧未在代码层强制（消费侧等 350ms 后置点亮；若点亮行在视口外，用户滚动可见底色）——真机验此点（清单第 6 条），不冒充已精确定位到帧。
-- 物化只由聊天页在场的刷新回调触发：用户长居枢纽/其他页期间新暂存的锚，要等下一次聊天侧刷新（进/切对话、回前台、生成结束）才落条目；枢纽行点达走 threadOnly 档兜底（有锚会话线程即达），不丢落点。
-- anchorDecisions 宽集与物化都依赖 decisions 出口的 anchor/created_at 字段——以 ANCHOR-128 报告与规格契约互证，未在本包内再连生产实查（伴生零改动、无部署动作）。
-
-### 165.7 词条、单测与验收
-- xcstrings 文本插入 +2 键（查看原对话/已失效；「收起」「已按规则放行」为存量键复用），Localizable 2662→2664，Scripts/validate_i18n.py 通过（2677 键含 InfoPlist 13，三语全覆盖）。新代码文案全走字面量 L10n 通道（与全仓同式），无直写数值（点亮 2.5 秒/350ms 为时序常量、非布局令牌面）。
-- 新增 Tests/OneDayCoreTests/ApprovalAnchorTests.swift 12 法：anchor 解码（pending 命中/null/缺失、decisions anchor＋created_at）、plan（pending 物化、无锚跳过、冻结不迁移、30 天窗、双集去重、无时刻跳过）、rowState 优先级与 stale 门、缺席计数、键往返、点达三档、通知路由四路。既有测零删改（NotificationDestination 增 case 的穷尽性影响面已全仓核：AppState/AgentHubView 两处 switch 已补）。
-- CI 与单测总数见 156.8 补记。
-
-### 165.8 真机待验清单
-1. 旁聊里让智能体改一个技能（foreground 暂存）→ 卡出现在该旁聊对应轮次位置（锚定行全卡形态）；切到另一对话，其流末尾不再出现这张卡；回该旁聊在锚定行上裁决，行原地翻已决行；杀 App 重开，行还在原位。
-2. 结束一段对话等后台审查暂存（background_review）→ 被审查的那段对话里出现锚定卡/行；枢纽待批记录同步可见同一条（总账），其行有「查看原对话」且点达定位＋点亮。
-3. 在枢纽（或网页端）裁决一条已锚记录 → 回其线程，行已翻已决态（结论＋时间与枢纽历史行一致），无重复卡、无残留待批卡。
-4. anchor=null 的自然例（双会话真并行等）→ 行为与今天完全一致（当前对话流末尾出卡＋枢纽记录行无「查看原对话」钮），任何线程不出现来历不明的条目。
-5. App 记忆面提一条记忆提案（oneday_app）→ 只在枢纽/记忆面出现，任何对话里无锚定行（T0 直判）。
-6. 点审批通知：已锚的 → 落到对应线程并定位点亮锚定行（重点验 156.6 的滚动帧）；未锚的 → 落枢纽审核段聚焦（现行行为）；锚会话有线程但还没物化的 → 只达线程不定位、不报错。
-7. 聊天卡详情：点「查看详情」展开长改动 → 滚到底部有「收起」钮、点之收起；顶部「收起详情」仍可用；枢纽「查看改动」sheet 形态不变。
-8. 锚定行三态流转：待批卡 → 裁决后已决行 → （构造上游丢弃样本或等账本滚出）两轮刷新后「已失效」灰行，行不消失、正文标题仍是快照标题。
-9. AX 最大字号档＋深色各一帧：锚定卡/已决行/失效行与「查看原对话」钮不裁字、不溢出。
-
-### 165.9 CI 补记（预制终判）
-- CI 两轮：一轮 run 43031840127 failure——decisionsForAnchor 只落了具体类、漏协议声明与 Demo 桩 conformance，另 HubApprovalSection/NotificationsView 用 FetchDescriptor 未导入 SwiftData；修复提交 7aae668（协议＋演示桩＋两处 import）。
-- 二轮 run **43032578083**（workflow_dispatch 于本分支顶端 7aae668）：jobs API 终判 build-native **success**；单测 Executed **1587、0 failures**（基线 c9a2392 的 1569＋本包 ApprovalAnchorTests 12 法＋同批在飞包带入的增量，只增不减、本包新增 12 法逐法 passed 在案）。基线 1569 为 HUB-1 合并后主线口径（§155.7），本包相对基线净增即 12 法。
-- 交付形态：只预制不合并、版本号未动（仍 0.50.17/139），合并与 §165 顺延归主线合裁；合并注意——与在飞包的文件交集：ChatView（抽屉容器/呈现包同动，本包动 bubble 分支/列表排除参/两处 onChange 邻位，冲突面小）、xcstrings（+2 键，文本插入、并集可解）、AppState/AgentHubStore（模型包系在飞包可能同动 store 邻域）。
-
-
+[审核页](../Sources/OneDayApp/HubAuditSection.swift)从本机跟踪的会话读取待审批工具请求。回到原对话或处理请求时须核对会话与请求身份，不能凭出现时间或显示文本推断归属。
 
 ### §166 通知页按新原型重塑（2026-11-11 21:47 用户亲递 oneday-notifications.html 拍板；预制分支 feat/notifications-reshape，基线 main 6932d8d，节号分支自选 §157，合并时主线合裁顺延 §166 并同步代码注释）
 
@@ -9953,7 +8757,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 ## §167 聊天两修：输入框朦胧收敛＋滑动不顺畅（2026-11-11，用户 21:47 报障两条＋附截图；预制分支 feat/chat-polish-scroll-blur，基线 main 6932d8d／0.50.17＋§155＋§156 合并后顶端，只预制不合并，节号分支自选 §157，合并时主线合裁顺延 §167 并同步代码注释；诊断全文 chat-scroll-diagnosis-20261111.md）
 
 ### 167.1 修一·朦胧感收敛（用户原话「输入框附近的朦胧感有点大了，让他和输入框对齐就行」）
-- 定位：发送舱胶囊自身的 `.glassEffect(.regular, in: composerShape)`（composerCard）本就贴合卡面、不是元凶；过大的朦胧＝底缘 `.scrollEdgeEffectStyle(.soft, for: .bottom)` 的渐进模糊带——作用范围＝**全宽 × 整个 bottomBar 高**（基线＝inputBar 上距 4＋发送舱卡 46＋下距 8 ≈ 58pt；回底钮行显示时 +52 ≈ 110pt、错误/提示横幅显示时更高），而胶囊横向内缩（左右 spacingSM），故视觉上比输入框大出一整条带。
 - 改法：底缘 `.soft` → `.hard`（一字＋注释）。依据苹果文档：.soft 为渐进扩散、.hard 为整栏均匀锐利截断、适合内容在边缘干净终止。改后输入框附近唯一的模糊只剩胶囊自身玻璃，边界与输入框本体对齐。前后范围：改前＝全宽 × 58–110pt+ 渐进模糊带；改后＝胶囊轮廓（宽＝屏宽 −2×spacingSM、高 46）＋栏缘锐利截断。
 - 范围纪律：顶缘 .soft 不动（用户未点名、身份胶囊即顶栏内容本体；社区「同层不混 soft/hard」为非官方建议，与 API 按边独立定型的本义冲突时以 API 为准，取舍已记诊断 §4）；§124 回底钮所在的 bottomBar VStack 承载结构零改动。
 
@@ -9970,8 +8773,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 真机待验：①滑动手感（长会话快速上下滑、流式中滑动）是否顺畅；②.hard 底缘观感——栏界是否出现可见分隔线、与发送舱/回底钮行/横幅同现时是否突兀；③输入框附近朦胧是否与胶囊对齐（用户原题）；④AX 最大字号档＋深色模式各一帧底缘观感。
 - §167 撞号补记（2026-11-11 本包 CI 在跑时实查）：main 已前进，抽屉呈现第一批合并时经主线合裁取得 §157（run 43034009519）。本节在分支内保留 §157 自选号仅为预制记账，**合并时已顺延 §167**并同步全部代码注释与测试注释中的 §157 字样（MarkdownParseMemo／MarkdownBlocks／InlineRuns／CodeHighlight／ToolCards／ChatView／MarkdownParseMemoTests／诊断报告引用）。本包基线 6932d8d 不变，代码零受影响。
 - §167.3 实证回填（2026-11-11）：CI 两轮——一轮 run 43034118132 failure，唯一 error 为 CodeHighlight 记忆键拼接处 normalizeLanguage 返回 Optional 未解包（:62），解包后二轮 run 43034476672 jobs API 终判 build-native **success**。单测 Executed **1582、0 failures**（基线 main 6932d8d 口径 1577＝0.50.16 的 1562＋§154 热修 5＋§155 的 7＋§156 的 3，本包 MarkdownParseMemoTests 净增 5，只增不减）。分支顶端含三提交（两修本体＋撞号补记＋Optional 修复），预制完成待主线合入 0.50.18 后续版本。
-
-
 
 ## §168 聊天文本选择修复包（2026-11-11，分支 feat/chat-text-selection-fix，基线 main 9f032b6；节号分支自选 §161——§160 已由设置重塑包自选（主线定号 §164），本包合并时主线合裁顺延 §168 并同步代码注释）
 
@@ -10010,7 +8811,7 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 ### 169.1 范围与契约对账
 
 - 本包只做四件（任务枚举为准）：①帖子爱心接真线；②讨论 signal 接线；③why 呈现归位；④呈现序守契约（无代码改动、加测钉死）。对标规格 FA-1 行内的「空态文案改口径（F-7）」不在本包任务枚举内，未施工，留主线随 FD-1 digest 定位一并裁。
-- 桥侧零改动：`POST /feed/{id}/like {liked:bool}`（幂等、回 post 视图）、`POST /feed/{id}/signal {type:"discuss", note?}`（其余 type 回 400）、`_feed_view.likedAt` 均为 1.0.17 as-built（companion modules/oneday_bridge.py:82-88、:3338、:3421、:3446 实查），App 按契约施工、不反向要求桥改。
+- 当前动态接口见 [NativeFeedIdeasClient](../Sources/OneDayApp/NativeFeedIdeasClient.swift)。
 
 ### 169.2 点赞（①）
 
@@ -10052,13 +8853,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - **23:37 纠正作用域（覆盖 23:28 的一切转述推演，现行终局）**：原话「不是聊天页上面撤，是输入框上面」——①撤掉的是**输入框上方那条朦胧带**（消息列表底缘罩在输入框上方的那条）；聊天页顶部（顶栏下）那条边缘效果**不在本次口径内、保持原样不许动**；②输入框下方加同档朦胧收边；③底部导航栏上下都加。本包首版曾按「顶缘撤除」施工（顶缘删 `.soft`、底缘改 `.hard`），23:37 后已整版按本节改写：顶缘恢复基线逐字原样（git diff 对基线非注释行变化只剩底缘一行，可验）。
 - 本包不做的事（原话之外不引申）：抽屉底条现行 `.soft` 底缘不在原话内，未动，其同档化留主线合裁；设置页顶缘 `.soft` 同理未动。
 
-### 170.2 落法、映射与耦合（如实记）
-1. **撤带（口径①）**：ChatView 列表底缘 `.scrollEdgeEffectStyle(.soft, for: .bottom)` → `.scrollEdgeEffectHidden(true, for: .bottom)`（iOS 26 正式 API，整条隐藏该边效果）。被撤的带是什么：该效果作用带＝发送区注册栏全高——常态 58pt（输入舱上距 4＋舱体 46＋下距 8），回底钮行显现时 110pt，其中钮行 52pt 基本透明（钮只占右端一颗 34pt 圆盘），消息透过这片透明区被糊；用户录屏帧实证其录屏时回底钮正显现、带高 110pt 形态与此账一致——这就是「输入框上方那条朦胧带」的本体。隐藏后：消息抵发送区上沿锐利终止，发送舱只剩其自有玻璃胶囊（裸 `.glassEffect(.regular)`，0.4.1 定案）；§124 回底钮承载结构（bottomBar VStack 本体）零改动。帧成本同向受益（chat-polish 诊断表 D：底缘全宽模糊带是滚动帧成本源，撤带即整源删除）。
-2. **顶缘（口径外）**：ChatView 顶缘 `.scrollEdgeEffectStyle(.soft, for: .top)` 与基线逐字一致，未动。
-3. **导航栏同档收边（口径③）＋输入框下方（口径②在非聊天页的落点）**：导航栏本体是原生 TabView 系统玻璃坞（ContentView，0.4.0 起全交系统、无自绘材质、无材质旋钮）。原生坞没有「坞上缘／坞下缘」两个独立 API——系统对底栏只提供一处底缘滚动边缘效果：作用带＝坞高，坞浮于带内，带的上沿即坞的上边、下沿即坞的下边。故口径③在原生件上的唯一落点＝各格根滚动面的底缘效果设为 `.hard`（与口径②「输入框下方那套」同档：均匀、栏界锐利截断）。落点共 7 处：FeedView 根 List、IdeasView 根 List、GoalsView 两根 ScrollView（有目标态＋分类创建流态）、DeliverablesView 四个滚动面（文件列表/网格、影音列表/网格，同格四面挂齐防切态换档）。录屏帧实证：动态页内容此前一直锐利到坞上沿、只有坞自有玻璃透字，无带——本包后坞区有同档均匀收边带。
-4. **耦合如实记（口径②在聊天页的落点只余坞玻璃）**：一个滚动面一条边在系统里只有一个效果对象（UIKit `UIScrollView.bottomEdgeEffect` 单对象，SwiftUI 侧 style/hidden 均按边作用）——聊天页上，发送舱上方那条带与发送舱下方（舱底至坞）那截、坞区那截，同属消息列表的这一个底缘效果。撤带（hidden）是整边归无：聊天页坞区随之只剩坞自有玻璃、无额外收边带，即口径②「输入框下方加同档收边」在聊天页**没有独立落点**、只余坞玻璃本体。此非施工取舍、是 API 事实；是否接受此形态（聊天页下方无带、其余四格坞区有带）属用户裁决项，列真机头号验点（165.5 第①项）并预置回退：若用户不接受，下一包把聊天页底缘由 hidden 改 `.hard`（带回来但贴栏均匀、与首版 23:28 解读同档），二者必居其一、不并存。
-5. **材质三处对账（③的实查底账）**：发送舱＝裸 `.glassEffect(.regular)` 胶囊（§152/§162 后无描边无影）；抽屉底条三件＝裸 `.glassEffect(.regular)`（§162 减法后与发送舱同式，其底缘 `.soft` 为全 App 唯一余差、见 165.1 不做清单）；导航坞＝系统原生 Liquid Glass。三者玻璃本体早已同源，此前不统一只在收边效果一层：聊天底缘 `.soft` 独强（且带高随钮行涨到 110pt）、四格无显式底缘档位。本包后显式效果口径：聊天底缘无带、四格底缘 `.hard`、聊天顶缘 `.soft` 原样、抽屉底缘 `.soft` 原样（余差挂账）。
-
 ### 170.3 新面准入四问
 1. 入口：无新面——既有面底缘效果的撤/设，用户从原入口（聊天页、五格切换）直接遭遇。
 2. 重复：无新件——未新增任何自绘模糊层/材质层；全走系统 scrollEdgeEffect 既有通道（style/hidden），与 0.6.1「底部自绘带整段删除」裁决同向。
@@ -10075,7 +8869,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 - 单测：本包无 Core 逻辑增量，单测零增零减（只增不减的下限＝不减）；CI 日志实读总计 Executed 1618、0 failures（基线 edab9f0 含 §162–§164 合并后的总数，本包未动其一）。
 - CI：run **43050832557**（workflow_dispatch 于本分支，纠正版树）：jobs API 终判 build-native **success**（Build/Unit tests/Package 全步绿）。注：首版（23:28 解读）树的 run 43049305803 已主动取消、不作验收依据。
 - 真机待验清单——①**头号（裁决项）**：聊天页输入框下方至坞一截的观感——现为只剩坞自有玻璃、无收边带，与其余四格坞区有 `.hard` 带并排是否可接受；不可接受即走 165.2 第 4 条预置回退（底缘改 `.hard`）。②聊天页撤带：回底钮显现/不显现两态，输入框上方均无朦胧带、消息抵发送区上沿锐利；顶栏下顶缘观感与装前一致（未动验证）。③五格逐格滑动：四格坞上下两面收边同档、聊天格坞面看第①项；④抽屉底条观感并排（余差 `.soft` 是否可感，作合裁输入）；⑤深色模式：聊天页＋任意一格各一帧，收边不断层不发灰；⑥AX 最大字号档：发送舱多行态上方无带、下方舱体玻璃完整。
-
 
 ## §171 攒包发版总账：0.50.19/141（2026-11-11，十包合一；攒包口径 19:46 定版之执行）
 
@@ -10272,7 +9065,6 @@ Core 新增 ClosureLoopTests 18 测：GoalEcho 规划五件（排队只落已安
 ### 179.1 定因（宿主两轮量测坐实，临时诊断件两轮 CI 实测、定因后已删，证据在本节与分支历史 diag 提交）
 
 - **不是 sheet 宿主迁移**：第一轮以生产同构复刻对照两变体——sheet 挂聊天根（现行）vs 挂模型钮本体（补丁前）——胶囊帧、两钮标签帧、状态栏带内全部采样点的 hitTest 归属逐项全等。§175 的宿主迁移对命中路由零影响，只修好了选面呈现（0.50.19「模型列表叠状态栏」即旧宿主的呈现病），反而让本缺陷本体单独暴露。`showModelPicker = true` 全仓仍只有模型钮动作一处写口（ChatView，§179 后经 IdentityCapsuleView 的 onOpenModelPicker 闭包），故误开必是该钮被「点中」。
-- **本体定因**：身份胶囊行（HStack，内含枢纽/模型两钮）的 `.glassEffect(.regular, in: Capsule())` 加在**行本体**上（0.17.0 玻璃换装引入），iOS 26 为其生成**单一** `UIPlatformGlassInteractionView`，帧与胶囊行逐点同域（宿主实测 256.33×42 @ (68.3, 68)）。hitTest 实测：胶囊内 8/8 采样点（两钮标签中心、上缘带两点、下缘带、分隔线、左右角）全部返回这同一个玻璃交互视图——**两钮没有各自独立的命中视图，整个胶囊面是一个命中体**，落点由玻璃面按位置派发给钮。胶囊顶边距状态栏带下沿仅 9pt（宿主实测：带高 59、胶囊顶 68；装进生产壳层 DrawerContainerController 复测帧不变，壳层不上抬），用户点状态栏求系统回顶（scrollsToTop）时，落点自然压到胶囊上缘玻璃带（任何标签之外）→ 被整面吞下、按 x 位置派给模型钮 → 模型面打开。枢纽钮同理被撑：其「命中域」与模型钮共用同一玻璃面、互不独立（用户补充的双钮格局核查结论：不是某一钮单独被撑大，是两钮共用一个被撑满胶囊的命中面）。本缺陷生于 0.17.0，0.50.19 时代同一误触链已存在（当时误开的选面自身呈现又是坏的，用户以「列表叠状态栏」报出），非 0.50.21 新生。
 - **排除项**：①odPressable 只改透明度/缩放、不动命中域；②消息栈的点空白收键盘手势辖区只在列表内容区、不及顶栏；③左右圆钮（抽屉/铃铛）各自单钮单玻璃盘（宿主实测各 40×40 独立交互视图），命中面即钮本体、不涉串扰；④ProgressCapsuleView 的玻璃在单个 Button 的 label 内（一钮一玻璃），同为正确形态、不涉事。
 
 ### 179.2 修法（最小化，呈现与功能零改动）
@@ -11036,10 +9828,10 @@ Codex 复核四条：两条 CI 可修（本节 A/B）、一条文档口径（本
 - **§187 发版验包补记（2026-11-12）**：定版提交 e0dac5c（rel/0.50.24 直推 main）。推送 CI run 43175100836 **attempt 1 一次全绿**（jobs API 逐项 success；本批未撞 Drawer 首启停滞 flake）。单测：Core **1684**（与 0.50.23 持平、本批两包零 Core 新增）、0 failures；App 合计 **27**（ComposerGuideHostTests 9/9、DrawerContainerControllerTests 13/13、DrawerBridgeHarnessTests 1/1、IdentityCapsuleHitDomainTests 1/1、ShellBgStructureProbeTests 3/3），0 failures。发版构建 workflow_dispatch run **43176882923** 只触发一次、success。IPA 自验：**10,967,684 字节、md5 `02b03cd3aa7dda52eac7b90d9f1cfa8b`**、Info.plist＝0.50.24/146/com.example.oneday，落 ~/workspace/your_files/oneday-v0.50.24/OneDay-v0.50.24-146.ipa。
 
 ## §188 设置页脚与关于页图标补回＋伴生版本号定性（2026-11-12；分支 feat/settings-icon-restore）
+
 - 起因：0.50.23 真机验收（用户 15:31 两图点名）——设置页最底部页脚与关于页顶部各丢一处原型 App 图标。原型正本（oneday-prototype-2.html）：页脚签名行（line 865＋CSS 243–245：图标 19×19 圆角 5＋「OneDay」＋版本小字 11px）、关于 hero（line 1208＋CSS 321：图标 68×68 圆角 17 居中、图标下接名与版本）。现行两处均无图标（页脚纯文字一行、hero 只有粗字标）。§164 零丢失对账只核功能条目、视觉签名元素漏网，本包补回；只补视觉、不动任何功能条目，对账口径不受影响。
 - 落法：SettingsSupportViews.swift 新增 AppIconBitmap＋AppIconView——经 Info.plist 的 CFBundleIcons 取图标集文件名再 UIImage(named:)，与桌面图标同源（App/Resources/Assets.xcassets/AppIcon.appiconset）、换图标自动跟随、不复制位图；取不到（nil）时整件不渲染，不留空框、不占位。页脚（SettingsView.versionFooter）改签名行：图标 19pt/角 5＋「OneDay」（.meta）＋版本小字（.badgeOnly、取 OneDayVersionLabel.hero 字面），一行居中、墨色 inkSecondary 沿 0.22.0 审计口径；full 整串保留为同文件字面锚。关于 hero（AboutView.heroSection）：VStack 顶部加 68pt/角 17 图标，图标→名行距 16（spacingSM 12＋栈内 spacingXS 4 梯队合成）；其余排版（名 .screenName、版本 .rowSubtitle、纵向 padding）沿现行不动。图标自带底色，深浅色同图、不另加框；无障碍恒隐藏（相邻名称已达意）。
 - 守护：Tests/OneDayAppTests/AppIconBitmapTests 新增 2 条——位图必须取到且为 ≥120px 正方形（CFBundleIcons 通道失效先红、不许两处静默缺席）＋两消费尺寸（19/68）可构造。单测只增不减。
-- 附带定性·关于页「伴生服务」显 v1.0.36、生产已 1.0.37（同批截图）：**数据源在伴生侧回报旧值，App 无过、本包未动 App 取值代码、未动生产伴生**。证据链（2026-11-12 服务器只读实查，内存 56%）：①App 端 GET /api/companion/info → CompanionInfo.companionVersion 原文照显（versionText 仅补 v 前缀，不写死不换算）；②供数方 front/front.py 的 VERSION＝os.environ COMPANION_VERSION（进程启动时读一次），/api/companion/info 的 companionVersion 即此值；③运行中 front 进程（pid 18）env 实读 COMPANION_VERSION=**1.0.36**，容器 PID 1 env 却是 1.0.37——伴生 supervisor.py 按 /opt/companion/companion.env 分段为子进程建 env（不继承容器 env），该文件第 4 行仍是 COMPANION_VERSION=1.0.36（mtime 2026-11-12 04:48）；12:24 的 1.0.37 部署改的是镜像/Dockerfile 与 compose 层 env（PID 1 实读 1.0.37、部署验收查的正是这一层），env 文件未同步、front 进程未重读。端点如实回报 1.0.36、App 如实显示。修复归伴生线（companion.env 改 1.0.37 并重启 front 进程重读 env），不在本包范围。
 
 ## §189 症三浮空修复：容器全屏安放、安全区单计（2026-11-12；分支 feat/shell-float-fix，基线 f741d4b／0.50.23 定版顶端；分支未自编节号，0.50.25 合入时顺延 §189）
 - 定因（探针五组实证，全表 docs/shell-float-fix/FLOAT-FIX-REPORT.md）：DrawerContainer 经 Representable 进宿主时被 SwiftUI 摆进**安全区矩形**——容器帧被收编为 (0,59,402×781)、自身 safeAreaInsets 读数为零，底部 34pt 被帧偏移排除在帧外；内层 TabView 相对宿主底边仍留 21pt（「按无 Home Indicator 档布局」为几何推断、非内部档位观测），合计浮空 55pt，与真机量测 57±2 同构。多出的距离不在任何显式常量里，是底安全区被双重消费。
@@ -11117,7 +9909,6 @@ Codex 复核四条：两条 CI 可修（本节 A/B）、一条文档口径（本
 ## §196 发版总账：0.50.26/154——栏位案结案＋胶囊症二修复（2026-11-13；rel/05026 独立 worktree 组版，基线 main 8ac6193）
 
 - **合并账（顺序与处置）**：先合 hotfix/05025-bars2@b85918a（合并提交 927ef5b），再合 feat/ext-shell-batch2@3689d62（合并提交 d92ab81）。两线 merge-base 同为 main 头 8ac6193。bars2 线共 105 提交：其前段 76 提交是 0.50.23/0.50.24/0.50.25 既有发版栈（§181–§190 已逐节记账、含 §189 症三浮空与 §188 图标补回的定版提交 af7eb6e），栏位案本体 29 提交如下：282f1f3、e7ecff5、af8255e、dc6270a、524288d、57f965d（组装回归四关入线）、4ed209c、36fb501（CI 打包步 !cancelled 改判）、b19a155、327e62f、90f7a2e、66103f4（真机条件探针三件）、d108bd9、838a2f4（诊断构建 148）、88071ed（§191）、77debed、3bcf4ea、3689c27、96d9b3c（§192）、4149477、bfda173、8e37759、bc749ff、1b74782（§193 锚定＋v2 定版）、2949ceb、59376c6、6d175d9（§194 单常数）、8be384d、b85918a（§195 顶簇锚定托管）。胶囊线共 21 提交：f7fb6f8、8343578、5010b0b、78e0fed、e71177c、14bcb7e、45807a1、ae6bdb7（证据轮与阶段零一）、a664de0、9ba717f、240561e、22c2591（命中扫描与阶段门）、af9ad2a、ce57d82、8a18545（动作级转轨 XCUITest＋UI 测试目标）、b44a0fd、669ae24、c403aaf（双臂数据与判定）、**992944a（胶囊官方定式重建本体）**、fb583e1（结构门口径改判）、3689d62（复跑数据定格）。
-- **冲突处置（逐处按语义，不取整侧）**：唯一内容冲突＝IdentityCapsuleView.swift 文件头注释块——bars2 侧的 §182 例外段（模型名唯一可压缩、尾部截断保钮位）与胶囊侧的玻璃承载改判段（§179 背景背板过渡形态退役、官方定式为现行纪律）各表一事、并存收录；代码本体自动合并结果经双向 diff 审计：相对胶囊版只剩 §182 增量（truncationMode(.tail) 替 fixedSize＋三处注）、相对 bars2 版只剩 992944a 重建增量（GlassEffectContainer＋两钮各自 interactive 玻璃＋glassEffectUnion 同 id、无 .odPressable），**胶囊行为本体（992944a）一字未改**。其余自动合并四文件逐一验为两边增量的并集：ios-native.yml（胶囊侧 -only-testing:OneDayUITests＋bars2 侧 Package/Upload 两处 !cancelled 并存）、Project.swift（bars2 版本字面＋胶囊侧 OneDayUITests 目标与 testAction 三目标并存）、OneDayApp.swift 与 IdentityCapsuleHitDomainTests.swift（仅胶囊侧动过、取其原样）。
 - **栏位案结案**：§193 落位（构建 151，2026-11-13 09:26 真机判绿「位置好了」）＋§194 键盘跟随（构建 152，同日 10:37 真机判绿：kbShow 帧舱底＝kbTopWin 分毫不差）＋§195 顶簇断链（构建 153，同日 11:2x 真机判绿「位置好了」：四帧 pocket 恒 (0,62)、elements=2、adjTop=122、键盘升起态顶簇不叠状态栏）——148 起的栏位几何病三段真机全绿、就此结案。**几何口径冻结（唯一实测口径，后续包不许回退）**：pocket y=62、composer (0,62,402×729)、adjTop=122、静息 adjBottom=145、guide 791；协商提议再摆动与落位脱钩（§193）、输入舱位置只认 §194 单常数、顶簇只认 §195 窗口顶锚。**自述 elements 口径**：153 起 pocket elements=2 为正常值（改数顶簇内玻璃交互视图、两端玻璃钮为活；旧 ScrollPocket 元素口径 3 作废，见 §195）。
 - **胶囊症二修复入版**：992944a——IdentityCapsuleView 按苹果官方定式重建（GlassEffectContainer 包裹、两钮各自 .glassEffect(.regular.interactive())、glassEffectUnion 同 id、摘自研 .odPressable 按压样式）；放行依据＝动作级双臂（CI 43353490816：P 臂生产件本体 15 点全按位置精确派发 violations=0、旧形态死区清零，C 臂逐点一致）。真机终验点随本版：点状态栏带回顶不开面、胶囊左右两半各开本面。穿层（呈现协调提 App 根级）不在本版、续排胶囊线其后。
 - **去诊断账（本节唯一减测例外）**：BarsGeometryTrace 整件移除（444 行：自述捕获/协商账/格式器/设置读出面 BarsGeometryReportView）；生产调用点逐处摘除且行为零变——ChatView 三处 onGeometryChange 量测修饰（listPlaced/hostPlaced/surface）＋onAppear 冷启采样、ComposerGuideHost 的 noteFit 记账＋两条尺寸喂入链（updateBarContentSize/updateHostStackSize 及其 onGeometryChange）＋noteKeyboardState 记账函数与两处调用＋resolveAnchors 两处 anchorMode 记账＋键盘事件 captureEvent 与落定采样 Task、ContentView 抽屉 onChange 采样、SettingsView 支持组「栏位几何自述（诊断）」行、TopBarGuideHost topBarH 探针（实高回报 updateBarContentHeight 为生产链、保留）。§194 常数链与 §195 顶簇锚定语义只搬运未改。**退役测试逐项点名**（ChatPageDeviceConditionProbeTests 六个分场景定因探针，其二分复现之职已随结案终了）：testScenarioBaselineControl、testScenarioDarkOnly、testScenarioBoldAXOnly、testScenarioLongThreadOnly、testScenarioSceneWindowOnly、testScenarioRealDeviceCombo；同文件的 dumpAndAssert 摘除 negot 探针倾印段。同文件 §193 锚定不变量关 testAnchoredBarsSurviveGrowthAndFramePollution **保留**——其自注「gate 的是新构造的不变量本身」，是锚定构造的常驻回归守卫、非定因工具；栏位常驻回归另有 ChatPageAssemblyRegressionTests 四关＋关六（§195）＋ComposerGuideHostTests 全套。
@@ -11129,22 +9920,10 @@ Codex 复核四条：两条 CI 可修（本节 A/B）、一条文档口径（本
 - **单测对账（日志逐项点名）**：Core **1684 全过**（与 bars2 线基线逐字相等、≥ main 的 1679，无减少）；App 静态 55＝**41 过＋13 skip＋1 flake 死亡**——13 skip 全为胶囊线证据轮预置 XCTSkip（CapsuleHitTestScenarios 8＋PresentationLayerScenarios 5，在案设计、分支 CI 同口径）；退役六场景后 ChatPageDeviceConditionProbeTests 仅剩锚定不变量关且整套 passed；UI **2 全过**（CapsuleTapDispatchUITests 双臂、日志 VERDICT=PASS）。§196 去诊断的减测仅此六场景一处，与本账吻合。
 - **§195 在案事项结案**：IdentityCapsuleHitDomainTests 合并后 **passed**——safeAreaBar 脚手架未与生产 TopBarGuideHost 托管冲突出红，本版无需最小收口；脚手架与生产托管不同构一节仍按 §195 口径归胶囊线后续收口，不阻本版。
 - **验包**：**10,986,878 字节、md5 `ce104c90a558058619cd13e6cfe175a7`**、Info.plist 0.50.26/154/com.example.oneday，落 ~/workspace/your_files/oneday-v0.50.26/OneDay-0.50.26.ipa。分支 rel/05026 留置：未打 tag、未合回 main，待主线独立验包与令。
-## §197 设备会话状态机补全：在线重注册迁会话＋在线旗标派生＋回执失败落痕（2026-11-13；分支 fix/device-session-machine，基线 main 8ac6193／0.50.22 定版顶端，只交分支不合并——待 0.50.26 入 main 后由主线并轨入下版；节号自选 §181，合并时顺延为 §197）
 
-### 197.1 定因（诊断 device-bridge-realtime-diag-20261113.md，服务器日志实证）
-用户真机两通失败（发短信报「手机离线」、问位置 30 秒超时）与权限无关：`DeviceSessionController.beginRegister()` 在会话已在线时被要求重注册（权限变化 `refreshPermissions`、开关变化 `setAgentCallEnabled` 均为设计内高频触发）会先掐轮询/心跳双环，注册成功后把 `.registered` 喂给 `DeviceSessionMachine`，而状态机只在 `.registering` 相位处理该事件——`.active/.executing` 相位落 default 丢弃，新会话双环永不重启、桥侧 lastSeen 冻结，45 秒后判离线；窗口内调用排队却无人来领。本案扳机正是「位置权限由未授权变已授权」——把权限修好的动作顺手杀了设备会话。放大项：`sessionOnline` 在注册回调里无条件置真（状态机没给 .poll 也自报在线）；respond 用 `try?` 静默吞，执行期重注册后拿旧会话回执被桥回 404 永不显形。
+## §197 手机工具的等待和恢复
 
-### 197.2 修法（四件，范围以诊断为准）
-- 件一·状态机补全（Core `DeviceCalls.swift`）：`.registered` 在 `.active` 相位迁到新 sessionId 并返回 `.poll`；在 `.executing` 相位保留在途 callID、迁 sessionId 并返回 `.poll`——respondFinished 仍落回新会话 active 继续轮询。验收语义：任何时点重注册成功后，轮询＋心跳双环必跟随新会话。
-- 件二·在线旗标单一事实源（`DeviceStore.swift`）：`sessionOnline` 改为由状态机相位派生（`machine.isOnline`），删除注册回调的无条件置真及各处手动赋值；轮询环钥匙被拒（noKey/unauthorized）时相位推回 offline 使派生旗标跟着落下（桥侧会话同钥不可用、不另发 disconnect）。
-- 件三·回执失败落痕（`DeviceStore.swift`）：respond 改 do/catch，失败落 `DeviceCallLogStore`（既有调用日志通道）并刷新详情页数据源，错误码 `respond_` 前缀点明坏在回执段（no_key／unauthorized／unknown_session／failed，与执行段错误码分开记账）。
-- 件四·降重注册频度——**缓办，理由钉死**：桥协议（device_bridge.py）只有 `POST /device/session` 一条注册路，每次注册必铸新 sessionId 并顶替旧会话（含快照），不存在同会话更新快照的端点；「同会话 PATCH 快照」须先改桥协议与注册语义，不在本包范围。件一落地后重注册本身已安全（双环必跟随），治标项可缓，待桥协议演进时再议。
-
-### 197.3 回归测试
-Core 新增两法（DeviceCallsTests）：`testSessionReregisterWhileActiveMigratesAndRepolls`（已在线重注册→迁 id＋返 .poll、连发多次跟随最新会话、新会话轮询语义不回退）、`testSessionReregisterWhileExecutingKeepsRespondPath`（执行期重注册→保留 callID 迁 id、respondFinished 落回新会话 active 继续轮询）。单测只增不减。
-
-### 197.4 真机待验（随并轨版本装机验）
-①App 内开/关任一权限或「允许智能体调用」开关后，设备页在线状态不假报、紧接着让智能体查位置/发短信能通（不再 device_offline／30 秒超时）；②执行一通长调用期间拨开关，回执成败在设备详情页「最近调用」有痕（respond_ 错误码可见）；③退后台再回前台，会话经 offline 正路恢复在线（原有行为不回退）。
+手机工具依据本机授权和请求有效期执行。回到前台后检查未过期请求。 见[现行说明](device-tools-plugin-design.md)。
 
 ## §198 抽屉包：频道显行闸全量同源＋管理行并入选项卡组与分区管理面＋分割线统一口径（2026-11-13；分支 feat/drawer-sections，基线 main（0.50.26/154 已入）；规格源＝抽屉三题审计 drawer-sections-dividers-audit-20261113.md，用户 2026-11-13 11:44 三问立项）
 
@@ -11184,7 +9963,7 @@ Core 新增两法（DeviceCallsTests）：`testSessionReregisterWhileActiveMigra
 
 ### 199.2 卡顿止血三件（数据/内容层，带进原生列表新承载；审计 §2.1/§2.2/§2.3）
 
-- a 派生扫描备忘（Core `EntryScanMemo`）：DeliveryMarker.split、MediaMarker.split、FileRefDetector.inlineImageCandidates／detectStandaloneAnchored／strippingStandaloneLines 五组全文扫描改条目级缓存，键＝条目 id×内容哈希（FNV-1a 64 位＋字节数）；助手气泡 body 五处现算全改走备忘，plainText（长按菜单口径）同治。摘行一组入参含 App 层存在性派生量——摘行集签名入键、存在性翻转即重算，语义与逐遍现算恒等。命中/未命中计数为验收代理指标。
+- a 派生扫描备忘（Core `EntryScanMemo`）：MediaMarker.split、FileRefDetector.inlineImageCandidates／detectStandaloneAnchored／strippingStandaloneLines 全文扫描改条目级缓存，键＝条目 id×内容哈希（FNV-1a 64 位＋字节数）；助手气泡 body 五处现算全改走备忘，plainText（长按菜单口径）同治。摘行一组入参含 App 层存在性派生量——摘行集签名入键、存在性翻转即重算，语义与逐遍现算恒等。命中/未命中计数为验收代理指标。
 - b 本地图解码缓存（App `LocalImageDecodeCache`）：localImageRow 的 body 内 UIImage(data:) 同步解码改走 NSCache 通道，键＝条目 id＋图序＋数据字节数（条目图数据落盘后不可变），成本按数据字节计、封顶 64MB；坏图不入缓存、逐遍重试（旧口径不变）。
 - c 距底回写降频：原始距底读数自 @State 改存引用匣 `BottomDistanceRecorder`（@State 持实例）——滚动中逐帧必变的读数不再逐帧触发全页 body 重跑；唯一消费者（贴底 120ms 复核 BottomSettle.shouldRestick 与同点 §135 打点）在读时点与旧 @State 读数逐字相等，**跟随判定阈值与语义零变更**；isNearBottom 迟滞双阈值回写本已跨阈值才写，不动。
 
@@ -11313,7 +10092,6 @@ Core 新增两法（DeviceCallsTests）：`testSessionReregisterWhileActiveMigra
 - 端点：GET /identity/avatar（状态）、GET /identity/avatar/image?id=（字节）、POST /identity/avatar（入仓：预置引用/图片）、POST /identity/avatar/select（切当前）。生产自验：seed 预置 partner 为当前（与现行缺省视觉等价）＋小图入仓回读 sha 对齐＋切回 partner，全程经公网 nginx 路径验。
 
 ### 203.4 头像应用通道（App 侧）
-- 新 IdentityBridgeClient（仿总览桥：BridgeCredential 单钥、/api/identity-bridge、错误分 noKey/unauthorized/failed）＋AgentAvatarSync：与伴生探测同拍触发（AppState.syncAgentAvatarFromBridge，挂 OneDayApp 连接成立/回前台/冷启恢复三点），把仓当前头像投影进 AgentProfileStore 的 AI 档槽位；失败静默保现状——仓不可达不动槽位、不清槽、不白屏；仓明确无当前头像才清槽。
 - 优先级（Core AgentAvatarChoice 纯函数裁决）：用户手动选过优先——selectPreset/setCustomAvatar 即上锁（agentProfile.userAvatarLocked），AI 切换只动 AI 档、永远压不过锁；未锁定时 AI 档赢过档案选择值；AI 档为空回落用户选择。存量迁移：锁键未写过时以「预置 id 键存在过或用过自定义图」判手动选过（缺省态从不写这两键，未碰过编辑器的用户不锁，AI 头像可直接生效）。
 - AI 图落本机 avatar-ai.jpg（与用户 avatar.jpg 分文件互不覆盖），制备口径同用户图（裁方/512/JPEG）；同条目已同步跳过重复下载。
 - 已知后续（不在本包）：身份编辑面补一颗「跟随 AI 头像」开关（清锁）——本包先落存储层口径，开关随后续 UI 包。
@@ -11322,25 +10100,11 @@ Core 新增两法（DeviceCallsTests）：`testSessionReregisterWhileActiveMigra
 - Core 新增 AgentAvatarChoiceTests 7 法：锁压 AI（预置/图片两路）、未锁 AI 胜（预置/图片）、AI 图胜出标记、AI 空回落、脏预置 id 收敛缺省。单测只增不减。
 - CI 口径：分支 workflow_dispatch 全量，断言失败须 0（键盘全链 flake 在案一条按 §190/§196 口径记录）。
 - 真机待验（随组版装机）：①AI（经收官注册后）改名后 App 显示名跟随（本机无覆盖时）；②AI 换预置/图片头像后三露脸面同步变化；③用户手动选过头像后 AI 切换不生效（锁）；④断网冷启头像不空白、不回退。
-## §204 AI 自开旁聊＋留痕回响渲染（AI 内部权限 P2 会话包＋P0 App 侧，2026-11-13；分支 feat/ai-session-pack，基线 main 0494f7d，只交分支不合并；伴生侧同日 1.0.40；0.50.28 装配顺延 §199→§204）
 
-### 204.1 出生证明＝会话 id 前缀（存储口定案）
-AI 自开旁聊的出生证明不另设字段、不写正文：伴生开旁聊门面凭服务钥经网关 8642 的客户端指定 id 合同（App 自家 oneday-side- 旁聊同一条路）铸 `oneday-ai-<hex>` 会话 id——标记落在 sessions 侧、人人可查（列表回执即见），标题与正文一字不污染。父会话＝主线、铸造时刻、发起动作（留痕 id）记于伴生出生记录（oneday 桥 aiSessions 集合，GET /ai-sessions 可查）。网关若改派 id，出生证明即失效——门面当场拒绝采用并留失败痕，不许无标记会话混进旁聊名义。
+## §204 新建旁聊与工作来源
 
-### 204.2 桥侧门面（伴生 1.0.40，oneday_bridge.py）
-两门一核：REST `POST /ai-sessions`（脚本/验链）＋ JSON-RPC `/mcp-sessions` 的 `sessions_create`（给 AI 的门面，与 goals 门面同形、独立端点——goals /mcp 的 tools/list 契约一字不动）。核 `_create_ai_session_traced`：校验 taskBrief（必填，首帖任务简报）→标题（AI 给的原样用；缺省兜底「AI 任务 · HH:MM」，Asia/Shanghai）→父会话解析（最新 oneday-main-*；找不到主线即拒绝创建，不铸孤儿）→建会话→出生记录落账→/v1/runs 绑 session_id 发简报。成败都恰一条 `sessions.create` 留痕、先痕后答（P0 纪律，REST 与 MCP 共用 traced 核、双门不双痕）：简报提交失败时会话已铸——出生记录保留并标 briefPosted=false，失败痕的 target 指向已铸会话 id，不许假装没发生。**注册状态：门面就绪待收官窗口**（与 P0/P3 同窗一次注册＋重启，本包不注册、不重启 Hermes）。
+动态讨论或点子执行返回提交意图，App 使用服务端分配的真实会话 ID。 见[现行说明](chat-turn-contract.md)。
 
-### 204.3 App 收养（分类器只加一条）
-`SessionClassifier` 新增 R3b（置 R3 之后、R4 之前）：id 带 `oneday-ai-` 前缀 → `.mine`。判据只认此前缀一个形态——探针/run_ 同为 api_server 来源但无此标记，仍走 R4/R4b 旧规；oneday-ideas-gen 等桥铸系统会话仍归系统；分类器其余规则一字未动。呈现不新造 IA：收养会话经既有 partition 与用户手开旁聊同筐（全部对话页「我的对话」段同列），点开走既有收养导入（openServerSession 导入成本地线程后续聊，与频道收养同路），导入后即进抽屉旁聊区——父子呈现按现行形态（主线钦定行＋旁聊同列），本包不给抽屉加接线。
-
-### 204.4 回响渲染（P0 App 侧，公用件）
-留痕回响卡 `TraceEchoCard`（App 层公用件，其余动作包共用）：五要素＝🔧 图标＋「<智能体名> <动作短句>」卡头／目标标题行（会话类带 chevron、整卡可点达）／右上时间（今日只时刻、跨日带月日）／结果行（成功 result 原样）／失败行（error 原文整行＋danger 红边红字，与成功同级不折叠）。呈现范围纯函数 `TraceEchoPolicy`（Core）：主线全量（上限 10、时间正序新在流尾）、旁聊只出 target.id＝本会话服务端 id 者、无服务端关联的本地线程不出卡；失败记录不被任何过滤剔除。文案映射 `TraceEchoCopy`（Core 登记表，未登记动作回落「做了一件事」不静默）。数据形态按审计先行口径：打开/切换对话时经 OneDayBridgeClient 拉 GET /traces（主线全量近百、旁聊带 targetId 桥侧过滤），不走推送；拉取失败保留已有卡、不清空不摆错误面。点卡达对象：会话类置位 pendingChatSessionID 走既有消费口（导入/切换），在本会话点自己的出生卡不重复导入。卡只在呈现层拼装——绝不写入任何 Hermes 会话（回告卡 D4 同纪律）。
-
-### 204.5 测试账
-Core 新增钉测 16（SessionClassificationTests ＋5：R3b 收养/序位压 R4/无标记不收养/压系统源/分筐同列；TraceEchoTests ＋11：DTO 原形解码＋宽容解码、Policy 主线全量/旁聊只认自己/无上下文不出/失败不过滤/上限取最近、Copy 登记短句/未登记回落/结果原文/点达判据）。桥侧新自检 oneday_bridge_ai_sessions_selftest 28/28（stub Hermes 全链：铸号/兜底标题/父解析/简报绑会话/改派拒绝/简报失败留出生/双门各一痕/重启回读），已登记进 run_bridge_selftests.sh；既有 traces_mcp 34/34、p9 28/28 回归不破。真机待验（随并轨版本）：主线对 AI 说「开个旁聊查 X」→（注册后）旁聊出现在抽屉/全部对话页我的对话段、主线流尾有回响卡、点卡进该旁聊续聊、旁聊内见自己的出生卡。
-
-### 204.6 接手收口补记（2026-11-13 续工，前任中断后由接手线盘点收尾）
-分支 CI 终判（run 43374246295，§190 口径）：构建/打包/上传三步全过、全日志断言失败 0 条；红仅两条在案进程死亡——键盘用例 testKeyboardUpMovesComposerOnlyDockStays（§184 真崩族，宿主死亡重启）与 DrawerContainerControllerTests.testAnimatedCloseKeepsContentUntouchableUntilSettled（§184 Drawer 族）；P2 新增 16 测全过（TraceEchoTests 11/11、SessionClassificationTests R3b 新 5 含收养/序位/无标记不收养）。桥侧自检以暂存副本复跑复核：ai_sessions 28/28、traces_mcp 34/34（对当前工作区 oneday_bridge.py，其 md5 与生产部署件逐字一致 4883cf6d…）。生产全链自验两轮（均 test=true、验后删净）：前任一轮 oneday-ai-29de…（主线解析两度失败留痕后第三度成功，会话已删、出生记录与三条 traces 留账）；接手一轮 oneday-ai-7084… 一次成功——POST /ai-sessions 201（父＝现行主线 oneday-main-bfb4…、briefPosted=true、runId 当场回）、GET /traces?targetId= 精确命中其 ok 痕、state.db 实查简报真跑（助手回「自验通过」）、围栏 DELETE（request_id＋expected_revision＋expected_generation，Dashboard 会话变更围栏）200 删净回读 0。留痕账现状：aiSessions 出生记录 2 条（皆 test）、sessions.create traces 4 条（2 失败＝主线解析、2 成功）——出生记录与 traces 无删除门、按台账设计留存。清理口径备忘：bulk-delete 在网关运行期被独占维护守卫拒绝，删会话只走围栏 DELETE 一条路。**装配更正（0.50.28）**：本节自验记录的围栏参数记法（JSON body 形态）作废——围栏三参数（request_id＋expected_revision＋expected_generation）须走 **query string**；放 JSON body 会被当作无围栏请求、回 409 client_upgrade_required（更正来源：收官窗口源码实证，Hermes web_server_sessions.py 的无围栏判定，见 closing-window-registration-20261113.md）。注册状态不变：门面就绪待收官窗口（见 ai-session-pack-report-20261113.md 注册清单）。
 ## §205 发版总账：0.50.28/156——胶囊路线 B＋AI 身份包 P1＋AI 会话包 P2（2026-11-13；rel-05028 独立 worktree 组版，基线 main 6a14792／0.50.27 已合、DESIGN 至 §201；用户 15:26 点选「组 0.50.28，装配验完直接出包」）
 
 - **构成（三包）**：①胶囊路线 B（分支 feat/capsule-single-action @62ffa1d）——一胶囊一动作：双动作本体整删，新 ModelCapsuleView（整颗单 Button 只开模型）＋HubAvatarButton（独立圆钮、命中盘 44），顶簇隔断 16pt 留真死带；分支 CI run 43383268063 终判绿（动作门 13/13、断言失败 0）。②AI 身份包 P1（分支 feat/ai-identity-pack @53641ce）——改名窄工具＋头像仓＋头像应用通道（App 侧只接数据通道、全 App 露脸面消费 AgentProfileStore 单一出口）。③AI 会话包 P2（分支 feat/ai-session-pack @8993259）——分类器 R3b 出生证明收养＋留痕回响卡公用件 TraceEchoCard＋ChatView 接入；桥侧门面已随收官窗口注册生效。
@@ -11493,8 +10257,6 @@ IPA 取权威轮 attempt 1 的 artifact（oneday-unsigned-ipa），主线口径�
 
 ## §209 旁聊删除真机 409 热修（2026-11-13；分支 fix/sidechat-delete-409，基线 rel/05030 头 283808a，只交分支不合并；立项＝用户 21:40 真机实报抽屉删旁聊弹「状态 409」；全档＝oneday-design-review/sidechat-delete-409-report-20261113.md）
 
-**定因（生产实证）**：目标会话 oneday-side-5e1beb12-…（21:35:51 建、首轮已完、rev/gen 恒 1/1、无 run 在飞）——nginx 日志坐实两试 DELETE 均**无任何 query 参数**（裸发）。根在 App 侧 DTO：生产详情回包 archived/pinned 为数字 0（sqlite 原样），ServerSession 的 Bool? 合成解码遇数字整行抛错；删除/PATCH 每试先 GET 详情取围栏，try? 吞错后静默走裸发回退，服务端按契约回 409 client_upgrade_required，重试同死。原三嫌疑全排除：自动标题（建后 6 秒即定、删除前 4 分钟无变动）、run 在飞（无）、列表缓存取值（删除路径本就现读详情——读死在解码不是取值）。同根：PATCH 改名/归档同路、SessionsPage 逐行 try? 同风险；发送层 sendJSON 丢响应体致 detail 码不可达、用户只见裸 409。
-
 **修法（先查市面成熟做法，报告 §1）**：围栏框架留（Hermes 官方 dashboard 文档钦定客户端义务，防并发误删/误改，无同行等价物可替换）；三处自创偏离收口——①身份改读官方 GET /api/sessions/{id}/mutation-snapshot（新 SessionMutationSnapshot DTO），不再经 42KB 详情回包；②删裸发回退：快照读不到如实上抛、什么都不发（ServerSession 自定义 Decodable：archived/pinned 兼容 Bool 与 0/1 数字，PATCH 同受益）；③收口按错误码分流（Core 纯函数 SessionDeleteDirective＋HermesServerErrorCode 解析 detail 码，单测把守）：2xx/404＝已达成、revision_conflict 重读即时再试、session_busy 短等（1.5s/3s）再试、共 3 试，耗尽按码上抛（busy 报新 HermesError.sessionBusy 人话）；request_id 每试新铸（已删靠快照 404/exists=false 与 DELETE 404 收口，生产实证墓碑同 id 重放亦 200）。i18n 新增 2 键（服务端会话变更快照／这条会话还在运行中，等它跑完再删。），validate_i18n 2966 键三语过。登记待办（不属本包）：bulk-delete/deleteEmptySessions 同受网关守卫、SessionsPage 丢行问题随列表换代处理。
 
 ## §210 0.50.33 三包正式组版（2026-11-14；分支 rel-05033，基线 rel-05032 头 baf338c；三包预制 rel-05033-prep 头 6e91bf1；全档＝oneday-design-review/release-05033-prep-20261113.md）
@@ -11564,8 +10326,6 @@ run 43530428211（头 b60a831）**真红停步**：Build 步 success（App 本�
 
 ## §216 0.50.36 两包正式组版（甲案）（2026-11-14；分支 rel-05036，基线 rel-05035 头 26f8b63；全档＝oneday-design-review/release-05036-assembly-20261114.md）
 
-**装配**：原计划三包，装配中装车三与 rel 链 §210 引用投递机制结构性冲突（见下「剥离」），主线裁甲案——本版只装两包：①聊天可靠性 feat/chat-reliability @43447be（合并提交 50cc519；冲突 3 文件——Localizable.xcstrings 以 rel 链 2991 键为底、JSON 对账仅并入真新增 2 键「未发送 · 点按重发」「文件已不存在」＝2993 键，对方独有基线旧键 2 个不复活、同名键「文件」取 rel 链资源库口径；ChatStore 相邻字段两存：基础止血包 sendFailed（§210 装配入账、在役）＋可靠性包 deliveryState；ChatView 9 hunk 双机制对撞——三处 catch 与重发函数取 rel 链基础止血侧（markTurnFailed/markRunFailure/resendFailedEntry，覆盖上传/链接/run 落定失败、重发带 feedQuote 上下文，照搬可靠性包旧 send 架构会回退 .30/.35 引用行为），可靠性语义增量保留：件二 wholeMessagePath 气泡接线＋BarePathFileCard 整套、openServerSession 断网文案分型、种子过滤/落定跳过待发/driveRun 受理脱标记、气泡下待发状态行＋resendPending（以其原两侧文本＋共享脚手架行重构为完整函数，生产置位口随 catch 取 rel 侧、子系统由自家测试在存储层钉住））；②点子删除确认 feat/ideas-delete-confirm @992b24d（合并提交 8234e5b，零冲突）。静态计数：Core **1853**（1841＋可靠性 WholeMessagePathTests 12）、App **94**（85＋可靠性 5＋点子删除 IdeasDeleteConfirmTests 4）、UI **4**，与各包报告增量逐项对账一致。版本 0.50.36/164 五处同改＋grep 验。
-
 **剥离**：后门包 feat/quote-backdoor-close @8dbec63 三族投递全走 SourceQuoteSeed＋AppState.pendingSourceQuoteSeed＋ChatView tryApplySourceSeed 种子消费，而种子机制已随 §210 定因退役（FeedDiscussSeed 删除、引用改按线程寻址直写 pendingFeedQuotesByThread，此即真机五报 1「讨论引用没挂上」正解）；取 rel 机制须把该包点子/文件两族投递整体改造成按线程寻址直写（AppState 状态形、ChatView 槽位派生与发送快照/清除/失败恢复、三个写入点），属核心投递架构重新设计、两边生命周期语义不同且无任一报告背书，超装配授权——merge 已 abort、停步待裁后裁甲案剥离。去向：另立「引用投递按线程寻址改造」适配包接续（以 §210 feed 族为同型先例，只换投递通道；SourceQuote 核心类型、ChatEntry 三族字段、条/块分发、回跳、存量清扫与全部新测试 Core 24＋App 5 原样保留），判绿后组下一版；后门包 DESIGN 自编 §209 的顺延登记随适配包落地时另行处理，本版未执行。
 
 ### §216.1 CI 判读（2026-11-14）
@@ -11582,7 +10342,7 @@ run 43530428211（头 b60a831）**真红停步**：Build 步 success（App 本�
 
 ### §217.2 内容并入活动（零丢失对账口径）
 - **任务**：台账采集器（companion ledger.py）本有 kanban 源——每张看板卡＝一条 kind=kanban 台账条目（状态经 KANBAN_MAP 压成七态、列间流转记 detail history 注）。列级细节（needsInput 答题框、说明/结果/证据/评论/附件/控制动作）台账没有——补齐法：台账详情页（LedgerDetailView）对 kanban 条目新增「打开任务详情」直达 KanbanTaskDetailView（与原任务段行点达同落点）。新建任务入口（原全 App 只在任务段）迁活动段页首「＋」菜单。
-- **审核**：只并**记录**（§155 定版不变，审批只在聊天界面，活动段与台账详情均无裁决入口）。采集器本有 write-gate 源——待批＝kind=approval＋blocked_approval 态、已决＝completed/cancelled＋failReason 类别。原审核段的行级内容（问句/说明原文、只读「查看改动」diff、§165「查看原对话」锚点）补齐于台账详情的「审批记录」节（数据源＝共享 AgentHubStore 的 pending/decisions/anchorDecisions，与采集器同 id 空间 appr:）。**审批规则区**不是记录、是长期设置且撤销面全 App 只此一处（0.36.21 硬口径、聊天卡文案明示在枢纽可撤）——整节迁入活动段台账列表首节（HubApprovalRulesView，只在审批数据 .ready 时出现），撤销确认框文案与 revokeRule 路径原样。
+- **审核**：历史活动保留已发生的记录。仍在等待用户决定的请求由审核页按原会话核实。见[活动记录](hub-activity-retention.md)。
 - **监测**：台账采集器**无监测源**（本包是 App 包、不动伴生）。客户端合成：Core 新增 LedgerMonitorSynthesis 纯函数，把桥 /monitors 变化记录合成 kind=monitor 的同形 LedgerItem（id 前缀 `monitor-change:`、link 指回监测本体、标题＝变化摘要人话一句、副题走 LedgerBoard 专门口径「监测变化 · 时刻」不冒充已完成、图标眼标不打勾），LedgerStore 在每次全量/增量拉取后 best-effort 重算并入 dayGroups 同流（页首计数只认服务端账、不拿事件冒充工作件数）。行点达监测详情本体（变化对号＋立即检查/暂停/恢复/删除都在详情里）；新建监测同入页首菜单。服务端将来加监测源后合成整体退役、呈现层不动（kind=monitor 解码已就位）。
 - 深链改道：NotificationDestination 的 approvalDecision/approvalHome/monitorChange/monitorsHome 四落点经 AgentHubView.segment(for:) 纯映射全落 .activity；审批聚焦（hubApprovalFocusID→条目 id `appr:<id>`）与监测深链（monitorDeepLink→合成条目 id）改由活动段消费（滚动＋行底色点亮，目标不在流内静默落空不假装定位；monitorDeepLink 本体留给监测详情页对号推变化详情，与旧监测段口径同）。§165 锚点落点（approvalAnchor/approvalThread）不经枢纽分发、原样。
 
@@ -11688,16 +10448,6 @@ run 43530428211（头 b60a831）**真红停步**：Build 步 success（App 本�
 
 ### §220.1 病根（急诊报告 mainline-session-400-incident-20261113）
 App 本地主线绑定的钦定服务端 id 在服务端不存在（本地主线线程 2026-11-11 15:53～11-12 12:32 间被本地重建、与服务端脱钩），发送前 performLink 走新建：标题「主线」被休眠旧主线（159 条、最后活动 11-11 15:53）占名，Hermes 标题唯一性回 400 invalid_title，主线自 11-12 12:32 起每次发送必撞（62 笔实录）。服务端改名解封案经用户否决（23:30 拍板只做 App 侧根治 B 案），生产与服务端零改动。
-
-### §220.2 修法（冲突即认链，市面通行形）
-1. **错误码上行**：sendJSONDecoding 非 2xx 时解析网关面结构化错误码（Core 纯函数 GatewayErrorCode，只认 {"error":{"code":…}} 形），带码抛新错误 case HermesError.serverError（文案与 unexpectedStatus 同口径、用户面无变化）；无码照旧只报状态。发送层丢响应体致错误码到不了逻辑层，是删除 409 线已点名的同根缺陷，本包在解码发送路上补齐（Dashboard 面 detail 形解析 HermesServerErrorCode 两形并存，组版时可收编一处）。
-2. **收养分流（Core 纯函数 MainlineAdoptionDirective，单测四分支把守）**：仅主线流程（performLink 新参 adoptsOnTitleConflict，ensureMainLink 传 true、旁聊恒 false）、仅状态 400 且码恰 invalid_title 触发；拉服务端全量名单（ServerSessionCatalog.fetchAll，archived=include）按标题全等精确匹配：零条原样抛原错误、恰一条收养、多条优先 oneday-main- 前缀池内最近活动一条（活动代理口径＝endedAt ?? startedAt）并留痕。收养＝performLink 改返既有会话 id，ensureMainLink 既有改绑链（setMainServerSessionID＋线程绑定＋落盘）接管，本轮待发消息随发送链照常发出、不丢不重发；被收养会话已有消息直接认链，空行且本地有种子按其围栏修订补种（与既存②③路同义）。
-3. **模型回读收口**：ensureMainLink 链接确立后回读服务端会话 model（Core 纯判定 MainlineModelReconcile），与本地自存选择不一致时以服务端为准、经既有 selectSessionModel 通道写账落盘并 ChatDiagTrace 留痕——消掉脱钩残留的 haiku 显示（服务端全库无 haiku 会话、默认 sonnet）。用户在模型面主动切换的路径不经此处，语义不变；呈现仍受 SessionModelResolution 既有清单口径约束。
-
-### §220.3 守卫与不做项
-- 触发面外（非 400/非 invalid_title/名单拉取失败）一律原样抛原错误——不许收养掩盖真故障、不许静默、不许回退无头发送（旧纪律沿用）。
-- import 路径（种子非空走 Dashboard 面导入）错误码不在该通道上行（detail 形），本包不触发其收养：生产实录的脱钩态恒走建会话路（62 笔全为 POST /api/sessions），已由本修法覆盖；import 是否校验标题唯一仍未实测，留档不猜。
-- 不动服务端、不改生产数据；不合 main、不打 tag（等组版）。
 
 ### §220.4 CI 判读（回填）
 （待回填）
@@ -11818,12 +10568,6 @@ run **43543573208**（头 4df97c0）§190 判读：job build-native 名义 failu
 （顺延注：本节在合一线自编 §216；rel 链 §216 已为 0.50.36 组版节占用，0.50.38 组版顺延为 §227，节内容一字未动、代码注释自指同步改 §227；§227.2 即原 §216.2 存量化石迁移。）
 
 用户真机实报（2026-11-14 09:20，装主线 B 预览）：枢纽「会话模型」行显 DeepSeek Flash、聊天页胶囊显 claude-sonnet-4-6。定因（诊断题三，服务端实查＋双树读码）：枢纽与胶囊读两本账——胶囊按当前主线线程记录的 serverSessionID 取键、枢纽按 SideChatStore 持久化的 mainServerSessionID 取键，两份 id 副本分叉即两账分叉；被收养旧主线的服务端会话行 model 字段冻结在 deepseek-flash（2026-11-10 DeepSeek 时代存量），主线 B 的链接回读收口（§210 其树口径）以该字段为真值写账，把化石钉进枢纽账。连带隐患：两键分叉时枢纽点选写枢纽账、发送不认——「改了没变」。
-
-**合一口径（本节定版）**：
-1. **取键单派生**：模型账取键入参只许一条派生链，落 Core 纯函数 `SessionModelAccount`——线程实际绑定优先；钦定主线线程未绑定时回落 SideChatStore 副本（派生缓存）；非主线线程不回落。胶囊（ChatView.currentChoice/selectCurrentChoice）、枢纽（AgentHubView 读＋选择面写）共用此函数，枢纽改经 @Query 读钦定主线线程的实际绑定，不再独立持键。发送的会话身份仍归链接层（SideChatLink.sendPlan），模型账跟随链接落定后的同一 id——链接层的对齐与迁账（下条）保证落定后全场同 id。
-2. **链接迁账＋对齐**：ensureMainLink 在 linkedID≠wantedID（改派/收养）时先迁账（`AppState.migrateSessionModelChoice`：目标键无存量才迁、源账保留不删，防误伤仍活着的旧会话）再改存 store 副本；ensureMainThread 存量对齐改绑前同迁。线程绑定与 store 副本在链接落定时强制同值（既有动作，本节起与迁账成对出现）。
-3. **服务端报告值不落账（冻结字段裁决）**：服务端会话行 model 字段定性为回执/化石值——不是用户选择记录。执行值只由既有解析链决定（存量选择＞配置默认＞分组首项）；Core `SessionModelTruth.reading` 把报告值挡在解析外、只产出「与执行值不一致」的只读标记供留痕，**任何调用方不许据报告值改账**。主线 run 逐请求带出解析值（driveRun）、主线从不回写会话行字段（relock 回写仅旁聊），故该字段对主线是纯化石——B 收口以之为真值写账是其病版本身：键分叉时表现为枢纽一面错显，键合一后若保留该写账，化石将成存量选择并真实改变后续 run 的执行模型（可把已欠费下线的通道重新设为执行模型）。B 正式组版装配时其 reconcile 写账须按本节撤销/改走 SessionModelTruth 只读比对（装配注意见施工报告 §7）；B 的收养/链接/发送路径不在此列、不许动。
-4. **死代码清理**：AgentHubStore.shareText（旧分享文本、无调用方、第三个读枢纽账的点）随本包删除，防将来误接复活分叉。
 
 **验收**：Core SessionModelAccountTests（派生矩阵＋枢纽式≡胶囊式同键定理＋主线专用派生）与 SessionModelTruthTests（化石场景执行值不动、报告不一致只标记；存量/默认/报告同值各分支）；App ModelAccountUnifyAppTests（迁账语义：目标空才迁/目标占用不覆盖/源保留；枢纽派生入参落键≡胶囊键的账面同源断言）。真机终验（组版随车）：枢纽行与胶囊同值、枢纽改模型后主线发送随之变、收养主线（旧 deepseek 化石会话）枢纽不再显 deepseek-flash。回滚点：单分支整回（Core 两新件＋App 四处接线＋DESIGN 本节）。
 
@@ -12072,7 +10816,6 @@ run **43569057005**（workflow_dispatch，头 7b48459）**§190 终判绿（带 
 
 ### §238.5 CI 判读（2026-11-14 回填）
 
-run **43568667194**（feat/goals-rectify@6f3d34d）**§190 终判绿（带 §184 在案登记）**：**断言失败 0 条**；**Core 1947／0**——与静态预期精确对账（1937 基线＋本包 GoalRectifyTests 10）；**App 139 启动**：128 passed（125 基线＋GoalQuoteEntryTests 3，精确对账）＋5 skipped＋6 条 started 无终局行（几何五条＋回响 testFailedTraceMaterializesWithErrorSnapshot——均为 §231.1 在案的 §184 重复受害名单，日志 7 起宿主重启对应）；**UI 4／0**；HUB-LAYOUT-VERDICT=PASS、MATRIX-VERDICT=PASS、顶簇 VERDICT=PASS。测试步名义 failure 仅由 §184 宿主死亡构成。伴生侧（GD-1b 两路＋GD-4）已随 companion 1.0.51 与三页余项包 ID-2 一并部署验活（见三页余项包 DESIGN §239.3：/health ok、/ideas 快照已落——目标面 activity 字段同文件同批上线）。未合 main、未打 tag。
 ## §239 三页余项包（2026-11-14；分支 feat/three-pages-rest，基线 rel-05039@39532cc；自编号、组版顺延）
 
 **组版收口（0.50.41）**：本线自编 §234 与组版树抽屉长按 §234 撞号，整节顺延为 **§239**（§234.1–§234.4→§239.1–§239.4）；FeedStore 与轻动作 §233 同文件冲突已按「乐观版为骨＋种子短路移植」裁决（toggleLiked/markRead 均以 §233 乐观实现为准、种子 id 短路保留），余代码自指同步。
@@ -12102,11 +10845,11 @@ run **43568667194**（feat/goals-rectify@6f3d34d）**§190 终判绿（带 §184
 
 - **M3 点子底栏角标**：审计在案的「必补」口径（2026-11-11 闭环拍板 C2）已被用户 2026-11-12 §177 亲令推翻——「点子不要待阅呈现」，角标轮询/AppState 水位/.badge 整套退役（ContentView 文件头注在案）。本包**不复活**，待主线裁。
 - **动态存量长帖清理**：2026-11-14 经服务器通道实查生产 data.json——清理**已于 2026-11-11 执行过**（清前备份 `data.json.bak-20261111-clearlong` 在案：清前 7 帖含 815–1187 字长帖 5 篇）；现存 16 帖正文最长 307 字（research 166–252、digest 92–307、event 40），无长帖残留，本包无需再动。
-- **伴生部署**：本包 ID-2 与目标整改包 GD-1b/GD-4 的伴生改动（同在 oneday_bridge.py）已一并随 **companion 1.0.51** 部署上线（2026-11-14）：生产旧版文件与本地新版 diff 对账 37 hunk 全在两包范围内；镜像以生产容器现行树为上下文构建，compose 镜像与 COMPANION_VERSION、companion.env 版本戳三处对齐 1.0.51（env 旧戳 1.0.47 一并纠正，原地改写保 inode，备份 *.bak-1.0.50-pre1051）；验活回读——容器 Up、模块 md5 与本地一致、/health ok 且 degraded=false、GET /ideas 回 12 条＋active bootstrap 快照（sections career 1/interest 1/efficiency 4）＋poolScore/scoreWhy 已落。回滚基线＝镜像 oneday/companion:1.0.50 与两份 .bak 俱在。
 
 ### §239.4 CI 判读（2026-11-14 回填）
 
 首轮 run 43569621572 **真红**：FeedView.actionRow 种子分支与真帖分支类型不一致（编译错误 1 条，本包改动），@ViewBuilder 收口后二轮 run **43570182310 §190 终判绿（带 §184 在案登记）**：**断言失败 0 条**；**Core 1942 执行／0 失败**——与静态预期精确对账（1937 基线＋本包 FeedSeedPostsTests 5）；**App 136 启动**：126 passed＋5 skipped（存量 XCTSkip）＋5 条 started 无终局行（testKeyboardUpMovesComposerOnlyDockStays／testMarkPendingSendRetainsEntryOnDisk／testBarGrowth_topRisesBottomPinned／testBridgeTapToOpenReachesFullTravel／testAnchorRegistersAncestorScrollView——与 0.50.39 同一份 §184 受害名单，日志 7 起宿主重启对应）；**UI 4／0**；HUB-LAYOUT-VERDICT=PASS、MATRIX-VERDICT=PASS、顶簇 VERDICT=PASS。测试步名义 failure 仅由 §184 宿主死亡构成。未合 main、未打 tag。
+
 ## §240 礼记借鉴包：数字真变才滚＋数字字体组件＋动效令牌收敛＋空状态/滑动覆盖（2026-11-14；分支 feat/liqian-lessons，基线 rel-05039 头 39532cc，只交分支不合并、不发版；本节号在原树自 §240 起编，组版与他线撞号顺延、代码自指同步）
 
 **组版收口（0.50.41）**：本线自编 §232 与组版树删除乐观化 §232 撞号，整节顺延为 **§240**（§232.1–§232.5→§240.1–§240.5）；ServerSessionActions 与长按 §234 同文件冲突已人工核对裁决——统一挂载 drawerRowContextMenu 包共用动作组＋swipe 镜像、置顶保留 §233 乐观覆盖逻辑、删除项保留 deleteMenuTitle 本地化口径。本包代码无 §232 自指。
@@ -12149,13 +10892,12 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 ### §241.1 回告卡物化留存（九项①）
 
-- 定版口径：回告卡已读只消未读标记、不清记录，进历史可回看点达；无会话归属不塞聊天流。服务端事实（伴生 overview_bridge 实查）：通知由 append-only JSONL 生成、状态落盘持久，GET 返回含已读、已读只翻 read 位——服务端从不清记录；缺口在 App：桥窗口仅最近 50 条且 App 无本地留存，滑出窗口即无处回看。故本项不动伴生。
+- 通知已读只消除未读状态。移除使用独立回执。没有会话归属的通知不进入聊天流，见 §385.1。
 - App 落法：本机存档（Application Support/ReportCards/archive.json 原子写）为留存的单一记录面——OverviewBridgeStore 加载成功即吸收现行进存档（Core ReportCardHistory.merge：同 id 现行优先、存档补位、createdAt 倒序、上限 200 丢最旧）、标已读桥确认后同步回写存档、已滑出窗口的条目详情打开直接翻存档副本；演示态不读存档。
 - 呈现落点裁决：历史面＝通知面板（自有面：全部/未读筛选＋详情落点点达齐备），列表/未读计数/筛选计数/详情取数改读历史面；角标与聊天页回告卡仍读桥现行未读、两面不混。不塞枢纽台账（台账是伴生工作留痕账、数据源不同源，混入即双账，违 2026-11-14 单一数据源总纲）；无会话归属不塞聊天流（定版原令），有归属的事件回响走 §229 既有通道不重造。
 
 ### §241.2 deleteEmptySessions 安全处置（九项④）
 
-- 禁用形态：DELETE /api/sessions/empty 无围栏裸删（App 侧 HermesClient.deleteEmptySessions＋协议/双桩共四处）已摘除；POST /api/sessions/bulk-delete 客户端方法（bulkDeleteServerSessions）同摘——零调用方残留且生产端网关维护守卫 409 已拒、批量删早走逐条围栏路。删会话从此只许一条路：围栏单删 ServerSessionActions.delete。
 - 新清理面 EmptyCleanupSheet（默认 dry-run）：全量分页扫描（limit 100、上限 10000、archived include）→候选清单（Core EmptySessionCleanup.candidates：仅 messageCount==0、nil 不算空）→与服务端 emptySessionCount 双口径对账（countsMatch 精确相等才放行，不一致整场不删）→用户确认后逐条围栏删→全量重扫核验分集（verify：gone/remaining）→审计记录 EmptyCleanupAuditRecord 落本机（计划段先落盘、留最近 20 次），管理页尾显上次清理一行摘要。伴生源码未改（端点面全用既有）。
 
 ### §241.3 频道改名（九项⑨）
@@ -12166,24 +10908,23 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 - 既有实现定位：取证提交 7a95fe9（2026-11-13）全量 .ips 收集曾存在，已随其分支 revert；exp/keyboard-repro 分支常驻同形态——全量 .ips 含设备名/用户路径/线程栈，不合隐私门口径，不直接合入。
 - 合入口径（取代全量形态、落 CI 常驻）：Scripts/ci/crash_metadata.py 只提取白名单元数据（捕获时间/进程/bundle id/App 与系统版本/异常类型与信号/终止命名空间与码/故障线程前 8 符号名），字段白名单天然不取设备名/slice_uuid/二进制路径/寄存器/地址/线程名/源文件；全文再过两道正则抹用户名路径与 UUID 形串。workflow 两步：Unit tests 后收集（仓库变量 CRASH_METADATA_COLLECTION=off 可关；.ips 原文只在 runner 临时目录、提取后即删、不出 runner）＋artifact 上传 retention-days: 7 限期。--selftest 以含人名/设备名/UUID 的合成 .ips 实证零漏出。设置内可关一项的 App 侧对应物＝CI 侧仓库变量开关（崩溃报告无 App 运行时收集面，关口在收集侧）。
+
 ## §242 Box API 直连第一包：甩桥＋ai-sessions 退役（2026-11-14；分支 feat/api-direct-a，基线 rel-05039 头 5b8fb68）
 
 **组版收口（0.50.41）**：本线自编 §233 与组版树轻动作 §233 撞号，整节顺延为 **§242**；与 .40 桥收敛在 Box 三客户端的真冲突已按「本线为准」裁决——三客户端整文件取 MCP 直连版（不再走桥管线），其余九客户端保留 BridgeClientBase；伴生 ai-sessions 退役只合码、未部署（随主线另行窗口）。本包代码无 §233 自指。
 
-**背景与目标**：Box 原经 Hermes `/api/box-bridge/*` 中继（box_bridge.py 桥实现），现改 App 直连 Simular Box MCP 服务（`https://mcp.box.simular.ai/mcp`）。本包完成 A1 甩桥（status/screenshot/act/files/shell 五面全改直连）+ A3 ai-sessions 桥退役（Session 分类器去桥判断、oneday_bridge.py 保留 A3 红线项）。
+Box 通过 Simular Box MCP 服务读取状态、操作桌面和访问文件。
 
-**A1 映射表**（桥端点 → MCP 工具）：
+**MCP 工具**
 
-| 原桥端点 | MCP 工具 | 说明 |
+| 功能 | MCP 工具 | 说明 |
 |---------|---------|------|
-| GET /api/box-bridge/status | `box_status` | 状态查询，增强：调 `billing` 取 credits、调 `browser_snapshot` 取 page、缓存 lastKnownPage |
-| POST /api/box-bridge/screenshot | `screenshot` | 截图（max_edge: 1024） |
-| POST /api/box-bridge/act | `computer_act` / `browser_navigate` | 桌面动作 / 浏览器导航 |
-| GET /api/box-bridge/files | `list_dir` | 目录列表（路径校验、500 条上限、resolved 逃逸检查） |
-| GET /api/box-bridge/files/read | `read_file` | 文件读取（行截断检测回退 shell base64、16MB 上限） |
-| POST /api/box-bridge/shell | `shell` | 终端命令（多文本块拼接、本地 32768 字截断、ok 语义修正） |
-
-**凭据接法**（F6）：`CloudComputerViews.swift` 凭据表单 `submit()` 中，当 `connection.provider == "simular_box"` 且验活成功（`credentialPhase` 到 `.verified`）后，写 Keychain `box.mcp.key`（值＝用户填的 apiKey）并调 `BoxMCPClientFactory.reset()` 让新凭据生效。服务端保管流（`submitCredential` 本体）一字不动。
+| 状态 | `box_status` | 状态查询，增强：调 `billing` 取 credits、调 `browser_snapshot` 取 page、缓存 lastKnownPage |
+| 截图 | `screenshot` | 截图（max_edge: 1024） |
+| 桌面与浏览器 | `computer_act` / `browser_navigate` | 桌面动作 / 浏览器导航 |
+| 目录 | `list_dir` | 目录列表（路径校验、500 条上限、resolved 逃逸检查） |
+| 文件内容 | `read_file` | 文件读取（行截断检测回退 shell base64、16MB 上限） |
+| 终端 | `shell` | 终端命令（多文本块拼接、本地 32768 字截断、ok 语义修正） |
 
 **协议修正**（F1-F5）：
 - F1：删除自造 `AnyCodable`，全层改用 `JSONValue`（Sendable 合规、已有正解）
@@ -12192,17 +10933,15 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 - F4：SSE 响应解析——请求头补 `Accept: application/json, text/event-stream`，响应按 `Content-Type` 分流（SSE 按 `data:` 行抽 JSON、按 id 匹配）
 - F5：timeout 生效——每次请求独立设 `URLRequest.timeoutInterval`（截图/状态 30–60、act/shell 90、shell base64 读 120），不再全局 60s 一刀切
 
-**保真逻辑**（F7-F10，对齐 box_bridge.py）：
+**保真逻辑**（F7-F10）：
 - F7 status 保真：credits（调 `billing` 按优先级取 credits_left/creditsLeft/credits/balance，isError 或异常 → creditsNote）、page（running 时调 `browser_snapshot` 解析 `Page: 标题 (url)` 行、失败重试 0.9s）、lastKnownPage（客户端缓存最近确认页面＋时间戳）
 - F8 act 保真：结果无图像块时补调 `screenshot`、summary 取第一段文本的第一行（上限 300 字）
 - F9 files 保真：路径校验（拒绝绝对路径/反斜杠/NUL/空段/`..`）、列表 500 条上限、resolved 路径逃逸检查（必须等于或在 `/workspace` 下）、read_file 行截断标记检测回退 shell base64、16MB 上限
 - F10 shell 保真：多文本块 `\n` 拼接、本地 32768 字截断＋注记行、ok 语义（exitCode 有值时 ok=(exitCode==0)，无值时 ok=true）
 
-**A3 ai-sessions 退役**：`SessionClassification.aiCastSessionPrefix` 红线保留（cast 分类器仍需此前缀），`oneday_bridge.py` 保留红线项（`/api/ai-sessions` 路由＋ `ai_cast` 转发＋ A3 测试），其余桥判断逻辑从分类器删除。
 
 **单测**（F11）：`Tests/OneDayCoreTests/MCPProtocolTests.swift`——请求信封编码（含 F2 params 形状断言）、JSON/SSE 响应解码、SSE data 行抽取与 id 匹配、MCPContent text/image 解码、mcpTexts/mcpStructured/mcpErrorText 三态。
 
-**不许动**：消费方公开 API 签名（status/screenshot/act/list/fileData/run）保持不变。`SessionClassification.aiCastSessionPrefix`、伴生 `oneday_bridge.py`（A3 已验收通过，二轮不许再碰）。版本号。
 
 **静态计数预期**：Core **1950**（1937 基线＋MCP 协议测试 13）、App **136**（零增、只改实现）、UI **4**。版本号保持 0.50.39/167（不发版、只交分支）。
 
@@ -12236,8 +10975,6 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 **一、对话内授权流（P-1–P-6，桥＋App 双侧）**。桥侧（伴生 device_bridge.py，随 1.0.52 部署）：P-1 错误单一契约——MCP 错误体合并结构化字段 `{source, state, blockerLayer, nextAction, resumeToken?}`、权限类文案桥侧中文单源产出、initialize instructions 立话术纪律（只说事实＋指卡片、不写设置教程）、device_status 带 pendingPermission；P-2 分层判门（系统权限→调用开关→未接线）＋permission_ask 伪调用（注册带 agentCall 映射与 permission_ask_v1 能力才启用，旧 App 保持旧行为但结构化＋中文）；P-4 挂起账 permission-parks.json（0600、TTL 24h、token 单次消费）＋POST /device/resume（派发前等工具重新 offered 最多 5s、写调用保留原 idempotencyKey）；P-5 同步层升格——副本空/permission_revoked 的真卡点是权限时一律 park＋permission_required（kind=sync），纯未同步才回 sync_copy_empty＋blockerLayer:"sync"；停好车后经 permission_notice 捎信让 App 出卡（已拒绝/开关层没有 ask 机会的那半）。App 侧：Core DevicePermissionFlow（卡模型/状态机/ask·notice 解析/resume 分型/结果摘要，纯函数＋单测）；DevicePermissionCoordinator（卡持久化、24h 过期、primer→允许才发那一次系统请求（铁律：已决定态不重走请求回调）、答复先回桥后刷新（刷新会取消轮询环）、去设置回前台 checkResumes 自动续办、开关层「打开并继续」、同步类续办前先补同步 origin=.chat）；ChatPermissionZone 挂聊天流末尾（呈现拼装不写消息，与 §165 审批卡同先例——设备通道无 Hermes 会话归属字段，不做 state.db 时间相关锚定，避免装置化）；resume 结果落卡面摘要、不伪造消息注入原会话；P-6 设置面退管理定位（总览页删教程长文、加「等你确认」只读镜像区；健康/家庭死行按用户 2026-11-14 拍板留行等上架）；G9 分发器判门逐调现读（弃注册快照、通知件保留异步现读）。
 
-**二、一把密码统一**。实查三路：网页端/面板已于 1.0.33 同源（web-login 校面板密码、服务器内换 dashboard cookie）；只剩 App 直连 9119 部署密码。本包改：HermesClient.login 改打 POST /api/companion/web-login（401/403→loginRejected 文案改同一把口径、429→新分型 loginRateLimited）；登录链去账号（协议/AppState 改 password＋apiKey＋baseURL 三件套、成功顺手删退役键 auth.username、ConnectView 账号字段退役）。**迁移事实**：存量机上旧存的 9119 部署密码升级后首次静默重登会失败一次（sessionExpired），用户重输一次面板密码即恢复——属预期，不做双路兼容（不许装置化）。9119 /auth/password-login 服务端不动（面板自身登录仍用）。
-
 **三、审批规则归位（九项⑦）**。HubApprovalRulesView→ApprovalRulesView 迁入设置页「偏好与权限→审批规则」（SettingsCatalog 新条目＋AgentRoute.approvalRules＋设置页目的地，共享 sharedHubStore 同源同撤销路、未就绪四态如实呈现）；台账首节临时规则面撤下、只留审批记录（条目与详情即记录入口）；聊天卡撤销指路文案改设置页口径。
 
 **静态计数预期**：Core **2016**（2008＋DevicePermissionFlowTests 8）；App **147 通过＋5 skipped**（零新增、只改实现与接线）；UI **8**。i18n：3082 键（＋56 新键、－2 死键）×三语、validate 通过。伴生：device_bridge/device_sync 自测全绿后随 1.0.52 部署（只同步 device_bridge.py 一件）。
@@ -12248,23 +10985,9 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 - **二轮 run 43583348160 §190 终判绿（带 §184 在案登记）**：Build/Package/Upload IPA 全 success；**断言失败 0 条、failed 用例 0 条**；Core **2016/2016** 与 §244 预期精确对账（2008＋新测 8）；App **149 通过＋5 skipped（PresentationLayerScenarios 五条存量）＋5 条 started 无终局**，方法全集 159 与 .41 轮一致（其 7 条无终局里 GoalQuote 等本轮已通过）；UI **8/8**；MATRIX/HUB-LAYOUT/顶簇 VERDICT 三连 PASS。无终局 5 条＝§184 长期在案 2 条（testKeyboardUpMovesComposerOnlyDockStays、testBridgeTapToOpenReachesFullTravel）＋本轮新截断 3 条登记在案（testMarkPendingSendRetainsEntryOnDisk、testBarGrowth_topRisesBottomPinned、testAnchorRegistersAncestorScrollView，均与本包 diff 零交集、属宿主重启截断签名）。
 - **伴生部署未执行**：生产现行 1.0.52（审批卡对齐线同日已叠层部署）；本包 device_bridge.py 目标版本顺延 **1.0.53**。分身侧三路通道皆断（bt-ssh 助手不在本 VM、保险库取钥走浏览器路线分身不可用；宝塔 API 的 IP 白名单拒本 VM 出口；腾讯云凭据下无此机实例），部署配方与回滚基线已整册留交卷报告 §七，主线持钥后照 1.0.52 叠层法执行。桥未到前新版 App 的 ask/notice/resume 渐进兼容、不破链。
 
-## §245 审批卡对齐包：防呆合成＋工具图标＋C-5 锚点写死（2026-11-14；分支 feat/approval-card-align，基线 rel-05039@39532cc；自编号 §234，组版顺延为 §245（§232–§244 已被在先各线占用））
+## §245 审批卡的状态
 
-**定版口径（用户拍板，不可偏离）**：①审批卡长在聊天消息流里（§165 物化＋§128/§155 已落地，本节只补齐形态与防呆，不新建第二套卡）；②枢纽只记录、不能审批（§155/§217 已落地，本节亲验复核无裁决入口残留）；③C-5 锚点收敛——服务端一次写死、App 只读；④红线五类（对外发送/删数据/凭据支付/生产配置/二清）审批范围不动（write-gate 只管 memory/skills 写入，本桥不承载红线类，本节零触碰）。
-
-**卡面形态（三档与图标）**：三档口径＝0.36.21 用户亲批文案（批准／总是允许这一类／驳回，即定版「允许一次／总是允许此类／拒绝」的本产品形态——「此站点」不合本产品规则键＝子系统＋来源，保留在案口径）。本节补上参照卡唯一缺项：**工具图标**——Core `ApprovalCardSpec.toolIconName` 单源映射（memory→brain、skills→puzzlepiece.extension，与全 App 既有同名符号同源；unknown→questionmark.circle），卡面行首呈现；金测钉三值。
-
-**防呆合成一套（本节主活）**：伴生 1.0.29 已出两路结构化原因，此前 App 两路都不消费、呈现分裂（批不了的死单照给必败批准钮；裁决失败只给泛化红字「请重新打开改动核对后再试」——确定性失败时纯属误导，生产个案 id 62927061 技能简介 82 字超 60 预算）。定版＝「原因上卡面」一条通道、两个时点：①**裁决前** `blocked_reason`（记录字段）：卡面出警告行「这条无法批准：<原因>」，动作栈收为只剩驳回一档（Core `actionStack(canDecide:blocked:)` 单源）；store 层 decide/decideAlways 同加防呆守卫（批准路径不开口、不建规则）。②**裁决后** `failure_reason`（decide 回执字段）：success=false 时 cardNotes 直出「裁决未生效：<原因>」替代泛化文案，无原因时保留泛化文案。模型两侧（`WriteGateRecord.blockedReason`／`WriteGateDecisionResponse.failureReason`）解码空白归一化为 nil，与上游 `_clean_reason` 同口径。i18n 新增 2 键（Localizable 3022→3024，validate_i18n 三语通过）。
-
-**C-5 锚点写死（伴生侧）**：旧形态＝桥 `_AnchorResolver` 每次出口请求重扫 state.db 重算锚（相关性输入随会话活动漂移，同一记录两次轮询可得不同锚/丢锚），App 物化冻结与导航现读两处消费可不一致——双侧双实现（复杂化审计 C-5）。收敛＝桥加**写死账本** `write-gate/anchors.json`（键 `<subsystem>:<id>`）：记录首次出口时算定并落盘，此后 pending 列表/详情、decisions 三出口只读回放同一值、终身不变；结论只在有据时落账（origin=oneday_app 的 T0 无锚为确定性结论；其余结论要求本次计算时 state.db 可达——库不可达得的空锚不落账，记录待库恢复后仍可挣得锚）；账本读写故障不阻断出口（最坏退化为旧行为）。App 侧零算法改动：契约注释改注单源语义（`WriteGateAnchor`/`ApprovalAnchor` 头注），plan/rowState/导航只消费记录自带锚、不做时序推导——与旧桥天然兼容（旧桥无账本时行为不变）。
-
-**枢纽只记录复核（无代码差距）**：枢纽审批面＝工作台账记录制（待批：问句/说明＋查看改动只读＋查看原对话；已决：记录＋查看原对话），全仓裁决调用只在聊天卡链（`ChatApprovalCards` → `store.decide/decideAlways`）；枢纽规则管理（建/撤「总是允许」规则）是设置面既有功能、本节不动。
-
-**验证**：App 金测新增 4 个用例（Spec 防呆栈＋图标映射、模型解码两组含空白归一与旧回执兼容）；伴生新自测 `write_gate_anchor_ledger_selftest` 10 条（首算落盘→输入漂移→回放不变→decisions 同锚→oneday_app 空锚落账→无库不落账→库到挣锚），write-gate 四套合计 56 条全绿（rules 22/anchor 13/blocked 11/ledger 10 中 ledger 为新增）。CI 与伴生部署见交卷报告 approval-card-align-report-20261114.md。
-
-### §245.1 CI 判读（2026-11-14 回填）
-
-首轮 run **43572887421**：Core **1941/0**（1937 基线＋本包新测 4，精确对账）、App 125 passed＋5 skipped＋0 failed 之外，边缘探针 `testEdgeEffectAttributionProbe` 出 3 条像素量测断言失败（浅色坞下沿 6>4、深色舱区 35>3、深色坞下沿 18>8）——同代码在 0.50.39 组版轮该探针 passed、本包 diff 与被测渲染路径零交集，疑材质快照竞态。重跑 run **43575447612 §190 终判绿（带 §184 在案登记）**：Build／Package／Upload success；**断言失败 0、failed 用例 0**；Core **1941/0**；App **125 passed＋5 skipped**、测试步名义 failure 仅由 **8 起宿主重启**（§184 在案签名）构成；UI **4/0**；边缘探针 **passed（26.710s）**——首轮失败定性为渲染 flake、如实登记、不宣称已修（探针本体属 §226 维护面，本包不动）；MATRIX／HUB-LAYOUT／顶簇 VERDICT 全 PASS。本包 4 条新测两轮全数 passed 亲验。未合 main、未打 tag；伴生 1.0.52 已部署（账本生产实证见交卷报告 §五）。
+等待决定的请求按原会话和请求标识显示。已过期、已处理或执行代次不符的请求不能重复提交。重连时按 §87 核对待处理项。
 
 ## §246 0.50.42 两包正式组版（2026-11-14；分支 rel-05042，基线 rel-05041@7cb8e26）
 
@@ -12292,7 +11015,7 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 |---|---|---|---|---|
 | SM-1 | ChatView 发送舱圆盘键 发送↑↔停止■ `.contentTransition(.symbolEffect(.replace))` | 变形 | 白名单变形类第 1 项 | 已登记·有效 |
 | SM-2 | Design CopyButton 复制 doc.on.doc↔对勾 `.contentTransition(.symbolEffect(.replace))` | 一次性反馈 | 白名单「复制成功」位（LORD 类位置、原生形变占位实现，与 §14 条 10 同体） | 已登记·有效 |
-| SM-3 | ReasoningBlock 思考块 chevron 上下翻转 `.contentTransition(.symbolEffect(.replace))` | 状态指示 | **不在 2026-11-09 白名单内**（展开/收起状态语义形变；形态合 2026-11-08 规矩①两态形变、当年未入册属登记遗漏） | 已登记·**转正**（2026-11-14 UI 台账批复核同意主线推荐「保留并转正登记」，ui-ledger-dark-report-20261114.md 第八节；0.50.44 组版落登记转正，见 §254） |
+| SM-3 | 思考展开方向 | 状态指示 | 标题指示展开或收起状态 | 见[思考阅读规则](spec/03-segmentation.md) |
 
 **白名单未落账（无代码接入点、不入登记册，账在本节）**：侧栏开↔关变形（未落）、消息语音播放↔暂停变形（未落，粗查无 play/pause 字形切换面）、LORD 本体三点——点赞/收藏成功/连接成功（lottie-ios 依赖与 JSON 资产均未引进；署名行「Icons by Lordicon」已在设置页 SettingsSupportViews:323 先行在位）。未落项的施工另行立项，不在本包范围。
 
@@ -12332,7 +11055,6 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 - **一轮 run 43587014848**：Build 真红 1 条——SymbolMotionRegistry 静态表 Swift 6 并发安全（SymbolMotionSite 未 Sendable），登记核查步已先行通过；修一（fdcf611 后续提交：三类型补 Sendable）。
 - **二轮 run 43587405611**：Build 真红 1 条——同族问题上一层：ZoomSourceRegistry.shared 静态单例要求类 Sendable；修二（状态全经 NSLock 串行、标 @unchecked Sendable 并注明依据）。
-- **三轮 run 43588172166（定版头）终判绿（带 §184 登记）**：步序——登记核查 success／Build success／Unit tests 名义 failure（红源 §184）／Package success／Upload success。**断言失败 0、failed 用例 0**；**Core 2012/2012**（rel-05041 基线 2008＋本包 ZoomTransitionPolicyTests 4 法，逐条 passed、精确对账）；App 159 启动唯一值＝148 过＋5 skipped＋6 无终局（另 1 法未及启动、全集 160 与 .41 口径一致）——6 条无终局全为 §184 在案名单（testKeyboardUpMovesComposerOnlyDockStays、testBridgeTapToOpenReachesFullTravel、testBarGrowth_topRisesBottomPinned、ChatReliabilityOfflineTests.testMarkPendingSendRetainsEntryOnDisk、EdgeEffectRegistrationTests.testAnchorRegistersAncestorScrollView、TraceEchoMaterializationAppTests.testFailedTraceMaterializesWithErrorSnapshot），与本包 diff 零交集；**UI 8/8**；HUB-LAYOUT-VERDICT＝PASS、MATRIX-VERDICT＝PASS、边缘探针 violations＝0；宿主重启 7 起按 §184 登记不判红。
 - **节号撞车注（0.50.43 组版收口）**：本包施工期间 rel-05042 组版已将审批卡对齐编为 §245、组版节 §246（0.50.42 已交付）——本包原 §245 与之撞号，本组版合入时整节顺延为 **§247**，代码自指（§247.1/§247.2/§247.3）同步改讫。
 
 ## §248 触感定版包：发送 impact＋抽屉手势吸附两缺口补齐（2026-11-14；分支 feat/haptics-final@9beec83，基线 rel-05041@7cb8e26；本包未自占节号，0.50.43 组版编为 §248；全档＝oneday-design-review/haptics-final-report-20261114.md）
@@ -12352,8 +11074,6 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 **静态计数对账**：Core 测试方法 2024＝.42 基线 2020＋动效 ZoomTransitionPolicyTests 4；App 166＝160＋触感 HapticsMatrixTests 4＋C-13 DemoFreezeGuardTests 2；UI 8 持平；i18n 3084 键与 .42 精确一致（三包零新键）。版号 0.50.43／171 五处同改（Project.swift 四处＋SettingsSupportViews full/hero），0.50.42 代码面残留 0。本版零服务端动作。未合 main、未打 tag。
 
 ### §249.1 CI 判读（2026-11-14 回填）——**§190 终判绿（带 §184 在案登记）**
-
-单轮 run **43592969855**（头 3829e2b；先行一轮 43591095003 在装配头 78790c1 起跑后因 C-13 加车换头取消、结果作废不采）：登记核查／Build／Package／Upload IPA 全 success；**断言失败 0 条、failed 用例 0 条**；Core **2024/2024** 与静态预期精确对账（2020＋动效 Zoom 4，三包新测逐条亲验 passed：ZoomTransitionPolicyTests 4/4、HapticsMatrixTests 4/4、DemoFreezeGuardTests 2/2）；全集唯一启动 2197＝Core 2024＋App 165＋UI 8，其中 App passed 154＋skipped 5（存量 PresentationLayerScenarios）＋**6 条 started 无终局**，静态 166 中另 1 名 `testMCPServer` 系 FailingHermesClient 桩 helper（非用例、基线计数同含此伪名，口径一致）；UI **8/8**；HUB-LAYOUT-VERDICT=PASS、MATRIX／顶簇 VERDICT PASS、边缘探针 violations=0。测试步名义 failure 仅由 **7 起宿主重启**（§184 签名，近轮 4–8 在案带宽内）构成。无终局 6 条全数在案登记、与三包 diff 零交集：testKeyboardUpMovesComposerOnlyDockStays、testBridgeTapToOpenReachesFullTravel（§184 长期在案）、testMarkPendingSendRetainsEntryOnDisk、testBarGrowth_topRisesBottomPinned、testAnchorRegistersAncestorScrollView（§244.1 等已登记）、testFailedTraceMaterializesWithErrorSnapshot（§236.1 已登记）——无新名字，不判红。IPA 亲验：12,785,797 字节、md5 `b34b440aec8229122403dc7832741b8a`、Info.plist＝0.50.43／171／site.didichou.oneday。IPA 在 ~/workspace/your_files/oneday-v0.50.43/。未合 main、未打 tag。
 
 ## §250 C-13 Demo 客户端接口面冻结（2026-11-14；分支 chore/demo-freeze，基线 rel-05041@7cb8e26；本包未自占节号，0.50.43 组版编为 §250；全档＝oneday-design-review/c13-demo-freeze-report-20261114.md）
 
@@ -12380,9 +11100,8 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 ### §251.1 CI 判读（2026-11-14 回填；分支头 442d188）
 
-五轮收官：前四轮红在 Swift 6 并发隔离（View 静态映射的 MainActor 隔离→纯函数 nonisolated 化；NSLock 不许跨挂起点→锁收进同步函数；NSAttributedString 跨任务边界→`LayoutAttributedBox` 装箱过界）——全是新代码的隔离形态问题、无逻辑改动。终判读轮 run **43590926421**：Build 过；Core **2016/2016**（基线 2008＋新增 8，精确对账）；App 逐条点名 **passed 155＋skipped 5、断言失败 0**，本包新增 7 条全过（语料 6 组×三宽对拍 |Δ|≤1.0 全过、16 万字巨串对拍一致、并发确定性、三 worker 不串行、服务组装/缓存命中、账本落账 3/3 一致、记账同步段 <0.1s）；UI **8/8**，几何/顶簇 VERDICT=PASS×3。测试步名义 failure＝App 会话内 7 起宿主重启（§184 在案签名，与 0.50.42 交付轮同），6 条既有测试只有 started 无终局被列名（名单见报告 §四），按 §190 判读**实质绿**。App passed 较基线 147 的差额 +8：7 条本包新增，余 1 条为基线轮无终局口径差（登记、不硬凑）。
-
 **节号顺延注记**：本节在本分支编号 §245；0.50.44 组版顺延为 **§251**（§245＝审批卡节、§246–§250 已被 0.50.42/0.50.43 各节占用），文内与代码自指已同步改。
+
 ## §252 UI 整改台账余项＋深色专项 D1–D9（2026-11-14；分支 feat/ui-ledger-dark@7ecc90b，基线 rel-05041@7cb8e26；本包未自占节号，0.50.44 组版编为 §252；全档＝oneday-design-review/ui-ledger-dark-report-20261114.md）
 
 **范围**：UI 整改台账余项收编＋深色专项 D1–D9 代码层销账。落码：新增分区外距令牌 `sectionOuterSpacing`（Palette，组节奏上 28 定版值收编）；组顶距/页末外距 28 字面量 38 处/14 文件收编令牌（值不变）；C5 微距字面量复发 8 处收编（值不变）；C15 服务器连接卡图标砖圆角 8→radiusTile 9；美化标尺 V1——ConnectView 状态球圆角 21→containerCorner 23（§247.3 梯队口径）；钉测 SectionOuterSpacingTests +2 法。除两处圆角归族（+1pt/+2pt，独立提交可摘）外全部值不变。
@@ -12440,9 +11159,9 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 **指定收口小改**：SM-3 思考块 chevron 登记转正（组版层落，收口提交另立）：登记册 SymbolMotionRegistry SM-3 状态 legacyPendingRuling→registered＋§247.1 表行注记同步；依据＝UI 台账批复核同意主线推荐（ui-ledger-dark-report-20261114.md 第八节）；只动登记文字、零行为代码改动，check_symbol_motion.py 自检＋全仓核查仍绿。
 
 **静态计数对账**：Core 测试方法 **2034**＝0.50.43 基线 2024＋换代包 2 新增 8（LayoutProductTests）＋UI 批新增 2（SectionOuterSpacingTests）＋身份包净 0（AgentProfileTests 26→30、AgentAvatarChoiceTests −9 退役删除、HubSoulTests 12→17）；App **173**＝166＋换代包 2 新增 7（LayoutProductPoolTests），身份包/UI 批 App 测试零增减；UI 8 持平；i18n **3191 键**（3084＋107，与 xcstrings 合并实数逐项一致）。版号 0.50.44／172 五处同改（Project.swift 四处＋SettingsSupportViews full/hero），0.50.43 代码面残留 0。本版零服务端动作（身份包写穿端点全在产、伴生零改动）。未合 main、未打 tag。
+
 ### §254.1 CI 判读（2026-11-14 回填）——**§190 终判绿（带 §184 在案登记）**
 
-单轮 run **43596063872**（头 5163381）：符号动效登记核查（SM-3 转正后仍绿）／Build／Package／Upload IPA 全 success；**断言失败 0 条、failed 用例 0 条**。Core 启动 **2034** 与静态预期精确对账（2024＋换代包 2 新增 8＋UI 批新增 2＋身份包净 0），bundle 汇总 Executed 2034、0 failures；三包新测逐条亲验 passed 在位：LayoutProductTests 8/8、LayoutProductPoolTests 7/7、SectionOuterSpacingTests 2/2、HubSoulTests 17/17。App 启动 172（静态 173 含 testMCPServer 桩 helper 伪名 1 名，与 0.50.43 口径一致）＝passed 161＋skipped 5（存量 PresentationLayerScenarios）＋6 条 started 无终局；UI **8/8**；MATRIX／HUB-LAYOUT／顶簇 VERDICT 三连 PASS、violations＝0。测试步名义 failure 仅由 **7 起宿主重启**（§184 签名「Restarting after unexpected exit, crash, or test timeout」，近轮在案带宽内）构成。无终局 7 条与三包 diff 对账：App 6 条与 0.50.43 轮名单逐条相同、全数在案登记（testKeyboardUpMovesComposerOnlyDockStays、testBridgeTapToOpenReachesFullTravel＝§184 老登记；testMarkPendingSendRetainsEntryOnDisk、testBarGrowth_topRisesBottomPinned＝§184 已登记；testGoalQuoteRoundTripsThroughEntry＝§243.1 已登记；testFailedTraceMaterializesWithErrorSnapshot＝§236.1 已登记）；Core 1 条 WholeMessagePathTests.testSurroundingWhitespaceTolerated 为 §184 同签名**新受害者**（与三包 diff 零交集、上一版 Core 全过名单在位），本节登记在案——不判红。IPA 亲验：12,870,954 字节、md5 `dd4ce824c739097847122765a70e859b`、Info.plist＝0.50.44／172／site.didichou.oneday。IPA 在 ~/workspace/your_files/oneday-v0.50.44/。未合 main、未打 tag。
 ## §255 目标尾巴包（GD-3 简报细项＋GD-2 未归类任务归组读面，2026-11-14；分支 feat/goals-tail，基线 rel-05041@7cb8e26；本节原自编号 §245、分支内顺延 §247，0.50.45 组版顺延为 §255）
 
 **出处**：GD-3 细项＝goals-page-gap-audit-20261114.md 差距表#6＋three-pages-spec-rev2-20261111.md §3（简报＝信件形：列表行摘要化、信纸排版、短注口径）；GD-2＝three-pages-muse-parity-20261111.md §三调和读法＋§四 GD-2 行（审计 K-4）。伴生改动只落码＋自测、**部署留主线窗口**（App 新读面在伴生部署前如实落空/404 静默，不假造数据）。
@@ -12491,9 +11210,7 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 
 ### §256.4 B4/B5 表格转码＋媒体 rendition（伴生补独立端点、oneday 桥退役）
 
-- 能力边界实证：Hermes 0.23.0 `/api/files*` 只收 path 回原文件、无转码；`/api/media` 只回整图 data URL、无缩放 rendition——无原生 API，按总纲在伴生补：新独立模块 `modules/fileproc_bridge.py`（supervisor 托管 id=fileproc、端口 8651、钥 FILEPROC_BRIDGE_KEY），两端点实现与错误契约（§125 转码值口径/500 行上限/敏感名 403/大小 413/422 分型；§138 三档尺寸/缓存键/单飞/内存护栏/ETag）与 oneday 桥逐字平移，路径与回执不变、只换前缀 /api/fileproc-bridge（nginx 新 location 与既有桥前缀同式：auth_request 验登录钥＋换桥钥）。
-- oneday 桥侧两端点退役（路由摘除回 404），实现段 oneday_seg_files.py 删除；敏感名判定随唯一剩余消费方（deliveries 路径校验）迁 oneday_seg_delivery。自测随迁改名 fileproc_bridge_*_selftest（转码 20/20 本地全过；rendition 路径/鉴权项全过、生成项本地进程内实证通过——HTTP 层在本机被内存护栏 503 拦截系宿主内存 86%>85% 的设计行为，与旧桥同码同判）。
-- deliveries thumb/cover 是登记时快照（oneday 自有生成、与 rendition 机器无关），登记保留不动。
+- 文件预览和下载使用当前目录票据或工作区路径，见 §146。
 - App 侧：新增 FilesProcClient（同基座、换前缀），OneDayBridgeClient.spreadsheet/rendition 改委托（签名与状态码分型口径不变），调用方（FileOpenView/FileThumbnailStore/DeliverablesView）零改；oneday 前缀下两路径 App 调用清零（grep 实证）。
 
 ### §256.5 B6 频道 QR（只登记）
@@ -12508,7 +11225,6 @@ run **43571630543**（workflow_dispatch @ feat/liqian-lessons）**§190 终判�
 - **四轮 run 43595852269**（同 head 复跑）：**断言失败 0 条**——三轮失败的探针用例本轮 passed（24.8 秒，抖动定案关闭）；Core 2025／2025、App 147 ended 全 passed、UI 8／8；测试步名义 failure 仅宿主重启截断（started 无终局行，§184 签名）。
 - **两轮并集对账**：Core 2025 全绿两轮一致；App 全部用例至少一轮 passed、无一轮内容性失败留存；UI 8／8 两轮一致。终判绿。
 **节号顺延注记**：本节在本分支编号 §245；main 侧 0.50.42 已定 §245＝审批卡节、§256＝组版节——组版合入时本节顺延改号（预计 §247），文内 §245 引用一并改。
-
 
 ## §257 会话页换代包 3·承载层（2026-11-14；分支 feat/chat-gen3，基线 feat/chat-gen2@cf14508；全档＝oneday-design-review/chat-gen3-report-20261114.md）
 
@@ -12601,30 +11317,10 @@ run 43602076559：名义 failure 仅 §184。实数：断言失败 **0**（全�
 **CI 判读（2026-11-15 回填）**：两轮 workflow_dispatch。首轮 run 43650781042：Core 2081/2081、UI 8/8；新测 3 条中样式断言与源码守护通过，登记链 1 条红——断言错在自家测试装配（顶宿主 `edge=.top` 在其 viewDidLoad 才设、裸实例化未加载读到 rawValue 0；绑定断言本身通过），测试修正提交 fba915b（顶宿主改真入窗口装配）。次轮 run 43653896004：**新测 3 条全过**、Core 2081/2081 失败 0、本线零断言失败。整轮仍红的构成与本线零交集：§184 六条常客无终局（本分支基线早于 §184 专项修、宿主重启 7 次，登记在案）＋ DrawerRowContextMenuTests 1 条真断言红（菜单外点击等待超时；首轮同产品代码下 UI 8/8 全过、43611787229 亦曾同红，属间歇、归其自家线复核）。按 §190 口径本线判绿：改动面（承载样式/登记/装配点）全数实证通过。
 
 
-## §263 会话页换代包 4·流式增量＋直播区收编（2026-11-14；分支 feat/chat-gen4，基线 feat/chat-gen3@f44b47b；本节在 gen4 分支编号 §247，0.50.48 组版顺延为 §263；全档＝oneday-design-review/chat-gen4-report-20261114.md）
+## §263 流式增量与分段
 
-**范围**（蓝图 §1.4＋§2 包 4）：流式条目入承载行集、块级增量产物、TokenFlow 全文 arrange 退役、落定不换装；直播区条目（思考/工具）逐项成行原位更新；StreamPublishGate 消费端切到新承载。不动：跟随门控判定、发布闸节拍、落定后条目形态（与包 3 助手消息同一行内容构建）、几何冻结数、§194 键盘机制、两 GuideHost 承载。行高口径按主线裁定（包 3 登记待裁已裁）：产物估算起步＋量实回填覆盖同 key 估算、量实不落盘（WWDC19 estimated 同构）；蓝图 §1.3「产物唯一权威、量测不许回流」红线就此作废、不回退。
+每一轮的正文、思考、工具、引导消息与可见附件依[气泡与思考](spec/03-segmentation.md)排序和分段。主聊、旁聊以及重新进入会话后的历史使用相同规则。
 
-**落点**：
-- **Core `StreamingBlockProduct.swift`**：块切分 `StreamingBlockSegmenter`（以 MarkdownParser 块序列为唯一结构源；每块产规范源文本——渲染等价重构、只作内容身份与闭合前缀拼装两用；代码块规范源不带闭合围栏、拼前缀时补齐，围栏闭合的那一拍块身份不变）；块产物身份 `StreamingBlockIdentity`（块内容派生确定性条目 id→复用包 2 产物通道，不另立缓存/量测池；闭合块跨拍跨条目同键命中，单拍新增量测只剩尾块）；组合账 `StreamingComposition`（与落定行同一 ChatRowHeightModel 输入口径，文本块产物未齐整行回暂定、不拿半截总高冒充）；行身份 `StreamingRowIdentity`（流式行以本轮用户条目 id 为键）＋落定映射 `StreamingSettleMap`（首占规则）；呈现开关 `ChatStreamingFeature`（键 `chat.streaming.gen4`，**缺省 true**＝新路、显式 false 回旧路；设置页实验组同键开关，回滚口、包 6 清理）。
-- **App `StreamingBlockText.swift`**：闭合块前缀走 MarkdownText（落定同路渲染）＋尾块走 StreamingText（TokenFlow 仅剩尾块尺度；段间 spacingSM 与 MarkdownText 内部段距同值，衔接不跳距）。
-- **App `ChatListCarrier.swift`**：行加留高旗 `keepsMeasuredHeightOnVersionChange`（缺省 false）；apply() 量实过滤改重建式——版本变但新行带旗时量实移交新版本（落定帧行高按流式期量实连续、托管重测后回填纠偏），其余行包 3 口径不变。
-- **App `ChatView.swift`**：carrierRows() 直播区由单行不透明 "live-zone" 改逐项成行（思考/单工具/工具组各自成行、版本指纹各自跟随、内容构建与 liveZone 对应分支同构；liveZone 本体保留给旧承载）；流式行＝行键取账本在飞轮用户条目 id、新路估算走块产物组合、发布拍 onChange 内催产缺产物块（StreamPublishGate 消费端切换落点；闸与跟随判定零改）；落定在 applySettledTurn 建助手条目处登记映射，条目行命中映射时沿用流式行键＋带留高旗（落定不换装）；gen4 开关关时流式行回 streamingBubble 旧形态＋120 估算。
-- **App `SettingsView.swift`**：实验组加「流式增量呈现」开关（同键、缺省开）。
-
-**范围登记**（如实）：落定不换装只覆盖正文流式条目（D2 高度突变主体）；工具卡直播期已逐卡成行原位更新、落定按既有条目物化（键面不做映射，维持登记）；包 3 报告 §七登记的 diffable 化/GuideHost 子 VC 化/§195 退役不在本包范围（简报已定死只做 §1.4）。
-
-**验收**：Core 新测（切块分类/规范源/尾块与闭合前缀/**冻结性**——追加生长下闭合块 kind/源/派生 id 恒不变、**单拍成本可验设计**——约 40 拍生长模拟中每拍新身份 ≤2 且闭合身份只增不灭、表格尾部重分类只动尾块、闭合前缀重解析往返、组合账、开关缺省、映射首占）；App 新测（承载留高旗：带旗落定帧高连续＋重测纠偏、无旗版本变回估算）。真机 D 组全项归主线窗口（清单在报告 §五）；Instruments 以成本单测代偿并登记（报告 §二/§五）。
-
-### §263.1 CI 判读（2026-11-14 回填至四轮；终判待补）
-
-一轮（43602488358）Core 测试编译失败（本包测试 LayoutStyleKey 构造口径误写、一行修正）；二轮（43603461195）**Core 2044/2044**（基线 2033＋新增 11 精确对账）、UI 8/8，唯一失败为本包新 App 测试的宿主形态问题（窗口不布局致承载宽度恒 0），三轮（43606759313）以离屏直驱＋inset 同步泵重写后 **ChatCarrierSettleCarryTests passed、App 套件 passed**，全场唯一红为 UI 抽屉长按菜单等待超时（与本包无交集、同期热修线轮次全过，判既有 flake 登记）；四轮（43609551093）追加验收裁定：发布闸装配逐字保真 passed、呈现装配标题行保真以预期内实锤失败复现丢字（§九、run 转储与用户截图同形），守卫修复已落码、五轮（43612193816）已派发——终判与热修（fix/gen3-scroll-reentrancy）拣入后的终轮判读，因 GitHub 账号级 API 限流（403）暂阻，恢复后补跑回填。追加落点：Core `VisualRules.swift` prettyWrap 定界符守卫（§九 .3）与 `StreamingAssemblyFidelityTests` 3 条（闸保真/呈现保真/整形守卫），终轮预计 Core 2047。
-
-**五轮补读终局（2026-11-15 补读 run 43612193816，头 bcf16cf）**：completed / failure，exit 65——Build ✓、**Core 2047/2047**（0 failures，2044＋守卫回归 3 精确对账）、**UI 8/8**、全场断言失败 0。格式保真回归 3 条**全部 passed**（闸保真／呈现保真／整形守卫）。但 App 测试宿主 SwiftData 致命崩溃（`BackingData.swift:835`，UTC 16:28:33）打断 8 条测试无判词，含本包自有 `ChatCarrierSettleCarryTests` 2 条（三轮已 passed，本轮被打断）与 `DeleteCloseoutTests.testApplyLeavesUnboundThreadsAlone`，其余 5 条为 §184 常客。**五轮本身未终判绿**；热修拣入＋终轮 CI 仍待包 4 线后续。
-
-**终轮补读（2026-11-15，run 43656926502，头 41bbcae＝7b2b674＋反向拣入 §184 四提交＋§259 热修两提交）**：completed / failure（** TEST FAILED **）。Build ✓；**Core 2047/2047**（0 failures，2044＋保真 3 精确对账）；**UI 8/8**（OneDayUITests passed）；保真回归 3 条全 passed；热修 `ChatListCarrierReentrancyTests` 3/3 passed；§184 `SwiftDataHostLifetimeTests` 3/3 passed，宿主重启全场仅 **1** 次（`testFailedTraceMaterializesWithErrorSnapshot` 余崩打断、无判词——§184 已定性孤立项、只登记不判本包）；`PresentationLayerScenarios` 5 条 skipped（设计内）。**真红 2 条＝本包自有 `ChatCarrierSettleCarryTests` 2/2 failed**（4 处断言：期望量实高 180／260、实得估算 100／90，连首条基线量实断言即败）——三轮在热修前承载上 passed、五轮被宿主崩溃打断，本轮在拣入 §259 后首得终局即红：§259 落定拍合并调度（量测／materialize 延后一拍）与本测试三轮的离屏同步泵驱动口径相冲，量实未在断言前落定。**终判：未绿**——待主线裁定修法（测试驱动补落定拍泵 vs 承载量测时序），不在本线擅改。另 `EdgeEffectProbeTests.testEdgeEffectAttributionProbe` 失败为 §257.1 既有抖动签名（"6"＞"4"、617 行），登记不判本包。
-
-**节号顺延注记**：本节在本分支编号 §247；0.50.48 组版顺延为 **§263**（rel 线已用至 §262），文内与代码自指保留分支编号 §247、组版侧引用以 §263 为准。
 ## §264 0.50.48 组版（2026-11-15；分支 rel-05048，基线 rel-05047@cb30f49）
 
 **装车两件**：①换代包 4 本体增量（feat/chat-gen4，只取包 4 增量、避开包2/包3 分叉）——54584d8 主提交＋0a1cbbc/5bcac51 CI 修＋9fa0a04/a95a972 保真追加＋bcf16cf/7b2b674/0b4c9a6 判读回填＋1e5ab37 SettleCarry 驱动对齐，共 9 提交 cherry-pick。§184 四提交与 §259 热修两提交经 patch-id 核对（非 DESIGN 部分与 rel 侧拣入件逐一同值）跳过。冲突处置：代码面（ChatView／ChatListCarrier／SettingsView）全数自动合入、共存实查通过（gen4 块级呈现＋§260 spacingM 喂入＋边缘句柄＋留高旗同在）；DESIGN 冲突四处亲解——§247 节顺延为 **§263**（见该节注记），另 54584d8 的一处 DESIGN hunk 误入 §258 段内，组版收口提交已清除误入段并将终轮判读归位 §263.1（§258／§259／§262 与 rel-05047 逐字一致已验）。新文件 5 件与 gen4 尖端字节一致已验。②A6 英文设置页修（fix/settings-sheet-en-locale）——整链 5 提交拣入（探针 5b38b58 加→759859a 删净、回归测试 ff0e895＋7e4accf 定稿、修法 0281599），净效果与判绿分支尖端一致（回归测试文件字节一致、A6PROBE 零残留已验）；只取任务书所列 1744bd3＋84457ef 两提交会落入测试定稿前版本，故整链拣入并在此记账。
@@ -12653,14 +11349,9 @@ run 43605556552（头 2ad3e09）：名义 failure 仅 §184。实数：断言失
 
 ## §266 连接器面门面化（2026-11-14；分支 feat/connectors-facade，基线 rel-05045@2f3ce5b；待办总表第 69 条／拼装普查收口序第 4；本节原自编号 §259，组版 0.50.49 顺延为 §266）
 
-**定性**：全 App 拼装普查（app-wide-assembly-audit-20261114）连接器/权限页判【拼装】——ConnectorsView 一 View 直持 WriteGate/OneDayBridge/OverviewBridge/MemoryBridge 四个桥客户端，探活状态、MCP 名单、设备读数、云电脑子店各存一处，「连没连上」散在 ≥5 个持有者。本节把连接器面收成**单门面＋单一连接状态源**：View 只认门面一个入口、连接状态只在门面一处记账。用户面行为（连接/断开/状态呈现/权限流走法）与现行逐项一致、不许回退；频道凭据 §256 直连口径不在本面、不许回退。
+[ConnectorsFacade](../Sources/OneDayApp/ConnectorsFacade.swift) 统一管理连接器状态。MCP 服务器列表、启停和连接测试通过 Dashboard 管理接口完成。OAuth 服务还要核对实际连接结果。
 
-**市面成熟做法对账**（详见施工报告 §一）：【官方原文级】Apple SwiftUI 数据流定版口径＝单一事实源（single source of truth）＋视图只读派生、状态归模型层持有（WWDC20 Data Essentials in SwiftUI／官方文档 Managing model data in your app）；设置型页面在系统设置与成熟 App 中的通行形态＝一面一状态持有者、行与详情只消费。【同构先例级】仓内正面样本：身份 §253（服务端单真值＋本地只剩带时间戳缓存）、模型 §245 期单真值收敛、枢纽桥 Client 收敛——同一收法已三度落地。【结论】本包不新造任何对账/补偿组件，只做持有权搬家：把散在 View 的客户端与状态整体移进门面，判定与口径全用既有 Core 件（ConnectorDirectory／LocalServiceProbeMapping／ConnectionStatusWording 零改）。
-
-**落点**：
-- **新增 `ConnectorsFacade`**（App 层，@MainActor @Observable）：私有持有四桥客户端（WriteGate/OneDayBridge/OverviewBridge/MemoryBridge）；持有 MCP 名单与操作态（servers/serversError/isLoadingServers/toggling/testing/testResults/notice）、本机服务探活账（localStates/lastProbeAt/gateSnapshot/overviewGeneratedAt）、设备读数（deviceMetrics）；单实例持有 ConnectionsStore 子店（云电脑 connections 契约）；整批刷新 refresh 与各单项动作（loadServers/setEnabled/test/probeLocals/probeDevices）签名收 appState 入参（沿 ConnectionsStore 既有接线式）。目录派生 connectedConnectors/availableConnectors 由 Core ConnectorDirectory 自门面名单单源派生（含 §6.1 Simular Box 滤行口径原文）。
-- **`ConnectorsView` 瘦身**（1543→1249 行）：删四客户端与全部面内 @State，只留 `@State facade`＋呈现态（query/segment/detailTarget/showAddComputer）；全部状态读改走 facade.*，.task/.refreshable 收成 facade.refresh 一条；AddComputerView/CloudComputerDetailView 的 store 改由 facade.connectionsStore 供给。
-- **搬运纪律**：探活四路（Hermes health/write-gate 状态＋记忆/技能计数/目标＋点子计数/总览快照）的错误映射文案、并行 async let 序、探活不缓存口径、MCP 启停乐观更新＋失败回滚、测试回执口径，逐字搬运、零语义改动；Core 与 Design 两 target 零改动；计数对账预期 Core 2081／App 测试／xcstrings 3225 键全不变。
+服务状态按来源分别读取。Hermes 使用健康检查，记忆与技能使用各自的 Dashboard 接口，点子使用 OneDay 插件，总览使用会话列表。记忆与技能有一项可读时显示已取得的信息，两项都失败时显示查询失败。不能用某一项的失败推断网关已经停止。
 
 **不属本包（登记）**：①频道面 ChannelStatusStore 在 ChannelPairingView/DrawerView 各一实例——归频道面，且 §256 已改直连，本包不动、后续如收归另立小项；②CompanionProbeStore 为 AppState 单实例、归设置页版本组面，已单源，不并入；③设备权限/同步状态（deviceSession/deviceSync）为 AppState 单实例，门面只协调读数不记第二份；④**权限流协议栈**（DevicePermissionCoordinator 卡协议：桥 ask/notice 两通道＋桥侧 park＋本地卡 UserDefaults 持久化＋24h 过期）本包只登记不改协议——App 侧卡持有已单源（协调器单实例），三方对账（本地卡／桥 park／系统权限态）是跨线协议结构，「卡真相收为桥侧单源、本地只留展示缓存」属协议级大改，立项清单见施工报告 §四，不在本包自裁。
 
@@ -12673,8 +11364,6 @@ run 43605556552（头 2ad3e09）：名义 failure 仅 §184。实数：断言失
 ## §267 通知与在线状态单源化（2026-11-14；分支 feat/notif-single-source，基线 rel-05045@2f3ce5b；待办总表第 71 条，普查 app-wide-assembly-audit 收口序 6；本节原自编号 §259，组版 0.50.49 顺延为 §267）
 
 **通知已决记录**：同一本账此前三处现拼——NotificationsView 落点查账与 LedgerDetailView 各在 View 层 `decisionHistory + (anchorDecisions ?? [])`、AgentHubStore.anchorRowState 内部同式、ApprovalAnchorMaterialization 另用「宽窗 ?? 近窗」二选一。本包收成一处：Core 新增纯函数 `DecisionRecordHistory.merge(recent:wide:)`（近窗在前、同 id 近窗优先去重、宽窗补位保序；循 ReportCardHistory 先例的无状态合成，不新造对账组件），AgentHubStore 出唯一查账面 `decidedRecords`，四处消费全改读本面（物化改读合成集：记录集只增不减，宽窗陈旧窗口内带锚新决记录提前一轮物化，时序差如实登记于施工报告）。保留例外一处：裁决回路内刚刷新近窗的回读确认（decide 的 recordGone 落账、结果行对账）直读 decisionHistory——写路径即时核对、非呈现查账，理由已注 decidedRecords 文档。通知列表面（OverviewBridgeStore.historyNotifications＝现行∪存档、§241）本已是 Store 单点合成，本包实查确认、不动。
-
-**在线状态**：结论合成收成 OverviewBridgeStore.channelUp 一处（主源＝直探 /health 探活结论 hermesChannelUp、ConnectionLiveness 迟滞只服务此一输入；探活未知回落桥快照 hermesUp，回落只此一次）。Core `OverviewStatusLine` 退役双入参 (snapshot, hermesChannelUp) 仲裁签名，改单结论入参 (channelUp, pendingApprovals)——判定矩阵逐例等价，旧测试 13 条全迁新签名＋新增 1 条（结论未知时计数不顶状态），退役列明于此。附带实查发现：AppState.overviewBridgeAuthFailed 旗（0.7.0 立）全仓无读者（设置页早已改走自有状态面），9 处写入散在 OverviewBridgeStore／BoxBridgeStore／BoxTerminalView 三件——旗与全部写入点一并退役，呈现零变化（无读者即无呈现）。
 
 **计数对账（预期）**：Core 2081＋5（DecisionRecordHistoryTests）＋1（OverviewStatusLine 新例）＝**2087**；状态行旧例 13 条签名迁移不增不减。App 计数不变（无新增 App 测试）。CI 判读回填于 §267.1。
 
@@ -12737,7 +11426,7 @@ run 43666201830（workflow_dispatch @ rel-05049 尖端 dea25f7；先行一轮 43
 - **Core 落点列**（FileActionPolicy）：主钮「阅读」「查看表格」两档退役，文本与表格主钮并入「预览」；`opensInReader` 与 `isSpreadsheet` 特判删除。
 - **Core 失败分型**（FileOpenFailure）：转码专档 `transcodeFailed` 与 `classifySpreadsheet` 退役——表格失败自此走打开链通用分型（下载取字节失败 classify、QL 无资格 unsupportedType）。
 - **App**：FileOpenView 的 Destination 收成 `.quickLook` 单档、runPrimary 并入取字节 QL 链；QuickLookHostView 补齐导出 PDF 执行体（本节前文本类从不到 QL 面、其工具栏 exportPDF 是未承接项——文本并入后 readingActions 会出此项，不补即死按钮；与打开页 exportPDF 同链：FileTextExtractor＋DocumentReading 块＋DocumentPDFExporter）。DocumentReaderView/SpreadsheetReaderView 两文件整删，其中 FileTextExtractor 与 DocumentPDFExporter（复制文字/导出 PDF 的共用工具，非预览轨）迁入新文件 FileTextExport.swift 保留。
-- **桥客户端**：OneDayBridgeClient/FilesProcClient 的 spreadsheet 转码方法退役、BridgeSpreadsheet 模型删除；**服务端转码端点保留作降级**（fileproc /files/spreadsheet 已随伴生 1.0.55 上线，本包不动服务端），App 侧不再消费。缩略图双路 loader（originalLoader/renditionLoader）与文件封面渲染属换代线交叠——只登记、不动。
+- 表格文件通过统一的文件预览流程打开，文件来源见 §146。
 
 **保留不动**（非预览轨）：复制文字（FileTextExtractor）、导出 PDF（DocumentReading 块模型＋DocumentPDFExporter，消费面＝打开页/QL 承载面/文件牌/资料库四处动作）、敏感文件锁定、中间页五态与失败五分（转码档除外）、聊天图片 ImageViewerView＋zoom 转场试点（图片路由零触碰）、盒文件 QL 路（正面样本、本包范式来源）。
 
@@ -12758,8 +11447,6 @@ run 43666201830（workflow_dispatch @ rel-05049 尖端 dea25f7；先行一轮 43
 **③ask 超时回收显性化**：桥 park 新增 `askOutcome` 记账——等答超时＝unanswered、用户点「先不」＝deferred、会话中途断＝undeliverable，此前三者在桥侧同为无声 parked。回执字段随带 askOutcome；App 对账采纳时把仍停 primer 的「未答」卡翻 parked 并置 `askUnanswered`（持久化新键、旧档解码兜底 false），卡面文案与主动「先不」分开（「刚才问的时候没等到你答复」），本地等答续体同步以 parked 收束。
 
 **④同步补课钩子收编**：协调器的无名闭包 `syncPerformer` 退役，改为具名协议口 `PermissionSyncPerforming`（协调器弱持），DeviceSyncController 在本类声明遵循、实现内固定 origin=.chat；AppState 接线由一段闭包改为一行挂载，接线点与实现同名可查。
-
-**与 feat/connectors-facade 的交叠面（组版期主线串行合）**：两分支同基线 2f3ce5b，实查 §259 分支改动面只有 ConnectorsFacade.swift（新增）／ConnectorsView.swift／DESIGN-V4.md 三件——与本包代码面（AppState／DeviceStore／DevicePermission*／DeviceSyncStore／DeviceBridgeClient／Core DevicePermissionFlow）**零文件交叠**，唯一同文件是 docs/DESIGN-V4.md 的尾部追加（§259 与 §261 各自成节，合并时按节序排即解）。概念面：门面 ConnectorsFacade 不持有权限流，协调器仍为 DeviceSessionController 内单实例，无同名双源。
 
 **验收**：Core 新增 6 测（桥时刻优先/旧桥兜底/旧档解码/读面解析/对账裁定全分支）；桥侧进程内测 permission_flow_261_test.py 6/6（超时未答/延后/载荷邮戳/字段透出），live 自测 device_bridge_selftest.py 全量 ALL PASS（含 §261 新增 4 检：邮戳随带、park-state 只读不消费、未知 token、消费后 exists=false）。CI 按 §190 判读（回填 §272.1）；真机待验清单见施工报告（权限三态逐项）。
 
@@ -12784,13 +11471,9 @@ run 43666201830（workflow_dispatch @ rel-05049 尖端 dea25f7；先行一轮 43
 
 run 43670883668（workflow_dispatch @ rel-05050 尖端）：名义 failure，红因仅下述登记项，全日志本地核账。**Core 2110/2110 精确对账**（Executed 2110、0 failures＝.49 的 2104＋权限流 5＋文件预览净 1，与 §273 预期逐项吻合）；**App 213 注册、212 得判词**（206 passed＋5 skipped＝PresentationLayerScenarios 设计内跳＋1 failed），四包新测全过——BottomGap 6/6、StreamingTokenScope 7/7、SettleCarry 2/2（组版迁移喂入后首轮即过）、Reentrancy 3/3、SessionCatalogGuard 9/9 不退；**UI 10 注册 9 过 1 红**（见登记②）。VERDICT／MATRIX-VERDICT／HUB-LAYOUT-VERDICT 三连 PASS。登记两项（不堵门）：①唯一 App failed＝`EdgeEffectProbeTests.testEdgeEffectAttributionProbe`（§257.1 像素探针抖动族，与 .47/.48/.49 同签名、与本版改动零交集）；②UI 唯一红＝`DrawerRowContextMenuTests.testLocalAndCurrentSelectedRowsExposeFourActions`（75.152s）——失败模式为 XCTWaiter 超时（rawValue 2≠1，「菜单外点击后上下文菜单仍在」＝等消失等不到），与 §263.1 已登记的 UI 抽屉长按菜单等待超时 flake 同签名、四包改动面（承载/流式文本/文件打开/设备权限）与抽屉行菜单零交集，登记为既有 flake 不判本版。另：宿主重启 **1 次**（03:30:54 Restarting），`testFailedTraceMaterializesWithErrorSnapshot` started 无判词（§184 已定性孤立项；BackingData 日志零命中）。IPA 解包亲验：0.50.50／178／site.didichou.oneday，13,059,781 字节，md5 `1b1b2a6442f7f1d26067884d88033562`，落 ~/workspace/your_files/oneday-v0.50.50/（附待办总表副本）。未合 main、未打 tag。
 
-## §274 桥-1 探针归位（2026-11-14；分支 feat/bridge-1-probe-home，基线 rel-05045@2f3ce5b；桥面收敛施工图 bridge-convergence-plan-20261114.md 第一包；全档＝oneday-design-review/bridge-1-report-20261114.md。本节原自编号 §260，组版 0.50.51 顺延为 §274）
+## §274 检查服务能力
 
-**内容**：`/api/companion/info` 探针（`probeCompanion`＋结果枚举 `CompanionProbe`）自 LedgerBridgeClient 迁回 CompanionFrontClient——探面本属 front（8650、服务器根 `/api/companion/*`），归前门客户端与 gRPC 健康检查协议（被探服务自带一等面）、Docker Engine API system 面（`/_ping`/`/info`/`/version` 挂前门主客户端）的通行放法同构。探针方法体逐字平移：路径、GET、显式超时 10s、失败四型分型（detected/missing/unreadable/unreachable，含「200 解码失败归 unreadable」边界）与不抛错契约全保真。**调用方随迁两处**：CompanionProbeStore 改持 CompanionFrontClient（时机/节流/缓存零动）；LedgerStore 台账未上线旁证改经新增 frontClient 借探针（施工图未点名、实查补出的第二调用方）。**冻结对账**：OneDayBridgeClient 零触碰；LedgerBridgeClient 收成纯台账面，list/summary/detail/report 四法签名逐字不变；Core 派生层（Resolver/Outcome/Record）零触碰；RetiredBridgeKeyAccounts 实查只有 0.32.1 五把退役分项钥、与探针无关，不动。
-
-### §274.1 CI 判读（2026-11-14 回填）——**§190 终判绿（带 §184 在案登记）**
-
-run 43611538562（分支头 24ea062）：Build／Package／Upload 三步 success，唯一名义红＝Unit tests (OneDayCore) 步——其末次重试尝试被宿主死亡截断（`Testing started` 后 exit 65）。实数：全日志**断言失败 0**（`Test Case … failed` 0 条、XCTAssert `: error: -[` 0 条）；该步内已有完整尝试 **`Executed 2081 tests, with 0 failures`**＝基线 .45 的 Core 2081 精确对账（本包零增删测试）；CompanionProbeTests **30/30 passed**（探针派生面回归全过）；Ledger 两套件（LedgerModels/LedgerMonitorSynthesis）passed；UI **8/8 passed**。**§184 登记**：宿主重启 7 起（与 .45 组版轮同数）；started 无终局 10 条皆在案族——键盘 1、ComposerGuide 1、PresentationLayerScenarios 5、DrawerBridgeHarness 1、ChatReliabilityOffline 1（均 .44/.45 轮登记者）＋WriteGateKeyStatusTests.testSanitizedForStorage 1 条（其套件在完整尝试中 passed、单条终局行被流截断，同签名）。**判读通道备注**：本轮 GitHub API 配额被多线 CI watch 共同打满（403 限流），watch 中途死亡与网页状态滞后均不作判据，终判以完整日志下载（18,078 行）本地核账为准。
+会话以握手回执为准。OneDay 插件单独查询功能与安装状态。 见[现行说明](spec/04-plugin-capabilities.md)。
 
 ## §275 同物多制收口（2026-11-15；分支 feat/component-convergence，基线 rel-05048@3721c9a；待办第 88 条；审计 standards-audit-components-copy-20261115.md §1-1/§1-2/§4-1＋standards-audit-color-material-20261115.md BS-1/BS-2；全档＝oneday-design-review/component-convergence-20261115.md；本节原自编号 §265，组版 0.50.51 顺延为 §275）
 
@@ -13004,19 +11687,10 @@ run 43680945034（workflow_dispatch @ rel-05053 尖端 f2a0ad9），全日志本
 
 run 43684396656（workflow_dispatch @ rel-05054 尖端 7e8cebb），全日志本地核账（19,345 行）：**Core Executed 2149/2149、0 failures**（2145 基线＋行高 LineHeightSpecTests 4 精确对账，4/4 全过；贴底包 Core 零增与预期一致）；**App 244 注册、243 得判词**（237 passed＋5 skipped 设计内跳＋1 failed；贴底 BottomGap **11/11** 全过＝原 6＋新短内容 5，SettleCarry／Reentrancy 两套件 passed 不退）；**UI 10/10**；VERDICT／MATRIX-VERDICT／HUB-LAYOUT-VERDICT 三连 PASS。登记两项（与两包改动零交集，不堵门）：①唯一 failed＝`EdgeEffectProbeTests.testEdgeEffectAttributionProbe`（§257.1 像素探针抖动族，.47–.53 同签名）；②§184 余崩同签名——宿主在 `testFailedTraceMaterializesWithErrorSnapshot` 处 unexpected exit 后重启 1 次（06:29:22），该例无判词（244 注册中唯一），BackingData 日志零命中。run 级 conclusion=failure 仅由①引起。IPA 解包亲验：0.50.54／182／site.didichou.oneday，13,910,733 字节，md5 `7529228711e17c6c9a7374ccf251e911`，落 ~/workspace/your_files/oneday-v0.50.54/（附待办总表副本）。未合 main、未打 tag。
 
-## §288 流式分段装配（2026-11-15；分支 fix/stream-segment-carryover，基线 rel-05052@0c3c303；待办第 93 条；本节原自编号 §282，组版 0.50.55 顺延为 §288）
+## §288 流式分段与装配
 
-**定案**：服务端无罪——主会话落库一段一条消息（4640 助理段 73 字→4641/4642 工具结果→4643 助理段 50 字，各存一次，主线服务端取证）。病在客户端流式装配无段维度：①`StreamPublishGate`（§32）是整轮单缓冲，`offer` 只追加、全轮只在 run 开始/恢复两处 reset；②`followRunEvents` 的 `.toolStarted/.toolCompleted` 分支从不触碰正文闸——而工具事件正是线上的段边界信号（runs events 的正文增量不带消息标识，段界只由工具事件给出，与服务端一段一条消息的切分同构）；③呈现单槽（`liveOrder` 只有一个无身份的 `.text` 标记、gen3 承载只有一行流式行），新段没有自己的缓冲与气泡，只能长进上一段。放大成截图形态的最后一环：`persistRunPartials` 把闸内累计全文落盘成真条目后闸不清零，events 重挂后下一段增量继续拼在上一段全文之后——已落盘的上一段条目与「上段全文＋新段」的直播气泡同屏，上段双份呈现、新段从未单独出现。
+同轮正文根据工具、交互、文件和引导边界分段，思考快照单独更新。 见[现行说明](spec/03-segmentation.md)。
 
-**修法（单一数据源：段以服务端事件序为身份）**：Core 新增 `StreamSegmentAssembler`（Sources/OneDayCore/StreamSegmentAssembler.swift）——封存段全文列＋当前段一只独立 `StreamPublishGate`（段内发布节流与 §32 逐字同制、段内拼接行为零变更）；`sealCurrentSegment` 在工具边界 flush 取精确全文封段、新段从空缓冲起步（首增量立即发布不被上段窗口拖住）；`fullSegments` 供按段落盘；`mergedFullText` 以 `"\n\n"` 连接各段，与 `RunTranscriptSettle` 对 transcript 的落定拼接逐字同制。ChatView 接线：`followRunEvents` 在 `.toolStarted` 先封段再落卡；封存段经 `liveOrder` 的 `.sealedText(段序)` 标记原位只读呈现（封段时 `.text` 标记原位换名、段的事件位不动；新段首增量另记 `.text` 于新事件位），旧承载 liveZone 与新承载 carrier 行共用 `liveRenderItems` 单口、封存段行键＝流式行键＋`#seg<段序>` 后缀；`streamingText` 自此只承载当前打开段（gen4 块级呈现「只动画最新块、已出段落静态」由此在装配层成立）；`persistRunPartials` 按段成条、按 liveOrder 事件序与工具卡交错落盘（时序即回填段序凭据），思考仍挂第一条助理条目不按段拆；`resumeRunIfNeeded` 按时序重建段——时序最末的助理段为打开段（后续增量只许拼进它）、其余封存，旧版落盘的单条合并半截整条作打开段（与旧行为一致）；状态 output 兜底落定改走 `mergedFullText`。呈现侧附带变化（有意）：工具执行期间，打开段的空位气泡（等待点）落在工具卡之后——即新段的事件位，首增量到达即原位换成正文。
-
-**回放钉测**：`StreamSegmentAssemblerTests` 9 例（Tests/OneDayCoreTests）——事故原文（4640/4643 两段全文）分片回放断言当前段只含 B、A 只在封存列出现一次、合并全文与落定逐字一致；段内拼接与单闸同行为、新段首增量立即发布、空段不产出（工具先行/并行工具连发边界）、三段事件序、封段 flush 尾巴精确、巡查只推当前段、恢复往返、整器归零。先行提交（5786437，仅测试）CI 应红（基线无此类型），实现提交（4d4fb9b）转绿，判读见 §288.1。
-
-**不许回退面**：段内增量拼接（StreamPublishGateTests 9 例原样）、工具卡直播拼装、落定与落库逐字一致（transcript 路径未动）、gen4 块级呈现（打开段走 carrierStreamRow 原路、封存段走同口估高的静态行）。未合 main、未打 tag。
-
-### §288.1 CI 判读（2026-11-15 回填）——**§190 判绿（带既有登记两项）**
-
-红轮 run 43682004969（先行提交 5786437、仅测试）：failure，红因＝`StreamSegmentAssemblerTests.swift:19:25: error: cannot find 'StreamSegmentAssembler' in scope`——基线无分段装配层，与 §288 根因定案互证。绿轮 run 43682868039（workflow_dispatch @ 分支尖端 6e571f6）：名义 failure，红因仅下述登记项，全日志本地核账（19,123 行）。**Core 2139/2139 精确对账**（Executed 2139、0 failures＝.52 的 2130＋新测 StreamSegmentAssemblerTests 9；事故原文回放例在内 9/9 全过；StreamPublishGateTests 9 例原样全过、段内行为不回退）；**App 233 注册得判词**（227 passed＋5 skipped＝PresentationLayerScenarios 设计内跳＋1 failed；另有 1 次 started 为 §184 余崩例重试、多计的启动数不入注册口径）；**UI 10/10 全过**。VERDICT／MATRIX-VERDICT／HUB-LAYOUT-VERDICT 三连 PASS；Build／Package／Upload 三步 success。登记两项（不堵门，与 .47–.52 同签名、与本包改动零交集）：①唯一 failed＝`EdgeEffectProbeTests.testEdgeEffectAttributionProbe`（§257.1 像素探针抖动族）；②宿主重启 1 次（`TraceEchoMaterializationAppTests.testFailedTraceMaterializesWithErrorSnapshot` 首跑无判词、重试 passed；BackingData 日志零命中，§184 余崩孤立项）。未合 main、未打 tag；报告 oneday-design-review/stream-segment-carryover-20261115.md。
 ## §289 会话页换代包 5·交互收口（2026-11-15；分支 feat/chat-gen5，基线 rel-05048@3721c9a；全档＝oneday-design-review/chat-gen5-20261115.md；本节原自编号 §265，组版 0.50.55 顺延为 §289）
 
 **范围三件**（蓝图 §2 包 5 的 S3/T4＋用户 2026-11-14 亲令大厂机制③的右滑仲裁；T1 行距已由第 81 条实测定值先行、不在本包）：
@@ -13218,29 +11892,10 @@ run 43757498907（workflow_dispatch @ rel-05059 尖端 932e8d2），全日志 25
 
 run 43771141003（workflow_dispatch @ rel-05060 尖端 1a562fa），全日志 25,029 行本地核账：**Core 2153/2153、0 failures**（与 A-07 预制两轮逐数一致；基线 2164 减所删退役机器测试 11 件账面闭合）；听写行为套件在 Core 内全绿。**R1/R4 落底续证**：NATIVE-LANDING 与 NATIVE-LANDING-R4 均 contentSize=4156.0／offset=3352.0／distance=0.0，与 .59 ⑯ 三数逐值相同。App 红恰 2 件、与预期逐项同签名：§257.1 登记探针（EdgeEffectProbe）＋R2 装配 ⑧（「0≠1」×3、量测不可达已登记量测限制）。UI 红 9 件，恰第 95 条登记族：原生面五件＋仲裁四件（AX 帧不稳同签名、无产品反例）；**键盘矩阵本轮绿**（MATRIX-VERDICT=PASS，与 .59 同形态、rig 涨落族内）。§184 签名内：宿主重启 1 次、BackingData 零命中。VERDICT=PASS、HUB-LAYOUT-VERDICT=PASS。签名外新红零。
 **出货账**：IPA 落 ~/workspace/your_files/oneday-v0.50.60/OneDay-0.50.60-unsigned.ipa：**14,037,330 字节、md5 `17a505be1e3a19a1fdd0faba5252739e`**，解包验 CFBundleShortVersionString=0.50.60、CFBundleVersion=188、bundle id site.didichou.oneday。待办总表已落 99a 条 A-07 落地行（划线、.60 已组版）、99b 条 A-08 落地行（保持未划：核心收口达成、残留 sheet 帧高 +68pt 待修、判绿后进 .61）、第 100 条（键盘升起迟滞＋中段重叠帧、今晨真机录屏、已定因 K1/K2、热修线另行组版；.59 浸泡已因该条裁定作废、本版不计浸泡），副本随交付目录；真机清单 20 项＝新增听写组 4 项（录音条四态手感／停录整段落字／废弃不落字／预热命中快路点按即录）＋.59 未回 16 项全量带入（手势五件为首组；键盘三项标注第 100 条热修在途、本版可跳过）。A-08 未装车（见 §300 装车条件件处置）。未合 main、未打 tag。
-## §301 写闸 reason 单字段契约 App 半边收口（2026-11-16；feat/writegate-reason-app，基线 rel-05059@9619b61）
+## §301 审批结果
 
-**背景**：横扫 B-05 服务端半边已随伴生 1.0.63 上线（2026-11-16 05:18）——写闸桥把 blocked_reason（待批记录·预检）与 failure_reason（裁决回执·执行）合并为单字段 `reason`＋阶段标 `reason_phase`（`pre-check`／`execution`），模块内旧字段零残留。本节是 App 半边：切到新契约、审批卡改单读口。伴生报告对 App 现状的自述（「尚未解码两字段」）系沿用 2026-11-11 旧报告、与现行代码不符——§245 一代 App 已解码两旧字段并上卡面（WriteApprovalModels／ApprovalCardFace／AgentHubStore 三处实证）；1.0.63 上线后旧字段无产出，现行 .59 的防呆呈现实际已静默失效（解码恒 nil），本包即修复此窗口。
+审批决定只对原请求生效。中枢审核页的已处理记录与当前待确认项应分开展示。会话匹配规则见 §87 和 §165。
 
-**迁移裁决：直接切换、不留双解**。理由：①服务端只有一台伴生且已迁移验活，旧字段无任何生产者，双解读的是死字段；②B-05 的病根本身是「呈现方须先知道读哪个」，App 留双读口等于病留一半，与单源收口相悖；③本仓惯例为读时收敛（§235 化石读时作废、迁移装置退役），且模型解码全程 decodeIfPresent 宽容式——版本错位（旧 App 对新桥／新 App 对旧桥）只降级为原因不显、永不崩。旧载荷解码断言把此口径钉进测试（旧字段在场 → reason=nil、不崩）。
-
-**改动面**：
-- Core `WriteGateRecord`：删 `blockedReason`／`blocked_reason`，增 `reason`＋`reasonPhase`（新枚举 `WriteGateReasonPhase`：preCheck/execution；未知/缺失阶段解为 nil、无原因时阶段一并作废，与桥「命中才带字段」同口径）。`isBlocked` 口径改：有 reason 且阶段非 execution——记录面 reason 的唯一产出阶段是预检，阶段标丢失不许把死单防呆弄丢。
-- Core `WriteGateDecisionResponse`：删 `failureReason`／`failure_reason`，增 `reason`＋`reasonPhase`（回执面恒 execution；桥解析不出时 reason 键带 null、同按无原因解码）。
-- Core `ApprovalCardCopy.reasonLine`（新，呈现单读口）：记录面与回执面各一入口共用实现——只读 reason，阶段决定前缀句式：预检＝「这条无法批准：…」、执行＝「裁决未生效：…」（§245 定案文案两句、目录键既有，本包只收口读法不改措辞）；阶段缺失按载体缺省（记录＝预检、回执＝执行，与桥两面唯一产出阶段同口径）。
-- App `ApprovalCardFace`：防呆行改经 reasonLine 取整行，不再直读字段拼句。App `AgentHubStore`：decide／decideAlways 两道防呆守卫改以 isBlocked 为闸、提示行经 reasonLine；decide 失败分支改经 reasonLine(for: response) 取行、无原因回落既有泛化句。
-- 不动：WriteGateDecisionRecord（已决历史不带 reason 字段、桥 /decisions 载荷无此面）、SessionMigration 的 failureReasons（同名异物、会话迁移计划局部量）。
-
-**测试**：Core 解码钉测改写＋扩围（HubGateAndBrowserTests 两法：新载荷记录/回执各一、旧载荷各一、空白串、阶段未知、回执 reason=null）；呈现对拍新法（ApprovalCopyTests.testReasonLinePresentation：同 reason 串两面句式对拍＋阶段缺失缺省＋无原因恒 nil）。Core 净计数变化以 CI 实数为准（预期 2164＋新断言分布于既有 2 法改写与新 1 法，总法数 2165）。红只认登记签名族（§257.1／R2 ⑧量测限制／第 95 条 AX 帧不稳／键盘矩阵 rig／§184 签名内）。CI 判读见 §301.1（回填）。
-**待办账**：新增第 101 条（B-05 App 半边落地行）。编号顺延记账：本节原拟 §299，施工期间并行线先行占用——§299 已被听写瘦身包占用并随 rel-05060 入链、§300 为 0.50.60 组版节（待办第 100 条亦已被键盘热修条目占用），按后合顺延例本节改 §301、待办改第 101 条，代码自指已全量同步。
-
-### §301.1 CI 判读回填（2026-11-16；两轮全量门，判读守 §190）——判绿
-
-第一轮（run 43771388646@a059463）：**Core 2165/2165 全绿**（基线 2164＋本包新法 1，与静态预期逐值对上）；本包三法全过（testRecordBlockedReasonDecode／testDecisionResponseFailureReasonDecode／testReasonLinePresentation）。App 263 例 3 红：§257.1 探针（失败值 24/8/18…与基线逐值同签名）、⑧（「0≠1」量测限制签名逐字）、DataDetectorPresentationTests.testDetectorsSurviveAssistantPresentationPath（整形后电话未识成 tel: 链接；与本包改动面零交叠、该套件有 flake 前科，待二轮定性）。UI 20 例 9 红＝原生面五件＋仲裁 4 件（第 95 条登记族、边距带本轮过）。键盘矩阵绿；VERDICT／HUB-LAYOUT／MATRIX 三 PASS；§184 宿主重启 1 次、BackingData 零命中。
-
-第二轮（run 43774895881@a059463）：**Core 2165/2165 复全绿、本包三法复过**；**DataDetector 3/3 转绿**——一轮红定性为该套件已知环境 flake（NSDataDetector 电话识别对 runner 环境敏感），与本包无关、不作产品反例。App 264 例 2 红（§257.1 探针 24/8/18/25 逐值同签名＋⑧「0≠1」）；UI 9 红与一轮同族同员；键盘矩阵复绿；三 VERDICT 复 PASS；§184 宿主重启 1 次、BackingData 零命中。两轮红集除 DataDetector flake 外无新面孔、签名外新红零。
-
-**判定：判绿**——新契约解码＋单读口呈现两轮全量复证，旧载荷不崩钉测在位。不组版：交主线随后续组版装车（真机验收点＝待批死单卡面出「这条无法批准：…」＋只给驳回、裁决失败卡面出结构化原因，随组版真机清单带）。
 ## §302 第 100 条新面键盘跟随热修（2026-11-16；分支 feat/native-kb-follow-fix，基线 rel-05059@9619b61；定因 keyboard-rise-diagnosis-20261116）
 
 **切片口径**：阻断级热修单包，只修新面键盘跟随（定因 K1/K2），不动浸泡账（主线已裁：跟随失效构成承载级回退、修复版经真机验过后重算 .59 浸泡、R5 继续关门；账在待办总表由组版线记）。旧面 §194/§195 路径与行为一字不动；本面包判绿后由主线按热修单包组版。
@@ -13366,29 +12021,11 @@ run 43771141003（workflow_dispatch @ rel-05060 尖端 1a562fa），全日志 25
 
 **App 判绿（第一轮全量门即达）**：分支 feat/ledger-single-stream@1f23b86，CI run 43790474498（workflow_dispatch 点火）。§190 全日志核账：OneDayCore **2149/2149 全绿**——与预期逐项闭合（rel-05060 基线 2153 − 退役合成测试 8 ＋ 新契约测试 LedgerMonitorChangeTests 4/4 全过）。失败共 11 例、全部落在登记签名族内：R2 ⑧ 量测限制 1 例（ChatNativeListR2AssemblyTests.testBlockClosureKeepsSegmentInExactlyOneItem，渲染树计数 0 vs 1＝托管文本不可达形态、与登记签名同形，兄弟装配例全过）；§257.1 探针红 1 例（EdgeEffectProbeTests）；第 95 条 UI AX 帧族 9 例（ChatGestureArbitrationTests 4＋ChatGestureNativeSurfaceTests 5、双面同签名、最终验收归真机清单首组）。§184 签名零命中（BackingData 0、宿主崩溃/重启标记 0）。签名外新红为零，本包 diff 不触任何失败面（仅台账数据流），第一轮即判绿、不启用第二轮。
 
-**伴生 1.0.64 已上线**：镜像 oneday/companion:1.0.64（sha256:022fc96c…），构建目录 /root/build-1.0.64，关键文件 md5 与本地逐一一致（oneday_seg_ledger.py d7ca9573…）；上线前镜像内装配预检过（桥模块导入＋_ledger_monitor_item 规范形断言＋空摘要回落）。ledger_selftest 全套 66/66（含 Part D 六段）。回滚基线 /root/companion-1064-backup/（docker-compose.yml.pre、companion.env.pre、image-1.0.63.txt；1.0.63 镜像仍在机）。上线回读：容器镜像与 COMPANION_VERSION 均 1.0.64；部署码含新写钩与对账环（grep 实证）；日志 Traceback 0；oneday 桥 /health ok、degraded=false、台账 940 条（部署前基线 937＋采集事件 3、无丢失无虚增）、collector lag 3.2s；各模块端口应答（8643/8644 401 鉴权在、8646–8649 200、8650 前台应答）；Hermes cron 恰 4 个系统轮全启用未动；内存 53.6%（部署前 53.9%、红线 80% 未触）。生产监测仍为 0——首个真实监测变化的活动行目验挂组版真机清单顺带（见 §306 验收节）。
-
 **待办登记**：user-demand-checklist.md 第 103 条。
 
-## §307 第 104 条 到达瞬间动画减法（2026-11-16；分支 feat/arrival-motion-slim，基线 rel-05060@5f77967；原自编号 §305，组版 0.50.62 顺延为 §307）
+## §307 回复到达时的动效
 
-> 节号避让：施工时按并行分支占用取号——§301（B-05 写闸原因）、§302（A-03 router 收口）、§303（A-05 台账单流）、§304 预留 A-04，本条取 §305。组版 0.50.62 合并后全树定号为 §301 写闸／§302 键盘热修／§303 附件定高／§304 0.50.61 组版／§305 router 收口／§306 台账单流／§308 目标单轨，本节顺延为 §307，本注记按定号校正。
-
-**起因**：用户 2026-11-16 10:54 真机录屏实报「消息出来，怎么感觉不对劲，动画太多了」。录屏环境＝旧面 gen3 承载（用户今晨已关原生重建开关）＋gen4 块级流式，呈现层两面共用，本条修复全落共用层。定因与逐帧证据见报告 arrival-motion-slim-20261116.md。
-
-**定因（到达瞬间四重同拍叠加）**：①指示器换装＋气泡宽度两跳——等待点点与正文同在 ChatView `streamingBubble` 的同一气泡内按 text 空/非空换装，无显式转场，但 TokenFlow 按含未入场词元的全量文本落位：首批到达时内容不可见而占位已全宽，视觉＝点点药丸→仅光标小药丸→全宽泡两跳。②词元 stagger blur 扫过（主犯）——StreamingText 每词元 blur 6→0＋opacity、逐词元错开 30ms、批封顶 240ms，增量持续到达使扫过近乎全程持续。③块闭合换渲染器微闪——尾块 StreamingText 与闭合前缀 MarkdownText 同拍换代、布局引擎不同。④跟随贴底逐拍——承载在底时逐布局拍无动画钉底（`animated:false`／contentOffset 直钉），观感上的持续上滑＝行高逐拍生长＋逐拍钉底的合成，非独立滚动动画。**重影定因**：原生分辨率逐帧复核无任一帧文本双渲染（旧文单绘；闭合前缀与尾块构造互斥，§247／R2 H4 静态定案在案）；「一帧混乱」＝旧气泡首行被顶簇磨砂背板 blur 溶化涂抹＋30fps 录屏对运动文字的采样/HEVC 涂抹＋四重运动同窗叠加的合成观感，非双渲染缺陷。
-
-**改前先搜（对账口径）**：公开文档级——ChatGPT 逐块即时落字、无逐字 fade，平滑来自投递节奏＋滚动贴合（第三方 iOS UX 规格实测记录）；Claude 块略大、光标弱化；iMessage 指示泡与消息泡同槽、消息泡原位取代点点、不交叉叠演。苹果官方原文级无 AI 流式呈现规范（HIG 未覆盖），按公开文档级登记。
-
-**修法（到达瞬间只许一个主动画）**：
-- Core 新增 `StreamingTypewriterFeature`（键 `chat.streaming.typewriter`、缺省开）＋`StreamingEntrance.plan(typewriterEnabled:reduceMotion:isFirstBatchOfGeneration:)` 纯函数：首批（本代次尚无已显词元，含指示器换装拍与换代重发）→`.instant` 整批直显；开关关或 Reduce Motion→`.instant`（Reduce Motion 优先）；其余批次→`.batchFade` 整批同拍单次渐显。
-- StreamingText.reconcile 重写：删逐词元 stagger 任务循环与 noBlur 退化档记账；pending 按 plan——instant 同拍 formUnion、batchFade 只起一个无延时任务整批翻 visible（代次守卫保留）。StreamingTokenView 删 blur 与 flat——只剩 opacity＋`.animation(resolved(streamIn), value: shown)`：单次轻渐显＝最新批 opacity 120ms 齐发。**§14 条 4 的 blur 6px＋30ms stagger 定版据本条退役**，文件头注释同步改口径。
-- 落底不改：现状即无动画钉底（两面皆然）；改动画追随＝与内容生长叠成第二主动画（0.4.1 前无限重启追逐旧病），成熟口径为投递节奏＋贴合。
-- 开关落位：设置→外观新增「回复呈现」节（模式之后、语言之前）——Toggle「打字动画」绑 `@AppStorage(StreamingTypewriterFeature.defaultsKey)`，区脚注明关后整批直显与 Reduce Motion 恒优先；StreamingText 以同键 @AppStorage 消费，键名单一事实源在 Core。
-
-**测试**：Core 新增 2 例（开关缺省/显式回读＋键名钉死；plan 五格真值表），Core 基线 2153→预期 2155。App 侧 StreamingTokenScopeTests：词元视觉层断言改钉新语义（不许含 `.blur(`、opacity＋streamIn＋value: shown 在场）；新增源码守护两例（reconcile 路径无 Task.sleep／无 noBlur＋须消费 StreamingEntrance 与 Core 键；外观页开关落位＋键名字面量不许在聊天侧复写）。TokenFlowArranger 缓存语义组不动。
-
-**真机验收点**（组版清单带入）：发一条回复看到达瞬间——无药丸跳宽、无扫过感、列表不追逐；关「打字动画」后整批直显。
+回复增长时只更新受影响的内容，避免重播整条气泡的入场动画。验收时检查首段出现、工具切换和流式结束三个时点，手动上翻时不能被自动拉回底部。
 
 ### §307.1 CI 判读回填（2026-11-16；两轮全量门，判读守 §190）
 
@@ -13423,7 +12060,7 @@ run 43771141003（workflow_dispatch @ rel-05060 尖端 1a562fa），全日志 25
 ## §309 0.50.62 组版（2026-11-16；分支 rel-05062，基线 rel-05061@7f32ea4）
 
 **版号**：0.50.62／构建 190（Project.swift 四值与设置页版本串两行同改，旧号在改动文件内零残留已 grep 验）。
-**装车四包**：①横扫 A-03 AppState router 收口（feat/appstate-router@8074b53；本档 §305）——信箱段整组迁入唯一 AppRouter、AppRoutes.swift 删除、A-28 ManageSheet 上移公共层、待发引用表迁出独立 PendingThreadQuotes；②横扫 A-05 台账单流（feat/ledger-single-stream@2367b91；本档 §306）——App 删 LedgerMonitorSynthesis 合成层与 monitorItems 分账、allItems 只剩服务端单流（伴生 1.0.64 已上线）；③第 104 条到达瞬间动画减法（feat/arrival-motion-slim@2875bf2；本档 §307）——首批整批直显、流式仅最新批单次轻渐显、stagger blur 退役、「打字动画」开关落地（键 chat.streaming.typewriter、默认开、Reduce Motion 优先）；④横扫 A-04 目标↔Kanban 单轨（feat/goal-kanban-single@cb0c9c8；本档 §308）——任务 goalId 字段作唯一关联真值、委派单调用、存量链接折叠迁移（伴生 1.0.65 已上线）。无新数据迁移；服务端无改动。
+**装车四包**：①横扫 A-03 AppState router 收口（feat/appstate-router@8074b53；本档 §305）——信箱段整组迁入唯一 AppRouter、AppRoutes.swift 删除、A-28 ManageSheet 上移公共层、待发引用表迁出独立 PendingThreadQuotes；②横扫 A-05 台账单流（feat/ledger-single-stream@2367b91；本档 §306）——App 删 LedgerMonitorSynthesis 合成层与 monitorItems 分账、allItems 只剩服务端单流（伴生 1.0.64 已上线）；③第 104 条到达瞬间动画减法（feat/arrival-motion-slim@2875bf2；本档 §307）——首批整批直显、流式仅最新批单次轻渐显、stagger blur 退役、「打字动画」开关落地；④横扫 A-04 目标↔Kanban 单轨（feat/goal-kanban-single@cb0c9c8；本档 §308）——任务 goalId 字段作唯一关联真值、委派单调用、存量链接折叠迁移（伴生 1.0.65 已上线）。无新数据迁移；服务端无改动。
 **合并处置**：四包均自 rel-05060@5f77967 分叉、自编号 §302／§303／§305／§306（与 rel-05061 既有 §302 键盘／§303 附件及彼此撞号），按后合顺延例亲解——按装车序顺延为 §305（A-03）／§306（A-05）／§307（第 104 条）／§308（A-04），各节标题注原自编号、代码自指全量同步（A-03 代码 8 行、A-04 代码 21 行按分支行内容限定范围重编号，A-05／第 104 条代码面零自指）；重编号后逐文件对账：非重叠文件与分支版（token 替换后）逐字一致，重叠文件（A-03×.61 的 ChatView、A-03×A-05 的 HubLedgerSection/LedgerDetailView、A-03×A-04 的 GoalsView）以「合并增量＝该包改动集」定向对账全合；第 104 条 §307 的「节号避让」注记按合并后全树定号校正（原文保留施工时取号史）。各包既定口径未动（AppRouter 单对象持有形态、goalId 单轨、StreamingEntrance.plan 纯函数口径均为定版原样）。
 **判定依据**：四包各自判绿（§305.1／§306.1／§307.1／§308.1）。
 **预期计数**：Core 2152/2152（.61 基线 2150＋A-03 0＋A-05 −4（退役合成测试 8−新契约 4）＋第 104 条 +2＋A-04 +4，逐项对账；四包与 .61 的 Core 测试文件零交叉）；.61 键盘正面证据复跑不退（⑨ kbTopWin 逐拍跟进、舱底＝通知帧顶；中段采样为例行量测限制登记）；③⑯ 距底 3.0–4.0 带内已知项（§302.3 分解账）；落底三数与各包判绿值对账（NATIVE-LANDING 4156.0/3352.0/0.0）；App 红仅 §257.1 探针＋R2 装配 ⑧ 量测限制＋③⑯ 已知项＋⑨ 中段采样断言；UI 红仅第 95 条 AX 帧不稳族＋键盘矩阵 rig；§184 宿主重启 ≤1 次、BackingData 零命中。签名外新红停手报主线。CI 判读见 §309.1（回填）。
@@ -13436,33 +12073,9 @@ run 43771141003（workflow_dispatch @ rel-05060 尖端 1a562fa），全日志 25
 第二轮（run 43826686474@149c4bf，零改动同提交，全日志 24,988 行）：**Core 2152/2152 复全绿、与首轮逐数相同**；落底 ③ 3.333／⑯ 3.667（带内涨落、与首轮互换）；⑨ 同为中段采样单断言、kbTopWin 逐拍跟进复同。App 红同 5 件同签名、UI 红同 9 件同构成；三 VERDICT 复 PASS（矩阵复绿）。§184 同签名（重启 1、BackingData 零命中）。两轮签名外新红零。
 **出货账**：IPA 落 ~/workspace/your_files/oneday-v0.50.62/OneDay-0.50.62-unsigned.ipa：**14,035,482 字节、md5 `6a4f5713bc25134dfb4de01ec4e2e939`**，解包验 CFBundleShortVersionString=0.50.62、CFBundleVersion=190、bundle id site.didichou.oneday。待办总表已落：第 102／103／104／105 条划线（各注组版顺延定号 §305／§306／§307／§308），副本随交付目录；真机清单 31 项＝本版新增 6 项（A-04 目标安排/回响＋未归类归组易位、第 104 条到达瞬间观感＋打字动画开关、A-05 首个监测变化目验（生产现无监测、非阻塞）、A-03 导航落点抽查）＋.61 未回 25 项原样带入（键盘组为浸泡主验；仅原第 18 项版号字面 .61→.62）。未合 main、未打 tag。
 
-## §310 横扫 A-06 文件聚合服务端化（2026-11-16；分支 feat/files-server-aggregation，基线 rel-05060@5f77967；原自编号 §307，组版 0.50.63 顺延为 §310）
+## §310 文件库聚合
 
-**病灶（横扫登记 nonstandard-sweep-ui-20261115.md A-06）**：文件页聚合集由客户端递归爬目录拼装——DeliverablesView.collect() 对 8 个硬编码产出根 outputRoots 走 BFS（每根深度 ≤3、visited≥600 静默截断只 break 无提示），逐目录串行调 GET /api/files，客户端过 DeliverableAdmission 准入＋seenPaths 去重＋mtime 排序，根散文件另过扩展名白名单＋SensitiveFilePolicy.protectedNames 第二道；刷新靠 AppState.fileLibraryRevision 全局修订号触发全量重爬。打开文件页＝数十次串行目录请求；根清单三代收紧（P8 十根→0.22.0 F1 七根→0.36.31 加 attachments 八根）全靠改客户端，服务端始终没有「交付物」读面；600 截断是静默丢数据。
-
-**标准做法（登记口径）**：文件类产品由服务端/提供方给出已索引的单一列表读面、客户端只分页消费（iOS File Provider 官方文档模型：NSFileProviderEnumerator 由提供方枚举，Files App 不爬目录树）；硬编码路径清单＋客户端递归枚举无同行出处。
-
-**修法（聚合整层上收服务端、客户端只消费单流）**：
-- 伴生新增聚合读面 `GET /api/oneday-bridge/file-library`（新段 modules/oneday_seg_filelibrary.py，桥核心只加段加载＋路由＋分发方法）：8 产出根（相对 FILE_LIBRARY_ROOT、标签逐字沿客户端旧表）＋根目录散文件在服务端走查——深度 ≤3（与客户端 BFS 同界、准入集不变）、准入（DeliverableAdmission 逐行移植：隐藏全拒、内部后缀/主干形态全来源拒、根散扩展名白名单＋protectedNames 原样大小写集精确匹配第二道——大小写怪癖按对等原则原样保留、只登记不顺手改）、seenPaths 去重（根序优先、根散最后，与客户端 absorb 顺序一致）、mtime 倒序（缺失记 0、同客户端键）。条目与 /api/files entries 同形（name/path/is_directory/size/mtime/mime_type，mime 改由服务端按扩展名推导——客户端 mediaKind 本就以扩展名兜底、口径不降）＋source 标签。
-- **无计数上限、永不静默截断**：回执 {items,total,offset,limit,truncated:false}，total 恒报准入全量；offset/limit 分页是调用方自选（默认整集下发），600 封顶随爬树退役。
-- App：DeliverablesView.collect() 改单次 bridgeClient.fileLibrary 映射条目（BFS/outputRoots/客户端准入/去重/排序全删）；Core 新增 FileLibraryModels（条目复用 WorkspaceFileEntry 解码＋source、回执契约钉测 2 例）；Core DeliverableAdmission.swift 与其测试退役（准入单一事实源移服务端、污染样本 9 名＋形态变体由伴生自测钉死）。fileLibraryRevision 保留为刷新触发（语义降为「单次重拉」：改名落点 FileOpenView  bump 不变、成本由全量重爬降为一次请求）。失败口径：首拉失败给错误态（原文案不变）、已有数据时刷新失败保留旧集不清屏（与回响链「拉取失败不清空」同口径，严于旧形态的全失败置空）。
-- 删除/下载/打开等动作面不动（仍走 Hermes /api/files 单文件面）；服务端文件全量浏览（FilesBrowserView）不在本包。
-
-**存量兼容与删除门**：新读面纯新增，Hermes /api/files 与桥既有面零改动——伴生 1.0.66 先上线，生产 .60 旧 App 照旧爬树可用（已回读 goals/ledger/monitors 200 实证）。兼容面＝Hermes /api/files 目录列表形态中被旧聚合依赖的部分，其删除门＝新 App（消费 /file-library 的版本）出场＋nginx 日志对旧聚合调用形态零命中满一周期后另立收口（本包只登记门、不动 Hermes）。
-
-**伴生侧验证**：新增 tests/oneday_filelibrary_selftest.py 16 例全过（鉴权、聚合集与顺序/来源、条目同形、污染 9 名＋形态变体＋隐藏＋受保护名全拒、深度 3 收/深度 4 拒、根内跳过扩展名白名单、分页切片/total 恒全量/越界空页、负 offset 与非整数 limit 400、POST 405），已注册进 run_bridge_selftests.sh；全量自测改后与改前基线逐 suite 同签名（24 OK＋新 suite OK；既有红 3 件逐字不变：p3 时界 1 例、p9 暂存环境缺 scripts 路径、fileproc rendition 本地环境 503）。
-
-**伴生 1.0.66 已上线验活（2026-11-16）**：镜像 oneday/companion:1.0.66（构建目录 /root/companion-1066-build），只 recreate companion、Hermes 未动；回滚基线 /root/companion-1066-backup/（companion.env.pre、docker-compose.yml.pre、image-1.0.65.txt——compose 改回 1.0.65 重拉起即回滚，本版无 state 变更）。回读：内存 53.5%（动手前 53.7%、红线 80% 未触）；桥 /health ok、台账 940 条与 1.0.65 基线逐数不变、collector lag 6.2s；cron 恰 4 个全启用（jobs.json 实查）；GET /file-library 生产实查 200、total 49、truncated false、污染名零漏出、来源分布与磁盘实查逐项对上（生成文档 22／根散准入 18／定时任务产出 4／聊天发送 4／生成图片 1）；旧面 goals/ledger/monitors 均 200；公网 /api/oneday-bridge/file-library 无钥 401（路由达桥、鉴权门在应答）。
-
-**与登记的出入（如实登记）**：①登记处置写「支持增量/分页」——分页已落（offset/limit）；「增量」未做服务端增量协议：文件集无服务端变更账，诚实形态是整集一次下发（生产 49 条、KB 级），revision 触发重拉全量即其增量语义，不另造假增量协议。②准入 protectedNames 按客户端原样大小写精确匹配移植（小写变体 soul.md 等在旧客户端同样不被此门拦、靠形态/白名单其他层处理），大小写口径如需收紧另立小项、不在本包顺手改。③mime_type 由服务端 mimetypes 推导（旧链走 Hermes 回执、实测多为 null 靠客户端扩展名兜底）——新面 mime 更全，mediaKind 判定口径不变。
-
-### §310.1 A-06 CI 判读（2026-11-16 回填）——两轮逐项同值、判绿
-
-第一轮（run 43806827315@b12d52a，workflow_dispatch，全日志 25,318 行本地核账）：**Core 2149/2149、0 failures**——基线 rel-05060 的 2153 减退役 DeliverableAdmissionTests 6 例、加 FileLibraryModelsTests 2 例，账面闭合（2153−6+2=2149）；新测 2/2 过。App 红恰 2 件登记签名：§257.1 探针（EdgeEffectProbe）＋R2 装配 ⑧（量测限制）。UI 红 9 件恰第 95 条族（仲裁 4＋原生面 5、AX 帧不稳同签名、无产品反例）；键盘矩阵本轮绿。VERDICT=PASS、HUB-LAYOUT-VERDICT=PASS、MATRIX-VERDICT=PASS。§184：BackingData 零命中。落底续证 NATIVE-LANDING／NATIVE-LANDING-R4 均 contentSize=4156.0／offset=3352.0，与基线逐值相同。
-
-第二轮（run 43811401965@b12d52a，零改动同提交，全日志 24,770 行）：**Core 2149/2149 复全绿**；红集与首轮逐件相同（App 2＋UI 9、成员零涨落）；新测 2/2 复过；三 VERDICT 复 PASS；§184 零命中；落底两数复同值。
-
-**§310 判定：判绿**（预制面，不组版）——聚合上收与客户端退役落码见 §310 正文；行为等价靠三重对账：准入规则逐行移植＋伴生自测以客户端旧测试样本钉死（污染 9 名/形态变体/根散白名单/深度界）、生产读面实查 49 条与磁盘逐类对上、App 契约解码钉测双轮过。待主线组版；真机验收点见待办总表第 107 条（原登记第 106 条、与 A-11 重号，0.50.63 组版顺延，见待办总表该条注记）。
+[文件库](../Sources/OneDayApp/DeliverablesView.swift)同时读取工作区与文件目录。目录按游标分页，只显示有效的目录文件。合并时按文件标识去重，保留独立的工作区路径文件。目录和工作区的下载方式见 §146。
 
 ## §311 GoalsView 结构拆分包（2026-11-16；分支 feat/goalsview-structure，基线 feat/goal-kanban-single@cb0c9c8；横扫 A-11；原自编号 §307，组版 0.50.63 顺延为 §311）
 
@@ -13490,7 +12103,7 @@ A-04 交卷登记的爆炸半径处置：GoalsView.swift 2451 行单文件（16 
 
 ## §312 0.50.63 组版（2026-11-16；分支 rel-05063，基线 rel-05062@2cfbdba）
 
-**装车两包**：①横扫 A-06 文件聚合服务端化（feat/files-server-aggregation@3bf917a；本档 §310）——文件页聚合集改消费伴生 GET /file-library 单流，客户端爬树/BFS/准入退役（伴生 1.0.66 已先行上线）；②横扫 A-11 GoalsView 结构拆分（feat/goalsview-structure@8a54e0c；本档 §311）——2451 行单文件按职责拆五文件，纯结构、零行为变更。
+**装车两包**：①横扫 A-06 文件聚合服务端化（feat/files-server-aggregation@3bf917a；本档 §310）——文件页聚合读取；②横扫 A-11 GoalsView 结构拆分（feat/goalsview-structure@8a54e0c；本档 §311）——2451 行单文件按职责拆五文件，纯结构、零行为变更。
 **合并处置**：两包自编号同为 §307（与本档既有 §307 到达动画减法撞号），按后合顺延例亲解——按装车序顺延为 §310（A-06）／§311（A-11），各节标题注原自编号；A-06 代码面零自指，A-11 代码自指仅新文件头注释 4 行、已同步 §311。A-11 叠 A-04 尖端构建，A-04 已随 .62 合入本基线：合并冲突仅 GoalsView.swift 与 DESIGN 两处亲解——.62 侧对 GoalsView.swift 的 5 处改动（A-03 router 引用 3 行×2 处＋§308 注释 3 处）逐处移植进拆分后对应文件（GoalsView／GoalDetailView／GoalFormViews）；合并后逐字节拼回复证：五文件去头拼回与 rel-05062 版 GoalsView.swift 同为 2451 行、逐行仅一行差（`goalActivityDotColor` 去 private 的可见性修饰，与分支判绿口径一致）。A-06 自动合并两文件（DeliverablesView／OneDayBridgeClient）定向对账：与分支版差异恰为 .62 的 A-03 router 迁移行，A-06 改动集完整无损。杂项清理：待办总表第 106 条重号（A-11 与 A-06 各占一条）随本版清理——A-11 保留第 106 条、A-06 顺延第 107 条，两条互注（见待办账）。
 **版号**：0.50.63／构建 191（Project.swift 四值与设置页版本串两行同改，旧号在改动文件内零残留已 grep 验）。
 **判定依据**：两包各自判绿（§310.1／§311.1）。CI 判读见 §312.1（回填）。
@@ -13842,7 +12455,7 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **施工三件**：
 
-**① 行高 .absolute 回喂（量测回喂固定高）**：布局形态改 section-per-row（compositional 单 section 无法逐 item 给不同 .absolute 高）：每行一 section，group 高＝`.absolute(该行量测高)`；横向 inset 恒 20；首 section 顶 inset＝topPadding 16、末 section 底 inset＝bottomPadding 8、其余 section 底 inset＝rowSpacing 24——总几何与旧 interGroupSpacing 口径逐值等价，间距仍单源（布局匣一处声明，H1 守恒）。行高合成器（新文件 ChatNativeRowHeight.swift）由 ChatView 在 nativeRows() 逐行同步合成、随 ChatNativeRow.height 喂入：文本量测走呈现本体同台——SelectableInlineText.build 同一拼装（§251 单源）＋SelectableTextRepresentable.referenceHeight 同一量测台（§251 对拍基准台），结构段与 facet 高全部确定性几何合成（代码块＝头行 44＋等宽 footnote 实测；表格 Grid/列表降级按 Core MarkdownTablePresentation 同口径逐格实测；图片/图行恒 ChatImageSizing.cardHeight 190；文件牌/工具卡/审批卡/交付卡/回响/引用块按各自视图几何逐项合成）。**量测源取舍在此定案**：§251 产物层是异步后台池量测，apply() 是同步入口、消费产物会让行高随缓存命中状态翻转（同行两遍 apply 高不同＝新的不收敛源）；故回喂高一律由同步基准台现量（与产物池同拼装、同台对拍 ≤1pt 的等价关系由 §251 影子账本既证），产物层保留预热/影子基建不动——此即 §251「包 3 承载侧定高」的落法。gen3 的 interimStructuralSegmentHeight 48 暂定值与字符粗估**禁用**作权威高（只许出现在 gen3 估算语境、随 R5 销账）。展开态上提：ReasoningBlock／ToolCardView／ToolCardGroupView 的展开 @State 与 ChatApprovalCard 的详情四态（展开/加载/详情/错误）对高度不可见，与 .absolute 冲突——定案设 ChatView 持有的行状态账本（ChatRowStateLedger，键＝行型命名空间＋行/卡 id），四视图经显式参数读账本（无账本环境回落本地 @State、其他表面行为不变），合成器读同一账本算高，状态变→ChatView 重渲→新高经 apply 落写，单一数据源守恒。异步 facet 状态同路：FileMetadataStore（@Observable）存在性、DeliveryStore（@Observable）登记 meta 均在行构建期被合成器读——状态到达即重渲回填新高；交付文件卡封面形态以「登记快照 cover 在册 ∨ 快照字节已缓存 ∨ 缩略图已缓存」判定（DeliveryStore／FileThumbnailStore 各补同步 peek 读口）。
+**① 行高 .absolute 回喂（量测回喂固定高）**：布局形态改 section-per-row（compositional 单 section 无法逐 item 给不同 .absolute 高）：每行一 section，group 高＝`.absolute(该行量测高)`；横向 inset 恒 20；首 section 顶 inset＝topPadding 16、末 section 底 inset＝bottomPadding 8、其余 section 底 inset＝rowSpacing 24——总几何与旧 interGroupSpacing 口径逐值等价，间距仍单源（布局匣一处声明，H1 守恒）。行高合成器（新文件 ChatNativeRowHeight.swift）由 ChatView 在 nativeRows() 逐行同步合成、随 ChatNativeRow.height 喂入：文本量测走呈现本体同台——SelectableInlineText.build 同一拼装（§251 单源）＋SelectableTextRepresentable.referenceHeight 同一量测台（§251 对拍基准台），结构段与 facet 高全部确定性几何合成（代码块＝头行 44＋等宽 footnote 实测；表格 Grid/列表降级按 Core MarkdownTablePresentation 同口径逐格实测；图片/图行恒 ChatImageSizing.cardHeight 190；文件牌/工具卡/审批卡/交付卡/回响/引用块按各自视图几何逐项合成）。**量测源取舍在此定案**：§251 产物层是异步后台池量测，apply() 是同步入口、消费产物会让行高随缓存命中状态翻转（同行两遍 apply 高不同＝新的不收敛源）；故回喂高一律由同步基准台现量（与产物池同拼装、同台对拍 ≤1pt 的等价关系由 §251 影子账本既证），产物层保留预热/影子基建不动——此即 §251「包 3 承载侧定高」的落法。gen3 的 interimStructuralSegmentHeight 48 暂定值与字符粗估**禁用**作权威高（只许出现在 gen3 估算语境、随 R5 销账）。展开态上提：ReasoningBlock／ToolCardView／ToolCardGroupView 的展开 @State 与 ChatApprovalCard 的详情四态（展开/加载/详情/错误）对高度不可见，与 .absolute 冲突——定案设 ChatView 持有的行状态账本（ChatRowStateLedger，键＝行型命名空间＋行/卡 id），四视图经显式参数读账本（无账本环境回落本地 @State、其他表面行为不变），合成器读同一账本算高，状态变→ChatView 重渲→新高经 apply 落写，单一数据源守恒。异步 facet 状态同路：FileMetadataStore（@Observable）存在性、DeliveryStore（@Observable）附件描述 均在行构建期被合成器读——状态到达即重渲回填新高；交付文件卡封面形态以「登记快照 cover 在册 ∨ 快照字节已缓存 ∨ 缩略图已缓存」判定（DeliveryStore／FileThumbnailStore 各补同步 peek 读口）。
 **兜底口径（入册）**：合成输入缺失（登记 meta 未到、存在性未确证等）时按视图本体的未就绪形态合成（EmptyView＝0、降级纯文本行＝实测文本高、占位图卡＝定高 190），就绪后经既有修订/重渲通道回填绝对值——**不许回退均值类占位**；万一某行合成整体不可达（防御分支），用固定常量 120（单值、沿旧占位常量语义、永不随行集聚合变化），并以行键在诊断自述留痕。
 
 **② apply() 入滚动闸**：representable 更新直调 apply 的路径并入 §325.2 滚动期冻结闸——apply 到达时若 isTracking/isDecelerating，整笔喂入（行集/布局参数/顶 inset/舱/回底钮）只记账进同一待落写槽（settleDeferredDuringScroll 同族记账，不新造第二套），停滚由既有 flushDeferredSettle→落定拍在 pass 外先消费待落写、再走原有失效合并与钉底链。非滚动期 apply 行为逐字不变。高度/布局参数变化的 invalidateLayout 仍只经落定拍唯一施工口落写（§325.2 条目 1 守恒）——数据侧尺寸变更的传播通道，非新设闸门。
@@ -13869,8 +12482,6 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **定案：会话身份真值归服务端，本地 id 只是缓存。** 缓存缺失时的恢复动作是「向服务端发现并认领」，不是「本地再铸一个」——本地铸造降为「服务端确认无主线」后的冷启动最后手段（最终落存以建会话回执 id 为准）。与 Telegram/iMessage「凭据即锚、服务端即真值、登录后发现认领、历史渐进补齐」同构（规格 §1.1 A/B 级证据）。
 
-**认领流程（登录后、进主线前，第一动作）**：触发三口——①进主线链接前本地身份缓存缺失（重装/新装/凭据恢复后首启）；②设置页「主线会话」手动「重新发现」；③解码失败触发的未认领态归包 3 接线（本包提供入口）。动作：拉服务端目录（账本两段齐全读账本、未齐全回落现拉 include 全量，含已归档段，不新增接口、不加桥）→候选投影交 Core 纯函数 MainlineClaimDirective 判定→落存。**判定口径（主线裁定）**：只认标题全等「主线」（不加第二判据、不做 oneday-main- 前缀池兜底认领——前缀只在多条同标题时作取舍序、不作候选来源）；选定序与 §220 共用核 MainlineCandidateSelection（前缀池→最近活动→id 升序），§220 错误触发路保留作兜底、改走共用核、行为逐字不变。**防复活**：判定前先过本地删除账（删除引擎待删队列在册 id——删除未落定的会话服务端仍有其行），命中者不入候选；认领只读目录、不写服务端，删除时序定版不动。**归档姿态（主线裁定）**：只剩归档主线时认领保持归档、不在认领时解档；解档挂用户打开主线（链接落定）一次性发生——SessionLedger.unarchiveClaimedMainlineIfNeeded 只认认领记录的归档位、落定即清位，用户此后自行归档与此路无关。**落存与留痕**：认领 id 写身份缓存＋mainServerConfirmed 置真（mainServerSeeded 语义废除归包 2，本包不碰链接双位口径）；认领记录 MainlineClaimRecord（会话 id/消息数/最近活动/归档位/候选数/认领时间）落 UserDefaults 并在设置页「主线会话」呈现，诊断痕同源；重新发现改认时原绑定在诊断痕点名。**目录不可达不许铸造**：缓存缺失且目录拉不到＝留未认领态＋mainLinkLastError 留痕返失败，宁可暂缓链接、不造分叉 id（冷启动只在目录确证零候选时成立）。
-
 **身份键迁 Keychain（主线裁定：本包做全）**：主线钦定四键（mainThreadID/mainServerSessionID/mainServerConfirmed/mainServerSeeded）经 IdentityValueStore 读写——生产 KeychainIdentityValueStore（键名 IdentityKey，与登录凭据同级）、演示/测试内存形态。**与既有双轨口径的对账（施工实查冲突与处置）**：第 90 条收尾钉有「同键读写、双轨一版保回滚」的既有测试（SessionLedgerTailCloseTests.testLedgerReadsAndWritesLegacyKeys），与规格 §3.3「旧值一次性搬运」表面冲突——处置为双轨形态落地：写路径身份存储与 UserDefaults 旧键同拍同写（回滚读同键即恢复，与归档列双轨同型）；读出规则＝旧键在册以旧键为准、缺席读身份存储（双轨恒同步使两读法在健康环境等价；旧键优先同时兜住两头——降级往返时旧值即最后写入值、末写胜；Keychain 在无权益环境写不进时旧键是唯一可靠落点，首轮 CI 实证未签名测试宿主 SecItem 写不落盘、纯存储读出令既有双轨测转红后定此口径）；搬运规则＝旧值与存储不一致时以旧值覆写存储（把旧值搬进 Keychain，使旧键日后缺席时存储兜得住），重复执行幂等。停写旧键/清键归下一大版本（与归档列停写口径同轨）。冲突与处置在此明示，规格口径（迁 Keychain 为权威存放）已达成、既有回滚纪律不破。
 
 **改动面**：Core 新增 MainlineClaim.swift（认领判定＋共用选定核）；MainlineAdoption 候选加 isArchived 位（§220 不读、默认 false）；SessionLedger 加认领编排（discoverAndClaimMainline/rediscoverMainline/unarchiveClaimedMainlineIfNeeded）＋身份存储口与迁移；ChatView 两处——ensureMainThread 不再铸造（绑定只对齐已知 id、可为 nil）、ensureMainLink 链接前先认领＋落定后解档；MainSessionView 加认领记录节＋「重新发现主线」按钮（复用既有行组件与 Palette/OneDayMetrics 令牌，无新视觉件）。服务端零改动、伴生零改动；§220 收养、服务端收编补丁均保留作兜底（定位降级见规格 §5.2）。
@@ -13883,31 +12494,9 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **首轮（run 44271194919，树 fb1b30f）新红 4 件、定因与续修（6755dcf）**：⑴认领旅程 3 红——测试候选标题写死「主线」字面，而判定标题取 SideChatStore.mainTitle 随 locale 本地化（CI 英文环境＝"Main conversation"），测试口径 bug、生产逻辑无误（§220 同源）；续修：测试标题改取 mainTitle 同源。⑵既有双轨测 SessionLedgerTailCloseTests.testLedgerReadsAndWritesLegacyKeys 转红——未签名测试宿主 Keychain 写不落盘（SecItem 静默失败），身份键纯存储读出令裸写旧键读不到；续修：读出口径定为「旧键在册优先、身份存储兜底」（§330 对账段已同步），该测转绿、迁移三态测全绿。两件均为环境/口径实证，无 flake 成分。**未合 main、未打 tag、未组版**（归主线组根治版；真机门随规格 §四全版共同门：重装→登录→认领→设置页记录可见）。
 
-## §331 根治版包 2·发送解门与历史补齐（2026-11-18；分支 feat/cure-import-demotion，基线 feat/cure-identity-claim@914e1c6；待办 G-02＋第 117 条；规格 cure-version-spec-20261118 §3.2/§四包 2）
+## §331 发送与历史补齐
 
-**定案：发送只认「已登录＋会话 id 已知」，历史是后台义务、不是发送前置。** 0.27.0 的「confirmed && seeded」双位硬门废除——2026-11-18 重装三连的爆炸半径正是此门：链接侧任一故障（导入 503/409、拉取 400）连坐全部发送功能。与大厂形态同构（规格 §1.1）：打开即用、历史渐进补齐、补齐进度以服务端计数为真值安静呈现。本包对位全件：①发送闸单判据（SessionLedger.mainSendGate：id 已知即 ready，来源＝包 1 认领或冷启动铸造）；②拉取参数订正（order=desc→latest，第 117 条正解——服务端两面只认 oldest/latest，旧「OpenAPI 冻结 desc」注释为错误假设，协议声明/Planner/Demo 模拟三处同步订正）；③拉取降级链（分页失败→无参全量→空开＋未同步标记，整段「载入失败」呈现退役；§223 不存在清理只认 404 不降级）；④种子后台化＋稳定 request_id 幂等；⑤回补指纹对账（重拉不重复落）。
-
-**发送路改判**：Core SideChatLink.sendPlan 删 serverSeeded 入参——自有会话种子未落不再先链接补种，id 已知即 .session 直发；无绑定/合并桶仍 .linkAndSeed 走建立路（合并桶两条钦定 id 永不许动，口径不变）。ChatView.prepareSendShape：主线走账本发送闸（ready 直发、顺带推进后台同步；needsIdentity 才 ensureMainLink 建立）；旁聊 .session 分支顺带排种子/回补调度，均不等待、不受其成败影响。**冷线程的「会话存在性建立」不随种子一并后台化（收窄明示）**：建立步（GET 查存→建会话/收养，id 以服务端回执为准）仍在首发同步完成——依据 0.27.0 串话定案「会话模式发送要求服务端会话先存在」＋规格 §3.1 冷启动原文；被降级的只有种子导入与 seeded 位。performLink 返回 LinkOutcome（会话 id＋seedLanded＋serverHeldHistory 两旗），§220 收养保留、判定口径逐字不变、改走同一结局结构。**链接失败恢复改回读探针**：performLink 抛错后不按错误类型猜——回读服务端现状：锚点在（任一计数）即视为已链、种子转待导入；不存在则空建保住存在性；探针自身失败才按原错误整轮不发（会话本体都确认不了时发送无从谈起，仍旧实拦）。ensureMainLink 快路＝发送闸 ready 即返 true＋推进后台同步；认领后按认领记录条数与本地所持比对播种 historyUnsynced（服务端多于本地才记待回补）。
-
-**拉取路（服务端→本地）**：openServerSession 首屏分页（latest）→逐页补全骨架不变，失败语义全改：首屏分页失败降级无参全量（成功即整段落盘、判拉齐）；全量亦失败（非 404）则空线程先开——绑定/种子记账照常（seedSyncState=.serverHeld）、historyUnsynced 置位、排后台回补，返回 .importedNew，不挂错误横幅、不挂重试条；中途页失败停在已落盘处、同记未同步＋排回补，不再落 .failed。回补引擎 SessionHistoryBackfiller：一轮从头分页全拉、逐页经 SessionHistoryInserter（自 ChatView 收口的落盘单点）＋Core 指纹（角色＋服务端时刻＋正文＋附件集＋工具卡 id）去重落盘；拉齐判据＝分页已尽且处理量对齐回读 messageCount；失败保留部分、标记在位，调度层退避续两轮后停（等下个触发点）。触发点：打开导入收尾、ensureMainLink、发送前顺带、syncDrawerObjectFromCurrentThread 切入钩子；防重入按线程 id 登记在飞任务。ChatThread 加 historyUnsynced/historyServerCount/historyLoadedCount 三记账字段（默认值轻量迁移）。
-
-**种子路（本地→服务端）**：SessionSeedSyncer 按线程 seedSyncState（Core 枚举：notOwed/pending/importing/syncedTextOnly/serverHeld/localOnly/failed）推进，决策以回读为准：GET 404→import 落行（修订 0）；存在空行→import 补种（修订取回读 runtime_revision）；存在且条数恰等于种子转录条数→认自家种子已落（回执丢失形态）记 syncedTextOnly；条数不等且 >0→不冒进上行记 localOnly（本地保留、如实标记）；回读/import 失败记 failed＋linkLastError 留痕待重试。request_id 改 SideChatLink.seedRequestID 稳定派生（会话 id＋种子 FNV-1a 摘要；同种子重试恒同 id——围栏收据重放＋导入前回读双层幂等；种子内容变则摘要变、新 id 不撞旧收据）；ChatView.importSeed 同步改用（旧「每发新铸」口径作废）。种子落定恒记 syncedTextOnly——转录天生只留纯文本（seedTranscript 既有口径），与回补的全量历史严格区分、不冒充全量。
-
-**呈现（新面准入四问）**：无新页面/新入口——两处既有面内改判＋一行安静标记：⑴MainSessionView（既有设置页「主线会话」）：状态行与会话 ID 行改认 id 已知（与发送闸同口径），新增「历史同步」行读账本 MainSyncStatus 快照（ChatView 同步落点回写）——补齐中带进度（SessionHistorySync.progressText：本地条目数与服务端原始总数分开报、不拼同单位比例）/已同步/仅文本/仅本地/失败待重试；⑵ChatView 发送区上方 historySyncBar（与 importRetryBar 同栈同族）：当前线程未同步完带进度、种子同步中/失败/仅本地/仅文本（常驻小字、无按钮不弹窗——重试由后台调度自理）。四问：①入口＝既有设置页与聊天页原位、无新入口；②重复＝同步状态此前无呈现面（旧「载入失败」横幅是错误面、已退役），不与认领记录行重复（彼记认领事件、此记同步进度）；③令牌＝复用 Palette.inkSecondary/.footnote/OneDayMetrics 既有令牌与行组件，无直写数值新件；④AX 与深色＝纯文本行、无定高容器，深色走 Palette 语义色同面其他行。§七开放问题 6（仅文本标注位）本包自决：主线走设置页「历史同步」行、旁聊走会话头安静标记＋落定 notice，理由＝两面都是用户正看着该线程/主线状态的原位，不新开诊断页。
-
-**与包 1 的衔接红线守恒**：认领记录/归档位/防复活排除集口径零改动；§330 双轨身份存储（Keychain 为主＋UserDefaults 镜像）零改动（mainServerSeeded 位只降为记账、存储管道不动）；包 3/4 不夹带（库迁移地基、服务端别名退役均未碰；客户端自本包起只发 latest，别名退役观察期自本包出货起算归包 4）。
-
-**改动面**：Core——SideChatLink（sendPlan 改判＋seedDigest/seedRequestID）、新增 SessionHistorySync.swift（SeedSyncState＋HistoryFingerprint＋unseenItems＋progressText）、BasicsFixBatch Planner 注释订正；App——HermesClient（order=latest＋协议注释）、DemoHermesClient（latest 模拟语义）、ChatStore（ChatThread 三字段＋seedSyncStateRaw/计算属性）、新增 SessionHistoryBackfiller.swift（回补引擎＋Inserter 收口）、新增 SessionSeedSyncer.swift、SessionLedger（mainSendGate＋MainSyncStatus 快照）、ChatView（prepareSendShape/ensureMainLink/performLink 结局化/importSeed 稳定 id/openServerSession 降级链/调度群/historySyncBar/insertImportedEntries 委托）、MainSessionView（状态改判＋历史同步行）。服务端零改动、伴生零改动。
-
-**验收门（本包）**：自动化旅程——认领→发送闸 ready 且全程零拉取零导入；回补拉齐＋指纹去重＋重拉幂等；回补中途失败保留部分、修复后拉齐；种子四路回读决策＋稳定 id＋落定不重复＋失败待重试；Core 计划改判/摘要/指纹/文案钉测。CI 按 §190 全日志核账一轮全绿（Core 全过、红集恰基线族、签名外新红零、新测全绿）。真机旅程门留主线（规格 §四全版共同门）：重装→登录→认领→不等历史补齐即可发送→历史后台补齐至对齐，四段全过才算根治版交付；实验室绿不作真机宣称。
-
-### §331.1 CI 判读（回填）
-
-**判绿（2026-11-18）**：最终树 b59cb0c（单提交落码＋本回填）。两轮同树核账——run 44290521072（首轮）与 run 44298956465（复跑）：Core 两轮均 2175/2175 零失败（基线 2168＋本包新测 7）；红集复跑轮恰 §330.1 基线族 13 件在席（R2 装配 2＋EdgeEffect 1＋手势仲裁 4＋手势原生面 5＋键盘矩阵 1，与 §330.1 逐件相同），签名外新红零；本包新测 16 件两轮全绿（Core SessionHistorySyncTests 7＋App ImportDemotionAppTests 9）；关键读数两轮与 §330.1 逐值一致（CHAIN passes=172 sections=43 content=11916.0、BTIER 440/0/0、NATIVE-PLACEHOLDER 48.0/300.0）。
-
-**首轮族外红 1 件定因（flake，非本包）**：ChatGestureArbitrationTests.testLongPressOnBubblePaddingShowsRowMenu 首轮红、复跑同树翻绿——非确定性实锤，与 §329.1 在案的同测 flake 同型（彼时两度以不同超时签名红、判绿轮均绿；其 NativeSurface 孪生件为基线族恒红）。本包对其无作用面：未碰手势仲裁/行布局代码，唯一聊天页呈现增量（historySyncBar）在 UI 测环境（本地种子线程、无同步欠账）渲染为空。按同树复跑定因后不计入本包签名，登记备查。
-
-**未合 main、未打 tag、未组版**（归主线组根治版；真机门随规格 §四全版共同门：重装→登录→认领→不等历史补齐即可发送→历史后台补齐至对齐，四段全过才算交付）。
+发件箱沿用用户消息的身份。重连时按会话恢复待处理项，收到原消息行号后再绑定历史。 见[现行说明](chat-turn-contract.md)。
 
 ## §332 根治版包 3·本地库版本迁移地基（2026-11-18；分支 feat/cure-schema-foundation，基线 feat/cure-import-demotion@4bc0cd5；待办第 122 条 G-05；规格 cure-version-spec-20261118 §3.3/§四包 3）
 
@@ -14033,13 +12622,11 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **S1 设备名单单源**：名单正主只留连接器页（ConnectorsView.deviceSection）；设备与权限页撤「你的设备」名单段＋overviewRow/overviewStatus（其授权卡镜像/通道状态/数据同步总览保留，定位句迁通道状态段脚、去掉只列名半句）；详情分发两份 switch 合一为共用件 `DeviceDetailDestination`（source＋inSheet 一参，两面同映射）。
 
-**S3 服务器表单单源**：新共用件 `ServerAddressFieldRow`/`ServerSecretFieldRow`（ServerCredentialForm.swift，FieldRow 形态、聚焦与显隐自持）；ConnectView 删 secretField/revealSecret/Field 枚举/focusedField、ServerDetailView 删 showAPIKey 与自有密钥行（显隐切换自此统一 eye 钮，详情页原文字钮退役）；演示圆点占位口径收进共用件 demoObscured。依赖注记：连接页引导小包在飞动 ConnectView，本包以基线形态落码，合流时主线按引导包合入后形态复核此件。
-
 **S4 重启单源**：重启只留网关状态页控制组一条执行路径（确认＋POST＋状态回读）；删 RestartGatewayView 整文件、SettingsView 根页重启确认框＋restartGateway() 执行副本、目录 restartGateway 条目/目的地、SettingsRoute.restartGateway。反馈口径随正主统一为回读确认，根页旧「已发送」文案随副本消亡。
 
 **S5 组卡键值行单源（溢出治本）**：设计层新共用件 `KeyValueRow`（OneDayDesign，ContentRow 同语法：spacingM 内边距＋rowHeight＋值 metaMonospaced/tabularDigits/inkSecondary＋单行中间截断）；odGroup 文档明示键值行只许本件、LabeledContent 合法住所是 List/Form。替换实锤 2 页（用量 totalsGroup 3 行、网关状态卡 2 行）＋嫌疑 5 页逐页查实替换 4 页（状态页系统段 9 行、定时详情摘要/详情 6 行——详情组顺带治首行悬线：块集枚举＋索引分隔、记忆提供方状态组 3 行、密钥详情键/类别 2 行、记忆条目元信息 2 行）；排除留证 3 处（MainSessionView、服务端会话详情元信息、关于页服务行——均在 List 内、LabeledContent 合法，保留）。
 
-**S6 流式旗单源**：键 chat.streaming.gen4 不变、无迁移；唯一写口归外观页「回复呈现」组，与打字动画（chat.streaming.typewriter，语义不同不合并）相邻成组、区脚文案互指；关于页 labSection 实验副本删除。
+**S6 流式呈现**：现行行为见[气泡与思考](spec/03-segmentation.md)。
 
 **S7 四段分段渲染**：Core 目录条目加 `segment` 字段（SettingsSegmentID：server/sessions/workspace/maintenance，段题单源）＋`browseSegments(in:)`；设置根服务与工作区组按四段各成 Section（段题连读即组名全义、组题不再单独占行），断开连接收维护段末；行构建抽 browseRow(for:) 一处（网关/体检/状态三特型行）。
 
@@ -14135,7 +12722,7 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **冲突标注（账面优先）**：台账 161 称 around 是「服务端正解、可简化客户端收敛」——部署版实证：search 命中无任何消息 id（服务端 search 实现只取 session_id/role/snippet）、around 只认 row_id 寻址、row_id 唯一来源是 timeline 条目。故「正解」需 timeline 寻址＋探针组合才到达，不是单端点直达；本包按账面目标（落点到达深历史）用既有端点组合实现，未动服务端、未扩新端点。服务端若日后给 search 命中补行号，客户端猎取可整段退役（探针层即为此隔离）。
 
-**164 定案（记忆可见化）**：记忆页新增「它记住的事」段（LearningMemorySection，紧随 write-gate「记忆条目」段之后；三者同页不同源、标题与说明各自交代、不合并）。数据源＝Hermes 本体学习图谱 `GET /api/learning/graph`（nodes/edges/memory/stats，冻结 OpenAPI 在册）；呈现两组——记忆节点（卡 title/body 预览＋来源人话：profile＝「关于你」、memory＝「它的备忘」）与技能节点（名＋分类＋用过几次＋日期）。节点 id 只作寻址坐标、永不露面；边/统计是系统内部量、不递用户。详情：`GET /api/learning/node` 预填全文（宽容提取，读不到如实露错且不开放编辑——不拿截断卡面冒充全文让人误改）→ `PUT` 改写；删除走 confirmationDialog 按 kind 分文案——记忆＝彻底删除不可恢复（服务端 DELETE 语义）、技能＝归档可恢复。写后回读图谱验生效（真源在服务端、本段只持呈现快照、不落盘、不建第二真源）；刷新失败且已有数据时保持旧数据不翻态（MemoriesStore 同口径）。
+**164 定案（记忆可见化）**：记忆页新增「它记住的事」段（LearningMemorySection，紧随「记忆条目」段之后；三者同页不同源、标题与说明各自交代、不合并）。数据源＝Hermes 本体学习图谱 `GET /api/learning/graph`（nodes/edges/memory/stats，冻结 OpenAPI 在册）；呈现两组——记忆节点（卡 title/body 预览＋来源人话：profile＝「关于你」、memory＝「它的备忘」）与技能节点（名＋分类＋用过几次＋日期）。节点 id 只作寻址坐标、永不露面；边/统计是系统内部量、不递用户。详情：`GET /api/learning/node` 预填全文（宽容提取，读不到如实露错且不开放编辑——不拿截断卡面冒充全文让人误改）→ `PUT` 改写；删除走 confirmationDialog 按 kind 分文案——记忆＝彻底删除不可恢复（服务端 DELETE 语义）、技能＝归档可恢复。写后回读图谱验生效（真源在服务端、本段只持呈现快照、不落盘、不建第二真源）；刷新失败且已有数据时保持旧数据不翻态（MemoriesStore 同口径）。
 
 **解码宽容口径**：三口响应体服务端未冻结 schema（OpenAPI 记 `{}`），客户端一律宽容解码——timeline 条目列/游标/文本键多候选、learning 节点字段全缺省、node 全文顶层或 node 嵌套双形态；宁可少拿信息、不可因键名漂移整面报废（HermesDeepModels，单测钉守）。profile 参数与本页既有记忆调用同口径不传（服务端默认 serving profile）。
 
@@ -14149,47 +12736,9 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 
 **未合 main、未打 tag、未组版**（冻分支 feat/161-164@adbab48 待主线组版并入；真机门四项见 §341 验收门，留用户）。
 
-## §342 离线发件箱：自动重发＋失败可编辑/撤回（2026-11-21；分支 feat/154-outbox，基线 rel-05070@1d04add；台账 154 为主、151 与 G-04 并入）
+## §342 离线发件箱
 
-**定案：发件箱不是新造的队列，是既有发送状态机的可见面与自动面。** 盘点实证（基线 1d04add）：消息本体与发送状态早已落盘（ChatEntry 的 sendStateRaw/deliveryState/sendFailed＋文件载荷磁盘暂存 StagedSendAttachmentStore＋run 账本 RunLedgerStore），手动重发两入口在席（气泡旁红叹号 resendFailedEntry、未发送行 resendPending）。缺口只有三件：①失败/待发条目无人自动再发（G-04）——Core 的 ChatSendState.mayAutoResume/remainsInQueue 自 §237 落地后**零生产消费**，恢复逻辑从未接线；②准备段瞬态孤儿——进程在 queued/uploading/linking 段身亡后条目以普通气泡形态静默躺着（sendFailed 与 deliveryState 皆不在、facet 无其呈现、无任何重发入口），是发送链现存的静默丢失口；③失败条目无编辑/撤回（154 明列）。
-
-**自动重发（G-04 落法）**：新增 Core 纯判定 OutboxAutoRetryPolicy（状态×记账→五态裁决）＋App 记账 OutboxRetryStore（UserDefaults JSON、与 RunLedgerStore 同模式）＋ChatView 的 drain（drainOutboxIfNeeded/drainOutboxLoop）。触发四点与 run 对账同拍：回前台（scenePhase）、网络恢复（networkPathEpoch）、进/切线程（.task(id: currentThreadID)）、一轮落定下降沿（isStreaming）。趟内纪律：当前线程 FIFO 保序逐条派发、await 发送任务收尾再扫下一轮；退避队头挡后续、耗尽/接管项跳过不挡队；单趟派发上限 10。守卫：演示模式/连接配置缺失/本线程账本有未落定 run/发送在飞，任一成立不跑。**自动尝试全程静默**：不新拉失败横幅（drain 只收本趟新拉起的那条）、失败呈现回归条目本体标记。重试记账在派发前落账（noteAutoAttempt 先行），进程在重发途中身亡不亏退避。
-
-**§237 口径改判登记**：§237 当时定「failed 只许手点、不自动重发」，G-04（2026-11-18 大厂差距审计）改判补自动重发——本节承接改判并给失败态加界：自动重试上限 3 次、退避 30s×2^(n-1) 封顶 300s、首次自动重试不等退避；耗尽回落手点（红叹号/动作面恒在）。mayAutoResume 本体不动（它述「准备段瞬态无条件接管」的状态事实，其消费点即本策略的 queued/uploading/linking 臂）。
-
-**提交段孤儿（sending 无账本）**：落账（driveRun 内 upsert）与置 sending 之间是同拍同步段，窗口近零但非零——这类条目服务端是否受理不可知，自动重发有重复投递风险。处置＝drain 只浮现不重发：折回待发巷（markPendingSend 获得可见标记）＋记账打 manualOnly，是否重发由用户裁决。isOutboxEntry 对 sending 的判定以「账本无此轮＋无流在跑」为界，有账本恒归对账链（§58 铁律不动）。
-
-**失败可编辑/撤回（154 落法，收敛不另起）**：长按动作面（187 单源组装 actionItems）对发件箱条目换项集——重新发送/编辑居首、复制/选择/分享照旧、撤回居末危险色；回复/旁聊对未发出消息无意义、不组装。判定单点 isOutboxEntry（ChatView），呈现/手动/自动三路共用。撤回＝纯本地（删条目＋清内存/磁盘暂存＋清重试记账＋清指向本条的横幅账），服务端无此条不发请求。编辑＝回收进发送舱（正文/图片全集/文件凭暂存重建/引用两槽按 send() 快照互斥口径回填）＋原条目按撤回清理，用户改完走正常 send()——不在旧条目原地改字（出站上下文与种子以落盘条目为准，原地改字会与已拼装形态静默分叉）；发送舱被占用（正文/附件/引用任一在场）时拒绝回收并给人话提示，不许覆盖亲笔。
-
-**幂等口径（154 逐项对账）**：run 级幂等已对齐不动（G-04 注记）——提交前先落账、同 Idempotency-Key 重演回原 run、歧义转对账，账面「客户端幂等 ID＋主机重复提交只回首份收据」在 run 提交面已成立。**消息级去重未成立**：/v1/runs 载荷无客户端消息 id 字段，run 落定失败后重发同内容时服务端会话内可能双记用户消息——客户端无既有端点可依，**登记待服务端包**（/v1/runs 接受 client_message_id＝条目 id、同会话同 id 重复提交只回首份收据），本包不假造字段、不动生产。
-
-**151 分工对账**：发件箱落盘半边由本包兑现（条目＋状态＋载荷＋记账全落盘）。草稿半边账面作「草稿内存」，与现行实现冲突——草稿现经 SideChatStore 落 UserDefaults，且「切后台/被杀丢草稿」是基础止血包 P3 按用户实报修掉的（保活落盘是已出货的用户口径）。本包不动草稿，冲突证据与两口径沿革在交付报告摆明，归主线裁定。
-
-**跨线程边界（明示）**：drain 只排当前线程——发送驱动（launchTurn/driveRun 与全部呈现状态）是 ChatView 页级机器，跨线程无头驱动需把发送机从页面抽出（L 级结构件），不在本包。其他线程的失败条目在其线程被打开时即被 drain 接管，动作面手动入口恒在。
-
-**改动面**：OneDayCore——新增 OutboxAutoRetry.swift（OutboxRetryRecord＋OutboxAutoRetryPolicy）、MessageQuote.swift 符号三项（resend/editUnsent/withdrawUnsent 入 MessageActionSymbols.all 钉死集）；App——新增 OutboxRetryStore.swift、AppState 持有一份（outboxRetry）、ChatNativeList（动作项 kind 三件＋isDestructive＋组装改判）、ChatReactionViews（破坏性项危险色）、ChatView（isOutboxEntry/resumeOutboxEntry/withdrawUnsentEntry/editUnsentEntry/drain 两函数＋孤儿浮现＋触发四点＋动作面接线）；测试——OneDayCoreTests/OutboxAutoRetryTests 9 件、OneDayAppTests/OutboxActionSheetTests 4 件。红线零接触：§194 键盘链、141/142 手势选区、贴底判定、发送乐观时序本体（本地先行→后台→落定/失败标记的既有路径一字未改，drain 只调既有重发入口）。
-
-**验收门（本包）**：自动化——Core 策略矩阵全绿、动作面两态项集全绿、CI 红集与基线轮（run 44795478758 红 11）逐名 diff 零新增。真机门留用户：断网发一条→杀进程→联网回前台，条目自动发出且只发一份；连败条目自动重试止于 3 次后安静躺着、红叹号手点仍可发；长按失败条目出重新发送/编辑/撤回、编辑回收后改字发出、撤回后条目与附件暂存皆净；准备段杀进程（发图途中杀）重启后条目可见且自动补发。
-
-### §342.1 CI 判读（2026-11-21 回填）
-
-- 分支 feat/154-outbox @a750899（amend 后终版：91b242c 初版＋撤回在飞守卫补丁），
-  run 44851126112 两 attempt（同树同提交）。attempt 1 红 12、attempt 2 红 13，
-  **稳定红集（两轮交集）＝基线 11 逐名一致**（基线轮 run 44795478758 @1d04add）：
-  R2Assembly 两件＋EdgeEffectProbe＋手势仲裁 3＋原生面手势 4＋键盘点按矩阵 1。
-- 轮换成员三件（非稳定新增，均有在案出处）：①ChatGestureNativeSurfaceTests
-  .testLongPressOnTextShowsEditMenuNotRowMenu——未改基线树 run 44802336777
-  （0.50.77 组版轮）即为红 12 的 +1、本包 attempt 1 红 attempt 2 绿；
-  ②ChatNativeRowHeightProductionChainTests.testProductionChainContinuousScrollIsStable
-  ——根治包交付报告（pkg-rootfix-188-189-190-delivery-20261120.md）明列「基线轮换族」，
-  本包 attempt 2 单轮红；③VisualDirectionGateTests.testWCAGFormulaAgainstAuditValues
-  ——同树 attempt 1 passed（0.438s）、attempt 2 failed，同树翻转实证；2026-11-14
-  台账报告另有其结果行被宿主日志交错吞没的在案记录。
-- 本包新测 13 件（OutboxAutoRetryTests 9＋OutboxActionSheetTests 4）两 attempt
-  套件均 passed、零 failed。构建步两轮均过（红全在测试步）。
-- 判读：**判绿**——零稳定新增、本包改动面（发件箱策略/记账/动作面项集/drain）
-  与轮换成员所涉面（手势仲裁/行高滚动链/对比度公式）零交集。合流时若主线要
-  求以合流树复跑，按合流树红集再对一次本节口径即可。
+断线时保留待发消息及附件。有受理标识的请求优先查回执，普通消息重试沿用提交标识。 见[现行说明](chat-turn-contract.md)。
 
 ## §343 反应浮排第一步：长按先浮药丸排、动作仍走系统面（2026-11-22；分支 feat/reaction-floating-bar，基线 rel-05081@9b65f7e＝0.50.81/209；施工图 oneday-design-review/reaction-floating-bar-design-20261122.md）
 
@@ -14311,7 +12860,7 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 ### §345.3 两件删除
 
 - 旁聊行去时间：drawerSideThreadRow trailing 删 compactTimeText（trailing 只剩置顶钉）；drawerUnadoptedSideRow 删整组 trailing（行收为仅标题、AX 上下排列分支退役）。compactTimeText 本体不动（服务端副题等他面同源），排序恒时间序不变。全部对话页行本是「标题＋人话副题」两行式、无右侧时间戳，不在删除范围（量测表已定性）。
-- 删「部分早期历史仅保存在本机」常驻提示：ChatView historySyncText 的 .localOnly 分支改回 nil；seedSyncState 与同步逻辑不动、bar 其余状态文案（未同步完/同步中/失败/仅文本）保留。落定时一次性 showNotice 同句保留（不在「输入框上方提示条」定义内、主线另行问用户）。
+- 历史回补、自动导入和重试不占输入框上方的空间，进度可在主线会话设置查看。主动打开对话失败保留重试。成功发送使用短暂的动态双勾，旁白读出“已送达”。已接收的引导不另加文字和行高，消息归属由会话和轮次决定。
 
 ### §345.4 主面卡柔影（台账 201）：同层自裁证伪＋双层修复
 
@@ -14431,14 +12980,6 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 - 门控单点谓词（ChatEntry）：`canEditSent`（user＋已钉桩＋已落定）／`canRegenerateCandidate`（assistant＋已落定）；线程级条件（当前线程、已绑 serverSessionID、无在飞 run/流式）在 ChatView 呈现时刻求值（editSentAvailable/regenerateAvailable），D2 另加「最后一条已落定助手条目＋regenerationTurn 可切分」。
 - 轮次切分纯函数 `RewindTurnSlicing`（App）：tail/predecessorRowID/roundsAfter/lastSettledAssistant/regenerationTurn 单点裁决，两流共用；regenerationTurn 的 target 恒为 user 行 id，user 未钉桩整流不出。
 
-### §352.4 D3 流（ChatView）
-
-点「编辑」→守卫（舱占用/run 在飞先拦，同未发编辑文案）→正文/图片/引用回收进舱＋武装（editSentTarget），原条目一字不动；输入舱顶出编辑横幅（与引用块同位同式，✕ 解武装清舱）。点发送→非末轮（roundsAfter>0）先弹破坏性确认（N 轮实算、明示不可恢复，取消回编辑态舱不动）；末轮直走。发送段：待发条目落盘（.queued＋文件暂存）→乐观隐藏 target 起条目（rewindHiddenEntryIDs 仅 renderPlan 显示层过滤、入缓存戳）→rewind→成功真删旧段→launchTurn 汇入既有管线（幂等键 driveRun 现铸）；失败全回滚（删待发条目、解隐藏、稿回填舱、§五专属句）。target 本轮文件凭 remoteFilePaths 预置路径随行（resendFailedEntry 同路），新加文件走上传。
-
-### §352.5 D2 流（ChatView）
-
-末条助手条目点「重新生成」：一键、不确认、不进舱。乐观隐藏助手段→rewind（target＝本轮 user 行）→成功真删助手段、user 条目原位保留；崩溃守卫＝rewind 成功瞬间给 user 条目预置 .failed 落盘（被杀→手点重发链补提），随即按 resendFailedEntry 同式清 sendFailed 进 .queued（被杀→发件箱自动接管），两路都不重复 rewind。重提走 resendFilePayloads＋remoteFilePaths 预置＋seedEntries dropLast＋outgoingContext，与失败重发同链同形；新幂等键由 driveRun 现铸。
-
 ### §352.6 与施工图的偏差（两处，均有据）
 
 1. **D2 文件随行**：施工图 §八·5 假设落定后文件载荷已清、重提只能带正文＋图片，按 (a) 案「照常重提＋notice 告知未随行」。落码实查推翻前提：落定条目的文件回执路径恒写回 `entry.remoteFilePaths`（§121 发送回填），且失败重发链（resendFailedEntry）正是凭预置路径让文件随行——本包同路接线后文件**随行**、无未随行面，(a) 的 notice 无触发条件、不落死代码。残余：导入存量中无 remoteFilePaths 的老轮次，其文件牌本就不呈现（文件牌唯一数据源即 remoteFilePaths），无可见损失。
@@ -14448,6 +12989,7 @@ TOPBAR-PLATE 终读数（两轮逐值同）：backing（0, 0, 402, 114）、bar�
 ### §352.7 不做版本切换器（定案重申）
 
 Hermes 只有一条 active transcript、无分支存储，rewind 即截断——造 ‹n/n› 切换器即僵尸功能，禁。代偿＝D3 非末轮破坏性确认＋明示不可恢复（§352.4）。
+
 ## §351 抽屉动效卡顿刚体化＋深色接缝中间层（2026-11-22；分支 feat/drawer-motion，基线 rel-05085＝0.50.85/213；用户真机双视频＋三图亲点）
 
 ### §351.1 定因（先量后改）
@@ -14530,24 +13072,9 @@ Hermes 只有一条 active transcript、无分支存储，rewind 即截断——
 - 实验室：发布验证集 53 套须全绿（与 0.50.87 同集）。
 - 真机门（用户）：装 0.50.88 冷启不崩、进任意对话底部栏正常、编辑重发全程（武装横幅/非末轮确认框/发送/失败回滚）与 0.50.87 设计一致。此门不过不关账。
 
-## §355 命令授权区（2026-11-22；Hermes 批 5 客户端面，基线 rel-05088）
+## §355 审批与授权
 
-### §355.1 落点与分工
-- 落点：设置页「偏好与权限 → 审批规则」（ApprovalRulesSettingsView）内新增第二个区「命令授权」（CommandGrantsSection，GrantsSettingsSection.swift）——一个功能一个家，不新建页面；随承载页同一 .task／同一下拉刷新拉取。
-- 分工（两面两真源，不许混）：上方「审批规则」＝写闸规则（桥 8643、rules.json、桥为单一写者，立/撤都走桥）；本区＝网关统一授权清单（8642，GET /v1/grants）的镜像——exec 命令授权（config command_allowlist）在此可撤，写闸条目在此只读投影、撤销归上方区。
-
-### §355.2 契约映射（部署包 1.3.0，批 5 执行报告 B1–B7 实测字面）
-- GET /v1/grants（Bearer＝既有连接配置的 API_SERVER_KEY，Keychain 真源、零硬编码）→ GrantsListResponse：grants[]（grant_key／source／pattern_key|rule_id／scope_label／granted_at epoch／source_decision／status／expires_at 恒 null／revoke_via）＋exec_count／writegate_count／partial／source_errors／projection_degraded。
-- 解码口径（GrantsModels.swift）：granted_at／source_decision 查不到留 nil——界面显「来源未记录／建立时间未记录」，不编造；rule_id 宽容解码（字符串原样、数字转字符串）；partial 时失败半边计数为 null（非 0），界面明示「没读全」不冒充空清单；双源皆败服务端回 503 grant_projection_unavailable（客户端连码上行、呈现专属人话）。
-- POST /v1/grants/revoke {source:"exec", pattern_key}（GrantRevokeRequest 组装走 Core 纯函数）→ 200 回执 GrantRevocationReceipt（removed＝连别名删除全集、verified_absent＝端点双自检）；错误按 GrantRevokeDirective 分型：404 grant_not_found＝已不在（良性、刷新对齐）／400 grant_revoke_wrong_channel（写闸误发，客户端结构上不发）／409 grant_revoke_unverified＝自检未过、不许报成功／503 等其余如实失败。
-- 客户端形态：HermesClientProtocol 新增 listGrants／revokeGrant 两方法（网关 Bearer 面，与认领/反应同族写法）；Demo 侧按 C-13 只加一行 demoLimitReached 桩；测试双替身（FailingHermesClient／ScriptedSessionsClient）只同步签名、桩体恒抛 unreachable。
-
-### §355.3 撤销纪律（回读为准）
-- 点撤销先确认框（与审批规则区同一文案口径）；POST 成功只算受理——随即重拉清单，GrantReadback 判被撤 grant_key 不在列才算撤掉；在列则保留服务端清单原样＋人话说明，不本地假删行。失败（含 409 未核实）留人话在区首、清单不假变。写闸行无撤销钮，副行注明「在上方『审批规则』里管理」。
-
-### §355.4 验收与未验项
-- 实验室：GrantsContractTests（清单双源解码/partial/rule_id 宽容/请求组装/回执别名集/分类矩阵/回读判定，对 B1–B7 字面）＋审批相邻回归套件。
-- 未验（如实）：真机对真服务端全链未跑——进页真拉清单、exec 真撤销后回读消失、撤后同命令重新撞批（服务端 B7 已验、App 侧未复跑）；演示模式下本区走 demoLimitReached 的呈现未专项验（与其它网关面同口径）。
+依照请求身份、会话和执行代次处理审批。用户操作与服务端确认分开记录。 见[现行说明](chat-turn-contract.md)。
 
 ## §356 SpeechPlayer 隔离补丁正式成包（台账 16 关账，2026-11-22；基线 rel-05089，分支 feat/speechplayer-closeout）
 
@@ -14570,10 +13097,6 @@ Hermes 只有一条 active transcript、无分支存储，rewind 即截断——
 
 ## §358 工具集治理面（2026-11-22；Hermes 台账 34，基线 rel-05090，分支 feat/h10-toolsets）
 
-### §358.1 落点与分工
-- 落点：设置页「智能体」组新增「工具集」行（SettingsCatalog `.toolsets`，排在「技能」之后）→ ToolsetsSettingsView 两级（列表＋逐集详情）；终端后端在列表页尾独立成段。入口副行只写静态说明——「已启用 N/总行数」的 N 须真拉才有数，目录 summary 是静态字段、不拿假数冒充；页内计数以真拉清单经 ToolsetStateResolution.enabledCount 计。
-- 分工（一个功能一个家）：技能＝能力包启停（/v1/skills 域）；工具集＝手机会话工具面治理（api_server 平台真值）；命令授权（§355）＝命令白名单。三者在智能体组内各占一行、互不吞。
-
 ### §358.2 契约映射（部署包 1.4.0，34-S 真行为验收字面）
 - 读面 GET /v1/toolsets（8642 Bearer）→ ToolsetsListResponse{object, platform:"api_server", data[]}：生产实测 27 行（26 内置＋kanban 插件集），每行 name/label/description/enabled/configured/tools[] 逐行真值——手机会话实际能用的工具集。验收按逐行＋逐 tools 对账，不按「59 条」功能计数造行。9119 的 /api/tools/toolsets 是 cli 配置面视图，结构上不作本面读面（接错即口径污染）。
 - 启停 PUT /v1/toolsets/{name} {enabled}（34-S 新端点，写 platform_toolsets.api_server）→ {ok, name, platform, enabled}。生效口径（34-S 实测）：新构建的 run 立即按新集、存量 run 不受影响——列表页页首明示「对新会话生效」。错误连码上行按 ToolsetToggleDirective 分型：400 unknown_toolset＝集已不在清单（良性，刷新对齐不算失败）／400 invalid_enabled＝请求形态错（客户端 bug，如实报）／401、403＝密钥被拒／其余如实失败，不盲重试。9119 既有启停写口只写 cli 平台、对手机会话不生效，本面结构上不接（接了即僵尸开关）。
@@ -14592,11 +13115,6 @@ Hermes 只有一条 active transcript、无分支存储，rewind 即截断——
 - 未验（如实）：真机门未跑——真机翻一个低频集（如 video_gen）→新开会话实测工具不可见/恢复后可见（僵尸禁令正验）；终端后端行状态与服务端实测一致；provider 切换后聊天内 web 搜索实走新后端（回读 config 面对账）。须随组版真机批一并验，本节实验室绿不替代真机 verdict。
 
 ## §359 平台用户配对面（2026-11-22；Hermes H5 客户端面，台账 35，基线 rel-05090，分支 feat/h5-pairing）
-
-### §359.1 对象正名与落点
-- 对象＝网关「消息平台用户配对」白名单（gateway/pairing.py 状态机：陌生用户在 Telegram／WhatsApp 等平台私聊网关得一次性配对码、TTL 1 小时、失败锁定、按平台分 store；管理员批准后 user_id 进该平台白名单）。与设备 enrollment（CAPABILITIES #1、手机扫码认领设备凭据）是两物：一个管「谁能跟网关说话」，一个管「哪台手机连进来」。
-- 落点：设置·服务与工作区·服务器段「平台用户配对」行（SettingsCatalog id "pairing"，紧随「添加设备」；目的地 .pairingManagement、路由 .pairingManagement、图标 person.badge.key 与添加设备的 qrcode 区分）。两面同段相邻，页首说明与行副行各自写明管辖对象防混。
-- 根行副题：待批数（>0 才显）——只读 PairingSummaryStore 回读留痕（按服务器隔离、进过本页才有数），不为副行单开轮询（探活报告 §3.4 口径）。
 
 ### §359.2 契约映射（9119 Dashboard 面，ops.py 源码形状＋探活实证）
 - 鉴权：Dashboard 会话 cookie——四方法全走 AppState.performAdmin 统一通道（401 静默重登一次、终局 sessionExpired），页面如实呈现未登录态，不假数据。
@@ -14713,7 +13231,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - 骨架首建卡顿（修前→修后，同口径复刻骨架、M4 模拟器相对值）：1500 行 1799ms → 51ms；500 行 642ms → （懒栈同地板量级）。
 - 每趟成本（N=2000，S4-COST 同测内对账：旧＝排序×3＋逐行线性查 vs 新＝排序×1＋字典）：111.19ms → 5.09ms（21.9×；断言 new＜old×0.6 通过）。
 - 等价钉测：LibraryListSnapshotTests 等价矩阵（3 排序×5 搜索词×2 置顶×2 打开记录、文件/影音双段与测试内旧口径复刻逐值比对＋非当前段 sorted 为空契约）＋nil 集＋查找首命中/缺失兜底＋结构钉测（LazyVStack 恰 2 处、线性扫描与旧计算属性退役、本面无 .odPressFeedback()/.onTapGesture）——全绿。
-- 测试账：Test-OneDayApp-s4final.xcresult 共 31 项 30 过——LibraryListSnapshotTests、HitArea44Tests、ShellBgStructureProbeTests（宿主 DeliverablesView 冒烟）全绿；唯一红＝OneDayCoreTests/LibraryOrderingTests.testSortByTitleUsesDisplayTitle，属基线老红（台账 29 排序口味待裁案、本包未碰 Core，失败形态即该案的「报告.docx vs alpha.pdf」序位）。补跑 Test-OneDayApp-s4final2.xcresult：OneDayCoreTests 六套（LibraryMenuResolution/FileLibraryModels/DeliverableFileType/DeliverableIconStyle/DeliveryMarker/MediaMarker）53/53 全绿。（留痕：首轮有五套误写 OneDayAppTests 前缀被 -only-testing 静默跳过、靠 bundle 总数对账发现，已按全限定名补跑——0.50.88 假绿教训的同型复发与拦截各记一次。）
+- 测试账：Test-OneDayApp-s4final.xcresult 共 31 项 30 过——LibraryListSnapshotTests、HitArea44Tests、ShellBgStructureProbeTests（宿主 DeliverablesView 冒烟）全绿；唯一红＝OneDayCoreTests/LibraryOrderingTests.testSortByTitleUsesDisplayTitle，属基线老红（台账 29 排序口味待裁案、本包未碰 Core，失败形态即该案的「报告.docx vs alpha.pdf」序位）。补跑 Test-OneDayApp-s4final2.xcresult：OneDayCoreTests 六套（LibraryMenuResolution/FileLibraryModels/DeliverableFileType/DeliverableIconStyle/MediaMarker）53/53 全绿。（留痕：首轮有五套误写 OneDayAppTests 前缀被 -only-testing 静默跳过、靠 bundle 总数对账发现，已按全限定名补跑——0.50.88 假绿教训的同型复发与拦截各记一次。）
 - 未验（如实）：**真机四格滚动 verdict 待用户**——实验室无触摸注入手段，滚动死活的终判在真机（下一版装机后四格逐格划动验收）；文件卡 ⋮ 覆盖层位置与按压观感附带真机目验。
 ## §364 台账 23 内容三面行题字阶对齐（2026-11-22；基线 rel-05091，分支 feat/ledger23-type-align）
 
@@ -14844,7 +13362,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 ### §373.3 修法（行为零改动：视图构成、修饰顺序、动画键、时序逐字对应）
 
-- **发送区三件套提取**（新文件 Sources/OneDayApp/ChatBottomBarViews.swift）：ChatView 内联成员 bottomBar／inputBar／composerCard 提取为自有 body 的独立 View 结构体 ChatBottomBarView／ChatInputBarView／ChatComposerCardView。依赖显式注入（值／Binding／闭包）；ChatView 构建的子条（importRetryBar、historySyncBar、errorBanner、noticeBar、回底钮、朗读条、语音失败/提示条、引用三变体、附件条、composerRow）经 **AnyView 擦除边界**交付——先例：nativeListSurface 早已把 bottomBar 作 AnyView composerView 传入，EditSentBannerSlot／DictationBar 均显式依赖式。ChatView 侧只余薄组装函数 bottomBar(showsArrowRow:onScrollToBottom:)（签名与三处调用点不变），组装求值点、子条构建时机与条件逐字对应原 body 内条件（errorBanner 的 onResend、回底钮仅 showsArrowRow&&showsBackToBottomButton 时构建、朗读条仅可见时构建等）；动画键改读注入值（importRetrySessionID／errorMessageValue／noticeID／speechBarVisible／attachmentsCount／quoteSlotOccupied），值与原键逐一同源；D3 确认框改注入 editConfirmPresented／editConfirmMessage／onConfirmEditSend／onCancelEditSend，原 Binding 逻辑搬进组装函数闭包、语义逐字；composerCapsuleHeight 以 @Binding 同名注入，卡内代码不动；composerShape 为 AnyShape 直接传值；dictation 为 final class 传引用。EditSentBannerSlot 由 file-private 放宽为 internal（一词，卡提取所需）。
+- **发送区三件套提取**（新文件 Sources/OneDayApp/ChatBottomBarViews.swift）：ChatView 内联成员 bottomBar／inputBar／composerCard 提取为自有 body 的独立 View 结构体 ChatBottomBarView／ChatInputBarView／ChatComposerCardView。依赖显式注入（值／Binding／闭包）；ChatView 构建的子条（importRetryBar、stagedSendsBar、回底钮、朗读条、语音失败/提示条、引用三变体、附件条、composerRow）经 **AnyView 擦除边界**交付——先例：nativeListSurface 早已把 bottomBar 作 AnyView composerView 传入，EditSentBannerSlot／DictationBar 均显式依赖式。ChatView 侧只余薄组装函数 bottomBar(showsArrowRow:onScrollToBottom:)（签名与三处调用点不变），组装求值点、子条构建时机与条件逐字对应原 body 内条件（errorBanner 的 onResend、回底钮仅 showsArrowRow&&showsBackToBottomButton 时构建、朗读条仅可见时构建等）；动画键改读注入值（importRetrySessionID／errorMessageValue／noticeID／speechBarVisible／attachmentsCount／quoteSlotOccupied），值与原键逐一同源；D3 确认框改注入 editConfirmPresented／editConfirmMessage／onConfirmEditSend／onCancelEditSend，原 Binding 逻辑搬进组装函数闭包、语义逐字；composerCapsuleHeight 以 @Binding 同名注入，卡内代码不动；composerShape 为 AnyShape 直接传值；dictation 为 final class 传引用。EditSentBannerSlot 由 file-private 放宽为 internal（一词，卡提取所需）。
 - **chatSurface 链拆分**：约 25 个修饰的单表达式链拆为基座（Group＋background＋toolbar）＋两个泛型段函数 chatSurfacePresentation（选择器/呈现/锚点组）／chatSurfaceLifecycle（生命周期/落定组），各段自成不透明返回类型、链深分开求值；修饰顺序、值、闭包逐字搬移。§371 处理器保持 lifecycle 段链尾（.task(id: currentThreadID) 之后）、写入式一字不动，两段函数文本位于 chatSurface 与 overviewStatusWord 之间，S371 源码钉测的段界口径不变。
 - **红线守恒**：chatScaffold 不新增任何包裹层；§365/§366 行为语义逐件保留（落定计数、150ms 窗闸、停滚结清拆拍、抽屉动画期冻结），ChatNativeList.swift／Drawer*／AppRouter 零触碰；版本五处不动。
 - **结构钉测扩展**：新增 ChatDepthStructureS373Tests（源码级把守三结构体在 ChatBottomBarViews.swift 内自有 body、ChatView.swift 不再含 inputBar／composerCard 内联成员、组装函数与两段链函数在位），与 ChatRootChainStructureS371Tests 并行把守，防后人再内联回去。
@@ -14872,24 +13390,12 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 ## §367 缓存 C1 地基包：共用新鲜度门落三店＋拆动态跨面联动（2026-11-22；基线 rel-05091，分支 feat/cache-c1-freshness-gate）
 
-### §367.1 审计定性（出处：oneday-design-review/cache-audit-20261122.md）
-
-- 动态/点子/目标三店同式：内存留存＋在飞单飞＋失败保旧都有，唯独零 TTL——每次读触发（进面 .task/切回）整表全量重拉（审计差距分类 ②）。
-- 跨面放大一处：FeedView.reload 除本面外并发全量拉起 IdeasStore/GoalsStore/KanbanStore/MonitorsStore 四面（为 refs 标题解析备数据），进一次动态替四面各付一遍整表钱（差距分类 ④）。
-- 仓内范本两件：CronStore.loadIfNeeded（已载＋配置键跳过）、身份 30 秒节流（AppState.refreshIdentityName）；伴生探测 60 秒节流（CompanionProbeStore.foregroundRefreshInterval）为第三件。
-
 ### §367.2 共用新鲜度门（FreshnessGate）
 
 - 值件构成：lastLoadedAt（上次成功载入时刻）＋loadedConfigKey（载入时配置键＝服务器 baseString）＋ttl。新鲜判定＝已成功载过、配置键相同、距上次成功载入未满 TTL，三者缺一即不新鲜。
 - 只许成功路径 stamp：load 主名单成功落账点回写时刻；未连接/拉取失败不落账，不许拿旧时刻冒充新时刻；已 ready 时刷新失败保持旧数据，其新鲜度仍按上次成功计。
 - 写后回读（refetch）主名单成功同样 stamp（回读即全量现值、按构造新鲜）；但回读本身不经门、不许被门跳过（红线见 §367.4）。
 - 落点：三店各持一枚门，读触发改走 loadIfNeeded（门内新鲜＝零请求直接返回）；load 本体与一切写路径签名/行为不变（load 增一个带默认值的时刻参数，只供钉测注入）。
-
-### §367.3 TTL 定档：60 秒（三店同档）
-
-- 先例区间：身份 30s（单口小数据、代价低，节流从严）；待批总览 30s 轮询（红线面、新鲜度优先，不作名单类参照）；伴生探测 60s（多口探针、代价高，节流取宽）。
-- 三店名单属慢变数据（动态由定时汇编产出、点子/目标由用户策展，分钟至小时级变化），且每次全量代价是多口整表（动态 3 口、点子 3 口、目标 1＋1 口），与伴生探测同为「多口高代价」型，取 60s 上档（FreshnessGate.standardListTTL）。
-- 兜底：下拉刷新与错误态重试恒走强制 load、不经门——用户主动刷新永远拿现值，TTL 只挡自动读触发。
 
 ### §367.4 红线（本包不许动）
 
@@ -14955,7 +13461,6 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - 冷口 `refreshModelCatalog()`：新鲜（epoch 未变＋配置键同＋TTL 内）＝0 请求返回；过期或键变才起一轮；在飞则搭同一轮（并发触发只发一轮）。ChatView .task、管理面 load 冷路走它。
 - 强制口 `refreshModelCatalogForced()`：先失效、再确保「失效后的一轮」落地——不许被 TTL 吞，也不许被失效前已在飞的旧轮冒充（旧轮落地时其起始 epoch 与当前不符、不落新鲜 stamp，强制方据 attempt 代次判定已真拉或再补一轮，全灭时不空转）。手动刷新三处走它：ModelSettingsView.refreshMainCard、ModelManagementStore.testMainEndpoint（测连通以目录刷新结果为准，吞了就是假连通）、管理面下拉刷新（load(forceCatalog:)）。
 - 失效事件（写后失效，照审计 C2「模型写操作后显式失效」）：AppState.setDefaultModel 写成功后失效；noteDefaultModel 函数内失效（本口是写回同步口，三处调用——store.setDefaultModel 两口＋activateCombo——全为写后）；ModelManagementStore.writeBack 成功后失效（addProvider／deleteProvider／saveAux 的 config 写共用底座，注册表变更直接改目录分组）。切换服务器／连接配置变更不另设点：配置键（baseString）变化自动绕过 TTL，与 CronStore 同语义。
-- TTL 定档 300 秒，理由：仓内先例是身份节流 30s（用户盯着看的活数据）、伴生探测 60s（状态类）、C1 名单类 60s（他人／服务端事件可变、用户高频回访）——模型目录的变更源比它们都窄：本机写全部显式失效、不靠 TTL 兜底；服务端侧变更低频，且后果轻（目录最迟晚 300s 换新；顶栏选择有回退链兜底、已选会话的执行不受影响）。审计 C2 建议值同为 5 分钟。故定 300s，不随名单类的 60s 短定。
 - 落 stamp 的成功口径：一轮内 rawConfig 与 modelOptionsRaw 任一应答即落 stamp；两口全灭（离线）不落——下次触发照旧重试，失败恢复行为与修前一致。各口 try? 独立、失败保旧、空结果不覆盖的既有纪律逐字保留（fetchModelCatalog 本体即原 refreshModelCatalog 函数体，仅加 answered 记账）。
 - 红线：目录消费语义一字不改——sessionModelChoice 回退链、setDefaultModel 写校验、ChatModelGroups 拼装口径全不动，只改取数时机与去重；聊天消息与图片缓存（三级缓存已达标）不碰。
 
@@ -14965,6 +13470,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - 计数桩 CountingCatalogClient 由 FailingHermesClient 机械变换生成（同 ScriptedSessionsClient 口径），只给目录四口＋health/login/updateConfig 长行为，余恒 unreachable；不进 C-13 冻结面。
 - 回归同轮 14 套共 133 项全绿（xcresulttool 总账 133 过/0 败）：ModelCatalogFreshnessC2Tests 7、ModelAccountUnifyAppTests 9、SessionCatalogGuardTests 9（App 侧）；ModelCatalogTests、ModelSettings119Tests 19、ChatModelGroupsTests、MainModelAssignmentTests、ModelCombosTests、ModelMenuSelectionTests、ManagementModelsTests、SessionModelAccountTests、AdminModelsDecodeTests、ModelsDecodeTests、ChatModelsTests（Core 侧）。零红、与基线对账无新红（本轮全绿、无需基线复跑对证）。
 - 真机门留用户：冷启进聊天→立刻进模型设置→切回聊天，全程目录只拉一轮的手感与顶栏清单正确性；服务端侧改 config 后最迟 300s 换新是否可接受。
+
 ## §370 缓存 C3：抽屉会话名单新鲜度门（2026-11-22；基线 rel-05092，分支 feat/cache-c3-drawer-list-ttl；先合 C1 §367 取共用 FreshnessGate）
 
 ### §370.1 病灶（缓存审计定性 ②）
@@ -14974,7 +13480,6 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 ### §370.2 修法
 
-- 账本持共用新鲜度门：`SessionLedger.listFreshness = FreshnessGate(ttl: .standardListTTL)`——TTL 定档 60s，照 §367.3 名单类标准档（慢变名单＋多口整表高代价型，对齐伴生探测 60s 先例），与 Feed/Ideas/Goals 三店同口径，不另拍一套。另立失效代次 `listFreshnessEpoch`（与 C2 epoch 同式）。
 - 新读触发入口 `refreshVisibleIfNeeded(appState:localThreads:now:)`：门判新鲜（已成功落账＋配置键同＋TTL 内）→ 直接用已载名单、零请求；否则走 `refreshVisible` 全量。`now` 可注入（钉测推进时刻用），生产口默认 `Date()`。
 - 落账纪律（与 C1 §367.4 同）：只许成功路径 stamp——`refreshVisible` 整轮（名单落位＋标题补拉）成功、且起手代次未变才 stamp；失败不落账、不拿旧时刻冒充。全量 `refresh()`（管理页路）可见段落位同拍 stamp（其名单按构造新鲜，省下随后开抽屉的重复付费）。
 - DrawerView 接线：三路读触发改走 IfNeeded——①落定 `drawerOpenSettledCount` onChange（§365 触发点本体）②scenePhase 回前台 ③onAppear 预挂载（`!hasLoaded` 守卫保留，未载时门恒放行、语义不变）。强制路保持直拉 `refreshVisible`：`drawerRefreshTick` 令牌（标题回流）、`ServerSessionRow.onChanged`（行操作后回读）、频道页进面——成功同样落账，惠及随后开抽屉。
@@ -14996,12 +13501,11 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - 回归：账本族（SessionLedgerApp/Package2/TailClose、SessionCatalogGuard）＋抽屉族（DrawerOpenJankS365、DrawerSettleSignalS365）＋删除族（DeleteCloseout、DeleteOptimistic）＋C1 门套件（CacheFreshnessGateC1）对 rel-05092 基线无新红——实跑 bundle Test-OneDayApp-cache3.xcresult：10 套共 52 项全绿（C3 新套件 8/8、余 9 套 44 项全绿、零红），逐套在场已核（防静默跳过）。
 - 真机门留用户：60s 内连开抽屉数次名单零闪动零重拉感、新旁聊首轮落地后开抽屉见新标题、删会话后开抽屉不回滚。
 
-
 ## §369 缓存 C4：资源库／影音名单落盘快照＋删除本地摘行（2026-11-22；基线 feat/smooth-s4-library-lazy @22e9b51，分支 feat/cache-c4-library-snapshot）
 
 ### §369.1 定性与范围
 
-缓存审计（cache-audit-20261122.md 第 6 节）定性 ①③：文件库名单只活在 DeliverablesView 的视图 @State（DeliverablesView.swift:50），无落盘、无 AppState store——冷启进面必从 nil 整表 GET /file-library；删一个文件成功后 collect() 整表重拉；影音与资源库同面同源同病。缩略图层（FileThumbnailStore＋RemoteImagePipeline＋DeliveryStore）已 ⑤ 达标、不碰。S4（§363）治呈现与滚动（行形态、LibraryListSnapshot 计算层），本包只治取数，两包分开记账；本包基线直接站在 S4 顶端（22e9b51）之上，S4 的原生 Button 行＋.odPressable 与 LibraryListSnapshot 过滤/排序/字典语义一字未动，排序口味（台账 29）不碰。
+缓存审计（cache-audit-20261122.md 第 6 节）定性 ①③：文件库名单只活在 DeliverablesView 的视图 @State（DeliverablesView.swift:50），无落盘、无 AppState store——冷启进面必从 nil 重新读取文件列表；删一个文件成功后 collect() 整表重拉；影音与资源库同面同源同病。缩略图层（FileThumbnailStore＋RemoteImagePipeline＋DeliveryStore）已 ⑤ 达标、不碰。S4（§363）治呈现与滚动（行形态、LibraryListSnapshot 计算层），本包只治取数，两包分开记账；本包基线直接站在 S4 顶端（22e9b51）之上，S4 的原生 Button 行＋.odPressable 与 LibraryListSnapshot 过滤/排序/字典语义一字未动，排序口味（台账 29）不碰。
 
 ### §369.2 修法：LibraryListStore（新文件 Sources/OneDayApp/LibraryListStore.swift）
 
@@ -15020,7 +13524,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 ### §369.4 验收
 
 - 钉测（Tests/OneDayAppTests/LibraryListStoreC4Tests.swift，12 项全绿）：假服务端请求计数（fetch 计名单请求、perform 计删除请求，与生产接线同形）——有快照冷启＝fetch 发起瞬间屏上已是快照名单＋全程恰 1 次对账、对账后与服务端逐项同序一致；无快照冷启＝拉取前为 nil、恰 1 次；单删/批量删＝名单请求 0 次（计数不动）、删除请求逐个计数、摘行后新店只播种即见删除后名单（快照同步）；删除失败＝整表原位回滚＋快照同步恢复；换配置键＝内存外来名单与 A 键快照在拉取前均已弃用、从 nil 全量拉、B 键覆写后 A 键播种落空；reconciled 与 fresh 逐项等价（增/删/改/重排矩阵＋nil 旧集）；对账失败保快照名单（keptAfterFailure）、无数据失败 failedNoData、无配置 noConfig 且 fetch 零调用、损坏快照按无快照处理；结构钉测＝视图名单 @State 退役＋走 sharedLibraryListStore()＋collect() 触发点恰 3 处（.task/上传完成/失败重试，基线 5 处含两条删除路径）。
-- 回归账：Test-OneDayApp-cache4.xcresult 共 99 项 98 过——LibraryListStoreC4Tests 12/12、S4 的 LibraryListSnapshotTests 5/5（等价矩阵＋结构钉测含本面 LazyVStack/无 .odPressFeedback()/.onTapGesture 全过）、ShellBgStructureProbeTests 3/3、HitArea44Tests 10/10、Core 文件库六套 53/53（LibraryMenuResolution/FileLibraryModels/DeliverableFileType/DeliverableIconStyle/DeliveryMarker/MediaMarker，另 BridgeDeliveryDecodeTests 3/3）；唯一红＝OneDayCoreTests/LibraryOrderingTests.testSortByTitleUsesDisplayTitle（「报告.docx vs alpha.pdf」），与 S4 基线老红逐字同签名（台账 29 排序口味待裁案、本包未碰），无新红、无静默跳过（12 套全在册、逐套计数对账）。
+- 回归账：Test-OneDayApp-cache4.xcresult 共 99 项 98 过——LibraryListStoreC4Tests 12/12、S4 的 LibraryListSnapshotTests 5/5（等价矩阵＋结构钉测含本面 LazyVStack/无 .odPressFeedback()/.onTapGesture 全过）、ShellBgStructureProbeTests 3/3、HitArea44Tests 10/10、Core 文件库六套 53/53（LibraryMenuResolution/FileLibraryModels/DeliverableFileType/DeliverableIconStyle/MediaMarker，另 BridgeDeliveryDecodeTests 3/3）；唯一红＝OneDayCoreTests/LibraryOrderingTests.testSortByTitleUsesDisplayTitle（「报告.docx vs alpha.pdf」），与 S4 基线老红逐字同签名（台账 29 排序口味待裁案、本包未碰），无新红、无静默跳过（12 套全在册、逐套计数对账）。
 - 未验（如实）：真机冷启首帧快照上屏与删除手感待装机 verdict（实验室口径已证：播种在 .task 首跳同步完成、网络返回前名单已置位；删除摘行即时、失败回滚带人话）。本包未组版，待主线随后续版本并入。
 
 ## §374 聊天列表换引擎 program 总纲（2026-11-23；用户批准在案）
@@ -15239,7 +13743,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - nativeListEnabled（@AppStorage，键由 Core ChatNativeListFeature 供）→ 随删（含 .task(id: nativeListEnabled) 的翻旗恢复钩——旗退役后无意义）。
 - chatSurface 三路分发 → 收口 nativeListSurface 单路。
 - 分发器五件（surfaceScrollToBottom/surfaceCaptureAnchor/surfaceRestore/surfaceScrollToEntry/surfaceFocusEntry）→ 壳保留、体收口为 nativeHandle 直调（调用点零改动）。
-- kickStreamingBlockProducts 的承载 guard（(gen3&&gen4)||native）→ 整删 guard：收口后 native 恒在场、guard 在出厂缺省下恒真，整删与保留 gen4 子句等价性——保留 gen4 子句会改变行为（gen4 关时踢块停摆），故整删、函数本体与调用点（gen3 面一处随删、native 面与他处留）不动。gen4StreamingEnabled（ChatStreamingFeature）非承载开关 → 留。
+- 正文增量统一交给当前聊天列表呈现，详见 §263。
 
 辛、Core 与设置页：
 - ChatListCarrierCore.swift：ChatCarrierFeature、ChatNativeListFeature 两枚举随删；ChatListAnchor／ChatScrollSupply／ChatRowHeightModel 与步骤 1–5 的 Core 开关枚举留。文件名本身是承载符号 → 改名 ChatListCore.swift（Tuist 按 glob 收源、改名免改工程文件）。
@@ -15481,58 +13985,10 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 ### 真机门（后续落码时启用）
 冷启首帧五格图标与点后逐格同形态（截图并排）；深/浅两态各一轮；重启复现率 3/3 不再出现。
-## §383 桥面余量收敛（总表 66）：普查＋收敛施工图＋包一改名写口迁直连（2026-11-23；分支 feat/bridge-convergence，基线 rel-05098 @3f9598f）
+## §383 客户端与服务端职责
 
-### §383.1 普查（2026-11-23 实查）
+Dashboard 负责登录、会话与管理。OneDay 插件提供产品功能，按各自能力独立检查。 见[现行说明](API-SURFACE.md)。
 
-- 范围与方法：App 侧全部网络客户端逐个读（桥家族基座 BridgeClientBase＋12 薄客户端、HermesClient、ChannelsDirectClient、BoxMCPClient、ProviderProbeClient）；伴生侧以 hermes-deploy/companion/modules 源码 dispatch 为据；Hermes 直连面以 HermesClient 实调路径＋部署包 CAPABILITIES 1.4.0（批 0–5／34-S 在役面）为准。前置盘点＝api-direct-inventory-20261114（26 组：A 3／B 6／C 17），本节是其复核版：A/B 两波均已落码（box 甩桥走 Simular MCP、channels 走 Dashboard 直连、spreadsheet/rendition 拆 fileproc 薄端点、身份名读走 soul 直连），本轮只对**现行 App 实调桥面**重新分类。
-- 两套传输家族现状：直连家族＝HermesClient（8642 API Server＋9119 Dashboard，含补丁面 /v1/approvals、/v1/grants、/v1/reactions、/v1/toolsets、/v1/enrollment、rewind）；桥家族＝单基座（C-10 收敛）＋12 薄客户端，部署模块 6 个（oneday 8646／overview 8644／write-gate 8643／identity 8648／device 8647／front 8650）＋fileproc 薄加工（8651→8652）。OneDay 桥（oneday 模块）端点面最大，为余量大头——但其大头是数据本体而非通道浪费，逐组判定见下表。
-- 订正旧盘点两处：①A3 /ai-sessions 已不在 App 客户端（当年即 App 未调用；桥端点存废属伴生侧维护窗口、非 App 面）；②B3 当年记「POST /identity/name App 未调用」已过期——§253 身份包起 App 改名写穿实调此口（AppState.renameAgent＋迁移待推两处），本轮按现行实调普查。
-
-| 组 | 桥面（模块／端点） | App 消费方 | Hermes 直连等价 | 判定 |
-|---|---|---|---|---|
-| G1 | oneday／feed 组：GET /feed、/feed/generation、POST /feed/{id}/read·like·signal、POST /feed/generate、GET·PUT /meta/brief | 动态店 FeedStore | 无（动态数据与生成管线是伴生自有存储与编排） | 桥本体保留 |
-| G2 | oneday／ideas 组：GET·POST /ideas、PATCH·DELETE /ideas/{id}、GET /ideas/generation | 点子店 IdeasStore | 无（点子池与生成在伴生） | 桥本体保留 |
-| G3 | oneday／goals 组：/goals CRUD＋entries＋briefings＋tasks＋ungrouped-tasks＋delegate、/tasks/{id}/goal | 目标店 GoalsStore、中枢看板 | 任务本体有（/api/plugins/kanban 已直连在用）；目标数据与目标↔任务链接账在桥，拼装面无等价端点 | 桥本体保留 |
-| G4 | oneday／monitors 组：CRUD＋changes＋read＋check＋pause/resume | 监测店 MonitorsStore | 无（抓取-指纹-比对引擎在伴生） | 桥本体保留 |
-| G5 | oneday／traces：GET /traces（写口 POST /traces 为留痕账写口） | 聊天回响、留痕总账面 | 无（留痕账在伴生） | 桥本体保留 |
-| G6 | oneday／deliveries 组：GET /deliveries/{id}、/{id}/thumb·cover | 聊天交付卡、交付面 | 无（登记账由交付哨兵写、快照为登记时点字节，无文件路径等价物） | 桥本体保留 |
-| G7 | oneday／GET /file-library | 文件页 | 无聚合等价端点（/api/files 只有目录原语；走查/准入/去重/排序是桥侧聚合，A-06 定版） | 桥本体保留 |
-| G8 | oneday／ledger 组：GET /ledger·/summary·/{id}、POST /ledger/report（LedgerBridgeClient） | 台账面、聊天发送链上报 | 无（五路多源对账产物） | 桥本体保留 |
-| G9 | overview／GET /overview、/notifications、POST /notifications/{id}/read | 中枢总览、通知面 | 无（通知账＝桥汇流 write-gate 决策账＋监测账的自有数据；/overview 子项虽有直连零件，待批数挂 G10 拆不动） | 桥本体保留 |
-| G10 | write-gate／GET /status、/pending 组、/decisions | 审批面（记忆/技能写入审批） | 无等价：/v1/approvals（批 2）是网关 run 工具审批的另一本账；写闸暂存由伴生进程内消费 Hermes 内部模块（wa.stage_write），官方 API 面无此队列 | 桥本体保留 |
-| G11 | write-gate／rules 组：GET·POST /rules、DELETE /rules/{id} | 审批面规则区、设置授权面 | 读投影已被 /v1/grants（批 5）直连分担；撤销按批 5 定版「写闸单一写者在桥」 | 桥本体保留 |
-| G12 | write-gate／memories 组：GET /memories·/{id}、POST /memories/propose、GET /decisions（MemoryBridgeClient） | 记忆条目面 | 无（Dashboard /api/memory 只有 provider 状态与配置，无条目读写） | 桥本体保留 |
-| G13 | identity／POST /identity/name（App 改名写穿，§253） | AppState.renameAgent、身份迁移待推 | **有**：Dashboard GET·PUT /api/profiles/{p}/soul 已直连在用（名读 A2 已迁、soul 编辑器已直写）；解析/校验规则 Core AgentName 与桥 _validate_new_name/_find_title_line 逐条同源 | **包一迁直连** |
-| G14 | identity／avatar 组：GET /identity/avatar·/image、POST /identity/avatar | AppState 头像写穿、AgentAvatarSync | 无（头像仓资产＋历史＋指针在伴生 /opt/identity-data，Hermes 无头像 API） | 桥本体保留 |
-| G15 | device／device 组：session·heartbeat·poll·respond·resume·park-state·disconnect＋sync/* | 设备面、同步链 | 无（NAT 后长轮询中继＋同步副本库即通道本体） | 桥本体保留 |
-| G16 | front／GET /api/companion/info | 伴生探测 CompanionProbeStore | 无（探的对象就是伴生本体） | 桥本体保留 |
-| G17 | front／connections 组：GET·POST /connections、/{id}/credential·verify·disconnect | 连接面（ConnectorsFacade） | 无（登记账在伴生；凭据定版＝服务端保管、App 只传递不留存） | 桥本体保留 |
-| G18 | front／GET /api/companion/gateway-channels | 设置网关渠道面 | 目标 API 在（New API 管理面），但管理凭据绝不可下发 App——桥是凭据托管代理 | 桥本体保留 |
-| G19 | front／POST /api/companion/web-login（HermesClient 内调用） | 连接自检（面板密码验，§244 一把密码） | 无（验的是伴生面板自家密码） | 桥本体保留 |
-| G20 | fileproc／GET /media/rendition（OneDayBridgeClient.rendition 委托） | 聊天/文件图片变体 | 无（/api/files 只回原文件、无 rendition 参数）——现行形态已是从 oneday 大桥拆出的独立薄端点（B5 落点） | 已收敛形态保留；登记待补 API 缺口（见施工图包二） |
-| G21 | box 全组 | Box 面 | 已直连（Simular MCP，A1 甩桥毕；三客户端只余名号、内走 BoxMCPClient） | 不在桥账 |
-| G22 | channels 状态/凭据 | 频道面 | 已直连（Dashboard /api/messaging/platforms＋/api/gateway/restart，B1/B2 毕，ChannelsDirectClient） | 不在桥账 |
-
-- 计数：端点组共 22 组——已直连 2 组（G21/G22）；仍走桥 20 组，其中已有直连等价而 App 仍走桥 **1 组**（G13），桥本体保留 **19 组**。结论与 2026-11-14 盘点一致并更收敛：桥面余量不是「懒得直连」，A/B 波打完后只剩 G13 一处真余量；其余皆为功能本体长在伴生（目标/点子/动态/监测/台账/设备中继/同步库/头像仓/连接登记/写闸治理），Hermes 无对应 API 存在。收敛守则沿用：新对接进桥前须在本表留一行（查过哪个现成 API、为何不可用），查无此行不许开桥。
-
-### §383.2 收敛施工图（分包表）
-
-| 包 | 内容 | 验收 | 卡点 |
-|---|---|---|---|
-| 包一（本包） | G13 改名写口迁直连：Core 补改名校验＋标题行手术（与桥 _validate_new_name/_find_title_line 逐条同口径：≤20 字、禁句读标点、禁结构词、禁 # 与控制符；窗口＝前 3 个非空行内首个 H1、替换或首行插入、写后自验 resolve==新名）；AppState 两调用点（renameAgent＋adoptFetchedIdentityName 待推）改走 Dashboard soul 直写（默认档案，与名读同源：profiles 取默认档→profileSoul→手术→updateProfileSoul），写后现行「以 Dashboard 回读为准落缓存」尾链不变；留痕按 B3 口径自报——OneDayBridgeClient 新增 POST /traces 五要素自报（action=identity.set_name、actor=user、target 与桥 _soul_target 同形、result 摘要同桥文案式样、detail.via=app-direct），自报失败不回滚改名、落 ChatDiagTrace 本地留痕（对齐桥侧「留痕不许静默消失」口径的 App 侧等价物）；IdentityBridgeClient.setName 删除（桥调用清零） | 发布集全绿＋Core 写口单测＋结构钉测（setName 与 /identity/name 写口在 App 侧零残留） | 无 |
-| 包二（候选，只登记） | G20 rendition 再迁：前置＝Hermes 原生文件面补 rendition 参数/端点，fileproc 薄端点随之退役 | — | 卡服务端补 API：上游镜像面，须走部署包流程另行立项；本包只登记缺口、不动生产 |
-| 包三（候选，随后续组版搭载） | ①identity 桥端点存废评估结论先行记账：POST /identity/name 在 App 迁完后剩余调用方＝AI 侧 MCP identity 工具（智能体自改名窄口，本体即此桥）与面板——**不退役**，身份桥对 App 自此只剩头像仓 G14；②客户端小重复收口：MemoryBridgeClient.decisions 与 WriteGateClient.decisions 同打 GET /decisions 一口，收成一处实现 | 随搭载版发布集全绿 | 无技术卡点，排期随后续组版 |
-| 守则 | G1–G12、G14–G20 桥本体不动；任何新对接进桥前先查 Hermes 现成 API 并在本表留行（见 §383.1 守则） | | |
-
-- 包一与桥写口的口径差（先行记账，免得日后当回归查）：桥 _set_name 的三件服务端治理随迁直连退出 App 写路——①SOUL 备份（soul-backups）②name-state 账（name/updatedAt/source）③原子替换＋回读验名。其中③的回读验名由 App 写后回读尾链等价承接；①②桥侧已为「经他路写入」设计兜底（_get_name 对 name-state 不匹配时回落 soul 文件 mtime，源码注记明示含 App soul 编辑器路径），且 AI 侧经 MCP 改名仍走桥全套、账不空转；整文 PUT 的并发面与中枢 soul 编辑器现行直写同级（同一档案同一 PUT 口），不新增并发等级。
-
-### §383.3 包一结果
-
-- 落码（分支 feat/bridge-convergence；落码提交 92085c9、编译修复 783a5bc）：①Core AgentIdentity.swift 新增改名写口——AgentNameWriteError 五态、AgentName.validatedNewName（桥 _validate_new_name 镜像）、applyingNewName/hasIdentityTitle（桥 _find_title_line 窗口镜像、写后自验 resolve==新名）；②AppState 新增 writeAgentNameDirect（校验→默认档案 soul 读改写→留痕自报）＋reportAgentNameTrace＋校验人话映射，renameAgent 与 adoptFetchedIdentityName 待推两调用点改走直连；③OneDayBridgeClient 新增 recordTrace（POST /traces 五要素自报）＋BridgeTraceReportRequest 请求体；④IdentityBridgeClient.setName 删除。桥端代码按施工图本包不删（存废结论见包三：不退役）。
-- 桥调用清零证据：全仓 `.setName(` 零命中、IdentityBridgeClient 代码行无 setName 与 /identity/name（BridgeConvergenceStructureTests 钉测在集内把守）。
-- 回归（run Test-OneDayApp-bridge383，ProbePhone 50C1A6D5）：发布集口径＝rel05098 bundle 97 套 817 项为基底，本包只增不减——新增 3 套 12 项（AgentIdentityTests 4，存量套此前未入发布集、本包随写口一并纳入；AgentNameWriteTests 6；BridgeConvergenceStructureTests 2），预期 100 套 829 项 → 实跑 **829/829 全绿、0 红、0 跳过**，xcresulttool 本体逐套对账一致。S371（ChatRootChainStructureS371Tests 1/1）、S373（ChatDepthStructureS373Tests 2/2）在集内全绿；受影响面在集套件点名全绿（MonitorBridgeModelsTests 21/21、LedgerModelsTests 31/31、GrantsContractTests 7/7；动态/点子/目标/交付面由全集绿覆盖）。过程记账：首轮因 recordTrace 漏传 send 的 collection 参数编译红（exit 65），修复（783a5bc）后重跑全绿。
-- 余包清单与卡点：包二（G20 rendition 再迁）卡 Hermes 原生 rendition API——只登记缺口、不动生产，日后立项走部署包流程；包三（identity 桥口存废结论＝不退役＋/decisions 双客户端重复收口）无技术卡点、随后续组版搭载；其余 19 组桥本体保留为终局形态（Hermes 上游新增对应 API 时再逐组复核）。
 ## §384 崩溃采集落地（2026-11-23；总表 131／G-14；分支 feat/crash-collection，基线 rel-05098 @3f9598f）
 
 **背景与冲突对账**：2026-11-14「大厂定版九项」③「崩溃报告收集带隐私门」曾判绿（§241.4），总账复核（2026-11-23）实查未落地——0.50.92/93 闪退仍靠手动 .ips 取证。本节先查实已判绿部分到底活在哪，再补齐缺口（用户 2026-11-23 令全部解冻、全推进）。
@@ -15564,27 +14020,17 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 用户 2026-11-23 令全部解冻、全推进，两条同属通知面合一包。先查现行通知面实况（本节为开工草案，落码与回归记账回填于 §385 定稿段）。
 
-### §385.1 现行通知面实况（实查 2026-11-23）
+### §385.1 站内通知和回执
 
-**站内通知（唯一成体系的通知面）**：条目由 overview-bridge（伴生只读聚合面）生成、App 经 OverviewBridgeStore.loadNotifications 拉取，落 NotificationsView 列表＋角标（OverviewBadge.count＝未读通知数＋待审批数，顶栏与底栏消费同一口径）。现行 kind 与呈现逐项：
+[客户端](../Sources/OneDayApp/HermesClient+FilesAndKanban.swift) 使用 Dashboard 登录会话请求 OneDay 插件。`GET /api/plugins/oneday/notifications` 获取最近的通知，`POST /api/plugins/oneday/notifications/receipts` 同步通知回执。
 
-| 类（本包口径） | 服务端 kind | 现状呈现 | 现状分级 |
-|---|---|---|---|
-| 审批 | `write_gate_decision`（裁决回执：已批准／已被驳回） | 列表行（文档符号＋结果标签）＋未读计角标；本人裁决回执按 refId 命中即自动消账（ApprovalResolution） | 无分级：与一切未读同权计角标 |
-| 运行完成 | `task_completed`（任务结果） | 列表行（清单符号＋「已完成」标签）＋未读计角标 | 无分级 |
-| 失败 | **无专用 kind**（见缺口 G1） | —— | —— |
-| 系统 | `monitor_change`（监测变化）＋未知 kind 兜底 | 列表行（波形符号／铃铛符号）＋未读计角标 | 无分级 |
+| 字段 | 用途 |
+|---|---|
+| `lookup` | 查询现有回执 |
+| `read` | 登记已读 |
+| `removed` | 登记移除 |
 
-**本地通知（UNUserNotificationCenter）**：只有设备工具执行器一口——Hermes 经 notify_post 工具请 App 代发（NotificationEngine.post，DeviceExecutors.swift），标题／正文由调用方给，恒定 `.default` 声音、无 interruptionLevel、无分类、无角标联动；发送前过 NotificationPermissionGate（先异步读真状态过 DevicePermissionGate 铁律：已决定绝不重走 requestAuthorization 回调；未决定才发那一次请求）。站内通知新到时**不发**本地通知——App 不在前台就无任何提醒面（APNs 远程推送未做、付费账号搁置在案）。
-
-**待审批本体**：不生成通知条目，只在桥快照 pendingApprovals 里计数（状态行＋角标＋聊天内审批卡呈现），无独立通知 kind（缺口 G2）。
-
-**Live Activities**：全仓零 ActivityKit 引用、无 widget 扩展目标、Info.plist 无 NSSupportsLiveActivities——从未立项，本包新建。
-
-**Hermes 能力面对账（缺口只登记、不动生产）**：
-- G1 失败无 kind：任务／运行失败不进通知流（桥 kind 只有 write_gate_decision／monitor_change／task_completed 三种成文）；本包分类器预留失败类（kind 含 fail/error 信号即归失败类），服务端补 kind 后自动生效。
-- G2 待审批不生成条目：即时打断级当前只能覆盖裁决回执；待审批的打断面仍是聊天内审批卡＋状态行，属呈现面非通知面，本包不改。
-- G3 聊天一轮（run）完成／失败不进通知流：run 终态只在聊天页内呈现（落定／失败标记），无通知条目；Live Activities（§385.3）覆盖其进行态，终态通知待 G1/G3 服务端补事件后另议。
+[插件](../plugin/oneday/README.md)按通知标识保存回执。站内通知、聊天送达和实时审批分别核对。聊天送达使用 `prompt.receipt`，待审批项见 §87。推送配置见[推送说明](../backend/PUSH.md)。
 
 ### §385.2 分级矩阵（162 定版口径）
 
@@ -15605,18 +14051,16 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 **边界先行**：只做 App 内发起形态——ActivityKit 本地 `Activity.request` 启动、App 内 update/end；**不做 APNs 远程更新**（push token／服务端推送通道随付费账号搁置，本包不碰）；App 被杀后活动由系统按最后状态留置、staleDate 兜底，不承诺跨进程续更。
 
-**形态**：新增 widget 扩展目标 OneDayWidgets（WidgetKit＋ActivityKit），承载 RunLiveActivityAttributes 的锁屏面与灵动岛（expanded／compact／minimal）。属性定义放 OneDayCore（App 与扩展共用一型）：静态属性只有任务名（会话标题，截断 40 字）；内容态只有进度阶段（准备中／生成中两档枚举）＋阶段起始时刻——**不呈正文、不呈回复片段、不呈工具参数**（隐私口径：锁屏可见面只许任务名与阶段）。App 侧 RunLiveActivityCenter 单点管理：driveRun 起跑沿启动（任务名＝线程标题）、流式上升沿切「生成中」、driveRun 退出沿（defer，含失败／取消一切出口）结束（dismissalPolicy `.immediate`，任务结束自动收）。全程尽力而为：授权未开／活动被系统拒／开关关——静默跳过，绝不挡运行本体。设置页总开关 `notify.liveActivity.enabled`（缺省开）。
-
 **授权铁律验收项（明列）**：本包不新增任何权限请求路径——通知提醒沿用 NotificationPermissionGate 既有门（先读真状态、已决定绝不重走异步请求回调）；Live Activities 只读 ActivityAuthorizationInfo 同步状态判可用性，不发请求。钉测以结构普查把守：本包新文件零 `requestAuthorization` 出现。
 
 **§385.5 落码与验收（定稿）**
 
 - 新增文件：Core `NotificationTier.swift`（分类＋矩阵＋偏好口＋规划器，纯函数与 UserDefaults 口）、Core `RunLiveActivityAttributes.swift`（ActivityAttributes，内容态仅 phase＋phaseStartedAt）；App `NotificationTierAlerter.swift`（前缀 `oneday-tier-`、已提醒账 cap 500、只读真状态过门、interrupt=timeSensitive＋响铃／inbox=passive 无声／badgeOnly 不投递）、`RunLiveActivityCenter.swift`（@MainActor、只存活动 id、现查现调、begin/update/end 全 async）、`NotificationSettingsView.swift`（四分类开关＋LA 总开关）、扩展 `OneDayWidgets/OneDayWidgets.swift`（锁屏面＋灵动岛三态）。
-- 接线：SettingsCatalog/SettingsView/AppRouter 三处 notifications 落点（preferences 组、紧随语音）；OverviewBridgeStore.loadNotifications 成功后调 Alerter.consume（自动消账之后）；ChatView driveRun 起跑 await begin、defer 以 Task 收 end，续接 driver 同口径 begin/end，isStreaming 上升沿 Task 切 generating；Project.swift 加 NSSupportsLiveActivities、App 嵌 OneDayWidgets.appex（构建产物 PlugIns 实查在场）；Localizable.xcstrings 新增 15 条三语（zh-Hans/zh-Hant/en）。
 - 区域隔离实测口径（本包踩实）：Activity 非 Sendable，存属性取出或经函数/闭包返回值再异步调用必翻「sending risks data races」；唯一过关形态＝只存 id 字符串、调用点 for 迭代 Activity.activities 现取现调。begin/update/end 因此全 async，同步沿口（defer、onChange）以 Task 只捕获中心单例（@MainActor 类、Sendable）过渡。
 - 钉测：OneDayCoreTests/NotificationTierTests 8 项（分类四路＋失败预留信号、矩阵四路、偏好键稳定、缺省全开＋写后回读、规划器基线/去重/已读/开关四闸）；OneDayAppTests/NotificationTierStructureTests 7 项（新文件零 requestAuthorization 普查＋提醒器只读过门在场、属性无正文字段型面、设置键与 Core 同键、目录/路由/工程接线、ChatView 三沿＋桥店消费点、任务名截断、内容态编解码往返）。SettingsCatalogTests 偏好组期望序同步加 notifications（六行）。
 - 回归：发布集基底自 rel05098 bundle 提取 97 套 817 项全限定名＋新 2 套 = 99 套 832 项，全绿零失败（bundle Test-OneDayApp-notify385.xcresult，agent RUN 2026-11-23 10:45:34 CST 轮）；S371/S373 在集内 全绿。
 - 真机门（发版前用户真机验）：①通知授权已开时新到审批回执以 timeSensitive 响铃穿透、运行完成静默入通知中心、监测变化无本地提醒（角标+1 来自服务端未读数）；②设置页关某一类后该类新通知不再提醒、回读开关状态与行为一致，关 LA 总开关后新一轮不再发起活动；③发起一轮生成：锁屏与灵动岛见会话名＋「准备中」，开始输出后切「生成中」，落定自动收起，全程不显示回复内容；④通知授权从未决定时，进动态页轮询不弹授权窗（铁律眼验）；⑤系统设置关 OneDay 实时活动后，发起一轮不报错、不挡生成。
+
 ## §386 菜单反应浮排收成 Muse 形态：药丸独立锚定＋卡从属求解（2026-11-23；分支 feat/reaction-menu-muse，基线 rel-05098@3f9598f＝0.50.98/226；总表条目「菜单反应浮排（照 Muse 形态）」，2026-11-23 用户令全部解冻后落码）
 
 ### §386.1 差表（现行 §346 定版 vs 目标形态）
@@ -15661,15 +14105,11 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - **回归**：发布集口径全量轮（97 套名单自 rel-05098 基线 bundle 提取对账）：主轮 96 套 801/801＋补跑 ReactionFloatingBarTests 18/18（转写漏套、补跑闭合），合计 **819/819 全绿、零失败零跳过**＝基线 817＋本包新钉测 2，逐数闭合；S371/S373 在定向轮与全量轮双绿。
 - **真机门**：代码块横滑归代码横滚不触发引用、表格区同、其余行面右滑引用照常触发——随组版清单验。
 
-### §387.2 G-11（总表 128）：会话创建双门——核查完成＋自测规格登记
-
-- **现状实查**：双门仍在且分工在码（OneDayCore/SideChatLink.swift:241 自陈：空历史走网关 `POST /api/sessions`（Bearer）、有历史走 Dashboard `POST /api/sessions/import`（cookie 通道））。标题唯一性收口 `_resolve_title_conflict` 只在 create/rename 路；import 的收编行为靠本地补丁 `hermes_state_portability.py::_import_session_row→_adopt_session_identity`（2026-11-18 上线、部署包已登记），上游 import 仍绕收口点——行为一致靠补丁、不靠上游，Hermes 升级必复核（G-10 清单）；长期正解＝收编语义提上游议题，随 G-10 登记不另开线。
 - **处置**：登记缺口＋自测规格成文 `g11-dual-door-selfcheck-spec-20261123.md`——伴生自检 probe 组新增 `probe-dual-door` 项（A 门建假标题会话→B 门同名 import 撞门→断言收编不回冲突错误且消息并入→清理；B 门凭据不可得整项 warn 不假绿），与既有 `_probe_session_item` 同框架同口径。落码归伴生/部署包线随版次；本包不动生产、不对生产造数据。
 
-### §387.3 G-12（总表 129）：伴生 SQL 直读——登记清单完成＋指纹规格登记
+### §387.3 会话数据来源
 
-- **现状实查**：全量双口径 grep（sqlite3.connect＋FROM sessions/messages）核 companion 现行源码，直读 state.db 共 **5 处查询、3 模块、全部只读 URI**：write_gate_bridge 锚点解析 3 处（sessions 候选集、messages T1、messages T3）、channels_bridge 会话来源计数 1 处、oneday_seg_delivery 交付哨兵水位尾随 1 处。逐点清单＋换 API 评估见 `g12-state-db-direct-read-registry-20261123.md`：R1/R2/R3/R5 无 API 等价（跨会话消息时刻相关性／全局消息水位）、R4 计数可换但低收益排后。排除项：device_sync 用自有 sync.db；审计旧记「oneday_seg_sessions 自铸 id 写库」现行已改走 `/api/sessions` API、自愈销账。
-- **处置**：登记清单成文（上表文件）＋schema 指纹校验规格登记（sessions/messages 列集指纹钉存随部署包与 Hermes 版本成对、自检加 `state-db-schema` 只读项、漂移逐列报警），落码归伴生/部署包线。App 侧桥客户端收敛属第 66 条 §383 线，本条只回指不重复施工。
+当前会话恢复接口见[增量同步](spec/02-incremental-sync.md)。文件按 §146 的目录或工作区接口获取。
 
 ### §387.4 G-13（总表 130）：身份类运维工具化——维护命令落码＋合成自测（待入部署包）
 
@@ -15679,7 +14119,6 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 
 ### §387.5 G-18（总表 135）：三方版本兼容——核查完成＋口径定版（落码登记待排）
 
-- **核查结论**（审计「待核查」就此销账）：协商面**半在**——伴生 `/api/companion/info` 已发布 `companionVersion/apiLevel/minAppVersion`（front build_info），App 已解码并派生 `appUpdateRequired`（CompanionProbe：minAppVersion 格式正常且严格大于 App 版本才给结论）呈于设置版本组；但三处缺口：①Hermes 本体边无 compat 字段、/api/status 的版本只作展示（§360 版本与更新段）；②`apiLevel` 只解码不比较，代次跳变只能等下游解码失败；③现有判定只展示不设门，连接流不阻断；事后猜测文案仍在（OneDayCore/HermesError.swift:157「可能是服务端版本与 App 不匹配」）。
 - **定版口径**：兼容货币两件——minAppVersion（已有）＋apiLevel 区间（待补比较）；发布源单点＝伴生 info（Hermes 与伴生同部署同版次，Hermes 版本只展示、不另设门，免三处门互相打架——单一数据源口径）；判定点＝连接流探活后、业务面前：需升级 App／apiLevel 超出支持区间（高或低）→ 人话明示硬门；字段缺失（老伴生）→ 警告放行不锁死存量。与第 157 条分工：157 管功能级能力协商、本条管版本地板粗门，不重复。
 - **处置**：核查＋口径本包交付；落码登记（App 侧扩 CompanionStatus 派生＋连接流接线＋Core 单点声明 apiLevel 支持区间，量级 S）随上架线或独立小包排期，不在本包顺手改连接流。
 
@@ -15694,6 +14133,7 @@ reveal 探活五轮（如实记，含作废）：一至四轮在无 Scene 的裸
 - **定案**：G-18（核查销「待核查」＋兼容口径定版，落码登记 S 待排）。
 - **登记缺口＋方案/规格**：G-11（双门自测规格）、G-12（直读清单＋指纹规格）、G-19/G-20（产品监控合并方案）。
 - 服务端各项均守部署包口径：只登记与成文，不动生产、不改伴生代码。
+
 ## §388 H6 定时任务模板化＋H7 MCP 目录（2026-11-23；总表 166/167，用户「全部解冻」第二波；基线 rel-05098 @3f9598f，分支 feat/h6-cron-templates-h7-mcp-catalog）
 
 ### §388.1 现状对账表（服务端为准：部署包 CAPABILITIES.md＋在役容器 v0.23.0 源码实查＋上游 openapi 规格三方对齐）
@@ -15762,7 +14202,6 @@ H7（MCP 目录）：
 
 ### 117 现状对账（施工前实查）
 
-- **服务端三段在役形态（只读回读，2026-11-23）**：网关面 patches/api_server.py（compose 单文件 ro 挂载在役、容器 hermes Up）——①索引段 GET /api/sessions（列表）与 GET /api/sessions/{id}（单查）同源在役；②消息段 GET /api/sessions/{id}/messages 同源端点：order 只认 oldest/latest（余值 400 code=invalid_pagination）、limit 上限 500、无参缺省＝latest 页 500；③别名补丁仍在挂载文件内（desc→latest/asc→oldest，api_server.py:3311–3320，注释自带「App 改发规范词后可移除」）——本包 App 侧改完后别名具备退役条件，退役属服务端窗口事项、本包不动生产，仅登记。服务器内存实查 55.8%（<80% 红线）。
 - **App 侧存量（§331 已落、本包不重做）**：sessionMessagesPage 已改发 order=latest（HermesClient＋协议注、Demo 桩同语义）；SessionHistoryPagePlanner 分页计划（pageSize 100、offset 只前进、按 id 升序落盘）；打开链 openServerSession 首屏分页失败（非 404）已降级无参全量、全量再失败空开＋后台回补；后续页失败保留已落部分＋未同步标记＋回补续拉。
 - **本包补的真缺口**：回补链 SessionHistoryBackfiller 对分页失败只有「保留部分/整轮失败」两收尾——分页契约被拒（400 invalid_pagination，服务端分页口径漂移形态）时每轮必瘫、历史永不补齐，与打开链已有的降级口径不一致。
 
@@ -15775,7 +14214,6 @@ H7（MCP 目录）：
 ### 120 现状与落码（G-03）
 
 - **现状定因**：HermesError 三处模板把技术原文直出 userMessage——healthCheckFailed/loginFailed 嵌状态码、unexpectedStatus/serverError 嵌接口名（调用方给的子系统名）＋状态码、decodingFailed 嵌接口名；聊天页错误横幅只收一条 String 直显，无详情、无时刻，失败点把 .userMessage 逐点赋值（ChatView 五处）。
-- **映射底表（四类，Core HermesErrorCategory）**：network＝unreachable/transientNetwork/runNetworkInterrupted；authentication＝loginRejected/loginRateLimited/loginFailed/apiKeyRejected/sessionExpired＋enrollment 四态；server＝healthCheckFailed/unexpectedStatus/serverError/decodingFailed/sessionBusy/speechProviderUnavailable/reactionTargetGone/modelNotUpstream/runBillingExhausted/runServiceUnavailable/runTimedOut；unknown＝invalidServerAddress/cancelled/demoLimitReached/runFailedGeneric。分类只认错误本体形态、不读文案。四类底表文案（headline）为横幅最后兜底，与各错误自带具体人话分工、不互相冒充。
 - **主文案洁净化（源头）**：五处模板改人话——健康检查去状态码、登录失败去状态码、unexpectedStatus/serverError 去接口名＋状态码（统一「服务器没能处理这个请求，请稍后再试。」）、decodingFailed 去接口名。技术原文收进新 `diagnosticDetail`（健康检查/登录/状态/解码五形态成串：接口名 · HTTP 状态 · 错误码），无技术细节的错误返回 nil。
 - **横幅恢复三件**：①重试——既有「重新发送」动作位原样保留（failedResendTarget 在场时）；②详情——新增 presentError(HermesError) 赋值口，ChatView 五处 HermesError 驱动赋值全迁（openServerSession 兜底支/submitError 拒绝/run 落定失败两处/sessionExpired 直达），主文案＋diagnosticDetail＋时刻同点落；横幅新增「详情」钮（有详情才显）展开技术原文（可选中复制）；③时间戳——横幅主文案下小字呈现发生时刻（.time 样式）；字面文案赋值点（本就人话、无技术原文）的时刻由组装口 onChange(of: errorMessage) 补记，清空时详情/时刻/展开态随 onChange 一并清、不残挂下一条。presentError 同点已记者 onChange 不覆写。
 - **钉测**：Core 新套 HermesErrorG03Tests 8 测（四类逐员分类/底表互异且无技术字样/主文案无状态码无接口名无「状态」字样/诊断详情逐串/分页被拒判定六路）；App 新套 ErrorBannerG03StructureTests 3 测（HermesError 源码旧模板零残留＋三新口在场、ChatView 三件穿线、Backfiller 降级穿线）。
@@ -15784,6 +14222,7 @@ H7（MCP 目录）：
 
 - 回归（2026-11-23，两轮合账，xcresulttool 本体对账）：发布集 97 套 **817/817 全绿、新红零**（名单＝rel05098 bundle 提取 85 套基底口径的延续——本包按目标拆两轮：Core 39 套 526/526＋App 58 套 291/291，逐套计数与 rel05098 基线逐值一致；S371 1/1、S373 2/2 在集内全绿）；新套 2 个 11 测全绿（HermesErrorG03Tests 8/8、ErrorBannerG03StructureTests 3/3）；定向套全绿（ImportDemotionAppTests 11/11 含新降级两测、SessionCatalogGuardTests 9/9、HermesErrorTests 6/6、FileOpenFailureTests 5/5、BasicsStopgapTests 17/17、StoreLoadStateTests 8/8、I18nFormattingTests 9/9、DemoLimitTests 2/2、EnrollmentPayloadTests 9/9）。过程注记：首轮 App 目标在执行中被并行线 kickstart 抢道杀跑（bundle 仅余 runner error 伪例 1 件、Core 部分已完整跑毕），按缺套清单补跑第二轮后合账，抢道事实在此留痕、不计本包红。
 - 真机门（用户，未过不关账）：①重装/无本地副本时打开长会话：首屏最新页先到、历史逐页补齐不整段报错；②断网发送失败：横幅人话＋时刻在位、无「重新发送」误挂（非失败条目时）；③发送被服务端拒（如会话忙/鉴权失效）：横幅主文案无人话外技术串、点「详情」可见状态码原文、关闭后下一条错误不残挂上一条详情；④登录过期再进：横幅为鉴权类人话。
+
 ## §390 H8/H9/H11/H13 合包：委派路由＋MoA 会商＋Webhooks＋小件（2026-11-23，分支 feat/h8h9h11h13-bundle，基线 rel-05098 @3f9598f；总表 168/169/171/173 解冻落码）（本节号 §390 为本包占用，组版时如与并行线撞号按 §375 先例顺延）
 
 ### 390.0 开工对账（四条逐条实查，2026-11-23）
@@ -15794,7 +14233,6 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 
 ### 390.1 H8 委派路由（总表 168）——落码
 
-- 契约（delegation.py，9119 cookie 面）：GET /api/delegation/routing 全量读（configured/blocked_reason/backends/model_map/profile_routes/profiles）；PUT backend 切换、PUT backends/model_map 与 backends/profile_routes 均整块替换、服务端逐条校验（名/说明/模型必填、provider 或 base_url 至少其一、名不重复、default 在名单内；档案名必须是已存在档案）；模型路由 api_key 读回为脱敏预览、原样带回服务端保留真钥，改名靠 original_name 对回。
 - 落码：Core HermesAdvancedModels（DelegationRouting/Backend/ModelRoute/ProfileRoute＋DelegationValidation 本地预检与服务端逐条同义）；HermesClient 四口；DelegationRoutingStore（写后回读对账：切后端看 configured 同名、整块保存看名单序＋default）；DelegationRoutingView（设置·智能体组新增「委派路由」行，与工具集同组并列；后端段＋模型路线编辑器＋档案路线编辑器，密钥只显脱敏预览、新填才经手）。
 - kanban decompose：POST /api/plugins/kanban/tasks/{id}/decompose 已有服务端面——KanbanAction 加 .decompose（「自动拆解」，派发类），只在待整理/已排期态出现（policy 首位），KanbanControlPlan/Store 执行＋回执 summary 落注记（拆了几张/为何没拆照服务端 reason）。入口即任务卡详情（目标详情点入任务即达），与目标面同家、不另建页。
 - 真机门：切后端后新会话派一个子任务、实走新后端；建一条 heavy 路线后派重活看是否走强模型；对一个待整理任务点「自动拆解」看子任务真出现。
@@ -15818,13 +14256,13 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 - sessions/stats 口径复核（落码＋复核结论）：GET /api/sessions/stats 是会话库口径（total/active_store/archived/messages/by_source，exclude_children=true 压缩链折一行、与会话名单同口径），与 App 现用的 /api/system/stats（系统资源面）不是一回事——复核结论：两面并存各表一面、不互相替代。StatusView 系统段加「会话存储」块呈现前者。
 - ops/hooks 对账（落码只读＋定案）：伴生 companion 无 hooks 模块（部署包 INVENTORY/manifest/伴生目录实查无此模块），本体 config hooks 是唯一真源、不构成双轨——定案。呈现只读（OpsHooksView，自动化面「接入」组进入）：钩子增删＝登记任意 shell 命令＋同意名单，属服务器运维动作，手机面不开放写口。
 - 主机身份（定案＋缺口登记）：/api/host/identity 是 token 门的 rendezvous 所有权证明、不是给 App 的身份端点（H1-d 身份对账 OpsIdentity 已裁定）；App 主机身份面已由 /api/status＋profiles/active 对账（体检第四组）承载。本条的指纹钉扎半边依赖总表 155/157（均未开工），本包只登记缺口、不造假面——待 155/157 落码时合用。
-- credentials/pool 不露面（定案把守）：与单钥口径冲突（用户永远只持一把 Hermes 登录密钥），现行 App 本就不露面，本包不新增任何凭据池呈现；后续任何「凭据池」提案先过单钥口径这一关。
 
 ### 390.5 回归与钉测
 
 - 新增：OneDayCoreTests/HermesAdvancedModelsTests（17 件：四面契约解码、密钥预览往返、校验同义、pickerGroup 形、目录条目与看板动作结构钉）＋OneDayAppTests/AdvancedStoresTests（11 件：四 Store 加载三态/回读对账确认与未确认/预检拦截/一次性密钥/needs_restart 口径/curator 指名）。
 - 发布集回归：从 rel05098 发布 bundle 用 xcresulttool 提取 97 套全限定名（目标/套件）＋本包新 2 套，合计 845 件——**845/845 全绿、新红零**；S371（1 件）/S373（2 件）随集全绿。首轮跑 833 件 3 红，逐项定案：SettingsCatalog 两红是目录新增 delegation 条目的期望未同步（已更新测试口径：覆盖集加 .delegation、agent 组浏览序 toolsets 后加 delegation）；WebSourceExtractor 12 件首轮缺跑是名单文件末行无换行被 while read 吞掉（生成法已修、复跑 12 件全回）；ChatSwapStep4c 延迟探针首轮在多线满载下红（删冻 80ms vs 基线 50ms），复跑绿、本包未触聊天列表代码，判负载抖动。
 - S371/S373 随发布集同轮全绿（见上行）。
+
 ## §391 OB 组六条合包（台账 174–179；2026-11-23；基线 rel-05098 @3f9598f，分支 feat/ob-bundle）
 
 用户 2026-11-23 令全部解冻、全线推进，本包承接第二波补位线：OB 组六条合包。内容口径一律以总表条目＋OpenBot 对位审计档（openbot-hermes-deep-study-20261119.md）为准，逐条先实查现状再定处置，三态＝落码／定案＋钉测／缺口登记。
@@ -15853,7 +14291,6 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 
 ### §391.5 178 OB-U6 首启免费兜底——定案＋钉测；OB-I3 落码；OB-I2 备查登记
 
-- OB-U6 实查定案：首连向导（ConnectView）全程无付费路径——欢迎面双出口已在位（主路「连接已有服务器」＋备路「还没有服务器？了解部署」），登录三式（密码/密钥/扫码认领）全为自有服务器凭据、无计划/订阅步。OpenBot「付费路径旁留免费出口阀」的分寸在本 App 由形态本身满足（根本没有付费路径），**定案**；防回潮钉测：结构测断言 ConnectView 全文无 StoreKit/付费/订阅/购买/purchase 等付费面符号、双出口文案在场。
 - OB-I3（并入本条）实查：§140 提示纪律本已规定错误族常驻，但无动作位的失败一直借道提示条.extended 8 秒自清——删除失败（§232）、编辑/重新生成 rewind 失败、反应失败、附件/文件被拒汇总、无效路径、朗读失败共 11 处；图片查看器提示把失败（保存失败/权限缺失/分享准备失败/图未加载完）与成功混在同一 2.5 秒自清里。
 - OB-I3 落码：①Core ChatNoticeTier 新增.persistent 常驻档（autoDismissSeconds 改 Optional、常驻为 nil；ChatNoticeTests 同步扩档）；ChatView.showNotice 对常驻档不起计时（只许 ✕ 手关），上述 11 处失败改判.persistent；②ImageViewerView 提示分型 ViewerNotice（isFailure）——失败常驻＋点按关闭、成功/状态沿旧制 2.5 秒自清。告知类（生成仍在进行等状态告知）不改判、仍自清。
 - OB-I2（动作音效）：按总表注记备查低优先——本包**登记不落码**，触感体系稳定后再议。
@@ -15870,6 +14307,7 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 - 发布集口径回归（审计补完轮回填，2026-11-23）：名单＝rel05098 bundle 提取 97 套 817 项全限定名＋本包新 2 套 18 项（OBBundleCoreTests 10＋OBBundleStructureTests 8）＝99 套 835 项，bundle Test-OneDayApp-obbundle 逐套对账：834 过／1 红／0 跳过。唯一红＝ChatSwapStep4cProbeTests.testDrawerWindowLatencyAndCostDroppedVsRetained（基线在册的时序成本探针，断言 0.07288＞0.07235、差 0.7%，与本包 diff 零交集；同日多线满载下触发，隔离复跑 1/1 绿、bundle Test-OneDayApp-obbundle-probe——按时序 flake 定案，不作本包回归）。另：ChatNoticeTests 不在发布集 97 套内（rel05098 bundle 实查无此套），因本包改写其 2 件，单独定向跑 9/9 全绿（bundle Test-OneDayApp-obbundle-notice）。
 - S371/S373：在发布集内同轮全绿（ChatRootChainStructureS371Tests／ChatDepthStructureS373Tests 均过，ChatView 根链零新增修饰层——本包 ChatView 改动仅提示档位与背景令牌读口）。
 - 真机门（随并入版）：关系图连线对位与点入详情；全局搜索四类命中落点各一遍；关于页更新说明与当前版本对账；空态入场与减动效降级；失败提示常驻（删会话失败/反应失败各一）；气泡样式与聊天背景改选即时生效且默认零变化。
+
 ## §392 文本管线归属收敛＋同类横扫 15 处逐处处置（2026-11-23；分支 feat/text-pipeline-sweep，基线 rel-05098@3f9598f；待办总表第 72/79 条）
 
 ### §392.1 第 72 条实查：管线归属现状（rel-05098 逐件点名）
@@ -15890,7 +14328,7 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 明示留（不动，附理由）：
 - `TextShaping.prettyWrap/shapeRuns`：台账 200 件四（2026-11-22 用户拍板）整形退役的恒等保留——入口留签名防调用方 churn、`wordJoiner` 常量供存量文本复制净化；非管线分叉，动它违已拍板口径。
 - `MessagePlainText`：复制/朗读的纯文本口径（目标可读、非渲染），与渲染管线异职、异消费（长按复制/VoiceSpeech），非分叉。
-- `ReasoningBlock` 纯 Text：0.5.1 定版口径（思考原文不进 Markdown 解析），非分叉。
+- `ProcessInlineContentView` 展示思考过程，和回答正文分开。
 - 表格格/代码块 `.textSelection` 次档：§149.3 定档，见上。
 
 ### §392.2 第 79 条逐处实查与处置（基线 same-class-sweep-20261114.md 15 处＋总根，rel-05098 逐处核对）
@@ -15966,39 +14404,10 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 - 实验室门（已过）：新测 10/10（单跑轮 Test-AgentsPkg-new）；发布集回归 827/827 全绿、0 红、0 跳过（run Test-AgentsPkg-release，2026-11-23 10:30 收尾；名单＝rel05098 bundle 提取 97 套 817＋本包 2 套 10 项，xcresulttool 总数对账一致）；S371/S373 在集内同绿。build-for-testing 全量编译先行通过。
 - **真机门（用户，未过不关账）**：①在生产导出 default 或任一档案→下载到手机→分享存文件成功、包大小与服务器侧一致；②切到另一台已连服务器（或同台改名）→导入面选该包→清单卡档案名/文件数与包实际一致→装成且新档案出现在列表、能切换使用；③深色＋最大字号各一帧（导出面/导入面）；④坏包（随手改扩展名的文本文件）试装被服务端拒、App 报错人话。
 - **缺口登记**：服务端零缺口（见 §393.1）；端到端字节流（真导出包经 download/upload 过一遍生产）属组版联调/真机门，未在施工期动生产（只读纪律）。OpenBot 式公开模板市场（publish/catalog 远端分发）不在本条：Hermes 无对应服务端面，做了即自造平台，撞「不手搓」红线——本条成包口径＝点对点包流转（导出成包→离机→装到任意已连服务器），市场面待上游有面再议。
-## §394 协议三件套：155 短时票据＋156 连接状态一等公民＋157 能力广告与协议协商（2026-11-23；分支 feat/protocol-trio，基线 rel-05098 @3f9598f；用户 2026-11-23 令全部解冻、全推进，第二波补位线）
+## §394 票据与会话握手
 
-**编号口径先行**：三条内容以总表条目本体＋2026-11-23 复核注记为准（155/156/157 复核均记「未开工、无落码证据」——其中 157 的「无落码证据」经本包实查修正：能力发现的解码与自检展示已在 §357 落地，缺的是协商判定单源与功能面消费，见 §394.3）。157 与 G-18（总表 135）的分工按 §387.5 定版：G-18 管版本地板粗门（发布单点＝伴生 info、连接流硬门、落码登记待排），157 管功能级能力协商，本包不重复造版本口径。节号说明：§383 已被桥面线与幂等线双占、§387 为 G 组包，本包用 §394，组版时主线统一重排。
+Dashboard 登录后申请一次性票据。每条连接以 `client.hello` 声明能力和回放水位。 见[现行说明](spec/01-ws-connection-handshake.md)。
 
-### §394.1 155 短时票据（轻量版）：登记缺口＋部署包形态方案（不动生产、App 不落码）
-
-- **现状实查（服务端只读对账，2026-11-23，内存 56% 红线内）**：网关 api_server.py 只有两条 enrollment 路由（POST /v1/enrollment/codes 出码、POST /v1/enrollment/claim 认领），无 devices/ticket 任何路由；claim 回执是**主钥本体**（配对一期交付 T4 实测与现行 env 比对一致）——每台入驻设备最终持有长期主钥，与本条「登录钥只用来换短时票据」正相反；存储 device-enrollment.json 键只有 codes/failed_attempts/instance_id（实读键集，codes 现存 1 条待领），**无设备登记、无票据记录、无撤销面**；网关鉴权只认 API_SERVER_KEY 一把，票据无从校验。
-- **App 实查**：认领回填既有连接表单走四步流水线、主钥落 Keychain 单钥通道（一期形态）；全仓 grep ticket/票据零命中，无票据概念、无设备身份、无到期分型。
-- **处置（登记缺口＋方案成文）**：缺口四件——G1 claim 回主钥非票据、G2 网关鉴权不认票据、G3 无设备列表/撤销端点、G4 App 无票据持有层（待 G1–G3）。部署包形态方案成文 `~/workspace/oneday-design-review/155-short-ticket-spec-20261123.md`：票据模型（256-bit 随机、只存哈希、按设备签发、有效期建议值待主线裁）、端点规格（claim 改回执发票据、POST /v1/tickets/exchange 主钥换票、GET /v1/devices、POST /v1/devices/{id}/revoke；全落 /v1/ 网关面零 nginx 改动）、最小权限分层（票据不可出码/换票/撤他设备）、鉴权接入（主钥失败回落票据校验、存储损坏失败关闭）、CAPABILITIES 新增行（暂编号 #15）探针规格（路由级＋写型全链）、App 改造点清单四件。**本包 App 零落码的理由**：票据的签发/校验/撤销全在服务端，服务端不存在时先行落码只能调不存在的端点，撞僵尸功能禁令；入包与应用随 hermes-deploy 下一版次，App 接入另包。
-
-### §394.2 156 连接状态一等公民：落码（Core 状态机＋探活链喂入＋自检面呈现）＋两件核查定案
-
-- **现状实查**：已有件——Core ConnectionLiveness（迟滞判定）＋RetryBackoff（退避口径）纯策略（§86）；OverviewBridgeStore 前台 30 秒轮询探活＋轮内快速重探；ChatView 顶簇消费 OverviewStatusLine 短词三态（在线/待审批/联系不上，用户点名定版）；ServiceHealth 词表（设置/连接器面）；ConnectView 登录四步流水线（仅连接时）；ConnectionSelfCheckStore 自检面（按需全量实测）。**真缺口三件**：①连接阶段无模型——探活进行中/重探中在任何面上都看不见；②第几次重试只活在各调用点内部（probeChannel 的 failuresThisRound 是局部变量、ChatView 提交退避各自计数），不汇聚、不外显；③失败的人话原因在 probeChannel 的 catch 里被吞（catch 无绑定、只记成败），顶簇离线时只有裸「联系不上」。
-- **核查定案两件**（条目后半句）：①**后台不重试成立**——连接探活轮询以 `.task(id: scenePhase)` 驱动（ContentView），退后台任务取消即停、probeChannel 取消不记账（不当失败）；ChatView 提交退避是用户动作驱动、非后台循环，不在本条口径内。②**回前台先探活成立**——scenePhase 回.active 时 task 重启、poll 立即先跑一轮 refresh 才进 30 秒节律；另 RootView 回前台伴生再探（§110 节流口径）与网络路径变化即刻重探（§86.4）同向。两件均现状属实、本包不改，以本节登记为定案。
-- **落码**：①Core 新增 `ConnectionStatus`（ConnectionStatus.swift）：阶段枚举（notConnected/probing/online/retrying/offline）＋尝试计数＋人话原因的单源状态机——只记账不另立阈值（定版离线只认 ConnectionLiveness 经喂入方给出的 settledOffline 结论）；phaseWord/detailText 呈现派生（「重连中（第 2 次尝试，连不上服务器）」式完整句）Core 内单源生成。②AppState 新增 `connectionStatus` 持有点（单源持有）。③OverviewBridgeStore 探活链唯一喂入：refresh 未连接分支 markNotConnected、probeChannel 开始 beginProbe、失败 probeFailed（attempt＝轮内计数、reason＝ConnectionSelfCheckStore.classify 同源映射的 SelfCheckFailure 人话、settledOffline＝迟滞结论）、成功/演示态/noteBusinessSuccess 业务成功 probeSucceeded（noteBusinessSuccess 增 appState 入参、ContentView 调用点同步）；值未变不回写防无谓重渲。④呈现落连接自检面「当前连接」节（ConnectionSelfCheckView，仅当前连接模式、深链探候选时不显）：状态点＋阶段词＋细目行，与自检报告分工（报告＝按需全量实测、本行＝常驻探活现况）。顶簇短词口径**不动**（OverviewStatusLine 定版：胶囊只放短词、长句必截断，§394 不回长句）。
-- **钉测**：ConnectionStatusTests 9 法（初始态/探活成功/未定版重探的尝试与原因/定版离线的原因＋次数合成/离线恢复/稳态轮询不闪阶段/在线单失进重探/退出连接态重置/尝试下限钳制）；回归见 §394.4。
-- **真机门**：断网（开飞行模式）后进设置·连接自检——「当前连接」节应依次显重连中（第 N 次尝试＋原因）→联系不上（原因＋共几次尝试）；恢复网络回前台应翻已连接。随组版清单验。
-
-### §394.3 157 能力广告＋协议协商：落码（协商判定单源＋自检合成收敛）＋版本面分工定案
-
-- **现状实查**：广告面**已在**——网关 GET /v1/capabilities 现网实测 features 27 项（2026-11-23 服务器本机只读回读：runs_idempotency＝{supported:true, durable:true, retention_seconds:86400}，**无 client_message_id 子旗标**，与部署包 #14「1.5.0 已入包待应用」互证）；伴生 /api/companion/info 已发布 companionVersion/apiLevel/minAppVersion（front build_info）。App 已有——CapabilitiesResponse 宽容解码＋CapabilityFeatureCatalog 展示目录（§357）、HermesClient.routeProbe 只读探针、自检面四组呈现（连接/服务状态/服务器能力/扩展能力）。**真缺口两件**：①协商判定无单源——扩展能力的在位判定写在 SelfCheckReportBuilder.extensionGroup 的呈现合成里（与 CAPABILITIES 注册表口径手工同构＝双口径，注册表改口径时自检面不会跟）；②功能面零消费——能力结论只供自检展示，功能面（如工具集写口）仍先试后错式报错，无「按能力降级」的判定可读。
-- **分工定案**（与 G-18 不重复）：版本地板（minAppVersion 已有＋apiLevel 区间待补比较＋连接流硬门）归 G-18 §387.5 登记待排，本包不碰连接流；本包只落功能级协商判定单源。
-- **落码**：①Core 新增 `CapabilityNegotiation`（CapabilityNegotiation.swift）：逐项对 CAPABILITIES.md 注册表的判定单源——#1 认领（探针 405 在位/404 不在位）、#2 反应写入（405/200 在位、404+message_not_found 同判在位、404 其余不在位）、#4 任务幂等（features 对象型 supported 旗标）、#14 消息级幂等（runs_idempotency 对象内 client_message_id 子旗标：能力面已取到而子旗标缺失＝unavailable 而非 unknown——现网即此态，与 #14 待应用互证）；三态 available/unavailable/unknown，没证据一律 unknown 不假判；unavailable 附注册表「缺失时预期表现」提炼的人话（absenceText）供功能面降级呈现取用。不入账项及理由：#3 反应投影只有行为探针可知、#9 rewind 无只读探针、#6/#7/#8 属伴生面 ServiceHealth 域、#10/#12 是数据面 fetch（自检 builder 保留其细目判定）——均不假判。②CapabilitiesResponse 增 `clientMessageIdSupported` 子旗标取值（与 runsIdempotencySupported 同式）。③SelfCheckReportBuilder.extensionGroup 的认领/反应两行判定改消费 CapabilityNegotiation 单源原语（呈现文案与行状态映射逐字不动——等值由 CapabilitySelfCheckTests 既有钉测全集把守）。
-- **钉测**：CapabilityNegotiationTests 6 法（认领探针矩阵/反应探针矩阵含 message_not_found 分流/任务幂等旗标/消息级幂等子旗标三态含现网形态/整表形状与 absenceText 纪律/无证据全 unknown）；回归见 §394.4。
-- **登记待排（功能面消费）**：协商账已成单源，后续功能面按注册表逐面接消费（第一候选＝工具集写口：PUT 路由探针不在位时页面只读、启停入口不出，对 #13 契约；次候选＝反应入口与发件箱孤儿提示按 #2/#14 结论分档）——逐面另包，本包不顺手改功能面行为。
-
-### §394.4 本包三态汇总与回归
-
-- **落码**：156（Core ConnectionStatus 状态机＋AppState 持有＋OverviewBridgeStore 喂入＋自检面呈现行）、157（Core CapabilityNegotiation 判定单源＋CapabilitiesResponse 子旗标＋自检合成两行收敛）。
-- **定案**：156 后半句（后台不重试、回前台先探活——现状属实登记）、157 版本面分工（归 G-18 §387.5，不重复）。
-- **登记缺口＋方案**：155（缺口四件＋部署包形态方案成文 155-short-ticket-spec-20261123.md，入包随 hermes-deploy 下一版次）、157 功能面消费逐面待排。
-- **回归**：定向轮 9 套（本包新钉测 ConnectionStatusTests 9 法＋CapabilityNegotiationTests 6 法，及 CapabilitySelfCheckTests/ConnectionStabilityTests/OverviewBridgeTests/ConnectionSelfCheckStoreTests/ToolsetsStoreTests/S371/S373）86/86 全绿；发布集全量轮（rel05098 基底 97 套 817 项＋本包新 2 套 15 项＝99 套）**832/832 全绿、0 失败、0 跳过**（bundle Test-OneDayApp-protocol，xcresulttool 总数对账逐数闭合），S371/S373 两轮双绿，新红零。
-- **真机门汇总**：156 断网/恢复两段（§394.2）；157 无新增真机点（自检面扩展能力两行呈现与既往逐字同）；155 无（未落码）。
 ## §395 总表 133/134 合包：回装成文（G-16）＋生命周期旅程验收常设门（G-17）（2026-11-23；分支 feat/lifecycle-journey，基线 rel-05098 @3f9598f；零代码改动、零组版）
 
 ### §395.1 回装成文——已成文
@@ -16066,48 +14475,16 @@ App 现状（基线实查）：168 委派路由零接线（grep 命中的 delega
 - 全量轮（Test-OneDayApp-griddraft-full）：发布集 97 套 817 项（名单自 rel05098 bundle 以 xcresulttool 提取全限定名）＋新 2 套 8 项＝99 套，实跑 **825/825 全绿、0 红、0 跳过**，bundle 逐套对账一致、新红零。
 - 过程记账：聚焦首发车因备忘盒初版用静态 NSCache 触 Swift 6 并发检查编译红（与功能改动无关），按仓内 InlineTextFonts.SpecCacheBox 锁盒式（NSLock＋@unchecked Sendable）修复后复跑全绿。
 - 真机门（留组版后 verdict）：含长备注列的表格——列宽封顶、格内折行、整表横滑只剩多列总宽超气泡宽的余量；草稿切会话/杀 App 重开仍在（P3 保活口径复验）。
-## §397 总表 138／G-21 推送准备（非 APNs 部分）：本地通知基建＋登记面＋就绪呈现（2026-11-23；基线 rel-05098 @3f9598f，分支 feat/push-prep-noremap）
+## §397 推送准备
 
-- 条目本体：【G-21】实时到达靠长轮询、无推送（已知门，随上架线，L），登记备查（bigtech-gap-audit-20261118 G-21 节）。本包边界（任务书定）：APNs 远程通道依赖付费开发者账号、用户已令搁置（部署包批 4b）——不碰远程通道、不假装能通；只做不依赖付费账号且可验的准备面，验不了的登记缺口。批 4b 施工图与全件对位表已备（hermes-batch4b-apns-prep-20261122.md），本包不重做、只复核与补其未覆盖面。
-- 实查（2026-11-23，本包亲验）：①App（rel-05098 树）——远程登记零代码（grep registerForRemoteNotifications／deviceToken／aps-environment 于 Sources＋Tests＋Project.swift 全零命中，与批 4b 备料 §1.1 一致）；本地通知只有发送侧（NotificationEngine.notify_post＋NotificationPermissionGate 授权门，口径合铁律），**全仓无 UNUserNotificationCenterDelegate**——App 在前台时到达的本地通知被系统静默（无横幅／声音／列表），点按已送达通知无任何落点处理（本包新查实的基建缺口，批 4b 备料未覆盖）；entitlements 未声明、工程无 Push capability。②162/163 线边界——其在飞工作区（feat/notification-tiers-liveactivities，未提交）不装通知中心委托（分级提醒只发送、带 oneday-tier- 前缀），本包委托与其共存（见子项 1）；其在改文件＝Project.swift／SettingsView／SettingsCatalog／AppRouter／ChatView／Localizable.xcstrings／OverviewBridgeStore，本包全避开。③服务端（118.24.41.52 只读对账，查时内存 56%）——hermes（Up 16h）／oneday-companion（Up 6d）在役；容器内 /opt/data/push 不存在、api_server.py 内 "v1/push" 零命中、宿主 patches 无 push_notify——零 APNs 代码，与批 4b 备料一致。④部署包——现行 1.5.0（总表 154 入包后），CAPABILITIES #11「APNs 真推送」规划中登记在位、口径与批 4b 一致；本包不动包：入包（manifest data_files＋patches 落码）随批 4b 执行，避免与 1.5.0「已入包待应用」状态叠加变更。
-- 子项 1【落码】本地通知前台呈现＋点按路由：新增 NotificationCenterDelegate（OneDayApp.init 安装，全仓唯一安装点）——willPresent 自家通知回 [.banner, .list, .sound]，passive 中断级只回 [.list]（与 §385 分级提醒的静默入盒级共存，按 content.interruptionLevel 判，不依赖对方内部实现）；didReceive 把 userInfo 交 Core 解析器（子项 2）成路由、经转接盒转登记存储落点。回调均 nonisolated、只碰 Sendable 值与纯函数（回调隔离铁律）。入口四问：入口＝系统通知本身（notify_post／分级提醒的既有产物），不新增页面。
-- 子项 2【落码（App 侧）＋缺口（服务端端点）】远程令牌登记面：Core PushRegistration.swift 单源——令牌 hex 编解码、PushProvisionReader（embedded.mobileprovision 的 aps-environment→sandbox/production，读不出不许上送）、登记契约 PushTokenRegistrationBody（批 4b §4.1 草案：device_token／environment／bundle_id／app_version）、失败分型与状态机、就绪派生（子项 3）、点按路由解析（批 4b §4.2 payload：kind=approval→枢纽审批段、kind=run＋session_id→会话，本地通知无键→.none）。客户端：HermesClientProtocol 新增 registerPushToken（POST /v1/push/tokens，Bearer；404→HermesError.pushEndpointNotReady 新 case、401/403→apiKeyRejected），Demo 桩走 demoLimitReached（C-13）、四个测试桩同式补桩。接线：PushAppDelegate（UIApplicationDelegateAdaptor）承接 didRegister/didFail——nonisolated 只把 Data／错误描述串交 PushRegistrationCenter 转接盒；PushRegistrationStore（@MainActor @Observable，AppState 持有）认领回调：授权现读 granted 才发起 registerForRemoteNotifications（RootView 冷启／回前台／连接成立三处与伴生探测同拍 synchronize；未决定／已拒绝绝不触发任何授权请求——本类不出现 requestAuthorization，结构钉测把守）；令牌到手→落盘快照（UserDefaults）→有连接即上送、回 {registered:true} 才记 .registered；失败按型记账（noEntitlement／environmentUnknown／serverNotReady／unauthorizedByServer／network／system，原文只进 ChatDiagTrace 诊断）。终局失败（无权益／环境不明）回前台不重撞系统回调。落点：approval 路由经既有 router.requestHubDestination(.approvalHome) 全接；**session 路由登记缺口**（子项 6）。
-- 子项 3【落码（组件）＋入口登记】推送就绪状态呈现：PushReadinessView 自含 Section 组件，渲染 Core PushReadiness 报告（三行：通知权限／远程推送登记／服务端推送＋总括；总括如实说「现在消息到达仍靠长轮询」，不把准备中说成已开通）。入口四问答卷：唯一的家是通知设置面（§385 NotificationSettingsView，162/163 线在建）——本线不抢改其文件，组件按可嵌入形态交付，组版合并时在该面加 `PushReadinessView(store: appState.pushRegistration)` 一行即接入（§397.5 回填时再核）；本分支内以结构钉测把守组件与 store 的接线形态，不先落无入口孤页。
-- 子项 4【登记缺口】entitlements（aps-environment）＋签名链：免费侧载签不出推送权益（批 4b §0 定性），卡付费开发者账号（用户令搁置）；本包不改 Project.swift（亦避 162/163 线在改）。账号就绪后按批 4b §2 用户步骤＋§4.4 App 侧配套执行。
-- 子项 5【定案】服务端发送侧与部署包登记：批 4b 施工图（push_notify.py＋触发点＋回执处理＋入包形态＋验收 §4.5）本包复核仍成立、定案不重画；CAPABILITIES #11 规划中登记经本包实查在位（部署包 1.5.0）。长轮询兜底口径定案：APNs 在役前长轮询维持现状为唯一到达通道（G-21 审计「轮询降为兜底」是推送到位之后的事），本包不动轮询链。
-- 子项 6【登记缺口】两件：①POST/DELETE /v1/push/tokens 端点＋push_tokens.json 存储未装机（卡批 4b 装机；装机本身不依赖付费账号，但整批经用户令随账号搁置，归主线随账号解锁一并排）——App 上送现阶段真回 404、状态如实呈 serverNotReady，此即本包的真回读，不冒充已登记；②run 完成推送的会话落点：server→local 线程解析需 ChatStore 现场（账本 records(appState:localThreads:) 要本地线程现场重演），登记存储层无取数口——点按先记 pendingRoute 待接，随批 4b App 侧配套（§4.4）一并补，不假装已达。
-- 回归（定稿回填，2026-11-23）：聚焦轮 36/36 全绿（新三套 33 项＋S371 1＋S373 2）；发布集全量轮 **850/850 全绿、0 红、0 跳过**（run Test-OneDayApp-pushprep；名单＝rel05098 bundle 97 套 817 项＋新三套——PushRegistrationTests 16／PushRegistrationStoreTests 11／PushPrepStructureTests 6；xcresulttool 逐套对账 100 套全 Passed、新红零，S371/S373 在集内全绿）。途中修复三件：HermesError 新 case 触发 FileOpenFailure 穷尽 switch（补 .pushEndpointNotReady 归 other 兜底、同既有兜底口径）、通知委托单例并发安全（标 @unchecked Sendable，无可变状态）、两钉测自口径修正（断言时点／调用形态以括号判定）。提交链：2587918（§397 草案）→3831888（落码）→5c42e5d（回归修复）→本提交（定稿回填）。真机门归批 4b §4.5（真机收到真推送为准），本包实验室绿不冒充推送可用；就绪面入口随组版接入 §385 通知设置面（一行，见子项 3），子项 6 两缺口随批 4b 推进。
-## §398 台账 154：消息级幂等去重——服务端 client_message_id 入部署包＋App 发件箱复用同一身份（2026-11-23；分支 feat/client-message-id，基线 rel-05098 @3f9598f；未组版、随后续版并入）
+个人签名构建按前台重连验证。带 APNs 权限的构建分别核验登记、中继与真机锁屏送达。 见[现行说明](../backend/PUSH.md)。
 
-> 组版注记（0.50.99）：本节在源分支误记为 §383，与桥面收敛节（§383，本版已先合入）撞号，组版时顺延为 §398；原记账号 §383，节内小节号随之顺延，正文未动。
+## §398 消息身份与去重
 
-### §398.1 缺口与定案（现状实查 2026-11-23）
-
-- 服务端：POST /v1/runs 的幂等是上游 v0.23.0 自带机制、**只认 Idempotency-Key 请求头**（RunIdempotencyStore：SQLite 落盘、键＝(scope, key)、scope＝sha256(鉴权主体)、指纹＝sha256(规范 JSON{body, gateway_session_key})、保留 24h；同键同体 202 回原 run＋replayed、同键异体 409 idempotency_key_conflict）；body 的 client_message_id 不被读取（能力注册表 #4 既有口径）。
-- App 主发送路径已合规：driveRun 提交前先落 RunLedgerEntry（持久化幂等键）、同键重试、账本重演取回。缺口在**跨 driveRun 的重发**：发件箱自动重试（OutboxAutoRetry/OutboxRetryStore，≤3 次）与手点重发每次都经 driveRun **新铸 UUID 键**，消息本体（ChatEntry）无持久身份达服务端——服务端已受理而 App 未知情（回执丢失/进程被杀于提交段）时重发＝新 run 重复投递。
-- 定案（双侧同 id）：①服务端入部署包 1.5.0——新增全文件补丁 patches/api_server_runs.py：无头时回退取 body 的 client_message_id 走同一 store 机器（语义/窗口/冲突与头路径完全一致、头优先、body 整体仍入指纹、字段非法 400 invalid_client_message_id），capabilities 的 runs_idempotency 加 client_message_id:true 探测旗。②App 侧 ChatEntry 持久化 clientMessageID：首轮驱动铸造落盘、一切重发复用、submitRun 头＋body 同值双带。
-
-### §398.2 App 落码清单
-
-- **Schema 升版（§332 规程第二次执行）**：ChatStore.swift 两模型逐字冻结为 ChatSchemaV2Models.swift（嵌套于 ChatSchemaV2、实体名不变）；ChatSchemaV2.models 改指冻结副本；新开 ChatSchemaV3（3.0.0）指现行模型、CurrentChatSchema 改指 V3；ChatMigrationPlan 追加 V2→V3 lightweight 段；SchemaFoundationAppTests 指纹登记 V3 全集（＝V2＋clientMessageID）＋V2 冻结集、迁移链计数 3 版 2 段、新增 V2 旧库迁移测、V1 迁移测备份名随现行版改 3.0.0。
-- ChatEntry 加 `clientMessageID: String? = nil`（可选＋默认 nil 轻量迁移；助手条目与存量恒 nil）。
-- ChatView.driveRun：非 demo 时幂等键改取条目 clientMessageID——已有则复用、nil 则铸造并 `modelContext.save()` 落盘后再建账本条目；单轮内账本重演口径不变；demo 仍现铸不落盘。
-- ChatView.resendFailedEntry：中段复制路随 remoteFilePathsData 一并转移 clientMessageID（同一条消息的重发）；editUnsentEntry 编辑回收路**不转移**——保存时新建条目＝新身份（内容已变、属新消息），与 §371 编辑语义一致。
-- HermesClient.submitRun：payload 加 `"client_message_id": idempotencyKey`（与头同值）。DemoHermesClient.submitRun 不构造请求体（C-13 签名/行为同构不变），无需改。
-- 新测 ClientMessageIDTests 3 项（默认 nil／落盘跨上下文回读／条目间独立）；submitRun 请求体字段为一行字典项、无既有网络桩接缝可钉（仓内客户端测一律走假客户端），以 diff 审＋服务端语义 harness 为据，此界限如实记账。
-
-### §398.3 服务端未上线期口径（不回退、不设开关）
-
-App 头＋body 同值双带：旧服务端忽略未知 body 字段、头键账本链（单轮重演）照常工作，行为与 0.50.98 完全一致；新服务端任一来源命中即去重。**不做能力探测开关**——双带本身即兼容形态，开关只会引入第二套行为面。服务端应用由主线报用户拍板后另行执行（方案＋回滚基线见 hermes-client-message-id-package-20261123.md），App 本包不依赖其先行。
-
-### §398.4 验证
-
-- 服务端包内本地验证 25/25（补丁模块＋上游真 Store 的 harness：字段解析全分支/指纹确定性/回放 202/冲突 409/能力旗），留档 hermes-deploy/verify-output-1.5.0-local-20261123.txt；行为级写型探针（真 HTTP 双提交）在应用时于一次性会话执行、默认不跑（CAPABILITIES #14）。
-- App 发布集口径回归（实跑 2026-11-23）：基底＝rel05098 bundle 97 套 817 项全限定名；SchemaFoundationAppTests 不在发布集 bundle 内（其指纹/迁移测历版单独跑），因本批动 schema 全套 11 项加跑（指纹测改名扩容＋V2 迁移测 +1）；ClientMessageIDTests 新套 3 项加跑 → 共 **831 项，实跑 831/831 全绿、0 红、0 跳过**（bundle Test-OneDayApp-idempotency，xcresulttool 逐项对账一致；S371/S373 在集内全绿）。首轮曾因 test-cmd.sh 未带 DEVELOPER_DIR 误走 Xcode 26.6 构建失败（LibraryListStoreC4Tests 严判类报错、与本批无关），按测试定版补 27.2 后第二轮即全绿——各线 test-cmd.sh 须自带 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer，运行器不代设。
+普通消息使用 `submission_id`，受理后以 `admission_id` 查询结果，再按 `user_row_id` 与会话历史核对。 见[现行说明](chat-turn-contract.md)。
 
 ## §399 版本 0.50.99/227 组版记账（2026-11-23；基线 rel-05098 @3f9598f；「全部解冻」全推进首版）
 
-- 合入链（20 笔 merge、逐条单独成笔）：78f7c69 §379 PressFeedback 治理（源 feat/pressfeedback-retire @a8624dc）→ dd4d1af §380 文件预览合一（@eeba91a）→ 4975c88 §381 Store 收口钉测（@88772d7）→ 33dbd9e §382 底栏图标定因探针（@79b89d6，生产零改）→ 716e868 §383 桥面收敛（@46680d0）→ 933a4af §384 崩溃采集（@ccf6026）→ 02beb9a §385 通知分级＋Live Activities（@df2ea27，含新扩展目标 OneDayWidgets）→ 04ea61b §386 反应浮排（@ce7f1be）→ af8ba64 §387 G 组小项（@221bd40）→ 92db63a §388 H6/H7（@12111ec）→ 8aec662 §389 117/120（@4cb6079）→ b3734c8 §390 H8/H9/H11/H13（@3efc6c8）→ 10d6c8d §391 OB 组（@5cbe2e8）→ 6e3b222 §392 文本横扫（@314a623）→ ce8f0a2 §393 智能体成包（@60c1049）→ c9dcf89 §394 协议三件（@2e3bd62）→ c3135a0 §395 133/134 文档（@0742d74）→ e34731c §396 Grid/草稿裁定（@28dfe40）→ b4ddd19 §397 推送准备（@baedea8）→ d3917e9 §398 消息级幂等 App 侧（@51f4ced）→ b8a7707 组版接线 → 7e73543 组版修复 → 本提交（版本戳＋本节）。
 - DESIGN 重排：20 条分支均在同一锚点追加新节，合并冲突统一并集解、按 §379→§398 顺序排齐；幂等线记账原误用 §383，与桥面节撞号，顺延 §398 并在节首留组版注记（小节号随顺延、正文未动）。
 - 代码冲突处置（逐个亲解）：①SettingsView 路由映射——取 §391 收口形（SettingsRoute.from 单源），并给 AppRouter.from 补齐已合入三目的地（.delegation §390／.notifications §385／.crashReports §384），与原 switch 逐项同果；②CronViews 工具栏——§388「模板」钮与 §391 关系图链并存两 ToolbarItem；③ChatNativeRowHeight 表格拼装——取 §396 转发形（单源 MarkdownTableGridLayout.cellAttributed），同时把该函数拼装改走 Core InlineRunBuilder 单源（与 §392 合成器口径逐项同），守 §392「App 层零行内解析」结构钉；§396 列宽/折行单源地位不变。
 - 跨线穷尽修复 1 件：§397 新增 HermesError.pushEndpointNotReady 使 §389 的 category 穷尽 switch 编译红——补归 server 类（服务端能力未装机的明确信号），组版修复笔 7e73543。
@@ -16152,7 +14529,7 @@ App 头＋body 同值双带：旧服务端忽略未知 body 字段、头键账�
 
 ### 401.4 产品侧缺口登记（3，门保持红，待主线立项）
 
-- **缺口一（A-4）**：演示模式文件库死面。文件页读面自 0.50.60 改走伴生桥 `GET /file-library` 单流（DeliverablesView.collect→OneDayBridgeClient.fileLibrary），视图直持 `OneDayBridgeClient()`、桥客户端全无 demo 分支；演示态打开资源库必然落「产出目录没读出来」错误面、点重试不恢复（活树实证）。旧版经 DemoHermesClient 回执的演示文件路径已随桥单流收口退役。修向（主线裁）：演示态为桥读面配存根，或 demoMode 下文件页回落演示回执。
+- **缺口一（A-4）**：演示数据曾无法填充文件库。演示与真实数据隔离见 §421。
 - **缺口二（箭头例首步）**：开线程落底在 UI 真执行口径下未达。开种子主线程后聊天列表稳定停在其自身滚动条 90%（x=369 主列表条、h=453；r5 全套与探针单跑两轮一致），回底箭头（frame 342,684,44,44）真显示、落定轮询 10 秒不落底；与进程内 ChatNativeListAssemblyTests「开线程距底 ≤1pt」的结论口径不一致。机制推断（未证实）：审批卡／长 markdown 等重 cell 高度再估算使 contentSize 在初始落底后继续生长、跟随逻辑未对再估算重钉。处置：升主线帧级取证（真机与进程内同口径对拍）；本门该例按第十二轮规矩如实红，不改产品码、不放宽断言。
 - **缺口三（r6 新见，间歇崩溃）**：OneDayApp 0.50.99／227 在 UI 真执行启动约 10 秒崩溃一次（箭头例启动相、尚未开抽屉）：EXC_CRASH／SIGABRT，崩溃线程 `site.didichou.oneday.rowmeasure`（行高量测线），栈顶 NSTextLayoutManager `enumerateTextLayoutFragmentsFromLocation:` 内 ObjC 异常 rethrow 后 abort（ensureLayoutForRange／ui_contentSizeForLastContainerView 路径）。证据：Mac `~/Library/Logs/DiagnosticReports/OneDayApp-2026-11-23-153224.ips`。频次：r2–r5 同流程未现、r6 命中 1 次，间歇性成立与否待复现轮确认；r6 箭头例即因此红（该轮落底结论由缺口二的两轮证据承接）。
 
@@ -16268,7 +14645,7 @@ testTabAssetsOrientationMatchesLiveSymbols 像素两腿）整条作废——像�
 1. **预定高**：ChatView 新增 sessionSentEntryIDs（send/performEditSend 两处登记）；nativeEntryRow 对集内用户行在 resolve 未命中时以 measureNow 就地同步量测（与量测台同源同值），入列即确定终态高、heightIsProvisional=false；作用域只限本会话新行，历史行仍走量测台后台路（防冷开全表同步量测压主线程）。
 2. **状态翻转不换高**：合成器 userEntryHeight 摘除三项状态输入（失败扣列宽 spacingS+44、待发加 caption1 槽、失败 max(44)）；视图 bubble() 摘除 HStack 内失败钮与列内待发状态行，改 sendStateMark overlay 挂正文列左侧让位区（失败红叹号/待发时钟，两态互斥、失败优先，落点与旧钮同位：列左 spacingS 间隙外 44 钮身），待发文案保留于无障碍标签、点达另有发件箱动作面承接。
 3. **占位行（改单新增）**：nativeRows 直播区收成单行 livePlaceholderRow（键 live-placeholder 恒定、高＝合成器 livePlaceholderHeight＝max(6, spec(.callout))＋spacingXS×2＋bubblePaddingV×2、与等待泡上传形态同几何；修订只折状态文案：上传/思考/工具/生成四相）；在飞判定＝sendTask 在席 ∨ 直播项非空。§293 逐项直播行退出原生喂入（nativeLiveRow 仅余共享件身份）。落定拍占位行移除＋落定条目行入列，offset 只走既有锚定路径。
-4. **文件行定高**：封面形态公式两处收为单源纯函数＝meta.cover.cover（合成器 facetDeliveryCoverForm 活读＋快照器 recordDelivery，摘除 hasCachedImage/hasCachedThumbnail 两路到达态 peek）；DeliveryFileCard 视图同判——登记旗在册恒预留 148 封面区（图未到显占位面/菊花、取数穷尽落类型图标、图到只换图），不在册恒图标行、loadCover 整路不跑。
+4. **文件行定高**：文件卡片按已有附件描述预留封面区域。预览到达时只替换图像，避免聊天列表位移。
 
 ### §407.2 钉测与回归
 - 新套 ChatPreLayoutStep1Tests 5 项：旧码 2 过 3 红——翻转（长文 base 334.33／待发 354.33／失败 400.33／叠态 420.33；短文待发 +20）、封面（播种缩略图缓存后 62.33→210.33）、结构 12 断言红；落码后 **5/5 全绿**。把守两项旧码即绿（用户文件牌高对大小 facet 免疫；measureNow 就地量测端到端）。
@@ -16278,7 +14655,7 @@ testTabAssetsOrientationMatchesLiveSymbols 像素两腿）整条作废——像�
 ### §407.3 改单与三分类
 - 改单（16:11 A 案）：第 4 项流式 delta 修正整项删除——本包从未写 delta 代码，**无回退对象**；占位行落点见 §407.1-3。
 - 三分类（16:12 口径逐件）：预定高＝**②机制抄**（卡住依赖：AsyncDisplayKit 节点布局协议、TelegramCore EngineMessage/Postbox、SwiftSignalKit apply 闭包形态——「入列即终态布局」结构照抄，载体换我方量测台 measureNow 同口）；文件行定高＝**②机制抄**（卡住：Postbox 的 TelegramMediaFile/TelegramMediaImage 模型类型＋AsyncDisplayKit asyncLayout 签名；「旗/尺寸入模、形态只读模型」机制照抄，常量换我方卡规格 148）；占位行＝**③原生**（定高行系本仓列表平凡件）＋②纪律（待发一次按终态布局、状态只进预定区）；**①直接搬查过不用**：ChatHistoryAwaitsMessages.swift（纯 Foundation）语义为历史孔洞加载占位、与发送生成占位输入不合，不强搬。
-- 行为变更登记：(a) 待发呈现由气泡下文字行改气泡旁时钟标记（文案入无障碍标签）；(b) 登记旗 cover=false 的交付文件不再被客户端管线缩略图撑成封面卡（恒图标行）；(c) 残留：自发文件牌在链接拍才落条目（remoteFilePaths 回填）属**内容到达**、非状态翻转——链接拍以确定高一次算定（集内行就地量测同口），不在本包四件内、留账备查。
+- 行为变更登记：(a) 待发呈现由气泡下文字行改气泡旁时钟标记（文案入无障碍标签）；(b) 缺少封面 的交付文件不再被客户端管线缩略图撑成封面卡（恒图标行）；(c) 残留：自发文件牌在链接拍才落条目（remoteFilePaths 回填）属**内容到达**、非状态翻转——链接拍以确定高一次算定（集内行就地量测同口），不在本包四件内、留账备查。
 
 ### §407.4 真机门（未过不关账）
 发送全程帧验：刚发消息上屏不跳行、失败/待发标记点达可重发、生成中占位行恒高不抖、落定整条换入不错行；交付文件卡封面区图到只换图不换高。实验室绿不代真机 verdict。
@@ -16345,18 +14722,10 @@ testTabAssetsOrientationMatchesLiveSymbols 像素两腿）整条作废——像�
 - IPA：OneDay-0.50.103.ipa，15,768,336 字节，md5 b2c830394ba1cfbfe4d882a83fa0dcda；本体 unzip 验三值 0.50.103／231／site.didichou.oneday ✓，含 OneDayWidgets.appex；三副本字节与 md5 一致（Mac ~/build、NAS /Volumes/MacFast/Downloads、本地 ~/workspace/oneday-releases/）。
 - 未含项（如实记）：生命周期 journey 门（§395 口径）本版组版单未跑，留主线裁量。
 - 真机门（用户，未过不关账）：§413——落定回复文本即时上屏（不再朗读完仍空白）、长会话生成期在底等待落定后仍钉底、短会话首轮同验；§411——存量曾开设备升级后落定不自动出声、设置拨开恢复、长按朗读起停如旧；另断网发一条验失败红感叹号真呈现＋点按原位重发。
-## §409 S2 流式呈现退役＋累积器瘦身（2026-11-23；基线 rel-05102 @64f2b56，分支 feat/prelayout-step2）
+## §409 流式呈现
 
-- 范围与改单：原 S2 两半分开记账。**退役半边（本节主体）施工完毕**：流式呈现职能全删、发布闸/装配器瘦身为纯累积器（数据层保留——半截落盘与落定兜底的源头，第 93 条账本口径不变）。**文本布局对象化半边正式取消**（非冻结）：17:27 用户令「不要自己量、不要自己搓」先冻结，17:30 定版 Exyte Chat 直接采用、一期接入包另行排期——原范围（Core TextLayoutUnit 在 LayoutProduct 上长、T1–T9 取代关系、B1–B5 钉测）整体作废，本包未写任何 unit 代码、不留半成品；预制规格 s2-prep-20261123.md 留作采用评估输入。
-- P1 接缝对账（如实）：占位行 live-placeholder 在位、键单点；状态集＝上传/思考/工具/生成四相。与预制一处出入：预制称生成期表面＝「占位行＋旧形直播工具卡」——实查直播工具卡在生成期任何面都不渲染（只喂占位状态文案、persistRunPartials 与落定兜底），生成期表面只有占位行，nativeLiveRow 已是死代码（步 A 一并删）。思考相输入步 A 改读累积器 hasContent（数据面信号）。
-- 退役五步（逐笔单独成笔，行数＝该笔 diff）：A 呈现断供 2a9fb1a（2 文件，+62/−503：40ms 发布 ticker、offer/collectDue 呈现写、streamingReasoning/sealedStreamSegments 两状态全删；在飞判定改 activeRunThreadID；在飞旗 streamingText 只承载生命周期；死子树 nativeLiveRow/LiveRenderItem/liveRenderItems/liveReasoningBlock/streamingBubble/toolCardRevision/nativeStreamingContent/liveSharedRowParts/currentStreamRowKey 整删）；B 跟随收敛 ec28847（4 文件，+7/−117：Core StreamFollowGate 类型＋ChatView 节流闸/结算挂账/settleStreamFollow 全删，跟随回条目数变化通则——在底＋条目变→无动画贴底；闸钉测 4 条随删、Step6 结构钉名单同步）；C 块产物链退役 0872029（2 文件，+3/−56：kickStreamingBlockProducts 本体＋streamingText onChange 整口删，落定行产物走 LayoutProductService 既有生产不经催产）；D 直播 facet 与块簇退役 1bb9a38（10 文件，+14/−1832：合成器 liveReasoningHeight/liveTextHeight/tailUsesMarkdownMeasure 删、livePlaceholderHeight 保留；StreamingBlockText 视图删；Core 块簇 Kind/Block/Segmenter/Identity/SegmentationMetrics/HeightTotals/Composition 删——剖明落定侧零消费（MarkdownBlocks 仅注释提及），StreamingRowIdentity/StreamingSettleMap/三枚呈现开关保留）；E 闸瘦身 a66cb54（6 文件，+178/−343：StreamPublishGate 删窗/阈值/published/pending/collectDue/flush/时刻参数，只剩 offer 入账＋fullText/hasContent/reset；Assembler 删 currentPublished/collectDue/flushCurrent、seal/restore/offer 去时刻参；ChatView 落盘 flush 两行与各调用点随迁，persistRunPartials 条目写入逻辑逐字未动）。A 组钉测另笔 581e272（新套 ChatSimplifiedModelPinTests 5 例）。全包对 rel-05102：21 文件，+489/−2831。
-- 保真门证据（步 E 放行门）：StreamingAssemblyFidelityTests 以瘦身形态 3/3 绿——驱动改 offer 逐拍入账、断言「任一时刻 fullText＝已喂分片精确拼接＋收尾 utf8 逐字节一致」（比旧快照前缀断言更强）；Step E 定向合计 26/26 绿（Gate 5＋Assembler 8＋Fidelity 3＋A 组 5＋S1 钉 5）。A3 往返钉：persist→resume 同构重建后 fullSegments/mergedFullText 逐字同、续增量只入打开段、封存段不双份。
-- 发布集：名单＝rel05102 bundle 提取 130 套 −3 退役套（StreamingBlockProductTests/StreamingIncrementalMeasureTests/StreamingIncrementalEquivalenceTests）＋1 新套（ChatSimplifiedModelPinTests）＝128 套，实跑 994 项：992 过、2 红、0 跳过（bundle Test-S2-Final）。逐套计数对账与 rel05102（1026）差 −32，逐项可解释：退役三套 −29、Gate 钉测改写 9→5、Assembler 9→8、Fitting 直播高 −2、Hotfix330 流式备忘 −1、A 组新钉 +5，零未解释差。
-- 既有红登记（非本包回归，均以 pristine rel-05102 同树/同套实跑对账）：①发布集内 2 红——DrawerContainerControllerTests/testOpenStateClipGeometryInsetsRadiusAndShadowPath、DrawerSafeAreaRealRootTests/testOpenDrawerSeamShadowProfile，本树与基线树单跑同红、数值逐字相同（16.0 vs 0.0 等），属本机 ad-hoc 通道环境性红（rel05102 官方发布跑内为绿）；②发布集外 5 红——ChatNativeFollowSourceTests/testItemLayoutOffBottomKeepsVisiblePosition（基线同值 −1384/−1284）、ChatNativeListR2AssemblyTests 4 例（基线失败集逐名相同），两套本不在 rel05102 发布集名单内。
-- 守界（17:26 主线令）：落定拍条目物化口径全程未动——applySettledTurn/settleRunFromTranscript 未碰，persistRunPartials 只摘呈现侧 flush/快照赋值、条目写入逐字保留；§407「回复已朗读未落列表」取证结论不由本包吸收（取证档 settle-text-missing-forensics-20261123.md 另行处置）。
-- 残留登记（不在本包删除范围）：StreamingText.swift（TokenFlow 逐词视图）＋三枚呈现开关（ChatStreamingFeature/StreamingTypewriterFeature/StreamingEntrance）＋AppearanceView 对应设置面——步 A 后已无渲染消费方、属设置面存量，删设置 UI 须另行拍板，留账待主线排期（或随 Exyte 接入一并清理）。reasoningStartedAt 保留（落盘 reasoningSeconds 计时起点，呈现侧无读者，待 S3 过程行）。
-- 三分类（本包涉及件）：退役删除件＝自研存量退役（非搬/抄/原生对象）；累积器分段装配＝②机制保留（服务端事件序分段口径与第 93 条同制、只删发布语义）；跟随通则＝③既有平台通则（条目数变化＋在底判定，本仓既有 BottomStick/BottomProximity 件）；占位行＝③原生（§407 既有定高行，本包只换其状态输入源）。
-- 真机门（用户，未过不关账）：生成全程占位行恒高不抖（上传/思考/工具/生成四相切换不改高）；落定整条换入不错行、在底不跳底失控、离底不拽位；半截落盘后杀进程重进续跑不双份、断网 streamLost 后半截在列可续。实验室绿不代真机 verdict。
+当前轮次持续接收正文增量。思考内容单独更新，工具事件和用户中途发来的消息按顺序展示。结束时保留已有可见内容并核对历史。见[气泡与思考](spec/03-segmentation.md)。
+
 ## §410 发文件卡 IO 包：四段主线程重活下放（2026-11-23；分支 feat/file-send-io，基线 rel-05102 @64f2b56；取证 file-send-lag-whitescreen-forensics-20261123.md §1.1/1.2/1.3/1.5；中途接管——前任分身未提交半成品，接管审计 file-send-io-takeover-audit-20261123.md；§409 在 S2 分支，合并时主线按序拼接）
 
 ### §410.1 落点四段
@@ -16414,13 +14783,13 @@ testTabAssetsOrientationMatchesLiveSymbols 像素两腿）整条作废——像�
 ### 普查口径与全集
 
 - 门本体：`FreshnessGate`（值件：ttl＋lastLoadedAt＋loadedConfigKey；isFresh/stamp；名单档 standardListTTL=60）。现行已采口径（C1 三店＋§370）：读触发走 loadIfNeeded 过门（TTL 内且配置键未变＝零请求）、load 为强制口（下拉/重试/写后回读不经门）、成功才 stamp、写后回读成功补 stamp（§367.4）。
-- 普查方法：全仓枚举一切持有服务端名单/状态、带读触发拉取的 Store 与 AppState 内的新鲜度判定点，逐面判「已采／接门／豁免＋理由」，不留未判。计数：已采 4、接门 5、豁免 40（A 会话级单拉 3、B config 编辑面 8、C 状态/探测/轮询/检查 10、经 SessionLedger 2、G 门同口径手写 2、D 本地数据 13、E 事件/写驱动 2、F 按需单项懒取并入 D/F 注记口径随 detail 面）。
+- 普查方法：全仓枚举一切持有服务端名单/状态、带读触发拉取的 Store 与 AppState 内的新鲜度判定点，逐面判「已采／接门／豁免＋理由」，不留未判。截至 2026-12-13，已采 4、接门 6、豁免 39（A 会话级单拉 2、B config 编辑面 8、C 状态/探测/轮询/检查 10、经 SessionLedger 2、G 门同口径手写 2、D 本地数据 13、E 事件/写驱动 2、F 按需单项懒取并入 D/F 注记口径随 detail 面）。
 
 ### 已采（4，本包前已在门上，不动）
 
 FeedStore、IdeasStore、GoalsStore（C1 三店）；SessionLedger 可见段（listFreshness＋epoch＋invalidateListFreshness，§370）。
 
-### 接门（5，本包落码）
+### 使用统一新鲜期的名单（6）
 
 | 面 | 收编形态 |
 |---|---|
@@ -16428,18 +14797,20 @@ FeedStore、IdeasStore、GoalsStore（C1 三店）；SessionLedger 可见段（l
 | MemoriesStore | load 拆注入缝重载（生产恒走 bridge.entries）；成功在 refreshApprovals 前 stamp；loadIfNeeded 对（读触发过门）＋注入缝重载供钉测 |
 | LearningGraphStore | load 成功 stamp；loadIfNeeded 对 |
 | KanbanStore | fetchBoard 成功 stamp（now 贯穿 load→fetchBoard，其余回板调用默认当下时刻）；loadIfNeeded 对 |
-| MonitorsStore | load 拆注入缝重载（monitors 读口不在桥协议面、未扩协议，生产恒走 client.monitors）；成功 stamp、refetch 成功补 stamp（§367.4）；loadIfNeeded 对＋注入缝重载供钉测 |
+| CronStore | 中枢、任务管理页、搜索按账号和连接配置共享一份名单。首读成功后 60 秒内复用，空名单也生效。下拉、重试、写后回读和 `cron.changed` 可提前更新。握手成功只触发按需读取。 |
+| MonitorsStore | 监测由 CronStore 快照映射。中枢进入时复用同一份 `/api/cron/jobs` 结果，监测操作后刷新共享名单。 |
 
-调用点同步：MemoryViews.task（记忆库/学习图谱改读触发口，.refreshable 保持强制）、HubLedgerSection.task（看板/监测改读触发口）、ProgressCapsuleView.task（看板改读触发口）、GoalDetailView 关联三店改 force 三路同分支（监测/看板读触发、目标店强制）。
+中枢重复进入时等待正在进行的请求，离开单个页面不会中断共享读取。请求期间收到更改则在本次完成后再查一次，合并期间收到的多条变更。失败不更新成功时刻，已有记录继续显示并提供重试。只有展开分组后才按需读取间隔任务缺失的上次执行时间。回归用例见 [CronStoreRefreshTests](../Tests/OneDayAppTests/CronStoreRefreshTests.swift)。
+
+调用点同步：MemoryViews.task（记忆库/学习图谱改读触发口，.refreshable 保持强制）、HubLedgerSection.task（看板与预定任务按需读取，监测复用快照）、ProgressCapsuleView.task（看板改读触发口）、GoalDetailView 关联三店改 force 三路同分支（监测/看板读触发、目标店强制）。
 
 ### 豁免（逐面理由，代码处均留一行注记指向本节）
 
-- A 会话级单拉＋显式刷新（严于 TTL、接门非等价）：CronStore（范式源头：hasLoaded＋配置键失效＋写后 refresh）、ArchiveStore（loadCheckpointsIfNeeded 以 checkpoints==nil 跳过）、AgentHubStore（didLoadInitial/段内懒载＋force 回读）。
+- A 会话级单拉＋显式刷新（严于 TTL、接门非等价）：ArchiveStore（loadCheckpointsIfNeeded 以 checkpoints==nil 跳过）、AgentHubStore（didLoadInitial/段内懒载＋force 回读）。
 - B config 编辑面（写回纪律要求现读全量现值）：ModelManagementStore（其目录已走 AppState §368 门口径）、ToolsetsStore（清单与 config 真值同拉）、GrantsLedgerStore、DelegationRoutingStore、WebhooksStore、MoaStore、ServerInternalsStore（后四为 ops 注入的设置子页，读待编辑现值、写后回读对账）。
 - C 状态/探测/轮询面：ChannelStatusStore（事实只认 status 现读、写后即回读）、PairingStore（待批时效敏感、TTL 跳过会藏新请求）、ServerVersionStore（进面读现值）、OverviewBridgeStore（30 秒轮询自带节奏）、LedgerStore（10 秒 since 增量轮询）、CompanionProbeStore（尝试节流、非成功落账口径）、ConnectionsStore＋ConnectorsFacade（进页/下拉同序的探测复合面）、HealthCheckStore＋ConnectionSelfCheckStore（检查面显式触发汇总）、BoxBridgeStore（显式刷新口）。
 - 经 SessionLedger：HermesChannelStore（委托 refreshVisible、门已覆盖）、AllConversationsStore（委托强制路 refresh、全量重拉是显式动作口）。
 - G 门同口径手写：AppState 模型目录 §368（TTL 300 有定档理由、判定与 epoch/单飞焊死＋专属钉测 ModelCatalogFreshnessC2Tests，机械替换无口径收益）、AppState 身份刷新 refreshIdentityName（30 秒尝试节流、单值非名单面）。
-- D 本地数据：FilePinStore、FileOpenHistoryStore、ThreadReadMarkStore、BackupRecordStore、PresetStore、RunLedgerStore、SideChatStore、DeviceSyncStore（DevicePreferences 回执）、FileThumbnailStore、AgentProfileStore（另有 serverUpdatedAt 自有时刻口径）、PairingSummaryStore、Keychain/MemoryIdentityValueStore（凭据/身份值件，非名单面）。
 - E 事件/写驱动：PushRegistrationStore、OutboxRetryStore。
 - F 按需单项懒取：DeliveryStore.loadMeta、FileMetadataStore.ensureSize，及各店 detail 按 id 加载（非名单全量拉取）。
 
@@ -16453,6 +14824,7 @@ FeedStore、IdeasStore、GoalsStore（C1 三店）；SessionLedger 可见段（l
 ### 附带观察（不入本包施工）
 
 - KanbanStore.runVisibleLoop 无任何调用方（沉睡代码）；LibraryListStore 快照 payload 的 savedAt 只写不读（死数据）；ArchiveStore checkpoints 不记配置键（换服务器不失效）。
+
 ## §417 Markdown 换底：自研状态机 → swift-markdown 0.6.0（2026-11-23；分支 feat/md-swift-markdown，基线 rel-05102 @64f2b56；施工图 swap-md-image-prep-20261123.md 第一部 Path B；差分签收表 md-swap-diff-signoff-20261123.md）
 
 ### §417.1 落点
@@ -16516,72 +14888,21 @@ FeedStore、IdeasStore、GoalsStore（C1 三店）；SessionLedger 可见段（l
 
 ### §418.5 真机门（未过不关账）
 聊天图卡首帧种子命中、查看器种子→viewer→detail→原图升级链、Feed 三面图、引用卡换图、文件/影音缩略生成与播种、断网下失败卡重试；ChatLagProbe 解码段与 0.50.102 同图集读数对比。
-## §414 修复包一「失败不消失」＋断网四缺口（2026-11-23）
+## §414 断网与发送失败
 
-### 三路（与红感叹号定版脱节的失败呈现）
+确认失败时保留原气泡并说明原因。送达未知的消息保留原状态，等待回执或对账。 见[现行说明](chat-turn-contract.md)。
 
-- 路一（落盘前弹回→落位待发）：send() 落盘前失败旧行为是删本轮条目＋输入退回发送舱，断网时用户眼里即「刚发的消息没了」。改：失败条目以 markPendingSend 落盘保留为待发条目（原位）；账本落定后由发件箱 drain 同入口派发——drain 钩子三处（launchTurn/resendPending 收尾、resumeRunIfNeeded 落定后）＋既有触发面（进/切线程 .task、网络恢复 epoch、回前台、流式下降沿）共用 drainOutboxIfNeeded，守卫含账本在位即不许动（账本门）。
-- 路二（重发删原条→原位重发）：resendFailedEntry 整段改写——同 id 同序位原位重发、出站只喂本条；半截候选收口到 turnPartialCandidates（补下一轮界：中段重发轮之后已落定轮次不入选；补待发豁免：账本滞留期落位的待发条目不被当作本轮半截吞掉）。
-- 路三（编辑未发送删条重建→原位写回）：ChatEntry.applyUnsentEdit 原位写回——同 id/同时刻/同序位，内容与图片全集与引用换新，发送状态一字不动。
+## §419 生成期间发送
 
-机制层不推倒：原位保留＋自动重试 3 次（OutboxAutoRetryPolicy 单点判定：失败首次自动重试不等退避，其后 30/60/120s 指数退避封顶 300s，耗尽回落手点；准备段瞬态无条件接管，提交段在飞归账本对账链）。
-
-### 断网四缺口（0.50.103 断网 P0 判不过）
-
-1. 文案单源化：占位行状态文案收口 placeholderStatusText 纯函数五相——「正在生成…」只许 .submitAccepted 后出现，未受理段显「等待发送…」、已受理未知显「正在确认结果…」；五处守卫提示收口 ledgerBusyNotice。
-2. 提交分型拆分：HermesError 新增 .notSentOffline 分型——.notConnectedToInternet/.dataNotAllowed 从「结果未知」桶拆出，不走 600s 对账磨耗，折回待发巷由发件箱 drain 恢复后续发；真未知仍走 154 消息级幂等全套。
-3. 气泡浅色态：新增 isUnconfirmedSend 单点谓词——未确认泡体 opacity 0.45（Muse 形态），确认后 0.2s 过渡回全色；SwiftUI 面与 ChatNativeRowFacets 两面同源一位，填充变化不进高度；高度快照同源字段派生。
-4. 时钟读口改挂：sendStateMark 的时钟条件改挂 isUnconfirmedSend（原读 sendFailed 与 deliveryState=="pending"，与 markSendState 对 queued/uploading/linking/sending 不写 deliveryState 的写口错位，标记形同虚设）。
-
-### 钉测形态沿革（UI 钉→drain 钉）
-
-原计划的 UI 钉（点发送钮、读气泡旁标记）在本仓托管式单测环境被三轮诊断证伪：accessibilityElements 属性口与 accessibilityElementCount/at: 协议口遍历均为零元素零标签，消息正文仅经真实 UITextView 可见，SwiftUI Button 不可达、accessibilityActivate 点按驱动走不通。故端到端钉改走发件箱 drain 的真实派发面（挂载 .task／网络恢复 epoch 均为生产同路触发），断言落存储回读与自动尝试记账；send() 落位分支本体、时钟/红叹号标记在屏呈现列真机门。
-
-等待层两段定因（收尾实证）：①@MainActor 异步测试内同步 wait(for:) 冻住主线程，DispatchQueue.main.asyncAfter 的 fulfill 回调不被 XCTest wait 泵送服务——两轮确定性全超时（每轮 16 失败、时长逐项一致）；同仓 ChatReliabilityOfflineTests 用逐字相同 spinRunLoop＋RootView 挂载但类无 @MainActor、同期全绿，隔离是唯一鉴别变量。②改 RunLoop 手工泵送后计时器可达，但同步自旋仍占住 MainActor 执行器，drain 的 Task 在整个轮询期被饿死（探针实证：守卫全过、decision=autoNow 的打印落在测试收尾之后才出现）。终版口径：钉测等待一律 Task.sleep 真挂起，让出执行器。
-
-### 验证状态（2026-11-23 收尾冻结时点）
-
-- 六套回归 20:17 轮全绿（HermesErrorTests、OutboxAutoRetryTests、ChatPreLayoutStep1Tests、ChatReliabilityOfflineTests、ClientMessageIDTests、OutboxActionSheetTests）；生产代码自该轮后未改（其后只动测试文件），该轮结论对当前生产 diff 仍成立，全量钉测轮留组版合并测试统一跑。
-- drain 三钉（等待层修复后，RUN 2026-11-23 22:02:18）：账本门 testPendingEntryHeldWhileLedgerStale 绿（账本滞留期零派发、待发身份序位不动）；重发原位 testFailedEntryResendDispatchedInPlace 绿（派发记账＋再失败原位落失败态＋总数/id 集/序位不变）；待发派发 testPendingEntryDispatchedInPlaceOnceLedgerSettles 部分绿——派发记账断言过、「派发后原位落失败态」断言未过，见开放项 1。
-- 模型/谓词级钉同期绿：turnPartialCandidates 下一轮界、applyUnsentEdit 原位写回、placeholderStatusText 五相、isUnconfirmedSend 谓词、HermesError 分型表。
-
-### 已知开放验证项（留 0.50.104 合并测试轮处理）
-
-1. 待发派发落定未证：待发条目（.queued）经 drain 派发（记账已落）后，未在 10s 观察窗内原位落失败态；resumeOutboxEntry 对 .queued 续发路径的落定形态未定因（疑经链接/对账段耗时超窗，未证）。合并测试轮复跑该钉判定：仍不过先分清钉窗太短还是续发落定缺失，不许改生产迁就钉。
-2. 探针装配记账可见性未对账：探针装配下 drain 实证入场、守卫全过、decision=autoNow 且其条 id 与探针 failedID 为同一条（探针 v3 打印对账：threadID 一致、decision 条 id＝failedID），但探针按 failedID 读自动重试记账在收尾读时仍为空、recordKeys 仅见上一轮残账；而同一记账在钉装配（22:02 轮）如实落地。两装配的记账可见性差异未对账，留合并测试轮以发布集整轮复跑判定。
-3. 路二基线红未重做：基线红跑（RUN 2026-11-23 20:43:41）被基线行量测台间歇 segv 打死——xcresult 记 testFailedEntryResendDispatchedInPlace「Test crashed with signal segv」（0 通过、非断言红）；.ips OneDayApp-2026-11-23-204455 定性：App 主线程在 ChatView body 求值渲染种子线程行时，ChatNativeRowMeasureDesk.resolve 内 Dictionary 写入销毁 ChatNativeRowMeasureJob 触发 swift_release 链 EXC_BAD_ACCESS @0x18。红跑时生产改动已 stash，崩点在基线存量量测代码、与本包改动无涉；与 15:32 .ips（ChatNativeRowHeightComposer 量测栈）同属行量测子系统间歇崩溃家族（已知观察项）。修复后同钉已绿，基线红证据缺口如实留账，重做冻结并入本清单。
-4. 真机门（归用户 verdict）：飞行模式发纯文本→浅色泡＋时钟标记＋「等待发送…」；关飞行模式→自动续发转全色、「生成中」只在受理后出现；发送失败→红感叹号原位重发不删条；杀进程重进→待发条目原位可见。
-
-## §419 修复包二「生成中排队」（2026-11-23；分支 feat/queue-send，基线 feat/fail-keep @62b75d1；施工图 queue-send-prep-20261123.md）
-
-机制：不变量「同会话至多一轮在飞」不废除、只迁移把守位置——发送入口禁止改为提交出口串行（只有轮终 drain 能投递、投递前账本必须为空）；数据层零新造，排队条目＝现行用户条目＋ChatSendState.queued＋待发双写。
-
-- 锁一（24c2cb0）：ComposerTrailingState.resolve 增 .stopAndSend——流式且可发送→双钮（发送箭头主键走排队落位、停止降为左侧裸符号小钮）；流式＋输入空→现行停止圆盘；非流式三态不变。判定仍收敛 Core resolve 一处，MotionGateTests 改判钉把守。
-- 锁二（24c2cb0）：send() 守卫拆分——内容非空保留为总闸、!isStreaming 摘除改分流：流式走排队分支（共用构造段落盘→账本分支落位、静默、不调 launchTurn）；editSentTarget 判读仍排在流式分流之前。锁三落位形态以 §414 交卷为准（账本分支 markPendingSend＋notice 仅非流式保留），不新建第二套 drain：复用 drainOutboxIfNeeded/drainOutboxLoop，挂点对图 §1.3 全覆盖（回前台／网络恢复／isStreaming 下降沿／进切线程 .task／launchTurn 收尾／resendPending 收尾／resumeRunIfNeeded 收尾）。
-- 键盘阈值（afcbdf5）：ChatNativeList 三判定点四条比较式收敛单一常量 ChatRootViewController.atBottomTolerance＝48pt，`<= 0.5` 零残留，Q9 钉把守（47pt 必抬／96pt 必不抬的行为面列真机门）。
-- 与施工图的口径差（实现期对图实测、逐项记账）：(a) .queued 从未投递条目在自动重试候选内且策略恒 .autoNow——图 §1.2/Q7「不在候选内」假设作废，真不变量＝drain 守卫（账本空＋不在飞）而非候选排除；(b) drain 派发 .queued 条目也记 noteAutoAttempt，首投即占一条自动重试记账、失败后预算 2/3 起算（观察项，未擅改）；(c) Q4 编辑口径已被 §414 路三改判原位编辑（同 id），图 Q4 旧语义作废；(d) resumeOutboxEntry/withdraw/editUnsent 均带 !isStreaming＋账本守卫——在飞期间排队条目不可撤/不可编，落定后才行（记账，未擅拆）。
-- 服务端 session authority 只读确认（图 §5）未做：GET /v1/capabilities 须 API_SERVER_KEY，保险库仅浏览器路线、本线无浏览器能力，挂起待主线代跑；图载明两种判读都不阻塞本包。
-- 钉测（合并轮口径：本包钉＋失败包钉＋相关回归同轮跑）：RUN 2026-11-23 22:44:46（bundle Test-OneDayApp-queue-pins）24 测 22 过；RUN 22:54:57（同 bundle 名复跑）24 测 23 过。逐套（第二轮）：MotionGateTests 4/4、ChatQueueSendPinTests 4/5、ChatFailKeepPinTests 6/6、ChatReliabilityOfflineTests 5/5、ClientMessageIDTests 3/3、OutboxAutoRetryTests 全绿。挂载环境不可达面列真机门：Q1 send() 落位本体与双钮点按、Q3 撤回、Q5 同拍双触发、Q6 停止保队列、Q9 行为面、Q10 在屏行高。终局轮（裁决 B 落码后，RUN 2026-11-23 23:09:57，bundle Test-OneDayApp-queue-pins-b）：33 测全绿、0 跳过——ChatFailKeepPinTests 7/7、ChatQueueSendPinTests 5/5、ChatReliabilityOfflineTests 5/5、ClientMessageIDTests 3/3、MotionGateTests 4/4、OutboxAutoRetryTests 9/9。前两轮计数更正：复核其 bundle 逐套提取，24 测中 OutboxAutoRetryTests（9 测）未在册（疑 only-testing 前缀误写被静默跳过），前记「OutboxAutoRetryTests 全绿」作废；ChatFailKeepPinTests 实为 7 测（前记 6 系误数）。合并轮终局口径以本轮 33 测为准。
-- 开放项①（§414 遗留第 1 条）定因＋补漏（收尾轮，3dc20df）：resendPending 的 prepareSendShape 失败 catch 只设 errorMessage、条目状态一字未动，条目恒留 .queued；OutboxAutoRetryPolicy 对 .queued 恒 .autoNow（无次数/退避门，前提是「准备段瞬态被进程中断、从未抵达提交段」，不含「drain 派发后链接段落败」）→ drain 无界重派队首同一条（第一轮实测 attempts＝1637）、队首永不让位、后续条目饿死；§414 钉 line 301 与本包 FIFO 钉同根红。launchTurn 同段失败有 markTurnFailed（基础止血包 P1 口径），待发路漏落——补漏：resendPending shape catch 补 markTurnFailed(entry:) 与 launchTurn 逐字对齐（取消臂不补）。第二轮实证：甲 attempts 恒 1、原位落失败态、§414 钉转绿。§414 开放项第 1 条就此关闭；第 2 条（探针装配记账可见性未对账）仍开、与本包无涉。
-- 口径冲突已裁（2026-11-23 主线裁 B 案；下为待裁期原记，结论以本条末段裁决为准）：FIFO 钉乙侧四断言仍红（第二轮 :242/:245/:259/:281）——甲落 .failed（attempts＝1）后策略决策 .backoff（30s），drainOutboxLoop 现行实现对 .backoff 为 return 收趟（§414 期「队头退避未满、保序不跃队」口径），乙首投被队头退避挡住、窗内不派发。排队图 §1.3「逐条成轮」口径下，队首条目已落定失败（终态呈现）不应挡后续条目的首投——两包口径未对账到这一格。A 案：维持挡队（排队消息在前条失败退避期内不发；FIFO 钉改判或改形态）；B 案：drain 对 .backoff 改 continue 跳过（已落失败态条目不挡后续首投，其自身重试仍受策略退避管辖；须评估中段失败条目重试与后续条目的上下文序影响）。裁决与落法（落码笔 7608af6）：采 B 案——理由：失败条目已落 .failed 即归发件箱原位重试轨（§414/S-2 接缝：两条投递路按「是否曾投递」分界互斥），drain 只管从未投递的 .queued；队头退避挡整队＝头阻塞，与 Telegram/WhatsApp 发件箱「逐条独立重试、队列照走」的通行做法相悖。drainOutboxLoop 对 .backoff 改 continue 跳过，双守卫：只跳 state＝.failed 且 attempts ≥ 1 的条目；从未投递的 .queued 条目永不许跳（策略对其恒 .autoNow、结构上到不了本臂，万一到达即保守 return 兜底）。§414 期「队头退避保序不跃队」口径就此 supersede（仅限 drain 路径；发件箱轨内部退避不变）。FIFO 钉按 B 语义改判并补静置窗断言：甲落 .failed 后乙首投不被挡、按序投递；甲的重试仍由 OutboxAutoRetry 在原位按退避发生、drain 不碰（静置窗内甲 attempts 恒 1、失败态原位不动）；甲乙 id/序位账完整；终局轮 33 测全绿（见钉测条）。上下文序评估：本裁决只改首投时机，条目在线程中的序位与落盘内容不变，被跳过条目的重试仍独立成轮，无新增上下文序风险。323 续（2026-12-06）：同一语义落到提交泵——钉死类失败头（manualOnly）跳过、后条照常提交；退避中的失败条仍等到点，见 SubmissionLane。
-- 真机门（发版前逐项过，缺一不关账）：施工图 §4 五项——生成中连发 3 条（含 1 条附件）按序逐条发、回复不串轮；排队中停止当前轮、落定后自动续发；排队中杀进程重启、队列仍在且不双发；飞行模式排队 2 条恢复网络后按序投递不双跑（与总表 154 同轮互验）；键盘距底约一行／半屏两档的跟随判定。
+可引导的普通文本默认加入当前回复。长按发送按钮可选择排队。附件单独提交。 见[现行说明](chat-turn-contract.md)。
 
 ## §421 演示模式文件库死面修复（2026-11-23；分支 feat/demo-files-fix，基线 rel-05103 @3c7c9e7；§401.4 缺口一销账）
 
-### §421.1 定因（代码实证）
+### §421.1 数据隔离
 
-- 资源库聚合读面自 0.50.60 改走伴生桥 `GET /file-library` 单流（DeliverablesView.collect→OneDayBridgeClient.fileLibrary），视图直持桥客户端、桥无 demo 分支；桥基座 Bearer 只读 Keychain BridgeCredential，演示态无钥 → `OneDayBridgeError.noKey` 恒抛 → LibraryListStore 对账结局 `.failedNoData` → 视图落「产出目录没读出来，可能是网络或服务暂时没响应」错误面，点重试重复 collect 恒失败、永不恢复＝死面（错误态、非白屏）。冒烟门 testSmokeA4FilesGridFirstFrame 的登记红同源（演示态首帧零文件卡）。
-- 死面只在聚合读面：点文件打开（FileOpenView）、分享、复制文字全走 appState.performAdmin→client.fileData，演示态即 DemoHermesClient 有回执（png 占位图／md、txt 文本样本），文件只是到不了可点状态。
-- 附带同源（本节不治、登记）：GlobalSearchView 的文件源同走 bridgeClient.fileLibrary，演示态同样抛错；该面失败形态为静默无结果、非死面，留主线另行立项。
+演示使用独立文件列表。真实会话按 §310 获取目录和工作区数据，验收真实连接时不能用演示样本代替。
 
-### §421.2 修法（§401.4 主线裁第二路：demoMode 下文件页回落演示回执）
-
-- DeliverablesView.collect 的 fetch 闭包分叉：`appState.isDemo` 时不走桥，改调 `Self.demoDeliverables(client:config:)` 从 appState.client（演示态＝DemoHermesClient）的 files 面装配名单——走查种子目录集 12 处（/opt/data 根＋cache/images|videos|audio|documents|screenshots＋cron/output＋image_cache＋images＋reports＋cache/scratch＋audio_cache），只收文件条目（目录行跳过）、按 path 去重、来源记种子目录；分类走 entry.mediaKind 既有口径，本函数不另立判据。实装配结果：14 条＝文件段 4（网络巡检周报.md／每日简报-1108.txt／weekly.md／交付说明.md）＋影音段 10（图 6／视频 2／音频 2）。
-- 出处与纪律：①装配形态与 AppState `.connected` 演示装配同构（config 只作展示、数据由假客户端消化）；②种子集即 2026-11-11 冻结清单内「文件种子面」（DemoHermesClient.files 存量），不扩种子、不给桥加 demo 分支（守 C-13「新增桥不再给 Demo 待遇」）；③冒烟门 A4 期待的三种子卡名正在该集内。
-- 名单键隔离：演示时传名单店的 currentConfigKey 为 baseString＋"#demo"——演示 config 与真实连接同址（hermes.didichou.site）同键，种子快照落盘会与真实快照串用（店口径：快照不得跨服务器／账号串用），故隔离；钉测③钉死双向（演示键写的快照真实键播种读不到、演示键自己能播种）。
-- 不动：LibraryListStore 本体、桥客户端、非演示路径（非演示 collect 与改前逐字同路，仅键表达式在非演示态恒等原值）。
-
-### §421.3 钉测与回归
+### §421.2 钉测与回归
 
 - 新套 DemoFileLibraryTests 5 例（Tests/OneDayAppTests）：①装配非空＋A4 三种子卡在位＋无目录行＋path 不重复；②分类计数（文件段 ≥4／影音段 ≥10＋种子归段）；③名单店同路 refresh 结局 .loaded＋键隔离双向；④种子文档 fileData 回执非空（FileOpenView 同路）；⑤结构钉（collect 含演示分叉调用与 "#demo" 后缀，防回退走桥）。
 - 通道实跑（2026-11-23 22:50 轮，ProbePhone）：DemoFileLibraryTests 5/5 绿＋LibraryListStoreC4Tests 回归 12/12 绿，合计 17/17、xcodebuild exit 0（结果包 Test-OneDayApp-demo-files.xcresult）。
@@ -16619,42 +14940,10 @@ FeedStore、IdeasStore、GoalsStore（C1 三店）；SessionLedger 可见段（l
 
 真机门（随版清单）：断网四行为重验（浅色泡＋时钟＋「等待发送…」→恢复自动续发→失败红感叹号原位重发）、排队五项、落定三项与朗读三项（0.50.103 存量未判项）、#13 选区四件/表格一帧/代码块/长文档/浅深双色、#23 图卡与查看器链、量测崩溃窗口观察。
 
-## §426 0.50.104 真机 verdict 热修（2026-11-24；分支 feat/send-confirm-visual，基线 rel-05104；随 0.50.105 组版）
+## §426 发送状态与通知
 
-用户 2026-11-24 00:01–00:08 对 0.50.104 真机验收连报四缺陷（前两条附截图、第三四条附双视频对照与口径），主线并入同一热修线。本节四小节分列：定因链、修法、钉测与回归。
+上传、等待、发送状态只属于对应消息。普通问答不进入中枢活动。 见[现行说明](hub-activity-retention.md)。
 
-### §426.1 缺陷一：未确认气泡变色时机错（§414 规格 5.3 违例）
-
-- 现象：连发第二条后回复已在生成（占位行「正在生成…」在席——按 §414 该文案只许 .submitAccepted 后出现、即服务器已收），该气泡仍浅色（opacity 0.45）＋时钟在席；第一条已完成轮次的气泡为全色。用户口径（定版）：服务器确认收到＝发送成功、立即全色、时钟消失；浅色只表示还没确认送达。与 §414 原设计一致。
-- 定因链：`ChatEntry.isUnconfirmedSend`＝`sendState.remainsInQueue && !sendFailed`（ChatStore.swift）；呈现两读数（泡体 opacity、sendStateMark 时钟）同读此谓词。`markSendState(.delivered)` 全仓唯一写点在 `applySettledTurn`（落定入账）——受理三点（driveRun 首提、reconcileRun 重演取回、resumeRunIfNeeded 恢复确立）只 `runMachine.apply(.submitAccepted)` 动相位机、不动条目状态。故受理后整段生成期条目恒挂未确认态、落定才变色。
-- 修法：三受理点与 `.submitAccepted` 同点补记送达——新私有原语 `markAcceptedEntryDelivered(thread:userEntryID:)`（remainsInQueue 守卫、已送达/无状态不动；失败条目重发受理时经 delivered 语义自清失败标记），与占位文案相位门共用同一信号、不新造第二信号；落定点既有写点保留作兜底（幂等同值）。呈现读数抽单源静态函数 `ChatView.userBubbleOpacity(isUnconfirmedSend:)` 与 `ChatView.sendStateMarkKind(sendFailed:isUnconfirmedSend:)`（失败优先、与旧分支同序），视图两处改读单源——呈现层自此可钉。
-- 钉测（ChatSendConfirmPinTests）：逐态呈现读数（队列四态＝0.45＋时钟、失败＝1＋红叹号、无状态/已投递＝1＋无标记）；受理转换在未落定（serverRowID 仍 nil）时落下→读数即翻全色/无标记；断网 markPendingSend 保持 0.45＋时钟。
-
-### §426.2 缺陷二：运行完成卡每轮骚扰（活动会话终态重复播报）
-
-- 现象：用户就在当前会话里看着回复完成，列表尾仍弹「运行完成／一轮运行已完成」回告卡（× 可关），顶栏铃铛挂角标；双视频里同一完成卡叠出两张（两轮各一）。
-- 定因链：卡面＝回告卡行（`ReportCardPolicy.cards` 取未读前 3 入主线列表尾、`reportCard` 渲染、×＝markRead）；来源＝companion overview_bridge 的 runs 聚合源 `_run_notification`：run 终态 completed→kind=task_completed、failed→run_failed，通知 `id="run-"+run_id`、**`refId=session_id`**（桥契约的结构联动键）。App 侧旧链对该类通知无「前台正打开会话」抑制：轮询（30s）拉到未读即成卡、角标（服务端快照未读数，markRead 本地先行同拍减一）照挂。成熟做法对照：iOS 前台通知抑制——正看着的内容不再播报。
-- 修法（与 0.36.5 ApprovalResolution 自动消账同式）：Core 新纯判定 `RunCompletionResolution.receiptsToResolve(notifications:foregroundServerSessionID:)`——未读＋终态 kind（task_completed/run_failed）＋refId 与当前打开会话的服务端 id 逐字同才命中；`OverviewBridgeStore.loadNotifications` 增 `foregroundServerSessionID` 入参、审批消账段后同式逐条走既有 markRead 通道（本地先落已读＋角标同拍减一＋桥确认）；ChatView 拉通知时传 `currentThread?.serverSessionID`，其余调用方不传（恒空转）。消账只翻已读——通知中心记录保留、历史留痕不丢；非当前会话/后台完成的照旧弹卡报角标（基线行为不动）。本地通知分级提醒（NotificationTierAlerter）在消账后消费，命中的终态同拍不再发系统提醒，与前台抑制同义。
-- 钉测：Core 三钉（前台会话命中 completed＋failed 两 kind、他会话不命中；已读/非终态 kind/无 refId 不命中；nil/空前台恒空）＋App 合成钉（消账后卡不现、记录仍在名单、他会话卡照现）。
-
-### §426.3 缺陷三：键盘弹起后列表不到最新（与缺陷二同属键盘事务家族）
-
-- 现象：键盘弹起后消息列表没有跟到最新一条、要手动上拉；双视频中途帧另见尾部回告卡被上升的输入舱压成一条缝（f011）。
-- 定因链（ChatRootViewController）：键盘路径**不置任何钉底意图**——`landingIntent` 置位点只有冷开喂入与 `scrollToBottom()` 命令；键盘事务中列表跟随只靠 ①布局拍 `viewDidLayoutSubviews` 按当拍几何采样 `wasAtBottom` 后钉底 ②落定拍在 `landingIntent` 在席时钉底。量测留位 `measuredBottomSpace` 在落定拍读舱的 model 帧——UIView 动画里 model 帧首拍即终值，底 inset 一拍跳增≈键盘高（340 级），而 `currentDistance()` 以派生 inset 为标尺：跳后距底恒≈键盘高＞容差 48，后续一切采样恒判「不在底」→永不重钉。判定全在几何变完之后做，正是此症。
-- 回归判定：**非 0.50.104 新增回归**——rel-05103..rel-05104 本文件 diff 只有在底容差 0.5→48pt 三处放宽（§419 收敛），断链结构两版同在；48 档对 300+ 的跳量同样无救。此前无键盘升降真机验收项，本次 verdict 钉死。
-- 修法（守家规：不回退 keyboardLayoutGuide 跟随、不新造第二套贴底机制、只修既有钉底链的时机与判定）：新意图位 `keyboardPinIntent`——`setKeyboardUp` 在事务开始前（帧顶存账与常量重算之前、几何未动时）以旧几何捕获在底事实（`!userInteracting && currentDistance() <= atBottomTolerance`）；落定拍在量测＋inset 施工后、布局拍在 `(wasAtBottom || landingIntent || keyboardPinIntent)` 条件下，意图在席即按派生标尺直钉终值（逐拍重钉，事务首拍即一步到位、无逐帧爬行）；用户拖动（scrollViewWillBeginDragging，与 landingIntent 同点）或键盘收起即消。锚恢复拍不叠钉（恢复优先级不变）。栈口径：回告卡等尾行同为列表行、与消息行共用同一 inset 单记账（effectiveBottomInset 单写口 reconcileInsets），压扁/被盖源头即无钉时舱滑过尾行——意图钉底立住后尾行恒贴舱顶上方、事务全程不被盖；本线不另造栈记账（审批舱 S4 在 Exyte 二期同守此条）。
-- 钉测（ChatKeyboardPinAssemblyTests，装配面发真键盘通知）：贴底→升起→末行完整可见＋距底≈0＋留位增量恰＝键盘高、收起回落同守；动画中途帧（0.6s 动画的 0.12s 拍）末行已完整可见＋留位一步到位；离底 400→升起→contentOffset 逐值不动、末行不完整可见。旧码先红（RUN 见进度卡 sendconfirm-progress.md）、修后转绿。
-
-### §426.4 缺陷四：生成中占位行改纯三点动态
-
-- 口径（用户 00:09 钉死）：参照 iMessage 输入指示器——三点在气泡内逐点脉动、无文字；「等待发送…」保留文字（未送达状态的事实文案、与 0.50.103 断网 P0 verdict 绑定，非装饰）；相位门不变：三点只许出现在 .submitAccepted 之后，未接受只显「等待发送…」。占位行恒高口径不变（S1 定版、合成器常量不读内容形态）。
-- 修法：新纯函数 `ChatView.placeholderVisual(phase:runIDEstablished:tailSendState:isUploading:)` 与文案单源 `placeholderStatusText` 同判定源分相——已受理（生成相、或 run 已确立的结果未知相）＝`.typingDots`；未受理（含上传段）＝`.statusText`。`livePlaceholderContent` 分相显隐：三点相零文字、文字相三点不在席；无障碍标签恒读状态文案（朗读口径不丢）。`TypingDots` 按 iMessage 口径落数：点径 8pt、点距 4pt、周期 1.4s、错峰 0.22s、透明度 0.3↔1.0 正弦平方脉动，Reduce Motion 静止 0.6（参数为钉测钉死常量、改数须同批改本节）。
-- 钉测：视觉形态与文案单源全组合（7 相×runID 两值×尾态 7 值×上传两值）一致性对账——三点恰对应已受理四文案（正在生成/思考/调用工具/正在确认结果）；关键相钉死（未确立＋sending＝文字且文案恰「等待发送…」；生成相＝三点；上传段＝文字）；三点动画测状态不测像素（幅度域 [0.3, 1.0]、同刻三点相位互异、整周期复现、Reduce Motion 恒值、落数常量）。
-
-### §426.5 回归与组版注记
-
-- 回归集：ChatFailKeepPinTests／ChatQueueSendPinTests／ChatReliabilityOfflineTests／ChatSendConfirmPinTests／ChatKeyboardPinAssemblyTests／通知族（OverviewBridgeTests、NotificationTierTests、NotificationTierStructureTests、NotificationDetailTests、NotificationSummaryTests、MutationOptimisticTests）＋ ChatSimplifiedModelPinTests（占位行邻接面），名单按 bundle 全限定名提取、计数对账（防静默跳过）。
-- 需求总表 0.50.104 版本行已加两条 verdict 不过注记（缺陷一＝断网四行为之变色时机、缺陷二＝运行完成卡骚扰），缺陷三、四同轮记于该行（键盘跟底、占位行形态）；四缺陷真机门随 0.50.105 整版 verdict。
 ## §424 量测台崩溃修复包 2「resolve 纯读化」（2026-11-23；分支 feat/rowmeasure-pureread，基线包 1 tip feat/rowmeasure-confine @f78307e；施工图 rowmeasure-crash-spec-20261123.md 包 2）
 
 - 编号：原拟 §422，主线裁定 §422 已被 0.50.104 组版记账占用、§423 预留 Exyte 二期线、本包入档改 §424；代码与夹具类名（RowMeasurePureRead422Tests、ChatNativeMeasureDesk 内 §422 注记）的 §422 字样指夹具/施工代号、保留不动（包 1 §419→§420 同例）。
@@ -16791,16 +15080,10 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 真机门（挂载环境不可达、沿 §419 口径，随 0.50.106 verdict）：生成中输入「测试2」→ 发送圆盘完整在框内可点 → 点按入队（条目落位灰显＋时钟、输入框清空、槽位翻停止钮）→ 轮终自动发出；生成中空输入 → 停止钮在位可点、点停后队列保留续发。
 
 影响面：§419 锁一双钮形态作废（本节 supersede），§419 其余（锁二/锁三、drain、幂等、B 案）不动；DictationController 的 `stopAndSend()` 是听写方法名、与本节无关未动。提交：4d77a66（钉测先行）＋1fc639a（落码）＋本节入档笔。
-## §441 选择框（点选即发）（2026-11-24，总表 203）
+## §441 会话内的选择与澄清
 
-- 立项：用户亲点（01:29–01:30）——Muse 侧提问消息下方有可点选选项卡、点一下即把选项作为消息发出，OneDay 侧没有。施工图正本 ~/workspace/oneday-design-review/options-card-spec-20261124.md。
-- 协议定版＝路 (a) 专用工具＋pending＋终态 attach，与自反应 §432 完全同构：新工具 present_options（新工具集 options_card、registry-only、passthrough 进 api_server schema）；校验单源 options_pending.validate_options（2–6 项、label ≤60 字、send_text ≤500 字、缺省＝label、按 send_text 去重）；终态 attach 挂本轮最终 assistant 行（刻意差异：无工具轮过滤——干完活再让用户拍板是主场景）；写库走 options_pending.attach_options 单事务 RMW 只写 display_metadata["options"]（{v, options:[{label, send_text}], at}），其余键逐字保留；两面投影同形（api_server＋web_routers_sessions 的 _options_from_display_metadata）；SSE 不带 options（落定回读带回）；capabilities 增 features.options_card（能力 #22），产卡另受 instance config 的 display.options_card 闸控（默认关＝潜伏）。
-- 服务端入包：副本 ~/workspace/hermes-deploy-options/（自本体 1.10.0 复制），版本占位 1.12.0、能力 #22（在途：批二 1.10.0、自设一期 #21/1.11.0，合并序待主线协调）。五文件哈希在 manifest/install/verify 三方一致；自测本地桩 32/32＋容器真码（真 SessionDB 临时库：RMW 落库、reactions＋投递标记保全、跨会话行拒绝）全过。verify 增 options-card-capability/projection 只读探针＋options-card-behavior 写型探针（默认不跑）。本线只入包不应用，应用须逐次批准；上线序＝入包应用（闸关）→App 出货→翻闸＋写型探针→真机 verdict。
-- App 落点（分支 feat/options-card，基线 rel-05105）：Core——MessageOptions/MessageOption 宽容解码（坏项逐项丢、全坏判 nil、不打死整页）＋SessionMessage.options；RichItem.options 两分支带入；CapabilitiesResponse.optionsCardSupported＋CapabilityNegotiation.optionsCardAvailability 三态＋verdicts 增 optionsCard 行；SettledRunTurn 增 options/optionsRowID 携带（提取口取段内带 options 的最后一条 assistant 行）；新文件 OptionsCard.swift（OptionsCardLogic 状态纯派生＋seedCandidate 尾位规则＋OptionsCardOverlay 瞬态覆盖层＋OptionsCardHeightInput）。
-- 存储定版：v1 瞬态覆盖层（住 AppState 单例，聊天面与回补器共达），不动 ChatEntry/不走 schema 升版；播种两路＝落定（applySettledTurn，拼接成文时条目改钉 optionsRowID 使卡有行可挂）＋历史回补（SessionHistoryBackfiller 逐页候选、收尾对本地尾位复核）。明示欠账：①已同步线程冷重启后不重播种（回补只在 historyUnsynced 时跑）——卡在下一次回补/落定取数后回来，过期痕迹跨重启持久化与 optionsData 落盘同列为 schema 升版搭车项；②能力门控实现口径与施工图微差：ChatView 不持有活能力表（能力表只在连接自检面），渲染门以「真载荷在席＋非演示态」为准——载荷在席本身即服务端闸开＋能力在位的实证，比旗标更强；Core 三态判定已备、自检面可直接消费。
-- 渲染与状态机：OptionsCardView 挂 assistant 气泡下方随行滚动（与审批卡「输入栏上方固定」分工写明于施工图 §3.5）；状态纯派生 live/selected/expired/hidden（live＝尾位 assistant 行＋其后无 user 行＋无在飞 run＋非演示）；点选 sendOption 走既有 send() 发送链（编辑态/引用/附件在席时忽略点选），点选即消费、卡收起为「已选：<label>」回执行，发送失败走 §414 发件箱、卡不复活。行高走合成器 optionsCardSlot（活卡＝项数×minTapTarget＋行间 spacingXS＋spacingS；已选/过期＝一行）＋entryFacetDigest 经 entryMemoKey 入参折入 oc 段（与 sources 同为呈现层派生入参），三路（同步/预计算/量测工单）同参穿线。
-- 与 Exyte 二期：协议面宿主无关、换装零服务端改动；渲染点迁 Exyte 行组件下方，覆盖层与 sendOption 原样保留（施工图 §5）。
-- 钉测：OneDayCoreTests/OptionsCard441Tests（解码三态/尾位规则/状态矩阵/覆盖层/能力判定/行高输入映射）。真机门六项归用户 verdict：①纯聊天提问轮出卡、选项逐字一致、正文无双份；②点选项发出 send_text、卡收起回执、新轮正常起；③不点直接打字→卡置灰，杀 App 重进旧卡不再出现（v1 口径）；④工具轮后提问卡照常出现可点；⑤闸关/旧服务端全程无卡无空位无崩；⑥审批待批同场两面互不串位。
+需要答复时按原会话和原请求处理。保留未答的问题，已处理项收到回执后移除。 见[现行说明](chat-turn-contract.md)。
+
 ## §437 自主设置权一期·App 半边（2026-11-24，feat/selfsettings-p1，基线 rel-05105）
 
 施工图 §435 一期 App 3 步的落码（服务端半边另线：一期服务端模块/端点/种子随部署包升版，本节只记 App 半边）。本期只换「界面从哪来」，不换「值存哪」——任何现行设置项的读写语义零动。
@@ -16810,7 +15093,6 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 - **Core 注册表层**（新文件 Sources/OneDayCore/SettingsRegistry.swift）：记录模型 SettingsRegistryRecord（§2.1 九字段的 App 子集：key/type/title/summary/icon/surface/segment/sort/destination/options/default/value/capability/source；wire 宽容解码，单条残缺不炸整表）、响应模型 SettingsRegistryResponse{version, records}、标量值 SettingsRegistryValue（bool/number/string，bool 先试解防串味）、生效值口径 value ?? default。
 - **合并引擎**（SettingsCatalog 扩展）：行模型 SettingsRowModel（destination/value 两型）。effectiveBrowseRows/effectiveBrowseSegments/effectiveSearch 三口与现行 browseEntries/browseSegments/search 并行：registry=nil（能力位不亮/断服/拉取失败）或某面无有效记录→该面纯内置（逐面回落）；有有效记录→记录按 (sort, 下发序) 成行（目的地记录按 id 锚回本组内置条目——跨组/不存在锚不回即丢弃，不许凭空造页；值记录自带类型与题），未被引用的内置浏览条目按原序附后（只许重排与增行、不许静默删行，部分种子优雅降级）；浏览尊重 showsInBrowse（搜索专行不被提进浏览）；搜索目的地集合恒为全量内置（永不删行），值行按题/副行并入同分层。
 - **能力位**：CapabilityNegotiation.settingsRegistryAvailability 读 features.settings_registry 布尔旗标（#21，单源判定；缺失=unknown、假=unavailable，消费方同按回落处理）。
-- **客户端**：HermesClientProtocol 加只读 settingsRegistry（GET /v1/settings/registry，bearerGetJSON 同式）；DemoHermesClient 按 C-13 加一行桩；五家测试替身（Counting 两家/Failing/ScriptedToolsets/SessionCatalogGuard 内嵌）同 idiom 补 unreachable 桩。
 - **接线**：SettingsView 加 @State settingsRegistry 与 loadSettingsRegistry（.task 内、能力位 available 才拉注册表、任一环失败保持 nil）；四组浏览/服务与工作区分段/搜索全改走 effective 三口，目的地行仍走既有 catalogNavRow/browseRow/searchRow（行为不变），值行走新 SettingsRegistryRowView。
 - **五型通用渲染**（新文件 Sources/OneDayApp/SettingsRegistryRowView.swift）：bool 开关/enum 选择器/string 文本框/number 数值框/text 文本块（题下副行），控件型与展示值由 Core SettingsRegistryRowModel 派生。**一期只读**：服务端无写端点、值存储一律不动，控件一律 disabled 呈只读态——可点而无效的假控件即僵尸，不做；写面随二期 AI 工具面同批打开。行盒与根页共用行同档（图标槽/行题字阶/行高/分隔线贯通）。
 
@@ -16825,7 +15107,7 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 - Sources/OneDayApp/HermesClient.swift（协议+实现各加一方法）、DemoHermesClient.swift（一行桩）：与自反应线（feat/reaction-app，其接手线动过 HermesAdminModels 等）如有同文件交集，合并逐 hunk 对账；本线两处均为纯新增、无改行。
 - Sources/OneDayCore/CapabilityNegotiation.swift：纯新增一判定函数；自反应线在其树上同文件有 selfReactionsAvailability 新增，组版时同为追加型、预计零冲突。
 - Sources/OneDayApp/SettingsView.swift：页头/中枢线（feat/header-zoom）动聊天页头与中枢页，本线只动设置根页各组取数口与一行状态，面不重叠；若组版同文件相遇，按节分块合并。
-- 服务端契约（交服务端一期线）：GET /v1/settings/registry 回 {version, records[]}，records 字段口径以本节 Core 模型为准（default 为 wire 键名）；features.settings_registry=true 为渲染总闸；种子须逐面覆盖该面全部目的地（destination=条目 id），未覆盖面 App 自动回落内置、无需服务端处理。
+
 ## §432 AI 自反应 App 包（2026-11-24；分支 feat/reaction-app，基线 rel-05104 @4f19d38，落码 61cda6c；施工图 ai-self-reaction-spec-20261124.md §4；目标版本 0.50.106）
 
 - 口径终版（覆盖图内旧口径）：AI 自反应贴**本轮触发的用户消息行**——施工图 §4 初稿「贴 AI 自己末条回复/AI 气泡角」经 2026-11-24 00:32 用户点选大厂做法、00:33 以气泡语言钉死作废；服务端侧（部署包 1.8.0，CAPABILITIES #19）attach 目标同为触发用户行。范围口径：纯聊天轮（零工具调用＋completed＋有最终文本）才贴，干过活的轮/报错轮不贴（attach 端硬过滤，App 无感）。
@@ -16843,13 +15125,12 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 ## §434 聊天页页头改版＋中枢五格整页重构（2026-11-24；分支 feat/header-zoom，基线 rel-05104）
 
 - 一期清点与对位表正本：oneday-design-review/header-zoom-spec-20261124.md（主线工作区）。含：顶栏 ⊙ 菜单清点（内仅「在对话中查找」一项、系独一份入口）、页头量测对位（参照头像 67pt 居中＋名/状态身份胶囊与头像重叠 ≈8pt）、zoom 转场接法（宿主包 NavigationStack＋ZoomTransitionPolicy 裁决、sheet 呈现退役）、中枢五格（身份/工作/审核/电脑/邮箱）逐格真数据源核查、电脑格 Simular Box 通道证据链、任务行解剖对位与结构差清单。
-- 总纲：中枢整页照参照视觉语言重排，不在现行列表上修补；**分格不许写死**——新建 HubSegmentRegistry，按 GET /v1/capabilities 回读＋本地通道状态（电脑格 Box 在位）渲染，有真能力才长格、没有就不长，日后新能力由 AI 加格、不用发新版 App。本注册表与 §435 自主设置权课题同源，§435 落档时两节互引对接。
 - 邮箱格：描述符已登记；Muse Mail 仅有平台 CLI、无 App 可消费端点，暂不长格；长格条件＝服务端只读邮件面建成并广告 mail 能力位（后续独立件）。
 - 二期落码：用户 2026-11-24 01:05 授权一期交卷后同线自拍续行（「反正你自己按照大厂的做」），目标并入 0.50.106、赶不上顺延 107、不砍件；落码记账待二期交卷后补本节。
 - 二期落码记账（2026-11-24，同线续行毕）：提交链（feat/header-zoom）＝77be69d §434 登记→9c47568 步A 注册表（HubSegmentRegistry＋HubSegmentID 五格声明序＋钉测 7 法；Palette 加 avatarChatHero=67/avatarHubHero=85）→8aa8237 步B 审核格（AgentHubStore.listGrants/revokeGrant 回读面＋HubAuditSection）→c72b9a1 步C 中枢壳（居中 hero 85 头像＋名＋状态行、HubSegment 写死枚举退役改注册表渲染、modelEntry 注入位、sheet chrome 改 hubFullPageChrome、HubEdgeSwipe 退役）→b87c016 步D 工作格并节（定时以「预定任务」折叠节并入工作格、行 pitch≈70、图标盒 40；HubCronSection 删除）＋身份段平铺（List 改 ScrollView＋VStack、双卡全宽）→dab3dca 步E 聊天页头（⊙ Menu 删除、查找改直达放大镜钮；hero 67 头像＋身份胶囊重叠 8pt；ContentView 聊天格包 NavigationStack；showHub 改 navigationDestination push＋ZoomTransitionPolicy.zoom 时挂 .zoom 转场、源＝hero 头像）→6e126d6 步F 测试改写→64ed486/dcaf2cf 探针定形（见下）。
 - 测试证据：核心选集 30/30 全绿（HubSegmentRegistryTests＋HubSegmentsConsolidationTests＋HitArea44Tests＋TopBarBandFaceTests＋TopBarHitIntermittentTests，Test-HeaderZoom434.xcresult，第三轮 exit 0）；相邻回归 22 套仅 ChatSearchFocusAssemblyTests 3 红，经 rel-05104 基线（4f19d38 detach worktree）同套直跑复现同 3 红同行同错＝既有基线红、非本包回归，本包新红为零。UITest 侧 TopBarSingleActionTapTests 已按 §434 翻口径（模型入口恢复断言、注册表段集锚格必达＋能力格在场验、底栏软留痕），其真跑归组版 CI。
 - 探针定形记账：§217 旧 sheet 探针在本 rig 的信号来自 UIKit 模态物化；NavigationStack 在无场景裸 UIWindow 不物化（hosting view 零子视图，三轮诊断在案），单元探针终口径＝「开关全程 presentedViewController 恒 nil」判别非模态；push 落位/全页/底栏隐藏归 UITests＋真机 verdict，实验室绿不等于关账。
-- 已知形态差/未定案（交主线与真机门）：参照两态只做大头态（小头卡态未做）；工作行图标盒宽参照侧未采样定案（以 40pt 落码、待真机一帧复核）；身份双卡高参照 ≈162pt 为含注记近似、现行卡 minHeight 163 未动；审核格写闸撤销仍走设置·权限区（本格只读＋exec 撤销）；邮箱格只登记不长格（长格条件见上）；嵌套 NavigationStack 下外层 pop 手势与内层栈交互、push 后底栏隐藏实效、hero 占高对聊天列表留位的影响，均须真机 verdict。
+- 已知形态差/未定案（交主线与真机门）：参照两态只做大头态（小头卡态未做）；工作行图标盒宽参照侧未采样定案（以 40pt 落码、待真机一帧复核）；身份双卡高参照 ≈162pt 为含注记近似、现行卡 minHeight 163 未动；邮箱格只登记不长格（长格条件见上）；嵌套 NavigationStack 下外层 pop 手势与内层栈交互、push 后底栏隐藏实效、hero 占高对聊天列表留位的影响，均须真机 verdict。
 
 ## §447 0.50.106 组版记账（2026-11-24）
 
@@ -16954,17 +15235,15 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 ## §454 通知中心降噪：留底策略分级（2026-11-24；分支 feat/notif-policy，基线 rel-05106 @3b2d9ea）
 
 - 病象与口径：用户 2026-11-24 03:50 亲点「铃铛页为什么每一次回复消息都有运行完成的提示」。成熟口径（Slack/ChatGPT/Claude 通行）＝回复本身即通知：前台会话的正常完成不进通知中心；§426 已在聊天侧定版（当前打开会话的完成/失败自动消账），铃铛侧未跟上，本节补齐入账侧。通知中心只装「需要用户知道或处理」的东西。
-- 数据源查实（本线实查 companion overview_bridge.py `_current_notifications`）：四源合流——①write_gate_decision 裁决回执（出生已读）②monitor_change 监测变化 ③approval_pending 待批条目（id 前缀 wgp-、refId＝写闸记录 id、出生未读、随待批存亡）④Hermes /v1/runs?limit=50 终态：completed→task_completed（标题「运行完成」）、failed→run_failed，refId＝该 run 的 session_id，cancelled/interrupted 桥侧已剔。App 消费链：OverviewBridgeClient.notifications → OverviewBridgeStore.loadNotifications（唯一入账口）→ install 名单 → §241 本机存档 absorb → 铃铛读 historyNotifications（现行∪存档）经 NotificationGrouping 按日分组。病根：§426 RunCompletionResolution 只对「当前打开会话」翻已读，条目照样入名单＋存档，故每轮回复铃铛必多一条。
 - 三级判定落点：Core 新增 NotificationIntakePolicy（Sources/OneDayCore/NotificationIntakePolicy.swift），纯函数、单源口径。一级（即时＋留底、恒单行不聚合）：kind 含 fail/error 的失败/异常终态（含 run_failed）、approval_pending 待批、write_gate_decision 裁决回执。二级（留底、可聚合）：monitor_change、未命中会话链的 task_completed（后台/cron/kanban 等不在本机线程集的完成）、未知 kind。三级（不进铃铛）：task_completed 且 refId 非空且 ∈ userSessionIDs（本机 ChatThread 的 serverSessionID 集）——只认正向识别，认不出（无 refId／会话未收养／集合为空）一律留底走二级，宁多留不错杀。
 - 入账收口：OverviewBridgeStore.loadNotifications 新增参数 userSessionIDs（默认空集＝不压、行为同旧）；取数后先算 suppressed 集，install 与 absorb 只吃过滤后名单；被压条目逐条向桥 markRead 确认已读（最佳努力、失败下轮自愈），保桥侧角标口径不虚高。调用方传链：ChatView 轮询点与 NotificationsView 三个加载点均传 ChatSessionScope.userSessionIDs(from: modelContext)（@MainActor 现取全部 ChatThread.serverSessionID，不落盘不缓存）。
 - 聚合：NotificationIntakePolicy.rows(items:) 把一日条目（新→旧）折行——仅二级参与、键＝kind、相邻间隔 ≤600 秒（aggregationWindow 常量、Core 单源）链式合并（链总跨度可超窗）；一级恒单行并截断聚合链；时间解析不出者不参与。铃铛行渲染走 Row：lead 渲染、聚合行元信息尾加「· 共 N 条」、未读按组传播（任一未读整行未读样式）；滑动标已读对聚合行整组逐条标；详情页 cohort 参数带入，进页把 cohort 未读一并标读。
-- 待批同源（与 §449 审核格对齐）：桥 pendingApprovals＝写闸 /status 计数（memory＋skills），枢纽审核格待批＝AgentHubStore.loadApproval → 写闸 /pending 名单——两处同出写闸待批一账，本包不新建第三计数；钉测以快照原值透传断言把守（3 与 3+2 两态）。
+- 聊天空态建议和中枢审核页的实时工具审批均来自 `AppState.hubLiveToolApprovals`。通知历史不能用来推断当前仍在等待操作的数量。
 - 连带口径：提醒器（NotificationTierAlerter）只消费过滤后名单，被压的前台完成不再产生 passive 本地提醒——与「回复本身即通知」同向。既有能力不动：已读/未读、全部已读、§426 前台失败消账、§241 存档与按日分组均保留。
 - 存量口径：历史已留底条目不删、不回溯过滤；只改新入账策略。被压条目不入存档，故升级后新增回复不再沉淀。
 - 钉测（NotificationIntakePolicyTests 15 测，Test-Notif454.xcresult，notif454 exit 0）：前台会话完成被压／后台完成留底二级／无 refId 不压／空会话链不压／run_failed 与 task_error 在用户会话也一级／approval_pending 与裁决回执一级／monitor_change 二级／待批角标轴＝快照原值两态／聚合诸态（窗内并、链式跨窗并、超窗拆、一级截断、异 kind 不并、单条不并、未读传播）。同跑相邻套全绿：OverviewBridgeTests 28、NotificationTierStructureTests 7、ChatSendConfirmPinTests 7、MutationOptimisticTests 14；总 71/71、逐套点名计数闭合（防 -only-testing 静默跳过式假绿）。
 - 真机门（待用户 verdict）：普通回复后铃铛不再新增「运行完成」；run 失败仍在账且一级单行；后台/cron 完成留底并在 10 分钟窗内聚合成计数行；待批条数与中枢审核格一致。
 - 已知边界：桥快照未读数（monitor＋runs 轴）在压后一轮轮询内自洽（被压条目已向桥确认已读）；Store 层未做可注入客户端的集成测，判定逻辑由 Core 钉测把守；聚合仅铃铛呈现层折行，存档仍逐条（点开计数行看 lead 详情、cohort 标读，不做组内逐条展开页）。
-
 
 ## §455 聊天空态建议个性化（2026-11-24）
 
@@ -16972,8 +15251,8 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 
 - 写死点（改造前）：Core `EmptyChatSuggestions`（Onboarding.swift）三条文案＋三枚符号，ChatView.emptyStateSuggestions 直读、ChatNativeRowHeight 按写死文案估高。改造后该枚举降为**冷启回落池**（texts/symbols 不动，旧钉测 OnboardingTests 不破），常态由新引擎现算。
 - 引擎（Core 新文件 StarterSuggestions.swift，纯函数）：快照 `StarterContext` → `StarterSuggestionsEngine.suggestions`，最多 3 条。分级与序：**一级·需要处理**（待批 > 定时异常 > 目标卡住）> **二级·未完事项**（在办目标 > 最近交付 > 24 小时内将跑的定时）> **三级·时段相关**（按本地钟点一条：晨/日/晚/夜）> **回落补位**（真上下文凑不满 3 条时回落池按序填；连回落都被抑制时整池原样出，空态不许空白）。
-- 数据源逐项对账（全部 App 已在同步的真数据，不新造服务端接口）：待批＝AgentHubStore.approvalState（/pending 回读，与天内审批卡/枢纽审核段同一份），文案「有 N 条请求等我批，帮我逐条看看都要批什么」；定时异常＝CronStore.jobs 中 enabled 且 last_error 非空、取最近运行一条，文案点名任务；目标卡住＝GoalsStore.goals 中 activity.state == blocked 或 failedCount > 0、取最近活动一条； 在办目标＝activity.state running/waiting 最近活动一条（与卡住条不重复）；最近交付＝LibraryListStore.deliverables 中 48 小时内最新一份（多份时报总数）；将跑定时＝CronStore.jobs 未来 24 小时 nextRunAt 计数 > 0 才出。**未用两口（明示）**：记忆在办事项——App 侧无结构化口（MemoriesStore 只有 L0 条目文本），硬编问句即编造，不用；资源库——该店刷新口需呈现面喂 fetch 闭包，聊天侧只读已同步/快照播种数据，不为建议新拉一轮。
-- 冷启判定：任一数据源已就绪（approvalState .ready／goals loadState .ready／cron hasLoaded／deliverables 非 nil）才算上下文成立；未成立时 hour 传 nil，整面回落三条（与旧形态首帧一致），空态出现时经 .task 触发三店懒加载，数据到达后现算升级。
+- [建议数据](../Sources/OneDayApp/StarterSuggestionsAssembly.swift)采集本机跟踪的实时工具审批、计划任务、目标与近期会话等。审批仅使用 `hubLiveToolApprovals` 返回的待处理请求。
+- 冷启动尚无可用数据时，保留建议偏好和已隐藏项，避免展示未经核实的数量。
 - 点选与抑制：点一条＝记账后把该句作为用户消息走既有 send() 全链发出（与改造前同路、与选择框点选同路）。已用/已弃记账本 StarterSuggestionMarkBook（Core 纯值）＋App 侧 UserDefaults 落盘（键 starterSuggestionMarks.v1）；抑制窗按级分——状态类 7 天、时段 20 小时、回落 3 天；状态类 key 带状态指纹（待批＝条数＋首尾 id、定时异常＝last_run_at、目标卡住＝since/最近活动、交付＝路径＋mtime），状态一变 key 即换、旧抑制自动失效。当前呈现面无「划掉」手势，记账本已备 markDismissed 口，待呈现面有手势再接。
 - 文案纪律：每条都是能直接发出的完整问句、点名真实对象（任务名/目标名/文件名/条数全来自快照），无内部词；呈现仍过 L10n.string（回落池旧本地化行为不变，动态拼句整串不命中键即原样出）。
 - 领地动点（逐处登记）：ChatView 只动 emptyStateSuggestions 视图体与 empty-suggestions 行高调用一行（不碰发送路径 §451、不碰页头/顶栏 §449）；ChatNativeRowHeight 的 emptySuggestionsHeight 两函数加 texts 参数、备忘键带文案指纹（文案变即重估）；Onboarding 只改回落池注释。
@@ -17028,7 +15307,7 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 | 2 | 顶栏模型选择删除 | 顶栏 ModelCapsuleView 与中枢 modelEntryRow 双入口【实测】 | 顶栏整件退役（胶囊＋sheet＋隐藏服务商链迁中枢，见 §449.2）；模型入口唯一＝中枢 |
 | 3 | 头像和胶囊位置不对 | 聊天 hero 被整行顶栏行压低 ≈72pt；中枢钮行独立成行压低头像 ≈51pt【实测】 | 两处页头改「钮与头像同带」：聊天＝ZStack 同带（钮心＝头像心−8）；中枢＝✕/分享与头像顶齐同带。数值全表见 §449.3 |
 | 3+ | 在线状态双绿点（03:19 追加） | 聊天簇头像角点＋胶囊点共 2 处；中枢状态行点 1 处；参照两帧像素实测 0 处【实测】 | 聊天胶囊去点（留头像角点一处，偏离参照 0 处之理由见 §449.3 状态行）；中枢状态行去点（与参照严格一致） |
-| 4 | 中枢打开要加载一会 | 整页被 store==nil 闸住且 store 赋值排在网络调用 refreshIdentitySurfaces() 之后；分段输入初值 grants/approvals=false、审核格等回读后才长入【实测·代码路径】 | store 改同步取共享单例、删 nil 闸；分段有效输入由共享 store 现行回读态派生（同会话重开即时全格）；刷新全退 .task 后台 |
+| 4 | 打开中枢时等待 | 页面显示依赖网络回读 | 先按已有状态显示，再后台更新 |
 | 5 | 中枢打开底栏还在 | 底栏＝原生 TabView（ContentView.swift:397-398，0.4.0 拆自绘回原生【实测·沿革注释】）；隐藏声明 hubFullPageChrome 已在 AgentHubView.swift:742-743 写明 .toolbar(.hidden, for: .tabBar) 却真机不生效（截图底栏玻璃带 y 794–864pt【实测】）；同链 navigationBar 隐藏生效、tabBar 不生效 | 结构定因（见 §449.5）：只许动承载结构让既有声明生效，不新写隐藏机制、不动壳本体 |
 | 6 | 中枢整体对位 | 逐元素差见 §449.6 | 本包收：页头同带、状态点去重、模型行保留（用户口径）、分段即时性；留账：钮盘视觉尺寸差、胶囊二行语义差、邮件格长格条件（服务端邮件面，独立件） |
 
@@ -17070,8 +15349,7 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 
 ### §449.4 第 4 条定因与修法（代码路径证据）
 
-- 定因【实测·代码】：①AgentHubView body 在 store==nil 时只显 ProgressView，而 store 赋值在 .task 内排于 `await appState.refreshIdentitySurfaces()`（网络）之后——开页必先转圈等网络；②segmentInputs 初值 grants/approvals=false，审核格须等 loadApproval/loadGrants 回读＋refreshSegmentInputs 才长入——「相关设置加载一会才出来」的像素形态（用户截图当时 3 格）。store 本体是 AppState.sharedHubStore() 同步单例（AppState.swift:469），聊天页同会话早已共用同店拉过审批/台账——数据在手、纯属呈现闸误设。
-- 修法（成熟口径＝本地已有状态即时呈现＋后台刷新）：store 改 body 同步直取共享单例、删 nil 闸与整页 ProgressView；availableSegments 的有效输入叠加共享 store 现行 grantsState/approvalState 的 .ready 态派生——同会话重开第一帧即全格；身份刷新/台账/审批/授权回读全数退 .task 后台（现行 .task 链原样保留、只不再挡首帧）。真冷启首开（store 处子态）审核格仍待首次回读长入——数据真不在手、非呈现延迟，明标区分。
+- 中枢打开时读取共享状态，网络刷新不应阻塞已有内容。工具审批和平台配对独立刷新。
 - 耗时对比法：UITest（demo 态）量「点胶囊→分段钮全数在场」耗时，改前/改后同树同法各跑；代码路径证据为主证（首帧内容由构造保证），demo 态数字为旁证，真机手感留 verdict。
 
 ### §449.5 第 5 条结构定因节（主线 03:14 改判口径）
@@ -17117,7 +15395,7 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 - 第 1 条：ChatView 删放大镜钮（topbar.findButton 标识随删）；新件 HubIdentityCapsule（身份胶囊）承载 find 安置——长按 contextMenu「在对话中查找」＋VoiceOver 自定义动作，点按仍开枢纽；findBar/showFind 机制未动。
 - 第 2 条：顶栏模型胶囊整件删除（ModelCapsuleView.swift 删文件、showModelPicker/pendingHideGroup 状态与 sheet 退役）；**附带堵口**：旧顶栏选择面独占的「隐藏服务商」整套迁入中枢选择面（HubModelEntry 注入不变、中枢 sheet 改传 onHideGroup＋同文案 confirmationDialog，AppState.hideProviderGroup/ProviderGroupVisibility 本体未动）。
 - 第 3 条：topBarCluster 首行改 topBand 单带（ZStack 顶对齐：汉堡/铃钮行与 hero 同带，钮心高出头像心 7pt 实测对位参照 Δ≈4–15 取栅格 8）；hero 名行改 .headline 系统字阶；**双绿点去重**：聊天胶囊去状态点（新件本无点）、中枢 statusLine 兜底支去 8pt 点——全簇 presence 只剩头像角点一处（0.19.0 三态状态灯定版保留于角点；参照实测为零点，严格归零路径＝删 HubAvatarButton 的 StatusDot 一行，留账待用户一句话）；圆角：身份胶囊/模型行/分段条本为 Capsule 全圆角，身份卡（HubIdentitySection）与台账「补记」小标补 style:.continuous。
-- 第 4 条：AgentHubView 删 @State store?＋整页 ProgressView 闸——store 改计算属性同步直取 AppState.sharedHubStore()；.task 先以 store 现行状态刷一次分段有效集（effectiveSegments 叠加 grantsState/approvalState 的 .ready 派生、availableSegments 纯函数未动）再后台刷新，审核格热态首帧即在。耗时：demo 态 AX 量测被查询开销主导（单轮约 0.5s），改前 FIRST_OPEN 1599/REOPEN 1324 与改后 1429–1589/1336–1385 无显著差——demo 无网络延迟可削，证据以代码路径为准（首帧内容由构造保证、网络全退 .task 之后），真机手感留用户 verdict。
+- 第 4 条：中枢同步读取共享状态，异步刷新。真实网络下首帧耗时需在设备上测量。
 - 第 5 条：见 §449.5 补记（变体 K 落 ChatView.swift 一词＋注）。
 - 第 6 条：中枢页头改同带叠放（✕/分享钮行与 hero 头像同带，实测 ✕ 帧 (16,66 44×44)、与头像带齐平）；模型行保留（第 2 条用户口径）；分段格集差＝注册表数据口径（电脑格须云电脑连过、邮件格须服务端 advertise）非布局差；钮盘视觉径差（中枢 36/聊天 40 vs 参照 ≈45、命中域同为 44）留观待用户一句话。
 - §458 转交三项处置：H1（中枢审核格说明 HubApprovalSupport.swift:110）＝**待裁未动**（与设置侧 T8 同机制重复、留一处由主线/用户裁，删哪处涉及两线领地）；H2（台账起始说明）＝判留未动；H3（聊天空态招呼块副文）＝空态收口线已在其分支整块删除、本线未动，组版合入后消解。
@@ -17134,15 +15412,14 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 - **圆角补记**：身份卡 RoundedRectangle(containerCorner 23) 补 style:.continuous、台账「补记」小标补 .continuous（§449 第 3 条圆角审计的两处偏差，本包 §449.7 已落）。
 - 测试：HubSoulTests 新增 4 测（testUpdatedAtCamelCase／testPlainHeadingStyleSplit／testPlainProseLineNotHeading／testPresentationBulletsAndTemperament）＋旧测全绿（05:46 轮）。真机门：身份页结构/摘要/分节/卡色/卡日期呈现留用户 verdict。
 
-
 ### §449.9 工具活动进胶囊、不进流（2026-11-24 05:49 用户亲点追加，版本 108）
 
 用户原话：「muse 调用工具好像在这个胶囊里吧，显示干什么！咱们能不能一样？」对照实证：Muse 聊天页身份胶囊第二行＝当前活动人话短语（如「检查诊断日志」）、流内无工具卡；OneDay 106 胶囊第二行写死「在线」、每轮后在流内留一行「🔧 工具调用」可展开卡（展开为参数 JSON），连纯聊天轮（react 类轻动作）也成卡。
 
 - **活动短语（单源同口径）**：派生表单点＝Core `ToolCardClassifier.activityPhrase(forToolName:)`（§449.9 新增）——与卡面标题同一张映射表：逐工具标题优先（无参数通道，memory/skill 回类内默认短语），未命中回分类短语，未知回「工具调用」。新增逐条：react_to_message→「回应消息」（此前无映射、回落成卡名正是用户所指）。全表（短名→短语）：browser_navigate 打开网页／browser_back·forward·reload 浏览器导航／browser_click 点击页面／browser_type 在页面输入／browser_snapshot·get_content·read·tabs 读取页面／box_status 查看云电脑状态／box_list 查看云电脑／screenshot·computer_state 查看电脑画面／computer_act 操作电脑／box_view 打开电脑画面／shell 在云电脑运行命令／terminal 运行命令／execute_code 运行代码／vision_analyze 看图分析／vision_ocr 识别图片文字／vision_scan_code 扫描条码／vision_document_scan 扫描文档／tool_search 查找工具／tool_describe 查阅工具说明／tool_call 调用工具／react_to_message 回应消息／manage_connections 管理连接／device_status 查看设备状态／device_info 查看设备信息／calendar_list_events 查询日历日程／calendar_create_event 新建日程／calendar_update_event 修改日程／reminders_list 查看提醒事项／reminders_create 新建提醒／reminders_complete 完成提醒／contacts_search 查通讯录／clipboard_get 读取剪贴板／clipboard_set 写入剪贴板／files_list 查看文件列表／files_read 读取文件／files_write 写入文件／alarm_set 设定闹钟／alarm_list 查看闹钟／alarm_cancel 取消闹钟／notify_post 发送本地通知／open_target 打开指定页面／camera_capture 拍照／translate_text 翻译文字／ondevice_model_run 端上智能回答／auth_biometric 本人确认／location_current 查看当前位置／location_search_places 搜索附近地点／location_geocode 地址坐标换算／media_library_search 搜索媒体库／media_playlists 查看歌单／media_playlist_create 新建歌单／media_playback_control 控制音乐播放／call_start 拨打电话／compose_sms 写短信／compose_email 写邮件／share_sheet 分享内容／shortcut_run 运行快捷指令／file_preview 预览文件／file_print 打印文件／health_daily_summary 查看健康摘要／home_status 查看家庭状态／web_search 联网搜索／read_file 读取文件／write_file 写入文件／kanban_complete 完成任务／kanban* 任务操作／memory 记忆操作（有参数形态：写入/更新/删除/查找记忆）／skill_manage 技能操作（新建/更新/删除技能）。类回落：browser 浏览器操作／desktop 电脑操作／search 搜索查找／file 文件操作／terminal 运行命令／memory 记忆操作／skill 技能操作／vision 看图分析／task 任务操作／connection 连接管理／device 手机设备／other 工具调用。
-- **接线**：AppState 新增 `liveActivityPhrase: String?` 单源。ChatView.followRunEvents 在 .toolStarted/.toolCompleted 处维护在飞工具栈并写该值（终态/流结束/新轮起手清零）；聊天页头 HubIdentityCapsule 第二行＝`liveActivityPhrase ?? overviewStatusWord`；中枢 statusLine 第一语义＝`liveActivityPhrase`（转圈＋短语）＞台账活动行＞状态词——两面同读一值、一词。无活动时两面各自回落既有口径（聊天＝三态状态词、中枢＝台账行/状态词）。
 - **流内摘卡（grep 证据）**：①ChatView 原生行装配的 .toolGroup 分支整段删除、EntryRenderItem.toolGroup 枚举 case 删除；②entryRenderItems（渲染计划层）改为过滤工具条目（`.filter { $0.toolCard == nil }.map(EntryRenderItem.entry)`），两承载同效；③bubble() 的 toolCard 分支由实例化工具卡视图改为 EmptyView 兜底（长按快照等直调路径同样不出卡）。摘后 ChatView 内工具卡视图实例化零命中（HubActivity449Tests 钉守）。**保留不动**：ToolCard 模型/分类/呈现（Core 数据层）、条目落盘 toolCardData、TurnSourceAggregation 来源聚合（仍读工具条目、来源条照旧）、LedgerDetailView 工具明细、时间分隔（timelineDividers 本就只认会话条目）；ToolCardView/ToolCardGroupView 视图本体与 composer 的 toolGroupHeight/toolGroupMemoKey 保留——行高拟合等测试仍以其为夹具（ChatNativeRowHeightFittingTests/ChatNativeListR2AssemblyTests/ChatNativeHotfix330Tests），归行系统/S3 过程行线后续处置，本包不预设第二套过程行；过程呈现现行落点＝直播占位行（§407 既有）＋胶囊/中枢活动行（本节）。失败可见性说明：工具失败不再有流内红卡，失败由当轮助手正文与台账详情承载（与参照同形态），已在交卷明示。
 - **测试证据**（2026-11-24 06:03 轮，bundle Test-HubFix449b.xcresult）：RichContentTests 绿（含新增 testActivityPhraseMapping 7 组断言）、HubActivity449Tests 绿（摘卡零实例化＋单源接线两钉）、TopBarBandFace/TopBarHitIntermittent/HubSegmentsConsolidation/HitArea44/ChatNativeHotfix330 全绿、UI 两套（HubPresentationProbe/TopBarSingleActionTap）全绿。ChatNativeListR2AssemblyTests 3 红（testLiveItemsOccupySeparateItems/testBlockClosureKeepsSegmentInExactlyOneItem/testComposerNotificationFollowAndSnapshotFeed）＝既有环境红：pristine 基线树 rel-05106 同环境直跑同 3 测、同行号（289/368/628）同文案，非本包引入（该套件自建行夹具直喂 ChatNativeList、不经渲染计划）。真机门：发一轮带工具的对话，验胶囊第二行实时短语、中枢状态行同词、流内无工具卡残留。
+
 ### §453 改判后续（2026-11-24）：全 App 主按钮配色统一
 
 主线裁决（承接上条改判与开始吧线交卷的影响面清单 1–4）：用户口味已定——**全 App 真主钮统一为饱和蓝底＋白字**（`Palette.primarySaturated` #0064D4），第 85 条 BC-1 的 primaryPale＋onPrimary 口径在主钮面上整体退役。本线（分支 feat/primary-button-unify，基线 feat/idea-start-button tip 524145e）跟改四处：①IdeasView 已采纳态「打开对话」（与「开始吧」同栏同槽同为主钮）；②GoalListRows 目标介绍卡「开始吧」；③ApprovalCardFace 审批卡「批准」填充主钮（`.filledPrimary` 角色；「总是允许」描边次钮与「驳回」文字级不动）；④OneDayDesign/Components.swift 通用主钮组件 `PrimaryButtonStyle` 改取色（启用＝primarySaturated＋白字、禁用＝primarySaturated 35%），其全部 23 个 `.odPrimary` 调用点经逐点甄别均为 Button 上的真主钮、无面色冒充钮的用法，随组件统一。**不动清单**：`primaryPale` 令牌本身（仍兼面色/浅底：FeedView 面色、ConnectView 251/671、DictationViews 圆形面、NotificationGuideView 52 等）；ChatView 发送钮/回底钮等输入栏圆形图标钮（清单 5，形态不同、归聊天面口径）；次钮、文字钮、危险色钮。语义注记一处：EmptyCleanupView 的「删除空会话」钮带 `role: .destructive` 却借用 `.odPrimary` 样式（既有设计），本线按组件统一随行变饱和蓝，未擅自改危险红——如需红由主线另裁。真机观感归用户 verdict，并入 0.50.107。
@@ -17157,27 +15434,9 @@ OneDayDesign/Components.swift 新建共用件 DisclosureChevron：.symbolRenderi
 - IPA：Release 构建 BUILD SUCCEEDED（dd-05108-release）；~/build/OneDay-0.50.108-236.ipa，16,719,554 字节，md5 0399e86185a7bfddab685ee8ae958452；unzip 验 IPA 本体 plist 三值＝0.50.108／236／site.didichou.oneday。
 - 真机门（归用户 verdict）：§449 七项原样带入——①六报逐条 verdict（顶栏搜索钮删＋find 下沉可达／模型胶囊删＋切换只在中枢／头像胶囊位置与第二行活动文案／中枢打开零等待／中枢底栏隐藏与 pop 回归／中枢整体对位）；②电脑格未长出需用户确认云电脑是否连过（钥匙串读数问题分流）；③钮盘视觉径差（中枢 36／聊天 40 vs 参照 ≈45、命中域同 44）留观待一句话；④聊天 presence 严格归零路径（删 HubAvatarButton 的 StatusDot 一行）待用户一句话；⑤身份页呈现（正文结构化＋SOUL/记忆卡日期与配色）；⑥工具活动（发一轮带工具的对话：胶囊第二行实时短语、中枢状态行同词、流内无工具卡残留）；⑦记忆卡日期服务端字段缺口处置。另两件：主钮饱和蓝白观感（开始吧／批准／打开对话等 .odPrimary 全点）、kicker 字形块观感（动态五类＋点子七类）。
 
-## §451 发送机制换代（2026-11-24；分支 feat/send-mechanism，基线 rel-05106 @3b2d9ea；用户真机亲报＋亲裁严格保序）
+## §451 发送顺序与停止
 
-立项：用户 03:15 真机亲报——连发两条，第二条（带时钟标、浅色）要等第一条回复完才变满色。诊断正本 send-mechanism-alignment-20261124.md：服务端 accept-and-hold 早已在役（session_admissions 持久 FIFO、POST /v1/runs 先落队回 202、claim 才执行；生产库 1,168 条 admission 只读实查；桩实测在飞时投递 1ms 回 queued、同 key 重投回原 admission），慢在客户端——§419 把「同会话至多一轮在飞」做进了投递层：drain 守卫无轮在飞才投递、逐趟等 sendTask 收尾，变色三受理点全挂被压后的 POST（信号没病、POST 被压后）。用户 03:16 否决排队做法（「肯定不是现在这种的」），03:21 定版变色只看服务器确认收存，03:26 亲选严格保序（失败条堵泵、后续不越过；WhatsApp 式允许越过出局——上下文缺环＋失败条日后重发永久错位）。服务端零改动。
-
-六件落码：App-1 提交泵——send() 落盘即登记 SubmitJob 工单，launchTurn 改登记＋kickSubmitPump（签名不变、旧调用方无感）；泵 runSubmitPump 按 Core SubmissionLane 车道策略同会话串行 POST（只串行提交本身、受理即走不等落定）；drain 退役投递职责，只剩记账卫生（prune/清已落定重试账）＋踢泵/消费环。App-2 账本多条化——RunLedger 键改 (threadID, userEntryID)：同键 upsert 原位更新、多条并存，entries(forThreadID:) 按 submittedAt 提交序、entry(forThreadID:) 取 FIFO 头，removing(userEntryID:) 单轮清账（整线程清账口保留给线程删除等全清场景）；RunLedgerStore 同步三读口；落盘同为条目数组、存量直读兼容。App-3 消费按提交序逐轮 attach——kickConsumer/runConsumerLoop 取账本头条驱动，driveAcceptedTurn＝resumeRunIfNeeded 驱动段机械参数化（原函数瘦身为包装），一轮落定才接下一轮，streamAssembler 单轮假设不动；驱动后本条仍在账即停环防空转。App-4 落定改锚（硬门）——RunTranscriptSettle.settle(messages:anchorRowID:)：段＝锚行后至下一 user 行前，锚缺失回 notFound、绝不回落末条锚；无锚旧函数转调锚版（锚＝末条 user 行、行为不变）；配对回路抽 pairUserMessages 单源，reconcileUserMessages 与新 pairedRowIDs 共用；App 侧 settleRunFromTranscript 先经 transcriptAnchorRowID 解析（条目已钉 serverRowID 直用、未钉走配对图按本地序位），锚解析不到且同线程多轮在账时拒绝无锚落定、回对账重试；落定链五处 remove(threadID:) 逐点改 remove(userEntryID:)。App-5 queued 呈现退役——停车分支与「上一条还在确认结果」提示删除，变色只挂 performSubmit 受理点 markAcceptedEntryDelivered；发送中只剩 POST 未回 202 的窗口。App-6 已受理撤回——谓词 acceptedWithdrawAvailable＝账本在席＋有 runID＋非本线程账本头条（队首可能已在执行、走停止语义；非队首必未开轮）；withdrawAcceptedEntry 走 stopRun（服务端 cancel_queued）→摘本条账本→删本地条＋清暂存/记账；菜单经 ChatRowActionSheetData.onWithdrawAccepted（ChatNativeList 新增属性＋「撤回」危险色项）＋ChatView actionSheetData 注入。连带：resendPending 改委托 launchTurn（删其复刻的上传/定形/driveRun 一条龙）；resendFailedEntry 与泵共用 resendJobParts 组装口；surfaceSendingOrphans 改逐条核账（多轮并存后旧整线程守卫作废）；requestRunStop 在 .submitting 相位同点取消泵任务；performSubmit 的 154 幂等键与 driveRun 同铸法（ensureIdempotencyKey：条目 clientMessageID 沿用、缺时铸造落盘）；driveRun 本体零改动（唯一调用方是演示路径）。
-
-错误分型单源（收尾补实）：performSubmit 与 driveRun 共用 Core RunSubmitRetry.classify（本包新设于 RunTurn.swift、照 driveRun 提交段逐行对位）——.notSentOffline（设备确定无网、请求没出设备）折回待发巷、不进对账（§414 断网分型不动）；.transientNetwork 瞬态同 key 有界重试（maxTransientRetries＝2、1.2s 间隔，与 driveRun 同值），耗尽归结果未知（账本留席、待发标记清、消费环对账同 key 重演取回，不定性为错误、不双跑）；其余为明确拒绝（清本条账本、markTurnFailed 原位落 .failed、横幅照实报，会话不存在走 .sessionExpired 呈现）；非 HermesError 照 driveRun 口径归瞬态档（耗尽后留账对账）。**429/409 未受理语义明示**：全局并发帽 429（跨会话、正常不可达）与单会话 queue_full 409 经客户端 unexpectedStatus(endpoint:status:) 到达、归明确拒绝档——条目落 .failed 未受理失败，按严格保序堵泵、走发件箱自动重试轨（OutboxAutoRetryPolicy 退避管辖），不落对账、不双跑；服务端单会话 FIFO 上限 32 同此理。
-
-对 §419/§414 的 supersede 明示：①§419 钉一「落定后 FIFO 串行派发」与裁决 B「已落失败态不挡后条首投」作废——新口径：未受理失败（准备段链接/上传失败与提交段被拒同算）堵住其后全部条目的首次提交，失败条自动重试到点先行重试、后条仍不越过；323 改（2026-12-06）：钉死类失败头（manualOnly）例外、不再堵泵，见 SubmissionLane；退避中的失败条仍按本口径；已受理条目不堵（已在服务端 FIFO 内按序排班）。②§419 钉二与 §414 路一「账本门」（账本未落定时发件箱不许动待发条目）作废——提交与落定解耦，旧轮对账中时新条目照常提交；§414 其余（失败不消失三路、原位重发、原位编辑、占位文案相位、断网分型）不动、回归全绿。③「同会话至多一轮在飞」客户端不变量退役——自此由服务端 FIFO claim 纪律把守（会话内有 started/unknown 行拒绝 claim）；App 消费侧仍按提交序逐轮驱动呈现（呈现单轮、投递多轮，两事分开）。
-
-queued 语义收窄：ChatSendState.queued 自此只是落盘瞬态（落盘未提交、离线折回待发巷的存储形态，remainsInQueue/mayAutoResume 存储面谓词不变），不再是呈现态——聊天发送面无「排队中」文案（Kanban 的「排队中」是看板任务状态、无关），条目视觉只分未确认（POST 未回 202：浅色＋时钟）与已受理（满色）两档。
-
-回滚路定案：**不设运行时旗开关，以 revert 本包提交为回滚路**。理由：旗分流须把已退役的 drain 串行派发链整条保留双轨，与单源收敛口径冲突、且闲置轨无从验证；revert 无数据迁移——账本与发件箱落盘格式同形、旧码直读，多条账本在旧码下按整线程清账/头条对账收敛，最坏退回旧排队行为、不丢条目。launchTurn 注释已同步此口径（「回滚开关」旧说法作废）。
-
-收尾补实清单（接手轮对前任落码的编译清零）：前任落码引用了三个不存在的符号——RunSubmitRetry（按上文新设）、HermesError.requestFailed（改 .unreachable 兜底）、case .sessionNotFound（改 isSessionNotFound 计算属性判定）；另 RunLedger.entry(forThreadID:in:) 内参数名 entries 遮蔽同名静态函数（改全限定调用）、Core 钉测 row 助手 SessionMessage id 的 Int→Double 转换。编译三轮清零：最终树 build-for-testing exit 0、零 error（Test-SendMech451b 同树）。
-
-钉测（Test-SendMech451b，xcresult 本体核对）：七套 88 测全绿、零失败——OneDayCoreTests/SendMechanism451Tests 12（账本多条/同键原位更新/逐条清账、锚定落定不串段＋后轮失败不污染先行轮＋锚缺 notFound＋空段等待、配对图与对账同源、车道四态：失败堵泵/到点先重试失败条/manualOnly 堵/已受理跳过）＋RunTurnTests 49；OneDayAppTests/ChatSendMechanism451PinTests 2（新设 ScriptedRunsClient＋RunsScript 出演服务端——受理回 run_id、同 key 回原 run 标 replayed、状态恒在飞：钉 A 连发三条，首轮恒不落定时三条按落盘序全提交受理、账本齐三、全部脱离未确认态（满色）、账本 runID 与同 key 出演恒一致（154 不双跑）、静置后账本与键序不变；钉 B 首条 .apiKeyRejected 明确拒绝——提交键集只有首条、后条待发＋排队态原样、无账本、首条账本已清）＋ChatQueueSendPinTests 5（钉一/钉二按本节改写、钉三原位编辑/钉四落盘回读/钉五 48pt 常量不动）＋ChatFailKeepPinTests 7（派发探针改看失败落点——提交泵首投不记自动尝试，系 OutboxAutoRetryPolicy「首发不算自动重试」本义、§419 经重发口记账的旧探针失效；账本门钉已加作废注记）＋ChatReliabilityOfflineTests 5＋ChatSettleScopeS5Tests 8。
-
-真机门（挂载环境不可达、随 0.50.107 verdict）：连发变色时序（第二条在飞时第三条回执到即满色）、已受理条目长按撤回手势全程、严格保序堵泵的实际观感（失败条呈现与手点重发解堵）、新泵下 154 断网重发不双跑复核。
-
-影响面：ChatView 发送路径（send/launchTurn/drain/resend/落定链/长按菜单）、ChatNativeList 动作面数据、RunLedgerStore、Core RunTurn（账本＋落定＋分型）＋新 SubmissionLane；服务端零改动；演示路径 driveRun 零改动。提交：e5f9230（落码＋钉测）＋本节入档笔。
+已确认的引导属于原轮次，排在后续答复前。独立排队消息另起一轮。停止操作校验当前会话和执行代次。 见[现行说明](chat-turn-contract.md)。
 
 ## §464 0.50.109 组版（2026-11-24；基线 rel-05108 @3b005e8）
 
@@ -17200,9 +15459,9 @@ queued 语义收窄：ChatSendState.queued 自此只是落盘瞬态（落盘未�
 |---|---|---|---|
 | 图片 jpg/png/heic/gif/webp | ①渲染 | 图本身（既有图片管线） | 全屏图片查看器（既有） |
 | 视频 mp4/mov/m4v | ①渲染 | 视频帧（服务端 poster／本地抽帧既有管线） | QuickLook（内播） |
-| PDF | ①渲染 | 首页渲染（登记快照→QLThumbnailGenerator） | QuickLook |
+| PDF | ①渲染 | 首页渲染（QLThumbnailGenerator） | QuickLook |
 | Word doc/docx | ①渲染 | 首页渲染（同上） | QuickLook |
-| 网页/空间成品 html/空间 | ①渲染 | 页面截图/渲染（登记快照 cover） | 成品本体（空间页／网页承载） |
+| 网页/空间成品 html/空间 | ①渲染 | 页面截图/渲染 | 成品本体（空间页／网页承载） |
 | MD/纯文本/代码 md/txt/swift/py… | ②微信卡 | 不渲（扁平图标） | QuickLook |
 | 表格 xls/xlsx/csv | ②微信卡 | 不渲（扁平图标，Muse 同） | QuickLook |
 | 演示 ppt/pptx | ②微信卡 | 不渲（未见 Muse 渲染证据） | QuickLook |
@@ -17213,7 +15472,7 @@ queued 语义收窄：ChatSendState.queued 自此只是落盘瞬态（落盘未�
 | 敏感文件（SensitiveFilePolicy 命中） | ②微信卡 | 不渲 | 兜底页锁定变体（无按钮、只说明） |
 | 文件夹（仅资源库） | — | 文件夹图标 | 进入目录 |
 
-①的呈现分工：图片/视频＝直接显示（既有行形态）；PDF/DOCX/空间＝交付语境（登记交付 DeliveryFileCard）走成品大块、引用语境（FileChip 路径牌）走卡面缩略位真图；②一律微信式文件卡。封面生成失败（管线回 nil）一律降 ② 图标呈现，**不许拿图标冒充渲过**——呈现类以生成结果为准、扩展名只作预判分工。
+①的呈现分工：图片/视频＝直接显示（既有行形态）；PDF/DOCX/空间＝交付语境（交付文件卡）走成品大块、引用语境（FileChip 路径牌）走卡面缩略位真图；②一律微信式文件卡。封面生成失败（管线回 nil）一律降 ② 图标呈现，**不许拿图标冒充渲过**——呈现类以生成结果为准、扩展名只作预判分工。
 
 ### 452.2 聊天文件卡（②与引用语境①共用卡体，微信式）
 
@@ -17223,7 +15482,7 @@ queued 语义收窄：ChatSendState.queued 自此只是落盘瞬态（落盘未�
 ### 452.3 成品块（①交付语境，Muse 聊天块式）
 
 量测对位（03:35 Muse 聊天截图）：容器＝气泡灰整块（宽 ≈347pt）、预览内嵌（≈338×228，≈3:2，圆角 ≈16）、其下元行＝小图标 ≈31pt＋名（17 semibold 一行）＋类型标（灰，名下）＋右侧「•••」。
-本包定版（DeliveryFileCard 块形态，取代 §407 的 148 白卡封面形态）：容器 Palette.bubbleFill、圆角 radiusPreview 16；预览区内距 8、定高 228（§407 定高契约续：coverForm 旗决定预留，行高公式 148→228 同步改）；预览源序＝登记快照 cover→客户端管线（452.1 的①集合）；元行＝24pt 扁平类型图标＋名（.body semibold 一行截断）＋类型标（.subheadline inkSecondary）＋尾「•••」菜单（FileActionPolicy 同源）。无封面/②类交付回落 452.2 卡形态（DeliveryFileCard 卡形态与 FileChip 同组件规格、数据用 meta 实测值）。
+本包定版（DeliveryFileCard 块形态，取代 §407 的 148 白卡封面形态）：容器 Palette.bubbleFill、圆角 radiusPreview 16；预览区内距 8、定高 228（§407 定高契约续：coverForm 旗决定预留，行高公式 148→228 同步改）；预览按附件描述与本地可用内容生成；元行＝24pt 扁平类型图标＋名（.body semibold 一行截断）＋类型标（.subheadline inkSecondary）＋尾「•••」菜单（FileActionPolicy 同源）。无封面/②类交付回落 452.2 卡形态（DeliveryFileCard 卡形态与 FileChip 同组件规格、数据用 meta 实测值）。
 
 ### 452.4 图标（成套扁平，程序绘制零图片资源）
 
@@ -17407,7 +15666,7 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - 诊断正本：oneday-design-review/user-report-1004-app-diag-20261124.md＋user-report-1004-server-diag-20261124.md；件四目标形态据 three-pages-audit-20261124.md。
 - 件一 简报编辑页（FeedView/FeedStore）：断链实证——briefDoc 全 App 只有 load 附带拉取与 saveBriefText 回执两个刷新点，编辑器打开期间零回读，服务端润色写回（2026-11-24 09:59:41 真跑落地）永远进不了编辑器。修：FeedStore 新增 loadBrief（只拉简报一面、失败静默保留存量），load() 附带拉取改走之；编辑器打开无条件先 loadBrief，以 baselineText 为基线初始化（草稿冲突弹问口径保留）；polishState 在飞（pending 或 idle&&expanding）时约 10s 轻轮询，done/error 即停；onChange(of: briefDoc)——编辑框与旧基线无差异才跟随新 effectiveText、已改字只换基线不覆盖。形态对齐 Muse 简报页：首节说明置顶＋TextEditor 全文编辑＋底部取消/保存双钮；删 footer 阻塞转圈（在飞只剩一行静态弱提示「正在整理成正式简报，整理完这里会自动换成新版。」、无 ProgressView）；保存禁用只剩 briefSaving 一因（删 !changed 禁用与灰态）；保存成功更新基线并 dismiss、失败留页看 briefError。钉测 TrioBriefLoadTests（整替回读 pending→done、失败保留存量）。服务端 pending 状态语义（混「从未扩写」＋触发点单一）为服务端修法待批、不在本节。
 - 件二 通知 run_ 前缀止血：【主线改判整件取消】靠 refId 前缀猜来源是启发式补丁、违「不许手搓」；通知来源侧根治并入断桥批三（overview 生成侧按来源不生成流水线席位通知）。本节未碰通知代码。诊断留档：今日 completed 80 条＝自有 30／run_* 流水线席位 50／外部 0，用户三组截图全是流水线席位被 §454 当「外部完成」聚合——政策盲区非回归。
-- 件三 mediaKind 单源（HermesFilesModels）：【主线改判走平台原生】废弃手工扩展名扩表。mediaKind 改 UTType 单源：mime 在位先 UTType(mimeType:) conformance（.movie→video/.audio→audio/.image→image），mime 缺失或非媒体再落 UTType(filenameExtension:)；旧手工表与「mime 非媒体前缀即 return nil」短路一并退役。矩阵实测（iOS 26 模拟器，视频 14/音频 12/图片 7 × mime=nil 与 octet-stream 两组合＋mime 优先 3 例＋非媒体 nil 4 例）：UTType 缺口仅三条入极小兜底 fallbackKind 并逐条注明——mkv（视频）、m2ts（视频；同族 ts 可判）、mka（音频），余皆 UTType 直判（含 rmvb/flv/wmv/opus/wma/amr 等旧表外格式）。MediaKindUTTypeMatrixTests 全绿。口径钉死：生产 GET /file-library 90 条影音实数 0，图 6 空态在服务端侧是真空；本件是防未来错分类，不许写成「修好影音为空」。
+- 件三 mediaKind 单源（HermesFilesModels）：【主线改判走平台原生】废弃手工扩展名扩表。mediaKind 改 UTType 单源：mime 在位先 UTType(mimeType:) conformance（.movie→video/.audio→audio/.image→image），mime 缺失或非媒体再落 UTType(filenameExtension:)；旧手工表与「mime 非媒体前缀即 return nil」短路一并退役。矩阵实测（iOS 26 模拟器，视频 14/音频 12/图片 7 × mime=nil 与 octet-stream 两组合＋mime 优先 3 例＋非媒体 nil 4 例）：UTType 缺口仅三条入极小兜底 fallbackKind 并逐条注明——mkv（视频）、m2ts（视频；同族 ts 可判）、mka（音频），余皆 UTType 直判（含 rmvb/flv/wmv/opus/wma/amr 等旧表外格式）。MediaKindUTTypeMatrixTests 全绿。
 - 件四 资源库布局变形（DeliverablesView；用户 10:18 追加、10:37 帧坐实触发条件＝空态）：定因——libraryContent 空态分支 ODEmptyState 是刚性高度，直接放进根 VStack 后整栈收缩为内容高、被宿主垂直居中，页头簇＋筛选片被一起拖离顶部（量测：iPhone 17e 模拟器有内容态页头 y=55、搜索空态 y=156.7；真机帧页头落屏高约 38–39%，审计基线状态栏下 297.7pt 空白）；加载/失败/列表三态皆贪婪高度故不犯。修：①空态分支 .frame(maxWidth:.infinity, maxHeight:.infinity) 占满内容区、根栈恒全高，空态只在内容区居中；②补大标题——本页导航栏按定版隐藏（.toolbar(.hidden, for: .navigationBar)），兄弟页 .navigationTitle 大字阶无处落，改内容区标题行 pageTitleRow（「资源库」.largeTitle.weight(.bold)、pageGutter 与筛选片同线、置身份行与筛选片之间）。验收（LibraryLayoutPinUITests，demo 模式两态量测）：修后有内容/空态页头钮 y=55.0＝55.0、大标题 y=115.0＝115.0（高 40.7），逐帧相等；两态截图存 VM ~/workspace/trio-fix-473/。真机 verdict 归用户。
 - 选集（iPhone 17e 模拟器 FEFCB4EB、自有 derivedData dd-trio，未占共享测试通道）：Core 六套（MediaKindUTTypeMatrix/FilesModelsDecode/FileLibraryModels/FilePresentation452/FileOpenRoute/FeedV2）＋App 四套（TrioBriefLoad/CacheFreshnessGateC1/LibraryListSnapshot/DemoFileLibrary）全绿、UI 一套（LibraryLayoutPin）绿。
 
@@ -17424,17 +15683,6 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - **真机门（归用户 verdict）**：件一——①打开简报编辑页即见服务端最新稿（润色已写回时不再是旧稿）；②润色在飞时编辑页约 10s 自动换新版（未改字时跟随、已改字只换基线不覆盖输入）；③编辑页无阻塞转圈，保存钮口径只剩保存中禁用、保存失败留页见错误。件三——④文件/资源库影音分类按 UTType 判类（mkv/m2ts/mka 兜底在位），注：生产影音实数仍为 0，此项待真实影音文件出现时验，本版只防未来错分类。件四——⑤资源库搜索空态下页头簇与筛选片钉顶（与有内容态同为 y=55）、不再整栈下移居中；⑥资源库页有「资源库」大标题、与兄弟页同字阶。
 ## §479 活头像一期：App 侧播放器＋状态机（2026-11-24，feat/living-avatar-p1，基线 rel-05113；规格＝oneday-design-review/living-avatar-spec-20261124.md，下称规格）
 
-### 479.1 大厂对位节（先行，落码以此为准）
-
-| 面 | 成熟做法 | 出处档 | 本包落法 |
-|---|---|---|---|
-| 状态驱动单一视觉面 | ChatGPT 语音态圆点、Apple Intelligence 的 Siri 光晕：聆听/思考/说话由**一个状态机**驱动一个视觉面，界面不各自猜状态 | 公开文档/现象推断 | 状态只出自 §479.4 的 Core 状态机一处；播放器只消费 `{state, since, source}`，不自带第二套状态（规格 §4「不许」逐字守） |
-| 无缝循环 | 苹果官方 `AVPlayerLooper`（AVQueuePlayer＋模板 item 循环）就是为装饰性无缝循环设的件 | 官方文档 | 循环段一律 AVPlayerLooper 托管，不手写 seek-to-zero 循环 |
-| 状态切换过渡 | Telegram 等成熟客户端的动态头像/贴纸切换用双层交叉淡化（约 200–300ms），不硬切 | 现象推断＋规格 §4 明文 | 双 AVPlayerLayer 交叉淡化 0.25s；新层就绪才淡入、旧层淡出后释放 |
-| 瞬时态 | Duolingo 吉祥物的庆祝动作、系统级「完成」动效：短播一次即回落，不循环占位 | 现象推断＋规格 §1.3 | S6 完成/S9 醒来呈示窗 2.8s、单播不循环，到点由状态机回落（不靠播放器播完事件，时间真源在状态机） |
-| 降级 | 成熟产品一律「动不了就静」：减少动态效果开启→静态、资源缺失→静态，无一例外不留空白 | HIG/现象推断 | Reduce Motion、离屏、片段缺失/解码失败、头像绑定不符——四路全回落静态头像图（与今日形态逐字一致） |
-| 状态源 | Hermes runs 事件 SSE 是既有真源（tool.started/tool.completed/message.delta/run 终态，RunTurn.swift 解析器在役） | 本仓实查 | 状态机喂食点与 AppState.liveActivityPhrase 的写点**同位**（ChatView.followRunEvents），不新开第二条事件通道（规格 §4「数据源装配归既有 run 状态面」） |
-
 ### 479.2 一期呈现位与规格 §9.1 的口径差（登记）
 
 规格 §9.1 一期片段位为 S1/S3/S4·W0/S5/S6/S7；零号试验套实到片段为 S1（浅/深）、S4 通用（浅/深）、S4 写（浅/深）、S6（浅/深）、S9 醒来（仅深）、通话空闲（浅/深）。本期**状态机按规格全量 9 态建模**，呈现位以实到片段为准：S1、S4（通用＋写）、S6、S9 醒来、通话空闲（仅目录登记，通话面属通话包、本期不呈现）；S3/S5/S7 有状态无片段，按 §479.5 兜底表呈现。片段时长实测 8s（通话两段 8.72/9.68s），长于规格 3–5s 口径：循环段整段循环、瞬时段按 2.8s 呈示窗截断回落，登记为试验套既成事实、二期生成时按规格时长收。
@@ -17446,7 +15694,6 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 ### 479.4 状态机（Core LivingAvatar.swift，纯函数＋注入时钟）
 
 - 状态词表与规格 §1/§7 共用：idle/listening/thinking/working(family)/speaking/done/blocked/awaiting/asleep/waking。listening 一期无事件源（规格二期）、awaiting 一期无喂食点（事件流无审批帧，规格一期本就代播）——两态建模在册、呈现走兜底，不假装有源。
-- 喂食事件（全部来自既有 runs 事件流的同位转译）：runStarted / reasoning / toolStarted(family) / toolCompleted(failed) / textDelta / terminalCompleted / terminalFailed / terminalCancelled / streamLost / interaction / subagent 起落（.other 名转译 delegate 族）。
 - 工具族（规格 §1.2）：write（write_file/files_write/patch/文档写族）、search（read_file/files_read/files_list/web_search/web_extract/memory 检索/browser 读族）、execute（terminal/execute_code/shell/process 族）、delegate（subagent.start 事件）、其余 general。映射缺失一律 general，不硬猜；表在 Core 单点、逐名列明。
 - 优先级（规格 §1.3）：blocked ＞ awaiting ＞ working ＞ speaking ＞ thinking ＞ waking ＞ done ＞ asleep ＞ idle（waking 为本包呈示瞬时态，插在运行态之下、done 之上：在睡态被交互唤醒且无 run 接管时呈示；run 一开始即被运行态压过，不拖活）。
 - 瞬时呈示窗：done 2.8s；waking 2.8s；blocked——工具级失败置 3s（其间任一后续活动事件即清，证明 run 已续走）、run 级失败置 10s（规格 S7 退出规则：新交互/新 run 即清、无交互 10s 回 idle）；streamLost（未见终态流断）→直接回 inactive，不算失败、不置 blocked（§58 既定口径：结果未知非错误）。
@@ -17480,15 +15727,14 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 ### 479.8 触碰面与验收
 
 - 新增：Sources/OneDayCore/LivingAvatar.swift、Sources/OneDayApp/LivingAvatarController.swift、Sources/OneDayApp/LivingAvatarView.swift、App/Resources/LivingAvatar/（11 mp4＋manifest.json）、Tests/OneDayCoreTests/LivingAvatarTests.swift、Tests/OneDayAppTests/LivingAvatarShotsTests.swift。
-- 改：Sources/OneDayApp/AppState.swift（持 controller＋绑定 provider）、Sources/OneDayApp/HubAvatarButton.swift（盘内换播放器）、Sources/OneDayApp/ChatView.swift（followRunEvents 同位喂食约 8 处一行调用＋头部传 controller）。不碰：胶囊小字（§474 领地）、中枢结构（hubcopy 领地）、AgentHubView、身份编辑面。
 - 验收：Core 单测覆盖状态迁移/优先级/瞬时窗/睡眠醒来/族分类/目录解析与兜底；App 侧逐状态截图（idle/working 写/working 通用/done/waking 深色/静态兜底）留证；真机手感（接缝、淡化、耗电）归用户 verdict。
 
 ### 479.9 落码与验证记录（2026-11-24 本线交卷）
 
-- 落码：Core `LivingAvatar.swift`（分类器/状态机/目录裁决，纯值＋注入时钟）＋钉测 9 项；App `LivingAvatarController`（事件喂食＋nextTransitionDate 精确唤醒、不轮询）、`LivingAvatarView`（双 AVPlayerLayer 交叉淡化 0.25s、循环段 AVPlayerLooper、瞬时段单播末帧定格、全程静音、失败落静态）；接线＝AppState 持控制器＋绑定 provider、HubAvatarButton 头像盘换活面（静态路径原样保留）、ChatView followRunEvents 八处一行转译、根 scenePhase .active 喂 interaction；片段 11 段＋manifest 以 `living-avatar-manifest.json` 改名入 `App/Resources/LivingAvatar/`，构建产物实查落 .app 包根（tuist 摊平目录），加载器子目录/包根双探命中包根。
 - 验证（iPhone 17e 独立模拟器，Xcode 27.2 工具链）：Core 钉测 9/9 全绿；DEBUG 画廊 UI 测试逐状态实跑 7 帧全过（01 idle 浅色/02 干活·写/03 干活·通用/04 完成/05 卡住静态兜底/06 深色睡着静态/07 深色醒来），帧图逐张目验为真片段画面（非黑屏/非兜底误报），存 Mac ~/build/livingavatar-shots2/。工具链注记：Xcode 26.6 下基线测试文件 LibraryListStoreC4Tests 的 Sendable 诊断成 error 阻断整靶编译（与本线改动无关、git 对账未触该面），27.2 下同套全过——后续组版跑测请用 27.2 或先处置该基线项。
 - 首跑实证两条（已修并复跑绿）：①绑定 provider 若晚于首帧裁决装配，idle 首帧误落静态兜底——画廊改创建期装配、呈现面 onAppear 只管状态重算与唤醒重排，裁决随状态发布与宿主重渲重跑；②画廊醒来按钮先抬睡眠阈值会让机器先判回空闲、醒来位永不触发——喂事件与改阈值的顺序即语义，产品侧阈值恒定不涉。
 - 未验（归用户真机 verdict）：切换接缝手感、长时间循环耗电/发热、真机弱性能下交叉淡化帧率、页头小尺寸（约 40pt）下片段可辨识度。服务端 identity 读口随断桥批四入网关后改远程拉取，播放器/状态机不动（§479.3 既登记）。
+
 ## §474 身份胶囊收口（2026-11-24；用户 10:16 亲令，基线 rel-05113）
 
 缘起：用户亲令「胶囊里面的在线删了，小字改为 muse 内部的工作状态就行！现在胶囊下面还有个胶囊，你看看你内部的机制是咋样的」。参照机制（Muse，用户图证）：全 App 只有一个身份胶囊——头像＋名字＋小字，小字就是当前工作状态（如「检查运行情况」「完成诊断报告」），原地更新；后台/其他会话的活动不以悬浮胶囊压在聊天内容上，统一进中枢列表。
@@ -17558,7 +15804,7 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - 令牌：Palette 新增 hubGutter 16（中枢局部边距，pageGutter 20 全局不动）／hubTitleSize 20／hubHeroNameSize 32；avatarHubHero 85→95（全仓唯一消费点＝中枢页头）。段头单源件 HubSectionHeader（App 层）：20 semibold 主黑、无系统灰带、作段内首行呈现；可折叠带 chevron（展开 up／收起 down）。
 - 页头（AgentHubView）：大名 .title 28→32；状态行第二级整级退役（hubActivityLine 台账标题顶替删除）——活动语义只剩 AppState.liveActivityPhrase 单源（与 §474 胶囊线同源收口），无工具短语即回落 statusText 状态词，不许另起第二套状态源；状态行字档升 20 主黑。分段栏几何（48/36/22）与圆钮行结构不动，仅横边距随 hubGutter；宿主 chrome 改动仅此页头带＋模型行边距（模型行本体未动）。
 - 身份页：SoulPresentationBuilder intro 摘要化＝首个正文段（纯标题段跳过，isHeadingOnly 只认结构：ATX 节题孤行／平文节题孤行）＋气质摘要，其余人设段落撤出本页（全文在 SOUL 卡详情与编辑面读 soulDocument.content 原文、零丢失）；内部注记过滤 strippingInternalNotes 留提炼出口（括号组含 ISO 日期或「共用一份」字样整组剥除、正文不动）。字档：简介／风格正文 .callout 16（pitch ≈22.2→≈20 靠字号档实现）、「风格」标签 .footnote＋inkMuted；横边距 16。编辑钮 44 与双卡 163 不动（偏离登记续存）。
-- 审核页：授权清单＋审批记录合并单段「审核记录」，三源（授权／决定账／就地结果行）时间倒序混排、无时刻者沉底保持原序；就地行与决定账同 id 只留账本行（单源）。行三级全人话：标题 20 semibold（授权走新映射 HubAuditText——子系统 memory/skills × 来源 foreground/background_review/assistant_tool/oneday_app 全集中文、未知回落通用类别词、英文原文不上列表；exec 标题＝命令模式键；已决走 ApprovalHeadline 单源头条）、说明 16 次级灰（授权一句人话；已决走 previewLine，头条已内嵌预览不重复、英文运维串宁缺勿漏）、元信息 15 三级灰（授权「始终允许 · 命令授权/写闸规则 · 相对时间」／裁决「已批准/已按规则放行/已驳回 · 相对时间」，相对时间统一 ApprovalTimeText）。行左改无底盘 20pt 字形（待批行同制式）；exec 撤销钮保留。待批段保留置于记录段上方（偏离登记续存）。
+- 审核页分开显示会话内工具审批、已处理记录与平台配对。同一请求的响应应更新原记录。详见 §87。
 - 任务页：页首「正在进行」段整行退役（计数文案＋蓝色 ⊕ 新建菜单；迟滞注脚降为独立弱提示行保留，鲜度信号不丢）；段制＝预定任务＋按天两类，段头统一 HubSectionHeader＋均可折叠（预定任务默认收起、按天默认展开）。台账按会话聚合（LedgerBoard.sessionGroups：同 sessionId 合一行、代表＝startedAt 最大＋lastSeq 次序、无 sessionId 不强并；段内聚合、跨日不并）。行形态：圆盘 44（类别 pastel 底＋ink 字形——参照深彩底白字形与自家浅 pastel 令牌冲突，字形色随令牌走、差异在此登记）＋标题 20 semibold＋副题人话摘要（[共 N 次运行 ·] 状态词 [· 已运行/已等 时长] [· 工具调用 N 次]，全为台账真字段、不编造步文）＋右列单行 HH:MM（LedgerClock 单源；终态取结束时刻、活跃态取开始时刻）；「最后确认」标龄注撤出列表（归 §475 工作详情面）；LedgerBoard.rowParts 单源未动、详情面照旧消费。
 - 测试：新增 HubAuditTextTests 7 法、LedgerSessionGroupsTests 4 法；HubSoulTests 改判 3 处（摘要化新口径、本体保留断言移至提炼层验）＋新增 2 法（摘要封顶／注记过滤）。实跑（iPhone Air 独立模拟器＋dd-hubcopy，未占共享测试通道、未 kick）：13 套全绿——Core：HubSoul／HubAuditText／LedgerSessionGroups／LedgerRowParts／LedgerModels／HubSegmentRegistry／HubCron／SoulSaveVerification／ApprovalCopy；App：HubSegmentsConsolidation／HubActivity449／SessionLedgerApp／SessionLedgerPackage2／SessionLedgerTailClose。首轮 HubSoul 2 红（摘要误取纯标题段）定因后以 isHeadingOnly 修复、复跑全过。
 - 截图对位（演示模式探针帧，iPhone Air）：审核页数据帧全项对位（段头 20 semibold 主黑无灰带、待批行无底盘字形、已决行三级人话实样、左缘 16 量测合）；页头三帧共验（头像 95 令牌／大名 32／状态行 20 主黑／选择模型行在位／分段栏几何未动）。工作页演示模式无台账登录、身份页无 SOUL 载荷，两页数据行形态由单测覆盖，真数据帧对位归组版后真机门。
@@ -17681,12 +15927,12 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 一件：全 App HIG 合规审计 P1-03——Haptics.error() 57 处落点密度与宪法映射不符（宪法与 HIG 三类生成器逐项对得上、病在落点分拣），逐处按「用户是否真感知到失败」全量分拣落码。
 
 - **分拣口径**：error 只给「用户主动动作＋失败当场呈现（notice／失败行／条目标记）」的真失败；「已发出／已执行但结果未确认」归 warning（表 D 本义）；用户感知不到的失败降不震；同事件多落点非互斥才合并。
-- **三档计数**：保留 56／改判 warning 1／降不震 0／合并 0。合并为 0 的依据：同事件多落点簇（听写起管道 389/394/408、扫码认领 476/482、改名链、提交泵）逐簇核为互斥分支，单次事件至多震一次，无连带双响可并。逐处明细（57 行，文件:基线行号／场景／判定）见附表 ~/workspace/oneday-design-review/hig-p103-haptics-sort-table-20261124.md。
 - **唯一改判**：FileOpenView.swift:733 performRename 校验支——改名链已走完、回读没能确认新文件落定（原文件保持不变），属「结果未确认」而非真失败，error→warning，与删除未生效等同类落点同档；同函数请求抛错的真失败在 catch 支（基线 777）仍归 error。改名链其余三支（名不合法 662／同名冲突 702／文件太大 709）均为当场拦截的真失败、保留 error。
 - **落码三件**：FileOpenView 733 支改判＋注释；Haptics.swift 头注立规（error 只给真失败、未确认一律 warning 或无触感）；HapticsMatrixTests 改钉 error 57→56、warning 7→8 并写入分拣与合并对账注记。
 - **§487 合并对账**：§487（feat/brief-editor-top-panel）分支上 error 为 58（简报编辑器 save 失败新接一落点，该线自记 57→58）；本线基数 57（rel-05115）。两线组版合并后 error 应为 56＋1＝57、warning 8——组版时以合并树（并集）实数为准再对账、改钉随合并树走。
 - **测试**（专属模拟器 HapticsPhone483 直跑、未占共享通道、未 kick；Xcode 27.2）：受影响 6 套共 40 项全过、0 败、TEST SUCCEEDED——HapticsMatrixTests 4／FilePreviewSingleTrackStructureTests 4／DemoFileLibraryTests 5／FileOpenFailureTests 5／FileOpenRouteTests 16／FileRenamePlanTests 6（xcresult Test-Haptics483）。注记：本线首轮跑测曾因新 worktree 未 `tuist install` 而 generate 失败（workspace 不存在、exit 66），补 install 后 generate 与整跑全过，非代码问题。
 - **真机门（归用户 verdict）**：改名回读未确认场景下触感由 error 档变 warning 档（震感变轻一档）；其余 56 处无行为变化。
+
 ## §489 HIG 合规批 A·全局小改四项（2026-11-24；基线 rel-05115 @ccb6a20，分支 feat/hig-batch-a）
 
 审计正本 oneday-design-review/hig-compliance-audit-20261124.md 批 A 四项逐项落码；新钉测 HigBatchA483Tests 4/4，受影响套件全绿（IdeaDetailSheetDetents 2/2、AppIconBitmap 2/2、FeedDiscussQuoteApp 6/6、FeedBoard 全套、DeliverableIconStyle＋MotionGate 13/13），整树 build-for-testing 两轮 SUCCEEDED（Xcode 27.2、独立模拟器 HigAPhone、未占共享通道）。
@@ -17770,20 +16016,9 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - 相关套件终验 75 项全绿、0 红（SettingsCatalogTests/SettingsRegistryTests/HermesAdvancedModelsTests/HubAuditTextTests/SettingsRouteInboxStructureTests/OBBundleStructureTests/NotificationTierStructureTests，删探针后复跑）。
 - 入口零丢失对账表（旧入口→新入口＋可达证据）见交付审计档。
 
-## §494 流式呈现修复（2026-11-24；分支 feat/streaming-presentation，基线 rel-05116 @278f13d）
+## §494 流式回复结束时保持位置
 
-用户 10:47 亲报「回复整条一次性出现、无流式感」；定因正本 streaming-alignment-20261124.md：增量断在呈现——服务端两面都在发增量、App 已订阅已解析，但 §407/§409 把发布层拆掉后正文只在落定整条上屏。主线拍板渲染器走 (b) 重建 §247 块级口径（不复活 StreamingText 逐词元件）；逐词淡入不做（2026-11-19 用户已裁），只抄限流/追赶机制；服务端零改动。
-
-- **发布门（Core 新件 StreamingPublishGate）**：装配器旁挂、只读其 mergedFullText、不改累积语义。节流抄 Telegram 官方批处理口径「每 N 字符或每 M 秒、先到为准」：N=80 字（且距上拍 ≥50ms＝渲染 ≤20Hz 下限）／M=90ms 双触发；首拍直发（首字延迟 ≤1 拍）；单拍步进上限 120 字（突发积压按拍追赶、不整段瞬现，回放补发由 flush 全量直发＝验收明示例外）；flush 在封段拍／终态拍／断流落盘前三点调用。不变量：已发布快照恒为累积全文的字符前缀、序列单调生长，flush 后与装配器 mergedFullText 逐字一致（落定对账同源）；非追加形态（改写）整门自重置重发。时刻由调用方注入、判定纯函数化。
-- **块切分簇重建（StreamingBlockProduct.swift）**：StreamingBlockKind／StreamingBlock／StreamingBlockSegmenter 按 §247 原版（1bb9a385^）复原——分类、规范源重构、闭合前缀（代码块补闭合围栏）、尾块口径逐项同原版。两处差异登记：①解析源改现行 MarkdownParser.parse（§417 树解析＋解析备忘），旧 parseWithRanges 孤岛不复活；②§348 追加链增量不重建（树解析自带全文备忘＋切分自带备忘，单拍成本由发布门 ≤20Hz 封顶）。块产物身份／组合账随产物通道退役不重建（行高走合成器单源，见下）。
-- **接线（ChatView）**：driveRun 新发轮武装（streamPresentationArmed）＋50ms 发布心跳 Task（与本轮同生共死，工具间隙排空积压）；followRunEvents 的 delta 分支在 streamAssembler.offer 同点 offerStreamPublish；sealStreamSegment 封段成功同点 flush；terminal 与流结束未见终态两拍 flush。finishRunPresentation 全出口整清发布态（resetStreamPresentation）。**恢复轮不武装**：resumeActiveRun 半截条目已在屏，再挂直播行必双份——恢复轮维持占位行＋半截条目现状（与 §293 旧制差异在此登记）；同理半截落盘后（livePartialEntryIDs 非空）本轮直播行抑制、由落盘条目接管呈现。§451 发送机制／drain 链／落定对账（serverRowID 锚、SettledRunTurn 来源序）一字未动；chatScaffold 根链未加任何视图修饰层。
-- **直播行（nativeRows 原位换）**：首个发布快照到达后占位行换直播正文行，键＝StreamingRowIdentity 流式行键（账本 userEntryID 派生，与 applySettledTurn 落定登记同源同值；账本缺位回落线程键）——落定条目同键建行、承载侧原位 reconfigure＝落定不换装。行高＝逐块估算（StreamingLiveText.estimatedHeight：闭合块逐块查合成器 markdownHeight、块源冻结备忘恒命中，单拍新增成本只剩尾块；间隙同呈现两级口径）＋bubblePaddingV×2，heightIsProvisional=true 走布局量实回填（§247 估算起步＋量实覆盖）。跟随沿现行贴底意图门（上滑不拽底、回底钮不动）。
-- **呈现（StreamingLiveText 新件）**：助手泡（不传 menuEntry＝流式泡形态，与落定泡同几何）内闭合块逐块 MarkdownText（块序为 SwiftUI 身份、输入串冻结不重排）＋尾块 MarkdownText 轻成形（解析层半截口径保任意中间态渲染确定：未闭合围栏续渲成代码块、半截表格不成表）；段距两级口径照 §247/台账 185（散文相邻 paragraphSpacing、其余 spacingSM，VStack 零距＋逐块底衬，无尾块时末块底衬归零）。
-- **开关复活**：gen4（chat.streaming.gen4）接回直播行总闸——关＝回 §407 占位行旧形态（天然回滚路）；typewriter（chat.streaming.typewriter）接回 StreamingEntrance 入场计划——首批直显、其余批次尾块整块单次轻渐显（opacity 0.45→1、0.18s easeOut；块级粒度下的「整批单次」，与逐词淡入的界线在此登记）、Reduce Motion 优先恒直显。两枚开关自此脱离僵尸态。
-- **钉测**：Core 新增/复原 20 法——StreamingBlockProductTests 10（分类／规范源／尾块与闭合前缀／追加生长闭合块冻结／表格成形只动尾块／闭合前缀往返／备忘差分等价／开关缺省／落定映射首占／入场计划）＋StreamingPublishGateTests 10（首拍直发／双触发与渲染下限／步进上限追赶／前缀单调＋flush 与装配器逐字一致／断流 restore 回放拼接／重挂前缀保持／非追加自重置）。App 新增 StreamingPresentation485Tests 7（接线结构钉：delta 同点喂门／三拍 flush／行集直播优先／直播行四守卫与高口径／收尾整清／武装与心跳／呈现只走块切分）。
-- **实跑**（独立模拟器 StreamingPhone＋dd-streaming，Xcode 27.2，未占共享测试通道、未 kick）：Core 5 套全绿（新 20 法＋StreamSegmentAssembler／StreamingAssemblyFidelity／RunTurn 存量）；App 相关 15 套中 10 套全绿（简化模型／落定交换／§451 发送／队列发送／预排版／根链结构／滞后喂入／落定域／失败保留／离线可靠性＋新接线钉 7/7、两轮复跑同绿）。余 5 套（ChatNativeListAssembly／R2／R3／R4／ChatNativeFollowSource）共 15 红——**同模拟器在 pristine rel-05116 基线树复跑，红项集合逐项全同**，定性为该新模拟器环境既有红、非本线回归（116 发布集在发布模拟器上为绿；组版整跑时以发布通道复核为准）。
-- **边界**：Exyte 面不在本包（数据面共用 followRunEvents／装配器／发布门，呈现投影后行，沿定因报告与 W 线的先后建议）；服务端零改动（cadence 平滑二期可选不在本包）；演示模式同走 driveRun、直播行同武装。
-- **真机门（归用户 verdict）**：①长回复逐块长出观感（首字快、生长平滑、无整段瞬现、≥2000 字无 >300ms 冻结，工具间隙除外）；②流式中上滑 ≥1 屏不被拽底、回底钮点后恢复跟随；③落定无跳变无重绘闪（同键换装、段距不涨落、落定正文与直播末帧逐字一致）；④停止生成后已上屏文本保留、走既有半截链不丢字不重复；⑤gen4 关＝占位行旧形态、开＝流式恢复，两态落定无差异；⑥typewriter 开/关与 Reduce Motion 下尾块渐显观感（过强/发虚时关开关即退）；⑦思考/工具轮次间直播行与工具卡/胶囊活动短语的衔接观感；⑧断网恢复后回放补发整段直显（明示例外形态）观感可接受。
+生成阶段和结束阶段使用稳定的行标识。最终回执到达时保留已显示的内容和滚动位置，避免整条气泡再次出现或重复滚动。见[分段与思考](spec/03-segmentation.md)。
 
 ## §495 0.50.119 组版（2026-11-24；基线 rel-05118 @8167fa2c）
 
@@ -17794,7 +16029,7 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - **发布集对账**：自 118 发布 bundle（results/Test-OneDayApp-rel05118.xcresult＋Test-UI-rel05118.xcresult）以 xcresulttool 提取全限定名——单元 188 套/1510 项、UI 6 套/13 项，与 §492 记账闭合。流式新增逐项：Core 新套 StreamingBlockProductTests 10 项＋StreamingPublishGateTests 10 项、App 新钉 StreamingPresentation485Tests 7 项，合计 +27；119 发布集＝单元 191 套/1537 项＋UI 13 项。整跑实测 1537 项精确命中、逐套对 118 零掉套、恰 +27。
 - **整跑结果**：单元 1536 过／1 红——唯一红 MarkdownEngineDifferentialTests/testPerformanceGate（#13 性能门，整树老红、逐版同红已裁可接受）。118 全跑曾红的改钉六套（ChatSwapStep4/4b/4c/4d/5＋ThemeAlign431Tests）在合并树全绿，改钉持稳。UI 全跑 10 过／2 跳／1 红：TopBarSingleActionTapTests/testTopBarSingleActionDispatch（GAP-L@(125,99) fired=sheet、expect=none；单测耗时 185.6s、UI 整腿 411s，时值多线满载、通道 kick 期现 fork 资源不足）——隔离复跑（克隆标准模拟器 Rel119TopBarPhone＋独立 DerivedData 直跑，未占共享通道）**TEST SUCCEEDED**，判满载絮乱间歇红、非本版回归（先例：字号收编满载隔离复跑绿、TopBarHitIntermittent）；UI 有效口径 11 过／0 红／2 跳，与 118 同形。名单外新红为零。
 - **IPA**：OneDay-0.50.119-247.ipa，28,036,365 字节，md5 3ab7ef4e1d15d6463a10ce622ea06c11（Mac 与 VM 副本双边一致）；unzip 直验主 App 本体 plist 三值 0.50.119／247／site.didichou.oneday。Release 构建 dd-05119-release、CODE_SIGNING_ALLOWED=NO、BUILD SUCCEEDED。
-- **真机门（归用户 verdict）**：§494 八项——①长回复逐块长出观感（≥2000 字无 >300ms 冻结）；②流式中上滑不拽底；③落定无跳变、与直播末帧逐字一致；④停止后文本保留；⑤gen4 开/关两态；⑥typewriter 尾块渐显观感；⑦思考/工具轮衔接；⑧断网回放整段直显可接受。
+- 流式验收项见 §494。检查长回复更新、上翻后阅读、停止后内容保留和最终气泡的位置。
 ## §496 设置目标树落码·App 侧（2026-11-24）
 
 出处＝`oneday-design-review/settings-ia-restructure-20261124.md` §4.3（用户 2026-11-24 15:49 拍板「照这棵树落码」）。分支 feat/settings-tree-fix（基线 rel-05118）。
@@ -18007,7 +16242,7 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 - **背景一期**：ChatBackgroundStyle 3→9 档（存量三档 rawValue 不动、老用户零漂移）：跟随主题／微信灰 #EDEDED（暗沿雾灰暗值）／浅灰 #F4F4F4（ChatGPT 取样、暗沿石板暗值）／点阵·网格·斜纹三图案（新立 ChatBackgroundSurface 单源呈现面：底色走 chatBackground 现读＋主墨 4% 低对比叠绘——纹理对底对比 ≤1.15 口径；间距定死 点阵 22pt r1.2 错格／网格 26pt／斜纹 14pt，线宽 0.75）。聊天页背景层与外观预览共用此面。**相册自定义图片列二期缺件**（本节明示，不假装全件）。
 - **外观页重构（TG 骨架）**：序＝实时预览→主题卡片列→聊天背景→强调色→文字大小→气泡圆角→虚拟形象大小→模式。预览整卡重做（旧空形状＋写死 Palette.pageBG 底废弃）：直接渲染实时读口——ChatBackgroundSurface 打底、用户泡带真字（Palette.userBubbleFill/userBubbleText）、AI 全宽卡带真字＋引用块（强调竖线＋次级字）、头像名签读档案、字阶读文字档；改任一设置预览与真实聊天同刻同变（无副本）。主题列改卡片（缩略场景＝该款背景＋泡条＋卡条三值实渲＋款名；默认款不再用头像图混格）。「气泡样式」假名行取消、行名改「气泡圆角」（键/枚举不动）。Menu 行收编共用件 menuRowLabel（背景/文字/圆角/形象四行同式；DisclosureChevron 全仓计数钉 44→45 随合法新增改钉）。
 - **文字大小**：新设 ChatTextSizeTier 五档（跟随系统/小/标准/大/特大）＋键 chatTextSize；映射单源 ChatTextSizeTier.fixedDynamicTypeSize（标准＝.large 即系统默认正文档）。ChatView：环境读改名 systemDynamicTypeSize＋同名计算属性收口（档位优先），六消费点（量测喂入/行高合成/行样式键/facets 等）零改动同读；nativeListSurface 施 .dynamicTypeSize 环境覆盖（chatScaffold 根链未动）。辖区只限聊天面与其量测链＋外观预览。
-- **回复呈现整节退役**：外观页删节＋两 AppStorage 写口；ChatView 删 gen4/typewriter 两读口——直播行恒走块级增量（guard 去 gen4 条）、入场计划恒传 typewriterEnabled: true（Reduce Motion 仍在计划层恒压过）；Core 删 ChatStreamingFeature 整件（含死读口 isIncrementalEnabled）；键 chat.streaming.gen4/typewriter 本体保留不读（存量惰性，同 188 退役键先例）；StreamingTypewriterFeature 只留键名档案（退役元件 StreamingText 仍引其键名、字面量单源不破）。区脚假文案「回到逐词出现」随节删净。**反应两开关迁家**：新设叶子页「互动」ReactionSettingsView（目录条目 interaction 归偏好组、置通知后）——一叶子一关切的现行 IA 下，语音页是朗读语义不收、行为类偏好自立页；两键/能力位门控（SelfReactionsSettingsRowPolicy）/.task 刷新/区脚语义逐字随迁。**语言迁家**：新设叶子页「语言」LanguageSettingsView（目录条目 language 紧随外观），四勾选行＋区脚＋selection 触点整段随迁，键与根层消费链一字不动。目录连带：条目 30→32、偏好组 5→7 行（序 appearance/language/voice/notifications/interaction/connectors/devicePermissions）、外观条目摘要摘「与语言」；SettingsRoute＋SettingsView 路由＋图标（globe/face.smiling）同落。
+- 流式呈现见 §494。**反应两开关迁家**：新设叶子页「互动」ReactionSettingsView（目录条目 interaction 归偏好组、置通知后）——一叶子一关切的现行 IA 下，语音页是朗读语义不收、行为类偏好自立页；两键/能力位门控（SelfReactionsSettingsRowPolicy）/.task 刷新/区脚语义逐字随迁。**语言迁家**：新设叶子页「语言」LanguageSettingsView（目录条目 language 紧随外观），四勾选行＋区脚＋selection 触点整段随迁，键与根层消费链一字不动。目录连带：条目 30→32、偏好组 5→7 行（序 appearance/language/voice/notifications/interaction/connectors/devicePermissions）、外观条目摘要摘「与语言」；SettingsRoute＋SettingsView 路由＋图标（globe/face.smiling）同落。
 - **测试**：改钉逐项归因（皆已批准重构致锚点过期）——ChatThemeTests 注册表 8→9、§431 采样表＋wechat、闸⑥改对自家卡面（见整包条实算）；SettingsCatalogTests 计数/序/覆盖集/索引；StreamingBlockProductTests 开关用例改退役钉（入场计划三路裁定）；StreamingTokenScopeTests 打字开关落位用例改退役钉；OBBundleStructureTests personalizationSection→两节名＋背景单源面断言；ThemeAlign431Tests 触点集更新（语言触点迁新页另立用例）＋DisclosureChevron 计数 44→45；RenderMeasureTests 助手面浅值 #EEEEF0→#E9EAEC；ChatNativeRowHeightFittingTests 文宽改读新单源。新钉：ChatThemeTests 闸⑨（卡字 ≥4.5 双档、卡/自家背景 ∈[1.10,1.60]，实算字/卡 13.94–17.80、卡/背景 1.17–1.51）、整包定值钉、新键持久化/图案映射/预设盘逐值；ThemePackage503Tests 新套 5 项（全宽卡形态/文宽单源/预览同源/两页迁家/文字接线，源装配式）。
 - **验收**：主工程 BUILD SUCCEEDED（Xcode 27.2、dd-themepkg）。相关 10 套先行直跑全绿（Core 70 项＋App 34 项，含新闸⑨与新套；ThemeAlign431 计数钉首跑红 1、改钉后复绿）。整跑（独立模拟器＋独立 DerivedData、未动共享通道）：单元两 bundle 终判除 3 项整树老红（#13 Markdown 性能门／LibraryOrdering／BasicsStopgap——皆双证基线同红名单）外全过；TextPipelineRunLayerTests 一项满载首试红、隔离复跑绿（间歇红口径、非本包面）。UI 全量 39 项 6 红、逐项归因：KeyboardTapDismissMatrix／LongPressPresentation440／SmokeGate 列表引擎翻开关 3 项在 rel-05122 基线树同设备（iPhone 17 Pro）同点同红＝存量红；SmokeGate 回底箭头／回退构造首帧／深色主题头像 3 项换舰队标准设备后在本支通过（首跑误用 iPhone Air＋机器满载 36 的双重污染、非回归）。其余 UI 皆过/跳、与基线同形。
 - **帧证据**（demo 探针临时件 ThemeFrameProbeUITests、跑后删不入仓；iPhone 17 Pro 402pt 宽、PIL 像素量测）：①默认聊天帧——AI 卡 #E9EAEC 最长同色游程左缘 **20.0pt**／右缘 **382.0pt**（＝pageGutter 双侧精确定版值、全宽卡成立）；用户泡 #C8E7FF 游程右缘 381pt。②微信主题聊天帧——用户泡 #95EC69 游程几何与默认帧逐值相同（173.7→381pt）、AI 卡 #FFFFFF 游程 ≈20→382（±2pt 容差带、与近白底 #FCFCFC 相邻的边缘融合所致）；背景保持 standard 档 #FCFCFC（主题整包背景须选「跟随主题」才消费、默认零漂移口径实证）。③外观默认预览帧——预览内 AI 卡 #E9EAEC 游程 44→358pt、用户泡 #C8E7FF 在位（预览与聊天同色同源）。④微信＋点阵预览帧——预览用户泡 #95EC69 游程与默认预览逐值同位（预览跟随主题）；点阵区采样近 #F2F2F2 像素占比 **0.96%** ≈ 理论覆盖率 π·1.2²/22²＝0.93%（图案真绘、对比守约）。⑤特大文字档聊天帧——同一种子用户泡簇高 48.3→52.3pt，扣卡内距 26 后行高 22.3→26.3pt（＝body 字阶 .large→.xLarge 的行高实值、字阶覆盖量测≡排版实证）。
@@ -18026,7 +16261,4 @@ TG 出处（ChatMessageInteractiveFileNode.updateStatus/progressPressed）：未
 
 ## §511 假动作横扫线B（2026-12-12，分支 phase2-canonical-20261211）
 
-- **discuss/点子真派活（扫查 1.1/1.2/4.3）**：插件 discuss/run 只回 canonical 意图（text＋submission_id，session_id 恒 null，不再虚构 `oneday-feed-{id}`）；客户端 NativeDispatchService 复用发送主链 canonical 段——真建 canonical 会话（session.create）→ prompt.submit（意图 submission_id 幂等）→ 受理后才落线程/条目/run 账本，消费环据账驱动回复。明确拒绝不建空线程、如实报错；受理未知条目待发停泊真会话、泵同键续投。点子 built 只在受理后由客户端 PATCH 确认（status=built＋task_id=native-session:真会话），插件 intent 时不再先标 built。存量虚构绑定在派活/发送两路改绑真会话。
-- **设备同步假面整删（1.4）**：DeviceBridgeClient 全桩＋假成功回执的同步面整删——DeviceSyncViews/DeviceSyncStore/DeviceChangeWatcher、桥 sync* 方法、EventKit 同步读法、Core 同步类型（只留数据集名册＋权限映射）、总览删副本确认与健康假行、日历/提醒详情同步段。设备数据现读现回（插件 device lease＋本机上下文），状态头统一授权区＋通道状态区。授权卡续办的补同步口随删。
-- **审核格改真（2.1/3.2/1.5/1.6 部分）**：硬编码 approvalsReadbackOK 与恒空 grants 旗标整删，审核格改锚格（内容＝本机 run 账本待批/已决＋官方 /api/pairing，恒真源）；/v1/approvals 活调与 apiKey "demo" 整删（协议/实现/demo/测试替身全清），裁决只走 canonical approval.respond；grants 面整删（AgentHubStore grants 段、GrantsSettingsSection、listGrants/revokeGrant 全链、HubAuditText）。WriteGate 桩面与自检假探针行另批排期（呈现为诚实 unavailable/off，不撑假面）。
-- **小修同批**：连接器探活假绿改真（1.17，记忆/技能双败报失败、总览真读 /api/sessions）；监测手动档建后立即暂停、暂停失败删任务（1.13）；sendFeedDiscussSignal 空实现口整删（1.14）；Scripts/hermes-inbox 旧补丁脚本整删（3.8）。
+见[接口清单](API-SURFACE.md)。

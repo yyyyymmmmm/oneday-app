@@ -140,7 +140,7 @@ public enum PushRegistrationFailure: Equatable, Sendable {
     case serverNotReady
     /// 服务端回了非 200 且非鉴权问题，或回执不认
     case serverRejected
-    /// 401/403：服务端不认这把登录密钥
+    /// 服务端拒绝当前登录凭据（401/403）。
     case unauthorizedByServer
     /// 传输层失败（detail 已是人话层文案）
     case network(String)
@@ -363,6 +363,7 @@ public enum PushNotificationRoute: Equatable, Sendable {
     case session(sessionID: String)
     case feedPost(id: String)
     case feedHome
+    case messages
     case none
 }
 
@@ -409,7 +410,8 @@ public enum PushNotificationRouteResolver {
                 }
                 return .none
             default:
-                return .none
+                // An explicit open_session / open_feed action takes precedence.
+                return kind == "feedback_reply" || kind == "push" ? .messages : .none
             }
         }
     }

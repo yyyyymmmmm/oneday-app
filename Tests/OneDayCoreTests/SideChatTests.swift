@@ -90,20 +90,6 @@ final class SideChatTests: XCTestCase {
         XCTAssertFalse(SideChatArchive.isArchived(serverSessionID: "s8", archivedKeys: keys))
     }
 
-    // MARK: 通知交给顶栏铃铛，聊天流不再重复显示
-
-    func testNotificationsStayOutOfMainAndSideChat() {
-        let unread = OverviewNotification(
-            id: "1", kind: "write_gate_decision",
-            title: "t", body: "b", createdAt: "", read: false
-        )
-        for isMainThread in [true, false] {
-            XCTAssertTrue(
-                ReportCardPolicy.cards(notifications: [unread], isMainThread: isMainThread).isEmpty
-            )
-        }
-    }
-
     // MARK: 建会话回执解码
 
     func testCreatedSessionDecodesWrappedShape() throws {

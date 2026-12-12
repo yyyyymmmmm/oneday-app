@@ -1,41 +1,25 @@
 import Foundation
 import OneDayCore
 
-/// 纯原生客户端本机上下文注入器（大厂标准单一真源 + Just-In-Time 按需索权架构）：
-/// 1. 单一权限真源：严格同时校验 `iOS 系统权限` 与 `DevicePreferences.agentCallEnabled(source)`，
-///    彻底消灭「连接器开关归死桥、聊天注入绕开关」的双账割裂。
-/// 2. Just-In-Time（用到才问，启动绝不弹窗）：聊天命中位置 / 日历 / 提醒意图且系统权限为
-///    `.notDetermined` 时，直接在当前发送链路拉起系统授权窗；用户点允许后自动打开对应真源开关并立刻附带上下文。
-/// 3. 取数走共用层 ClientDeviceDataProvider（与客户端工具执行器同一份实现与
-///    上限）：本类只管意图判定、权限门与文本组装，不再自备取数机理。
-/// 4. 分流（客户端工具协议，2026-12-02 用户亲定「优先调用、没有则注入」）：
-///    被服务端 accepted 的类目由发送链经 excluding 排除出注入——只走现调、
-///    不双发；未 accepted 的类目才落到这里注入。
+/// 只在用户明确询问本机数据、当前账号允许访问时提供当轮上下文。
 @MainActor
 enum ClientDeviceContextInjector {
-
     private static let locationKeywords: [String] = [
-        "我在哪", "在哪儿", "在哪里", "在哪个", "哪座城市", "哪个城市", "城市", "位置", "坐标",
-        "当前位置", "定位", "我的位置", "什么位置",
-        "附近", "周边", "周围", "这里", "本地", "当地", "离我", "多远", "距离",
-        "天气", "气温", "温度", "下雨", "带伞", "空气质量",
-        "路线", "导航", "怎么去", "怎么走", "地铁", "公交", "打车", "停车", "加油", "充电",
-        "吃什么", "吃饭", "餐厅", "饭店", "美食", "好吃", "午饭", "晚饭", "早餐", "宵夜",
-        "火锅", "烧烤", "咖啡", "奶茶", "外卖", "超市", "商场", "酒店", "景点", "医院", "药店",
-        "where am i", "nearby", "weather", "my location", "current location", "restaurant", "location",
+        "我在哪", "我现在在哪", "我的位置", "当前位置", "我的坐标", "我的定位", "我所在",
+        "附近", "离我", "我这里的天气", "本地天气", "周边美食", "从我这里",
+        "where am i", "nearby", "near me", "my location", "current location",
     ]
 
     private static let calendarKeywords: [String] = [
-        "日程", "日历", "安排", "会议", "开会", "行程",
-        "今天有什么", "明天有什么", "后天有什么", "这周有什么", "本周", "下周",
-        "有空", "空吗", "忙吗", "几点开会",
-        "schedule", "calendar", "meeting", "meetings",
+        "我的日程", "我的日历", "查日历", "查一下日历", "查看日程", "查日程", "我的行程",
+        "我有空吗", "几点开会", "什么时候开会", "我今天忙吗",
+        "my schedule", "my calendar", "my meeting", "my next appointment",
     ]
 
     private static let reminderKeywords: [String] = [
-        "待办", "提醒", "清单", "没做完", "未完成", "过期",
-        "要做什么", "要做啥", "忘了吗", "提醒事项",
-        "todo", "to-do", "reminder", "reminders",
+        "我的待办", "我的提醒", "查待办", "查看待办", "待办有哪些", "有哪些待办",
+        "未完成的提醒", "过期的提醒", "查看提醒事项", "查提醒事项",
+        "my todo", "my to-do", "my reminder",
     ]
 
     struct Intent: Sendable {
@@ -61,19 +45,8 @@ enum ClientDeviceContextInjector {
         let deniedPermissionHint: String?
     }
 
-    /// 单一权限真源判定（Opt-out 原则）：系统权限已授权时，除非用户在 App 内显式关闭过开关，
-    /// 否则默认放行，彻底避免「iOS 设置里已授权定位但 AI 依然不知道位置」。
-    private static func userDisabled(_ source: DeviceSourceID) -> Bool {
-        DevicePreferences.hasExplicitAgentCallPreference(source) && !DevicePreferences.agentCallEnabled(source)
-    }
-
     static func isAllowedBySingleTruth(_ source: DeviceSourceID) -> Bool {
-        let sysState = systemState(for: source)
-        guard sysState.isUsable else { return false }
-        if DevicePreferences.hasExplicitAgentCallPreference(source) {
-            return DevicePreferences.agentCallEnabled(source)
-        }
-        return true
+        DevicePreferences.agentCallEnabled(source) && systemState(for: source).isUsable
     }
 
     static func systemState(for source: DeviceSourceID) -> DevicePermissionState {
@@ -81,64 +54,32 @@ enum ClientDeviceContextInjector {
         case .location: return LocationEngine.systemState()
         case .calendar: return DevicePermissions.calendarState()
         case .reminders: return DevicePermissions.remindersState()
-        default: return DevicePermissions.currentStates()[source] ?? .notDetermined
         }
     }
 
-    /// 供「定位详情页」或前台预热回写已解析的真实位置，切回聊天后 0ms 瞬用
-    /// （缓存本体在共用取数层，本口只转发）
-    static func recordResolvedLocation(
-        placeName: String?,
-        address: String?,
-        latitude: Double?,
-        longitude: Double?,
-        at date: Date = Date()
-    ) {
-        ClientDeviceDataProvider.recordResolvedLocation(
-            placeName: placeName, address: address,
-            latitude: latitude, longitude: longitude, at: date
-        )
-    }
-
-    /// 静默预热位置缓存（仅当单一真源已放行时触发，绝不在未授权时弹窗）
-    static func warmLocationCacheIfAuthorized() {
-        guard isAllowedBySingleTruth(.location) else { return }
-        ClientDeviceDataProvider.warmLocationCache()
-    }
-
-    static var latestCachedLocationSummary: String? {
-        ClientDeviceDataProvider.latestCachedLocationLabel
-    }
-
-    /// 按需索权共用口（注入器与客户端工具执行器同
-    /// 一条 JIT 纪律）：系统权限未决定时才发那一次
-    /// 请求，获准后同步打开单一真源开关；已决定
-    /// （含已拒绝/受限）绝不重走异步请求、只回读
-    /// 现状态。返回索权后的系统状态
+    /// 只对用户已明确开启、系统尚未决定的权限请求授权。
     static func requestAccessIfUndetermined(
         for source: DeviceSourceID,
         sessionController: DeviceSessionController? = nil
     ) async -> DevicePermissionState {
-        var state = systemState(for: source)
-        guard state == .notDetermined else { return state }
+        let state = systemState(for: source)
+        guard state == .notDetermined, DevicePreferences.agentCallEnabled(source) else { return state }
         if let sessionController {
             await sessionController.requestAccess(for: source)
         } else {
             await requestDirectSystemAccess(for: source)
         }
-        state = systemState(for: source)
-        if state.isUsable {
-            DevicePreferences.setAgentCallEnabled(source, true)
-            sessionController?.setAgentCallEnabled(source, true)
-        }
-        return state
+        return systemState(for: source)
     }
 
     static func detectIntent(in text: String) -> Intent {
         let lower = text.lowercased()
         let wantsLocation = locationKeywords.contains { lower.contains($0) }
+        let asksAboutDay = ["今天", "明天", "后天", "这周", "下周", "本周"].contains { lower.contains($0) }
         let wantsCalendar = calendarKeywords.contains { lower.contains($0) }
+            || (asksAboutDay && ["日程", "有什么安排", "有会议吗", "有空吗", "有会吗", "行程"].contains { lower.contains($0) })
         let wantsReminders = reminderKeywords.contains { lower.contains($0) }
+            || (asksAboutDay && ["待办", "有什么提醒", "哪些提醒"].contains { lower.contains($0) })
         return Intent(
             location: wantsLocation,
             calendar: wantsCalendar,
@@ -146,60 +87,41 @@ enum ClientDeviceContextInjector {
         )
     }
 
-    /// 快速判定本次发送是否需要走异步链路（包括：已授权读取 OR 首次按需 JIT 弹窗索权）。
-    /// excluding＝本轮已被服务端 accepted 的类目（走现调、不注入）：判定与组装
-    /// 同步排除，不许 accepted 后仍附带注入（优先调用口径）
+    private static func requestedSources(
+        for text: String, excluding: Set<DeviceSourceID>
+    ) -> [DeviceSourceID] {
+        let intent = detectIntent(in: text)
+        let sources: [DeviceSourceID?] = [
+            intent.location ? .location : nil,
+            intent.calendar ? .calendar : nil,
+            intent.reminders ? .reminders : nil
+        ]
+        return sources.compactMap { $0 }.filter {
+            !excluding.contains($0) && DevicePreferences.agentCallEnabled($0)
+        }
+    }
+
     static func needsEnrichment(
         for text: String, excluding: Set<DeviceSourceID> = []
     ) -> Bool {
-        let intent = detectIntent(in: text)
-        guard intent.any else { return false }
-        let candidates: [(Bool, DeviceSourceID)] = [
-            (intent.location, .location),
-            (intent.calendar, .calendar),
-            (intent.reminders, .reminders),
-        ]
-        for (wanted, source) in candidates
-        where wanted && !excluding.contains(source) {
-            if source == .location && userDisabled(source) { continue }
-            let state = systemState(for: source)
-            if state == .notDetermined { return true } // JIT 按需索权
-            if isAllowedBySingleTruth(source) { return true }
-            if state == .denied || state == .restricted { return true } // 温和提示去系统设置
-        }
-        return false
+        !requestedSources(for: text, excluding: excluding).isEmpty
     }
 
-    /// JIT 按需索权 + 组装本机上下文：正文恒回用户
-    /// 原话，上下文块单独经 contextBlock 交发送链走
-    /// instructions 带外通道（UI 气泡与服务端存档
-    /// 都只见原话，模型经系统提示见上下文）
     static func enrichOutgoingText(
         _ rawText: String,
         sessionController: DeviceSessionController? = nil,
         now: Date = Date(),
         excluding: Set<DeviceSourceID> = []
     ) async -> EnrichmentOutcome {
-        let intent = detectIntent(in: rawText)
-        guard intent.any else {
-            return EnrichmentOutcome(
-                outgoingText: rawText, contextBlock: nil,
-                deniedPermissionHint: nil
-            )
-        }
-
-        // 1. Just-In-Time 按需申请：仅当系统权限为 .notDetermined 时主动弹系统框，
-        // 用户允许后自动同步打开统一真源开关（DevicePreferences + DeviceSessionController），一次到位。
-        // 已被 accepted 的类目（excluding）不索权、不组装——本轮只走现调。
-        let requestedSources: [DeviceSourceID] = [
-            intent.location ? .location : nil,
-            intent.calendar ? .calendar : nil,
-            intent.reminders ? .reminders : nil,
-        ].compactMap { $0 }.filter { !excluding.contains($0) }
+        let namespace = DevicePreferences.namespace
+        let requested = requestedSources(for: rawText, excluding: excluding)
+        let empty = EnrichmentOutcome(outgoingText: rawText, contextBlock: nil, deniedPermissionHint: nil)
+        guard !requested.isEmpty else { return empty }
+        var included = Set<DeviceSourceID>()
 
         var deniedNames: [String] = []
-        for source in requestedSources {
-            if source == .location && userDisabled(source) { continue }
+        for source in requested {
+            guard namespace == DevicePreferences.namespace, !Task.isCancelled else { return empty }
             let state = await requestAccessIfUndetermined(
                 for: source, sessionController: sessionController
             )
@@ -222,18 +144,20 @@ enum ClientDeviceContextInjector {
         lines.append("当前时间：\(fmt.string(from: now))（\(tz)）")
 
         // 3. 位置（严格过单一真源；取数走共用层）
-        if intent.location && !excluding.contains(.location)
+        if requested.contains(.location) && namespace == DevicePreferences.namespace
             && isAllowedBySingleTruth(.location) {
             if let loc = await ClientDeviceDataProvider.locationData(
                 now: now
-            ) {
-                lines.append("当前位置：\(loc.label)")
+            ), let label = loc.contextLabel(at: Date()) {
+                included.insert(.location)
+                lines.append(label)
             }
         }
 
         // 4. 日历（严格过单一真源；上限与现调同口径：今起 4 天/8 条）
-        if intent.calendar && !excluding.contains(.calendar)
+        if requested.contains(.calendar) && namespace == DevicePreferences.namespace
             && isAllowedBySingleTruth(.calendar) {
+            included.insert(.calendar)
             let events = ClientDeviceDataProvider.calendarEvents(
                 daysAhead: 4, limit: 8, now: now
             )
@@ -244,7 +168,7 @@ enum ClientDeviceContextInjector {
                 evFmt.locale = Locale(identifier: "zh_CN")
                 evFmt.dateFormat = "M月d日 HH:mm"
                 let items = events.map { ev -> String in
-                    let timeStr = ev.isAllDay ? "全天" : evFmt.string(from: ev.start)
+                    let timeStr = ev.isAllDay ? ev.start.formatted(.dateTime.month().day()) + " 全天" : evFmt.string(from: ev.start)
                     if let place = ev.location, !place.isEmpty {
                         return "- \(timeStr) \(ev.title)（\(place)）"
                     }
@@ -255,11 +179,12 @@ enum ClientDeviceContextInjector {
         }
 
         // 5. 提醒事项（严格过单一真源；上限与现调同口径：未完成 8 条）
-        if intent.reminders && !excluding.contains(.reminders)
-            && isAllowedBySingleTruth(.reminders) {
-            let incomplete = await ClientDeviceDataProvider.reminders(
+        if requested.contains(.reminders) && namespace == DevicePreferences.namespace
+            && isAllowedBySingleTruth(.reminders),
+           let incomplete = try? await ClientDeviceDataProvider.reminders(
                 includeCompleted: false, limit: 8
-            )
+            ) {
+            included.insert(.reminders)
             if incomplete.isEmpty {
                 lines.append("未完成待办提醒：暂无")
             } else {
@@ -270,6 +195,8 @@ enum ClientDeviceContextInjector {
             }
         }
 
+        guard namespace == DevicePreferences.namespace, !Task.isCancelled,
+              included.allSatisfy({ isAllowedBySingleTruth($0) }) else { return empty }
         guard lines.count > 1 else {
             return EnrichmentOutcome(
                 outgoingText: rawText, contextBlock: nil,
@@ -296,13 +223,6 @@ enum ClientDeviceContextInjector {
             _ = await EventKitEngine().requestCalendarAccess()
         case .reminders:
             _ = await EventKitEngine().requestRemindersAccess()
-        default:
-            break
         }
     }
-
-    // 定位取数（缓存/上次坐标/现读三级）已整段迁
-    // 入 ClientDeviceDataProvider（与执行器共用），
-    // 本类经 provider.locationData 取标签，不再自
-    // 备机理——见 provider 文件头注
 }

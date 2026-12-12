@@ -11,7 +11,7 @@ import XCTest
 /// ③长句缠绕各行 lineFragment usedRect 的 x 原点全等
 ///    textOriginX（换行左齐的直接证据）；
 /// ④视图侧 fragment 行数与量测侧 lineCount 同源相等。
-final class ComposerGeometryTests: XCTestCase {
+@MainActor final class ComposerGeometryTests: XCTestCase {
     /// 与布局同源的文本宽：容器 402 的单行窄宽 270
     private var width: CGFloat {
         ComposerLayout.textWidth(forContainerWidth: 402)

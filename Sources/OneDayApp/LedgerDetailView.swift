@@ -22,16 +22,7 @@ import SwiftUI
 /// 一张卡——卡首（标题＋chip＋成果句）＋步骤清单
 /// ＋卡底元数据一行小字；旧概况节／工作量节／事
 /// 件时间线节并入卡内，信息一件不少、重复全删。
-/// 真步接线（274，2026-11-28 皇上真机否 271 后
-/// 的内容纠正）：步骤改接服务端线程端点（GET
-/// /ledger/threads/{id}，真步＝工具调用序列）＋
-/// 2.25.0 语义步/总结段渲染；端点拉不到或步为空
-/// 才回落 271 的 history 变迁派生（LedgerBoard.
-/// steps），现状不许倒退。
-/// 分段展开（276，服务端 2.26.0）：列表已按根条
-/// 目出（一句话一条、续接由服务端扣下），详情步
-/// 区按回执 segments 分段呈现（回合段＋委派段，
-/// 段内步名仍走 274 解析链）；无段/单段回落平铺。
+/// 详情展示本机回执的工具步骤或 Dashboard 活动事件，可按当前任务补齐会话内容。
 /// Muse Activity 点击：枢纽工作行打开大档底部面板，
 /// 本页用 chrome 区分推
 /// 页与底部弹层——弹层无「工作详情」题、右上 X。
@@ -100,7 +91,7 @@ struct LedgerDetailView: View {
             return transcript.status == .running && step.status != .running ? step : transcript
         } + sessionStepRecords.filter { byID[$0.id] != nil }
         let stopped = !current.status.isActive
-        return ordered.map { $0.displayed(afterRunStopped: stopped) }
+        return ordered.filter { $0.toolName != "_thinking" }.map { $0.displayed(afterRunStopped: stopped) }
 
     }
 
@@ -121,26 +112,31 @@ struct LedgerDetailView: View {
                 let approvals = (pending + appState.hubRecentToolDecisions)
                     .filter { $0.runID == runID && ($0.sessionID == nil || $0.sessionID == sessionTarget) }
                 if !approvals.isEmpty {
-                    Section("工具审批") {
+                    Section {
                         ForEach(approvals, id: \.runRequestKey) { record in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(record.isPending ? "需要批准" : ExecApprovalChoiceCopy.decidedLabel(for: record))
                                     .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.pageText)
                                 Text(verbatim: record.description.isEmpty ? record.command : record.description)
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .font(.footnote).foregroundStyle(DesignTokens.pageHint)
                             }
                         }
+                    } header: {
+                        Text("工具审批").foregroundStyle(DesignTokens.pageHint)
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
             if current.kind == .kanban {
-                kanbanSection
+                kanbanSection.listRowBackground(Color.clear)
             }
             if current.kind == .approval {
-                approvalSection
+                approvalSection.listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
+        .tint(DesignTokens.accent)
         .scrollContentBackground(.hidden)
         .background(DesignTokens.pageBackground)
         .navigationTitle(
@@ -242,7 +238,7 @@ struct LedgerDetailView: View {
                     // 行，补统一 IconTile
                     HStack(spacing: OneDayMetrics.spacingSM) {
                         IconTile(symbol: "checklist")
-                        Text("打开任务详情")
+                        Text("打开任务详情").foregroundStyle(DesignTokens.pageText)
                     }
                 }
             }
@@ -279,14 +275,14 @@ struct LedgerDetailView: View {
     @ViewBuilder
     private var approvalSection: some View {
         if let record = pendingRecord {
-            Section("审批记录") {
+            Section {
                 VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
                     Text(ApprovalCardCopy.question(for: record))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                     Text(ApprovalCardCopy.summaryLine(for: record))
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .lineLimit(2)
                 }
                 .padding(.vertical, OneDayMetrics.spacingXS)
@@ -301,9 +297,11 @@ struct LedgerDetailView: View {
                         goToAnchor(request)
                     }
                 }
+            } header: {
+                Text("审批记录").foregroundStyle(DesignTokens.pageHint)
             }
         } else if let decision = decidedRecord {
-            Section("审批记录") {
+            Section {
                 VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
                     HStack(spacing: OneDayMetrics.spacingS) {
                         Text(decision.decisionLabel)
@@ -313,21 +311,21 @@ struct LedgerDetailView: View {
                                     ? DesignTokens.successText
                                     : decision.isRejected
                                         ? DesignTokens.danger
-                                        : DesignTokens.secondaryText
+                                        : DesignTokens.pageHint
                             )
                         if decision.isRuleApproved {
                             Text("按规则放行")
                                 .font(.caption)
-                                .foregroundStyle(DesignTokens.secondaryText)
+                                .foregroundStyle(DesignTokens.pageHint)
                         }
                     }
                     Text(decision.headline)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .lineLimit(2)
                     Text("来源：\(decision.originText)")
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 .padding(.vertical, OneDayMetrics.spacingXS)
                 if let request = anchorRequest(
@@ -339,6 +337,8 @@ struct LedgerDetailView: View {
                         goToAnchor(request)
                     }
                 }
+            } header: {
+                Text("审批记录").foregroundStyle(DesignTokens.pageHint)
             }
         }
     }
@@ -383,14 +383,9 @@ struct LedgerDetailView: View {
         await loadSessionStepsIfNeeded(force: true)
     }
 
-    /// Muse 真源：线程真步空时，从会话 transcript 抽
-    /// 本轮工具卡（优先于 history 状态变迁）。
+    /// 仅为当前详情补齐原会话中属于该任务的工具步骤。
     private func loadSessionStepsIfNeeded(force: Bool = false) async {
         guard current.origin != "gateway_run" else { return }
-        if !force,
-           threadStepRows(serverNow: store.serverNow) != nil {
-            return
-        }
         guard let sessionID = sessionTarget
                 ?? current.sessionId,
               !sessionID.isEmpty
@@ -476,7 +471,7 @@ struct LedgerDetailView: View {
                 forToolName: card.toolName
             ).lowercased()
             return !short.hasPrefix("session_")
-                && short != "todo"
+                && short != "todo" && short != "_thinking"
         }
         // 活动步整份档案（新卡面）：与工具卡同源
         // transcript 重建，过滤口径一致
@@ -487,7 +482,7 @@ struct LedgerDetailView: View {
                 forToolName: record.toolName
             ).lowercased()
             return !short.hasPrefix("session_")
-                && short != "todo"
+                && short != "todo" && short != "_thinking"
         }
         if !item.id.hasPrefix("turn:") { await loadChildSessionSteps(mainSessionID: sessionID) }
     }
@@ -550,72 +545,10 @@ struct LedgerDetailView: View {
         }
     }
 
-    /// 页首总结段（服务端 2.25.0）：条目自带
-    /// detailSummary 优先，其次线程回执里本条目成
-    /// 员/线程级同名字段。有段时整段顶替现行一句
-    /// 话摘要——两段说同一件事不许并列；无段回
-    /// nil，页首走 LedgerBoard.detailSummary 旧口径
     private var summaryParagraph: String? {
-        if let text = current.detailSummary,
-           !text.trimmingCharacters(
-               in: .whitespacesAndNewlines
-           ).isEmpty {
-            return text
-        }
-        guard store.threadDetailItemID == item.id,
-              let detail = store.threadDetail
+        guard let text = current.detailSummary, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return LedgerThreading.detailSummary(
-            for: detail, itemID: item.id
-        )
-    }
-
-    /// 线程真步行：回执对得上本条目且步非空才有；
-    /// 转换口径在 Core LedgerBoard.threadStepRows。
-    /// nil＝无真步可用，步区走 history 回落链
-    private func threadStepRows(
-        serverNow: Double
-    ) -> [LedgerThreadStepRow]? {
-        guard store.threadDetailItemID == item.id,
-              let detail = store.threadDetail,
-              !detail.steps.isEmpty
-        else { return nil }
-        let rows = LedgerBoard.threadStepRows(
-            steps: detail.steps,
-            humanSteps: LedgerThreading.humanSteps(for: detail),
-            inProgress: detail.inProgress,
-            threadStatus: detail.status,
-            endedAt: detail.endedAt,
-            serverNow: serverNow
-        )
-        return rows.isEmpty ? nil : rows
-    }
-
-    /// 分段分组（服务端 2.26.0）：回执带 segments 且
-    /// 形状可信、段数＞1 才分组——把呈现行按段下标
-    /// 切回各段（回合/委派段分开看，与服务端「一
-    /// 句话一条、条内按回合分段」同构）；单段任务
-    /// 与旧服务端回落平铺（274 口径），不加段头噪音
-    private func groupedThreadRows(
-        _ rows: [LedgerThreadStepRow]
-    ) -> [(segment: LedgerThreadSegment,
-           rows: [LedgerThreadStepRow])]? {
-        guard store.threadDetailItemID == item.id,
-              let detail = store.threadDetail,
-              let groups = LedgerThreading.stepGroups(
-                  for: detail
-              ),
-              groups.count > 1
-        else { return nil }
-        return groups.map { group in
-            (
-                segment: group.segment,
-                rows: group.stepIndices.compactMap { idx in
-                    rows.indices.contains(idx)
-                        ? rows[idx] : nil
-                }
-            )
-        }
+        return text
     }
 
     /// 点达执行：落点落 AppState 后关枢纽回聊天格
@@ -631,14 +564,7 @@ struct LedgerDetailView: View {
 
     // MARK: - 段
 
-    /// 详情主卡（Muse 式步骤卡，2026-11-28 皇上亲
-    /// 点改造）：整页信息收进一张卡——卡首标题＋状
-    /// 态 chip＋总结段（2.25.0 detailSummary 优先，
-    /// 无段回 §475／270 的一句话摘要），中段步骤清
-    /// 单（线程端点真步优先、history 变迁派生回
-    /// 落，真实数据、无步不编），卡底把概况与工作
-    /// 量压成一行小字；旧「概况」节与「事件时间
-    /// 线」节就此并入本卡，不再分节重复
+    /// 活动详情合并展示摘要、状态和有记录的步骤。
     private var cardSection: some View {
         Section {
             Group {
@@ -675,18 +601,18 @@ struct LedgerDetailView: View {
                 statusChip
                 Text(displayTitle)
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .foregroundStyle(DesignTokens.pageText)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle = displaySubtitle {
                     Text(subtitle)
                         .font(.body)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(detailClockTime)
                     .font(.footnote)
                     .monospacedDigit()
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
                 // Muse Activity：总结是卡首正文段落，无底色盒
                 if let paragraph = summaryProse(
                     distinctFrom: displaySubtitle,
@@ -695,7 +621,7 @@ struct LedgerDetailView: View {
                     Divider()
                     Text(paragraph)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if current.status.isActive,
@@ -706,12 +632,12 @@ struct LedgerDetailView: View {
                     Text(elapsed)
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 if current.isReconciled {
                     Text("这条是后来补记的：它开始的时候，台账还没记上。")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
             }
             Divider()
@@ -721,7 +647,7 @@ struct LedgerDetailView: View {
             ) {
                 Label(progress, systemImage: current.status.isActive ? "arrow.trianglehead.2.clockwise.rotate.90" : "checkmark")
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(current.status.isActive ? DesignTokens.secondaryText : DesignTokens.successText)
+                    .foregroundStyle(current.status.isActive ? DesignTokens.pageHint : DesignTokens.successText)
                     .padding(.vertical, OneDayMetrics.spacingXS)
             }
             stepsBlock(serverNow: serverNow)
@@ -781,8 +707,7 @@ struct LedgerDetailView: View {
         )
     }
 
-    /// 步骤区（对齐 Muse）：线程真步 → 会话工具卡 →
-    /// history → 空态。会话现场优先于空文案。
+    /// 插件记录使用服务端事件，本机任务使用工具回执和原会话中匹配的步骤。
     @ViewBuilder
     private func stepsBlock(serverNow: Double) -> some View {
         if current.origin == "gateway_run" {
@@ -790,7 +715,7 @@ struct LedgerDetailView: View {
                 Text("这条活动记录已不存在。")
             } else {
                 if let issue = store.detailIssue {
-                    Text(issue).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                    Text(issue).font(.footnote).foregroundStyle(DesignTokens.pageHint)
                 }
                 let steps = store.nativeSteps(for: item.id, serverNow: serverNow)
                 if !steps.isEmpty {
@@ -798,23 +723,18 @@ struct LedgerDetailView: View {
                 } else if store.detailLoading {
                     ProgressView()
                 } else if store.detailIssue == nil {
-                    Text("暂无已记录的事件").font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                    Text("暂无已记录的事件").font(.subheadline).foregroundStyle(DesignTokens.pageHint)
                 }
             }
         } else if !visibleMainSteps.isEmpty || !childStepGroups.isEmpty {
             activityStepsContent
-        } else if let rows = threadStepRows(serverNow: serverNow) {
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                segmentLabel("MAIN")
-                threadStepsContent(rows)
-            }
         } else if !sessionToolCards.isEmpty {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
                 segmentLabel("MAIN")
                 sessionStepsContent(sessionToolCards)
             }
         } else if current.origin == "task_receipt", !current.status.isActive {
-            Text("本次任务没有记录工具步骤").font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+            Text("本次任务没有记录工具步骤").font(.subheadline).foregroundStyle(DesignTokens.pageHint)
         } else if !sessionQA.isEmpty {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
                 segmentLabel("MAIN")
@@ -836,7 +756,7 @@ struct LedgerDetailView: View {
                     ProgressView().controlSize(.small)
                     Text("正在读取步骤…")
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
             } else {
                 stepsEmptyRecovery
@@ -847,7 +767,7 @@ struct LedgerDetailView: View {
     private func segmentLabel(_ text: String) -> some View {
         Text(text)
             .font(.footnote.monospaced().weight(.semibold))
-            .foregroundStyle(DesignTokens.primaryText)
+            .foregroundStyle(DesignTokens.pageText)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -951,10 +871,10 @@ struct LedgerDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.role == "user" ? "你" : appState.agentDisplayName)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    MarkdownText(entry.text)
+                        .foregroundStyle(DesignTokens.pageHint)
+                    MarkdownText(entry.text, textSurface: .page)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -979,7 +899,7 @@ struct LedgerDetailView: View {
                 museStepIcon(phase: musePhase(state))
                 if !isLast {
                     Rectangle()
-                        .fill(DesignTokens.separator)
+                        .fill(DesignTokens.pageHint.opacity(0.25))
                         .frame(width: 2)
                         .frame(maxHeight: .infinity)
                 }
@@ -991,13 +911,13 @@ struct LedgerDetailView: View {
                         .font(.subheadline.weight(
                             state == .running ? .semibold : .medium
                         ))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                     Spacer(minLength: 0)
                 }
                 if !subtitle.isEmpty, subtitle != title {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .lineLimit(2)
                 }
             }
@@ -1020,7 +940,7 @@ struct LedgerDetailView: View {
     private func stepsFallbackNote(_ text: String) -> some View {
         Text(text)
             .font(.caption)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
     }
 
     /// 无步可渲染时的专业空态：说明 + 重试 +（有会话则提示打开）
@@ -1028,7 +948,7 @@ struct LedgerDetailView: View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
             Text(stepsEmptyMessage)
                 .font(.subheadline)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
             Button {
                 Task { await retrySteps() }
             } label: {
@@ -1039,7 +959,7 @@ struct LedgerDetailView: View {
             if sessionTarget != nil {
                 Text("也可以点下方「打开会话」看现场流水。")
                     .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
             }
         }
     }
@@ -1062,51 +982,6 @@ struct LedgerDetailView: View {
             return "会话里还没有工具步骤，稍后再试或打开会话看现场。"
         }
         return "暂无流转记录。"
-    }
-
-    @ViewBuilder
-    private func threadStepsContent(
-        _ rows: [LedgerThreadStepRow]
-    ) -> some View {
-        // 展开口径按整条线程算（跨段），与 Muse「显示之前的步骤」同构
-        let visible = disclosedThreadRows(rows)
-        let shown = showsAllSteps ? rows : visible.rows
-        let shownIDs = Set(shown.map(\.id))
-
-        VStack(alignment: .leading, spacing: 0) {
-            if visible.hiddenCount > 0, !showsAllSteps {
-                earlierStepsButton(count: visible.hiddenCount)
-            }
-            if let grouped = groupedThreadRows(rows) {
-                ForEach(
-                    Array(grouped.enumerated()),
-                    id: \.offset
-                ) { groupIndex, group in
-                    let groupShown = group.rows.filter {
-                        shownIDs.contains($0.id)
-                    }
-                    if !groupShown.isEmpty {
-                        segmentHeader(
-                            group.segment,
-                            isFirst: groupIndex == 0
-                        )
-                        ForEach(groupShown) { row in
-                            threadStepRow(
-                                row,
-                                isLast: row.index == rows.count - 1
-                            )
-                        }
-                    }
-                }
-            } else {
-                ForEach(shown) { row in
-                    threadStepRow(
-                        row,
-                        isLast: row.index == rows.count - 1
-                    )
-                }
-            }
-        }
     }
 
     private func historyStepsContent(
@@ -1143,12 +1018,6 @@ struct LedgerDetailView: View {
     }
 
     /// 默认露出尾部若干步（含当前步）；更早的完成步可展开
-    private func disclosedThreadRows(
-        _ rows: [LedgerThreadStepRow]
-    ) -> (rows: [LedgerThreadStepRow], hiddenCount: Int) {
-        Self.disclose(rows, keepTail: 4) { $0.phase == .current }
-    }
-
     private func disclosedHistorySteps(
         _ steps: [LedgerStep]
     ) -> (rows: [LedgerStep], hiddenCount: Int) {
@@ -1180,7 +1049,7 @@ struct LedgerDetailView: View {
                 stepIcon(step.phase)
                 if !isLast {
                     Rectangle()
-                        .fill(DesignTokens.separator)
+                        .fill(DesignTokens.pageHint.opacity(0.25))
                         .frame(width: 2)
                         .frame(maxHeight: .infinity)
                 }
@@ -1198,19 +1067,19 @@ struct LedgerDetailView: View {
                                     ? .semibold : .regular
                             )
                         )
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                     Spacer()
                     NumberText(
                         LedgerClock.timeWithSeconds(step.at),
                         font: .caption
                     )
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
                 }
                 if let subline = stepSubline(step) {
                     Text(subline)
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
                 if step.corrected {
                     tag("已纠正")
@@ -1220,108 +1089,11 @@ struct LedgerDetailView: View {
                 if let note = step.note, !note.isEmpty {
                     Text(note)
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                 }
             }
             .padding(.bottom, isLast ? 0 : OneDayMetrics.spacingSM)
         }
-    }
-
-    /// 分段头（2.26.0）：段别词（回合／委派分身）＋
-    /// 段题（服务端给的成员标题，如委派段的批次归
-    /// 一题）；段题与页首卡题同文时不重复显（根回
-    /// 合段题即卡题本体）
-    private func segmentHeader(
-        _ segment: LedgerThreadSegment, isFirst: Bool
-    ) -> some View {
-        HStack(spacing: OneDayMetrics.spacingS) {
-            Text(segment.isDelegation ? "委派分身" : "回合")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(
-                    segment.isDelegation
-                        ? DesignTokens.systemPurple
-                        : DesignTokens.secondaryText
-                )
-            if !segment.title.isEmpty,
-               segment.title != current.title {
-                Text(segment.title)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.top, isFirst ? 0 : OneDayMetrics.spacingSM)
-        .padding(.bottom, OneDayMetrics.spacingS)
-    }
-
-    /// Muse 真步行：绿勾时间线 + 步名 + 描述副行
-    /// （2026-12-02：假 chevron 已删——点不开的箭头不许上卡）
-    private func threadStepRow(
-        _ row: LedgerThreadStepRow, isLast: Bool
-    ) -> some View {
-        HStack(alignment: .top, spacing: OneDayMetrics.spacingS) {
-            VStack(spacing: 0) {
-                museStepIcon(phase: row.phase)
-                if !isLast {
-                    Rectangle()
-                        .fill(DesignTokens.separator)
-                        .frame(width: 2)
-                        .frame(maxHeight: .infinity)
-                }
-            }
-            .frame(width: 22)
-            VStack(
-                alignment: .leading,
-                spacing: 2
-            ) {
-                HStack(spacing: OneDayMetrics.spacingS) {
-                    Text(row.title)
-                        .font(
-                            .subheadline.weight(
-                                row.phase == .current
-                                    ? .semibold : .medium
-                            )
-                        )
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer(minLength: 0)
-                }
-                if let note = row.note, !note.isEmpty {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(2)
-                } else if let preview = row.preview, !preview.isEmpty {
-                    Text(preview)
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(2)
-                } else if let subline = threadStepSubline(row) {
-                    Text(subline)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            .padding(.bottom, isLast ? 0 : OneDayMetrics.spacingSM)
-        }
-    }
-
-    /// 真步副行：步长（有才显）＋记录者人话（有才
-    /// 显），两件都缺时整行不显
-    private func threadStepSubline(
-        _ row: LedgerThreadStepRow
-    ) -> String? {
-        var parts: [String] = []
-        if let duration = row.duration {
-            parts.append(
-                "用时 \(LedgerElapsed.format(seconds: duration))"
-            )
-        }
-        if let actor = row.actorWord {
-            parts.append(actor)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// 步副行：步长（有才显）＋记录者人话，两件都缺
@@ -1356,12 +1128,12 @@ struct LedgerDetailView: View {
         case .cancelled:
             Image(systemName: "minus.circle.fill")
                 .font(.body)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
                 .frame(width: 20, height: 20)
         case .stale:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.body)
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(DesignTokens.pageHint)
                 .frame(width: 20, height: 20)
         case .current:
             ZStack {
@@ -1388,7 +1160,7 @@ struct LedgerDetailView: View {
             if let excerpt = reason.excerpt, !excerpt.isEmpty {
                 Text(excerpt)
                     .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.pageHint)
                     .textSelection(.enabled)
             }
         }
@@ -1430,7 +1202,7 @@ struct LedgerDetailView: View {
         return Text(parts.joined(separator: " · "))
             .font(.caption)
             .monospacedDigit()
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
     }
 
     /// Muse 状态徽章：进行中＝黑底白字；完成＝绿；失败＝红
@@ -1448,12 +1220,12 @@ struct LedgerDetailView: View {
 
     private var statusChipBackground: Color {
         switch current.status {
-        case .completed: return DesignTokens.successText.opacity(0.12)
-        case .failed: return DesignTokens.danger.opacity(0.12)
+        case .completed: return DesignTokens.successSurface
+        case .failed: return DesignTokens.dangerSurface
         case .running, .queued, .blockedApproval:
-            return DesignTokens.primaryText
+            return DesignTokens.accent
         case .cancelled, .stale, .other:
-            return DesignTokens.cardSurface
+            return DesignTokens.settingsSurface
         }
     }
 
@@ -1462,9 +1234,9 @@ struct LedgerDetailView: View {
         case .completed: return DesignTokens.successText
         case .failed: return DesignTokens.danger
         case .cancelled, .stale, .other:
-            return DesignTokens.secondaryText
+            return DesignTokens.settingsHint
         default:
-            return DesignTokens.highlightWhite
+            return DesignTokens.onAccent
         }
     }
 
@@ -1473,7 +1245,7 @@ struct LedgerDetailView: View {
         case .completed: return DesignTokens.successText
         case .failed: return DesignTokens.danger
         case .running, .queued, .blockedApproval: return DesignTokens.accent
-        case .cancelled, .stale, .other: return DesignTokens.secondaryText
+        case .cancelled, .stale, .other: return DesignTokens.pageHint
         }
     }
 
@@ -1484,7 +1256,7 @@ struct LedgerDetailView: View {
     private func tag(_ text: String) -> some View {
         Text(text)
             .font(.caption2)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.pageHint)
     }
 
 }

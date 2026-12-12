@@ -75,10 +75,11 @@ extension QuickDeployDeployConfig: Decodable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(Int.self, forKey: .version)
+        guard version == 1 || version == 2 else { throw QuickDeployKitError.invalidKitStructure }
         let agent = try container.decode(AgentSection.self, forKey: .agent)
         systemPromptTemplatePath = agent.systemPrompt.fromTemplateFile
         codingContext = agent.codingContext
-        platformHintsAPIServerReplace = try container
+        platformHintsAPIServerReplace = version == 2 ? "" : try container
             .decode(PlatformHintsSection.self, forKey: .platformHints)
             .apiServer.replace
     }
@@ -119,11 +120,13 @@ public extension QuickDeployDeployConfig {
             label: "编程代理段（关闭）",
             newValue: codingContext
         ))
-        items.append(QuickDeployConfigItem(
-            keyPath: "platform_hints.api_server.replace",
-            label: "平台提示覆盖",
-            newValue: platformHintsAPIServerReplace
-        ))
+        if !platformHintsAPIServerReplace.isEmpty {
+            items.append(QuickDeployConfigItem(
+                keyPath: "platform_hints.api_server.replace",
+                label: "平台提示覆盖",
+                newValue: platformHintsAPIServerReplace
+            ))
+        }
         return items
     }
 }
