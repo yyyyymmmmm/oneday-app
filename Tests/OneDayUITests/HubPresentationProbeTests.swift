@@ -673,9 +673,10 @@ final class ConnectedAccountChecks: XCTestCase {
         settings.tap()
         let close = button(["关闭设置", "Close Settings"])
         guard close.waitForExistence(timeout: 10) else { return XCTFail("Settings did not appear.") }
-        let center = button(["部署中心", "Deployment Center"])
-        _ = center.waitForExistence(timeout: 5)
-        guard reveal(center, attempts: 5) else { return XCTFail("Deployment Center unavailable.") }
+        let center = text("部署中心", identifier: "settings.deployment")
+        guard reveal(center, attempts: 5) else {
+            return XCTFail("Deployment Center unavailable. Settings model row visible: \(app.descendants(matching: .any)["settings.models"].firstMatch.exists)")
+        }
         center.tap()
         let details = text("文件与校验", identifier: "hodie.deployment.checksum")
         guard details.waitForExistence(timeout: 90) else { return XCTFail("Release check did not complete.") }
@@ -719,7 +720,7 @@ final class ConnectedAccountChecks: XCTestCase {
         XCTAssertFalse(text("确认部署到当前 Hermes 档案？").exists)
         print("HODIE_RELEASE_CHECK manifest=verified profile=connected plugin=versioned scope=visible scheduledTasks=optional")
         // Leave the production app in chat. Only use known navigation controls.
-        if !close.isHittable {
+        if !close.exists || !close.isHittable {
             let back = app.navigationBars.buttons["BackButton"].firstMatch
             if back.waitForExistence(timeout: 4), back.isHittable { back.tap() }
         }
