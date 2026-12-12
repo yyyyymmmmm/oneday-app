@@ -614,6 +614,21 @@ struct RootView: View {
             case .needsConnection:
                 ConnectView()
                     .transition(.opacity)
+            case .keychainUnavailable:
+                // Keychain 读不到不当登出（抄 HQ
+                // unavailable 档）：不进登录页，
+                // 回前台自动重读，按钮手动重试
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text(L10n.string("正在恢复登录状态…"))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Button(L10n.string("重试")) {
+                        appState.retryRestoreIfKeychainUnavailable()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.opacity)
             case .connected:
                 ContentView()
                     .id(workspaceIdentity)
@@ -641,6 +656,16 @@ struct RootView: View {
         .background(DesignTokens.pageBackground)
         // 身份跟随：回前台／连通／冷启拉 SOUL 名＋头像仓
         // （有 identity-bridge 则跟 Hermes；无桥静默保本地）
+        // willEnterForeground 阶段就拨号（抄 HQ），
+        // 不等 scenePhase active；连接层 2 秒去重
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIApplication.willEnterForegroundNotification)
+        ) { _ in
+            appState.retryRestoreIfKeychainUnavailable()
+            appState.startGatewaySyncIfNeeded()
+            appState.gatewaySync.enterForeground()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 // 回前台：WS 重挂重读（hello 水位补帧），
@@ -661,6 +686,9 @@ struct RootView: View {
                     context: modelContext,
                     reason: "sceneBackground"
                 )
+                // 会话 cookie 刷回 Keychain（抄 HQ
+                // persistForBackground）再进 grace
+                appState.persistSessionCookiesForBackground()
                 appState.gatewaySync.enterBackground()
             }
         }
@@ -712,8 +740,9 @@ struct RootView: View {
         let key = "\(base)#\(generation)#\(appState.credentialsRecoveredEpoch)"
         guard lastSessionReconcileKey != key else { return }
         lastSessionReconcileKey = key
-        // 先确保面板 cookie / 网关票可用，再拉名单
-        _ = await appState.bootstrapSessionCredentialsIfNeeded()
+        // cookie 回装后直接拉名单；401 由 performAdmin
+        // refresh 重试，不串 bootstrap 探钥链（整删）
+        appState.restoreSessionCookiesFromKeychain()
         guard generation == appState.accountGeneration, !Task.isCancelled else { return }
         await appState.sessionLedger.reconcileAfterConnect(
             appState: appState,

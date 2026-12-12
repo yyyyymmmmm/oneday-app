@@ -46,6 +46,10 @@ final class AppState {
     enum Phase {
         case needsConnection
         case connected
+        /// Keychain 读不到（锁屏未首次解锁等，抄 HQ
+        /// unavailable 档）：不当登出、不进登录页，
+        /// 回前台重读恢复。
+        case keychainUnavailable
     }
 
     private(set) var phase: Phase = .needsConnection
@@ -85,6 +89,16 @@ final class AppState {
     private var silentReloginTask: Task<SilentReloginOutcome, Never>?
     /// 登录态单飞静默恢复任务（密码会话 refresh / 已存密码重登）
     private var silentGatewayKeyRefreshTask: Task<String?, Never>?
+    /// WS 票据单飞（单连接复用防风暴）：并发拨号/
+    /// 子系统共用同一记铸票，不各铸各的。
+    private var gatewayTicketTask: Task<String, Error>?
+    /// refresh 失败休息阶梯（抄 HQ refreshRest
+    /// 5/15/30/60）：防重复刷 RT 把会话刷死。
+    private var refreshFailureCount = 0
+    private var refreshRestUntil: Date?
+    /// gateway publish 代次：onReady 接线递增，
+    /// ChatView 观察后踢发件箱泵（恢复信号不断）。
+    private(set) var gatewayReadyEpoch = 0
     /// 上次对话网关就绪探测时刻（防高频重复探活）
     private var lastGatewayReadinessCheckAt: Date?
 
@@ -485,16 +499,71 @@ final class AppState {
             self?.recordCanonicalServerRequest(
                 method: method, storedSessionID: sessionID, params: params)
         }
+        // onReady 接线（旧口径无人赋值、恢复信号断）：
+        // publish 即递增 epoch，ChatView 踢泵续发
+        // 停泊条目，不等任何固定钟。
+        gatewaySync.onReady = { [weak self] in
+            self?.gatewayReadyEpoch += 1
+        }
         gatewaySync.start(
             config: config,
             accountID: config.localAccountID(
                 gatewayKey: apiKey ?? "")
         ) { [weak self] in
             guard let self else { throw HermesError.sessionExpired }
+            return try await self.mintGatewayTicketSingleFlight()
+        }
+    }
+
+    /// WS 票据单飞铸造：铸前先把 Keychain 会话
+    /// cookie 回装 jar（冷启首票不吃 401），401 由
+    /// performAdmin 走 refresh 重试一次（会话验证
+    /// 收进票据步，抄 HQ，无 bootstrap 探钥链）。
+    func mintGatewayTicketSingleFlight() async throws -> String {
+        if let existing = gatewayTicketTask {
+            return try await existing.value
+        }
+        let generation = accountGeneration
+        let task = Task<String, Error> { @MainActor in
+            self.restoreSessionCookiesFromKeychain()
             return try await self.performAdmin { client, cfg in
                 try await client.issueWebSocketTicket(config: cfg)
             }
         }
+        gatewayTicketTask = task
+        defer {
+            if accountGeneration == generation {
+                gatewayTicketTask = nil
+            }
+        }
+        return try await task.value
+    }
+
+    /// cookie 回装：Keychain AT/RT → 传输层 jar。
+    func restoreSessionCookiesFromKeychain() {
+        guard !isDemo, let config,
+              let tokens = passwordSession
+                ?? KeychainStore.readPasswordSession()
+        else { return }
+        passwordSession = tokens
+        client.restorePasswordSessionCookies(
+            config: config, tokens: tokens)
+    }
+
+    /// 切后台刷回：jar 里最新会话 → Keychain
+    /// （抄 HQ persistForBackground；与存量同 RT
+    /// 不重复写，防旧写覆盖新会话）。
+    func persistSessionCookiesForBackground() {
+        guard !isDemo, let config,
+              let jarTokens = client.currentPasswordSession(
+                config: config)
+        else { return }
+        let stored = KeychainStore.readPasswordSession()
+        guard stored?.refreshToken != jarTokens.refreshToken
+        else { return }
+        passwordSession = jarTokens
+        sessionAPIKey = jarTokens.accessToken
+        KeychainStore.savePasswordSession(jarTokens)
     }
 
     /// Approval/clarify prompts are durable ledger state, not
@@ -1077,9 +1146,18 @@ final class AppState {
         hermesBusinessSuccessTick += 1
     }
 
-    /// 路径触发信号落点（0.36.20）：只许主隔离上调
-    func noteNetworkPathRecovered() {
-        networkPathEpoch += 1
+    /// 路径变化落点（重连治本）：四分类直达
+    /// gatewaySync 处置（lost 关/restored 重拨/
+    /// replaced 换拨/verify 验活，抄 HQ）；epoch
+    /// 只在恢复类递增供对账/drain 触发。
+    func noteNetworkPathChange(_ change: GatewayPathChange) {
+        gatewaySync.handlePathChange(change)
+        switch change {
+        case .restored, .replaced, .verify:
+            networkPathEpoch += 1
+        case .lost, .none:
+            break
+        }
     }
 
     init(client: HermesClientProtocol = HermesClient(), demoMode: DemoMode = .off) {
@@ -1161,9 +1239,9 @@ final class AppState {
                 }
             }
         }
-        NetworkPathObserver.shared.start {
+        NetworkPathObserver.shared.start { change in
             Task { @MainActor in
-                signalBox.value?.noteNetworkPathRecovered()
+                signalBox.value?.noteNetworkPathChange(change)
             }
         }
     }
@@ -1176,8 +1254,22 @@ final class AppState {
     /// 缺失不挡直登成立——直登连接的管理面 401 时没有
     /// 静默重登兜底、按会话过期报错（performAdmin 口径）。
     private func restore() {
-        guard let base = KeychainStore.read(account: CredentialKey.baseURL),
-              var config = ServerConfig(rawInput: base) else {
+        // Keychain 读不到 ≠ 没存过（抄 HQ unavailable
+        // 档）：不进登录页，回前台重读；登录页呈现
+        // 必须等凭据结论，不许先闪登录再 refresh。
+        let base: String
+        switch KeychainStore.readResult(
+            account: CredentialKey.baseURL) {
+        case .found(let value):
+            base = value
+        case .notFound:
+            phase = .needsConnection
+            return
+        case .unavailable:
+            phase = .keychainUnavailable
+            return
+        }
+        guard var config = ServerConfig(rawInput: base) else {
             phase = .needsConnection
             return
         }
@@ -1224,29 +1316,37 @@ final class AppState {
             )
         }
         phase = .connected
-        // 冷启：恢复 Dashboard 会话（refresh/静默重登），不 reveal 网关钥匙。
-        Task { await bootstrapSessionCredentialsIfNeeded() }
+        // 冷启：cookie 先回装 jar，首张票据顺带验证
+        // 会话（抄 HQ）；AT 临期才后台并行续期，
+        // 无 bootstrap 探钥/重登串行链挡连接。
+        restoreSessionCookiesFromKeychain()
+        renewSessionAlongsideIfNeeded()
     }
 
-    /// 冷启 / 回前台会话自愈：密码会话 refresh → 静默重登。
-    /// 失败只挂修复条，绝不清钥匙串把用户踢回欢迎页。
-    @discardableResult
-    func bootstrapSessionCredentialsIfNeeded() async -> Bool {
-        guard !isDemo, phase == .connected else { return false }
-        if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
-            return true
+    /// Keychain unavailable 回前台重读恢复。
+    func retryRestoreIfKeychainUnavailable() {
+        guard phase == .keychainUnavailable else { return }
+        restore()
+        if phase == .connected {
+            startGatewaySyncIfNeeded()
+            gatewaySync.enterForeground()
         }
-        if hasDashboardAuth || !(apiKey ?? "").isEmpty {
-            return await verifyGatewayReadinessIfNeeded(force: true)
+    }
+
+    /// 续期不挡路（抄 HQ renew-alongside）：AT
+    /// 剩寿不足 5 分钟才后台 refresh，请求照发；
+    /// 无临期信息不盲刷（票据 401 时 refresh 兜底）。
+    func renewSessionAlongsideIfNeeded() {
+        guard !isDemo, phase == .connected,
+              let session = passwordSession
+                ?? KeychainStore.readPasswordSession(),
+              let expiresAt = session.expiresAt,
+              expiresAt - Date().timeIntervalSince1970 < 300
+        else { return }
+        Task { @MainActor [weak self] in
+            _ = await self?
+                .refreshGatewayAPIKeySilentlyIfPossible()
         }
-        // 无票且换票失败：保留主界面，挂明确修复条（勿踢回引导）
-        if gatewayAuthIssueMessage == nil {
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .missingTicket
-            )
-        }
-        return false
     }
 
     /// 当前 Bearer 钥（S3 口径）：密钥模式＝长期网关
@@ -1285,6 +1385,10 @@ final class AppState {
             KeychainStore.savePasswordSession(tokens)
             if deleteStoredAPIKey {
                 KeychainStore.delete(account: CredentialKey.apiKey)
+            }
+            if let config {
+                client.restorePasswordSessionCookies(
+                    config: config, tokens: tokens)
             }
         }
     }
@@ -1603,7 +1707,8 @@ final class AppState {
         guard config != nil else { return }
         phase = .connected
         noteCredentialsRecovered()
-        Task { await bootstrapSessionCredentialsIfNeeded() }
+        restoreSessionCookiesFromKeychain()
+        renewSessionAlongsideIfNeeded()
     }
 
     /// 设置页「重新测试连接」：先认现有对话钥，通了就是成功；
@@ -1941,6 +2046,27 @@ final class AppState {
             return result
         } catch let error as HermesError where error.isHTTPUnauthorized {
             guard generation == accountGeneration, self.config == config else { throw CancellationError() }
+            // refresh 优先（抄 HQ 票据步：401→单飞
+            // refresh→重试一次）：会话多半只是 AT
+            // 过期/cookie 没回装，不许先走全套密码
+            // 重登（2026-12-12 后台实证 refresh 一次
+            // 过、全程无 password-login）。
+            restoreSessionCookiesFromKeychain()
+            if await refreshGatewayAPIKeySilentlyIfPossible() != nil {
+                guard generation == accountGeneration, self.config == config else { throw CancellationError() }
+                do {
+                    let result = try await operation(client, config)
+                    guard generation == accountGeneration, self.config == config else { throw CancellationError() }
+                    return result
+                } catch let retryError as HermesError where retryError.isHTTPUnauthorized {
+                    gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
+                        hasSavedPassword: hasSavedPassword,
+                        kind: .adminTransient
+                    )
+                    throw retryError
+                }
+            }
+            guard generation == accountGeneration, self.config == config else { throw CancellationError() }
             guard let password else {
                 // 无密码的直登用户：管理面 401 不整号踢下线，挂修复提示
                 gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
@@ -2037,27 +2163,26 @@ final class AppState {
         return nil
     }
 
-    /// 单飞静默恢复登录态（不再 reveal API_SERVER_KEY）：
-    /// 0) 现有钥仍能过 /v1/models → 直接复用
-    /// 1) 密码会话 refresh / 密码重登重建会话
+    /// 单飞静默恢复登录态（refresh 优先，抄 HQ）：
+    /// 密码会话 refresh 轮换 AT；refresh 被拒
+    /// （sessionExpired）才用存的密码重登重建。
+    /// 删旧「先探 /v1/models 验钥」步——探钥往返
+    /// 串在拨号/发送链上且旧钥 401 噪音同窗出现
+    /// （2026-12-12 后台实证）；失败休息阶梯
+    /// 5/15/30/60 防重复刷 RT。
     @discardableResult
     func refreshGatewayAPIKeySilentlyIfPossible() async -> String? {
         guard !isDemo, config != nil else { return nil }
         if let existing = silentGatewayKeyRefreshTask {
             return await existing.value
         }
+        if let restUntil = refreshRestUntil,
+           Date() < restUntil {
+            return nil
+        }
         let generation = accountGeneration
         let task = Task<String?, Never> { @MainActor in
             guard self.accountGeneration == generation else { return nil }
-            // ⓪ 现有钥仍有效：绝不打 reveal（防 30s 内 5 次限流）
-            if let current = self.apiKey, !current.isEmpty,
-               await self.gatewayKeyStillValid(current) {
-                self.gatewayAuthIssueMessage = nil
-                return current
-            }
-            guard self.accountGeneration == generation else { return nil }
-            // ① 新服密码会话：refresh 轮换 AT（整链吊销
-            // 时清会话，再落到密码重登重建）
             if let session = self.passwordSession
                 ?? KeychainStore.readPasswordSession(),
                let config = self.config {
@@ -2066,23 +2191,34 @@ final class AppState {
                     guard self.accountGeneration == generation, self.config == config else { return nil }
                     self.adoptPasswordSession(next, deleteStoredAPIKey: true)
                     self.gatewayAuthIssueMessage = nil
+                    self.refreshFailureCount = 0
+                    self.refreshRestUntil = nil
                     return next.accessToken
                 } catch HermesError.sessionExpired {
                     guard self.accountGeneration == generation, self.config == config,
-                          let password = self.password, !password.isEmpty else { return nil }
+                          let password = self.password, !password.isEmpty else {
+                        self.noteRefreshFailure()
+                        return nil
+                    }
                     let user = self.resolvedDashboardUsername()
                     guard let tokens = try? await self.client.loginPasswordSession(
                         config: config, username: user, password: password
-                    ), self.accountGeneration == generation, self.config == config else { return nil }
+                    ), self.accountGeneration == generation, self.config == config else {
+                        self.noteRefreshFailure()
+                        return nil
+                    }
                     self.adoptPasswordSession(tokens, deleteStoredAPIKey: true)
                     self.gatewayAuthIssueMessage = nil
+                    self.refreshFailureCount = 0
+                    self.refreshRestUntil = nil
                     return tokens.accessToken
                 } catch {
+                    self.noteRefreshFailure()
                     return nil
                 }
             }
-            // 无密码会话可恢复：纯 Dashboard cookie 仍可签 WS 票据，
-            // 不再 reveal 网关钥匙冒充登录态。
+            // 无密码会话可恢复：纯 Dashboard cookie
+            // 仍可签 WS 票据，不冒充登录态。
             return nil
         }
         silentGatewayKeyRefreshTask = task
@@ -2090,6 +2226,17 @@ final class AppState {
         guard accountGeneration == generation else { return nil }
         silentGatewayKeyRefreshTask = nil
         return result
+    }
+
+    private func noteRefreshFailure() {
+        refreshFailureCount += 1
+        let rest: Double = switch refreshFailureCount {
+        case 1: 5
+        case 2: 15
+        case 3: 30
+        default: 60
+        }
+        refreshRestUntil = Date().addingTimeInterval(rest)
     }
 
     /// 对话网关统一通道（与 performAdmin 对称）：
@@ -2401,7 +2548,9 @@ extension AppState {
             lastSceneActiveLifecyclePassAt = Date()
         }
         ChatDiagTrace.record("LifecycleCoordinator pass trigger=\(trigger)")
-        _ = await bootstrapSessionCredentialsIfNeeded()
+        // 会话验证收进票据步（401→refresh→重试），
+        // 编排不再串行等 bootstrap 探钥链（整删）
+        renewSessionAlongsideIfNeeded()
         guard generation == accountGeneration, !Task.isCancelled else { return }
         _ = await refreshCapabilitiesRegistryIfNeeded()
         guard generation == accountGeneration, !Task.isCancelled else { return }

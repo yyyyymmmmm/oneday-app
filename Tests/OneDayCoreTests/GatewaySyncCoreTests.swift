@@ -42,6 +42,87 @@ final class GatewaySyncCoreTests: XCTestCase {
             accuracy: 0.001)
     }
 
+    // MARK: - 重连治本（2026-12-12，抄 HQ）
+
+    func testStableOpenResetsLadder() {
+        // 开满 5 秒断开阶梯清零（旧 attempt 永不重置）
+        XCTAssertEqual(
+            GatewayReconnectLadder.nextAttempt(
+                attempt: 7, openedSeconds: 5), 0)
+        XCTAssertEqual(
+            GatewayReconnectLadder.nextAttempt(
+                attempt: 7, openedSeconds: 3600), 0)
+        // 接上即死继续爬梯
+        XCTAssertEqual(
+            GatewayReconnectLadder.nextAttempt(
+                attempt: 7, openedSeconds: 4.9), 8)
+        XCTAssertEqual(
+            GatewayReconnectLadder.nextAttempt(
+                attempt: 0, openedSeconds: nil), 1)
+        XCTAssertEqual(
+            GatewayReconnectLadder.stableOpenSeconds, 5)
+        XCTAssertEqual(
+            GatewayReconnectLadder.minRedialSeconds, 1)
+    }
+
+    func testTicketTimeoutLadder() {
+        XCTAssertEqual(
+            GatewayReconnectLadder.ticketTimeoutSeconds(
+                afterTimeouts: 0), 8)
+        XCTAssertEqual(
+            GatewayReconnectLadder.ticketTimeoutSeconds(
+                afterTimeouts: 1), 15)
+        XCTAssertEqual(
+            GatewayReconnectLadder.ticketTimeoutSeconds(
+                afterTimeouts: 9), 20)
+    }
+
+    func testPathChangeClassification() {
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: nil, nowSatisfied: true,
+                oldInterfaces: [], newInterfaces: ["wifi"]),
+            .none, "首报只播种")
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: true, nowSatisfied: false,
+                oldInterfaces: ["wifi"], newInterfaces: []),
+            .lost)
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: false, nowSatisfied: true,
+                oldInterfaces: [], newInterfaces: ["wifi"]),
+            .restored)
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: true, nowSatisfied: true,
+                oldInterfaces: ["wifi"],
+                newInterfaces: ["cellular"]),
+            .replaced, "接口全换立即换拨")
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: true, nowSatisfied: true,
+                oldInterfaces: ["wifi"],
+                newInterfaces: ["wifi", "other"]),
+            .verify, "保留部分接口只验活")
+        XCTAssertEqual(
+            GatewayPathChange.classify(
+                wasSatisfied: true, nowSatisfied: true,
+                oldInterfaces: ["wifi"], newInterfaces: ["wifi"]),
+            .none)
+    }
+
+    func testHelloCursorBudgetRecentEight() {
+        var book = GatewayWatermarkBook()
+        for i in 0..<20 {
+            book.record(sessionID: "s\(i)", seq: i, epoch: "e")
+        }
+        XCTAssertEqual(book.helloWatermarks.count, 8)
+        XCTAssertNil(book.helloWatermarks["s0"])
+        XCTAssertEqual(book.helloWatermarks["s19"], 19)
+        XCTAssertEqual(book.marks.count, 20, "账本本体不截断")
+    }
+
     // MARK: - 水位账
 
     func testWatermarkBookMonotonicAndEviction() {

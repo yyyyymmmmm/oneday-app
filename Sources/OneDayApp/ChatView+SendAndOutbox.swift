@@ -553,17 +553,17 @@ extension ChatView {
                     // 的账，是死循环的清账入口之一
                     kickConsumer()
                 case .offlineParked:
-                    if registeredJob != nil {
-                        presentSendFailure(kind: .offlineNotSent)
-                    }
-                    // 停泊必有钟：无退避账时也排 15 秒后
-                    // 重踢——连接恢复不靠回前台/切线程等
-                    // 偶然触发，否则无限「等待发送」
+                    // 重连治本：发送已在调用内等 publish
+                    // 至多 60 秒（waitReady），停泊只剩
+                    // 已知必死/等满/受理未知三类。不再弹
+                    // 「设备现在没有网络」误判文案（删
+                    // offlineParked→offlineNotSent 映射）、
+                    // 不再排固定 15 秒钟——连接恢复由
+                    // gatewayReadyEpoch publish 信号即刻
+                    // 踢泵（ChatView onChange），退避账
+                    // 到期点仍照排。
                     armOutboxWake(
-                        earliestBackoff
-                            ?? Date().addingTimeInterval(15),
-                        threadID: thread.id
-                    )
+                        earliestBackoff, threadID: thread.id)
                     return
                 case .rejected, .prepareFailed:
                     // Q-5 (323): a pinned (manualOnly) failure
@@ -1194,13 +1194,12 @@ extension ChatView {
             return .accepted
         }
         appState.startGatewaySyncIfNeeded()
+        // 发送在调用内等恢复即发（抄 HQ waitPublished
+        // ≤60 秒）：连接恢复 publish 即唤醒同一次
+        // 调用发出，删旧 8 秒干等→停泊→15 秒钟。
+        // 等满/已知必死才停泊，同键续投安全，恢复
+        // 信号踢泵续发。
         guard await appState.gatewaySync.waitReady() else {
-            // 未就绪＝还没发出去或受理未知：同键
-            // （submission_id）续投只回同一 admission，
-            // 统一离线停泊交提交泵带钟重试。旧口径
-            // 有旧账本时静默 .accepted，消费环对账再
-            // 被 waitReady 挡回、无重试触发＝无限
-            // 「等待发送」
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
             return .offlineParked

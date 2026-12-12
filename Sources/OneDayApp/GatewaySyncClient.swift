@@ -1,6 +1,9 @@
 import Foundation
 import OneDayCore
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// WS canonical 连接层（一期同步 + 二期发送动词）：
 /// /api/ws canonical authority 长连接。握手（每 socket 必发
@@ -13,11 +16,11 @@ import SwiftUI
 final class GatewaySyncClient {
     /// socket 活着（可收 sessions.changed 等广播）。
     private(set) var isConnected = false
-    /// canonical 可发：hello 成功且服务端 session
-    /// authority 为真才置位。发送门（waitReady /
-    /// rpcOutcome / attach）只认这一旗；旧后端降级
-    /// 只收同步时 isConnected=true 而本旗保持 false，
-    /// 发送走离线停泊，不冲进 attach 吃 unknown。
+    /// canonical 可发：gateway.ready 判 authority
+    /// 为真、hello 帧发完即 publish 置位（抄 HQ
+    /// publish-before-hello-answer），不等 hello
+    /// 回帧/补帧。旧后端降级只收同步时
+    /// isConnected=true 而本旗保持 false。
     private(set) var isReady = false
     private(set) var sessionAuthority = false
     /// 最近一次断线/降级原因（界面常驻呈现用，
@@ -28,7 +31,8 @@ final class GatewaySyncClient {
     var onSessionsChanged: ((GatewaySessionsChangedGate.Verdict) -> Void)?
     /// 回放窗判定为需快照/补帧的会话（历史重读收口）。
     var onSnapshotNeeded: ((String) -> Void)?
-    /// hello 完成（staged drain / 回前台重读的就绪信号）。
+    /// publish 就绪信号（AppState 接线递增 epoch
+    /// 踢发件箱泵；旧口径无人赋值、恢复信号断，整改）。
     var onReady: (() -> Void)?
     /// canonical 直播事件（message/tool/session.info 等原始帧字典）。
     var onCanonicalEvent: (([String: Any]) -> Void)?
@@ -83,6 +87,31 @@ final class GatewaySyncClient {
     private var backgroundGraceTask: Task<Void, Never>?
     private var lastConfig: ServerConfig?
     private var ticketProvider: (() async throws -> String)?
+    // 重连治本状态（抄 HQ GatewayConnection）：
+    // attempt 阶梯档、everReady、stableOpen 起点、
+    // 拨号代次/起点、backgroundClosed/networkUp
+    // mayDial 闸、publish 等待者、退避唤醒续体。
+    private var attempt = 0
+    private var everReady = false
+    private var socketOpenedAt: Date?
+    private var dialStartedAt: Date?
+    private var dialEpoch = 0
+    private var lastDialFailedAt: Date?
+    private var lastCallerDialAt: Date?
+    private var lastPathRedialAt: Date?
+    private var lastEnterForegroundAt: Date?
+    private var backgroundClosed = false
+    private var networkUp = true
+    private var lastInboundAt: Date?
+    private var readyWaiters:
+        [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var loopWakeContinuation:
+        CheckedContinuation<Void, Never>?
+    private var loopWakeToken: UUID?
+    private var helloTask: Task<Void, Never>?
+    #if canImport(UIKit)
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"]
@@ -91,7 +120,12 @@ final class GatewaySyncClient {
 
     // MARK: - 生命周期
 
-    /// 连上后启动（幂等：同账号已在跑不重起）。
+    /// 连上后启动（单连接复用防风暴）：同账号循环已
+    /// 在跑（就绪/拨号中/退避中）一律复用，绝不
+    /// stop/start 硬重启——2026-12-12 回前台 9 次铸
+    /// 票 8 条 WS 的风暴源就是各触发点各起一条。
+    /// 退避中想提前拨走 waitReady 的 callerWantsSocket
+    /// （5 秒节流，抄 HQ），不在 start 里乱踢。
     func start(
         config: ServerConfig,
         accountID: String = "",
@@ -115,15 +149,24 @@ final class GatewaySyncClient {
     }
 
     func stop() {
+        dialEpoch += 1
         loopTask?.cancel()
         loopTask = nil
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
+        helloTask?.cancel()
+        helloTask = nil
+        endBackgroundTask()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         isConnected = false
         isReady = false
         sessionAuthority = false
+        attempt = 0
+        everReady = false
+        socketOpenedAt = nil
+        dialStartedAt = nil
+        backgroundClosed = false
         attached = [:]
         // 切号/切实例隔离：上一实例的事件缓冲不许
         // 带进新连接——存量 id 同形（oneday-main-*）
@@ -132,24 +175,172 @@ final class GatewaySyncClient {
         earlyResults = [:]
         failAllPending()
         finishAllStreams()
+        wakeReadyWaiters(false)
+        wakeLoop()
     }
 
-    /// 发送前等 WS 就绪（有界）：未就绪＝还没发出去，
-    /// 调用方按离线停泊处置，不冒充未知态。
-    func waitReady(seconds: Double = 8) async -> Bool {
+    /// 发送等连接（抄 HQ waitPublished）：续体挂起等
+    /// publish，上限默认 60 秒，连接一恢复即唤醒在
+    /// 同一次调用里发出——删旧 8 秒轮询干等→停泊→
+    /// 固定 15 秒钟主路径。已知必死（后台已关/路径
+    /// 不可达）立即返回 false 不干等。
+    func waitReady(seconds: Double = 60) async -> Bool {
         if rpcResponderOverride != nil { return true }
-        let deadline = Date().addingTimeInterval(seconds)
-        while !isReady, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(100))
-            if Task.isCancelled { return false }
+        if isReady { return true }
+        if backgroundClosed || !networkUp { return false }
+        callerWantsSocket()
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if isReady {
+                    cont.resume(returning: true)
+                    return
+                }
+                if backgroundClosed || !networkUp
+                    || Task.isCancelled {
+                    cont.resume(returning: false)
+                    return
+                }
+                readyWaiters[id] = cont
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    await self?.expireReadyWaiter(id)
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.expireReadyWaiter(id)
+            }
         }
-        return isReady
     }
 
-    /// 切后台：调用方先 flush 落盘，本层 grace 内保连接，
-    /// 超 25 秒仍在后台则断开（回前台重挂）。
+    private func expireReadyWaiter(_ id: UUID) {
+        readyWaiters.removeValue(forKey: id)?
+            .resume(returning: isReady)
+    }
+
+    private func wakeReadyWaiters(_ value: Bool) {
+        let waiters = readyWaiters
+        readyWaiters = [:]
+        for cont in waiters.values {
+            cont.resume(returning: value)
+        }
+    }
+
+    /// publish（抄 HQ publish-before-hello-answer）：
+    /// gateway.ready 到、hello 帧发完即放行发送，
+    /// hello 回帧/补帧异步并行跑、只挡历史读取。
+    private func publishReady() {
+        guard sessionAuthority else { return }
+        if socketOpenedAt == nil { socketOpenedAt = Date() }
+        everReady = true
+        isReady = true
+        lastError = nil
+        wakeReadyWaiters(true)
+        onReady?()
+    }
+
+    /// 有调用方在等 socket（抄 HQ callerWantsSocket）：
+    /// 退避中提前拨，至多每 5 秒一次，忙屏不许把
+    /// 网关故障打成每秒一记票据请求。
+    private func callerWantsSocket() {
+        guard loopTask != nil, !isReady,
+              !backgroundClosed, networkUp else { return }
+        if socket != nil { return }
+        let now = Date()
+        if let last = lastCallerDialAt,
+           now.timeIntervalSince(last) < 5 { return }
+        lastCallerDialAt = now
+        wakeLoop()
+    }
+
+    /// 立即重拨（抄 HQ reconnectNow）：打断退避睡眠；
+    /// forced 且曾就绪过则阶梯清零。拨号在途复用
+    /// 同一记（单连接），冻结超 40 秒的拨号丢弃重拨
+    /// （后台挂起残局，抄 HQ frozenDial）。
+    func reconnectNow(forced: Bool) {
+        guard loopTask != nil else {
+            if let config = lastConfig,
+               let ticket = ticketProvider {
+                start(config: config, ticket: ticket)
+            }
+            return
+        }
+        if forced, everReady { attempt = 0 }
+        guard !backgroundClosed, networkUp else { return }
+        if isReady, isConnected { return }
+        if socket != nil || dialStartedAt != nil {
+            if let started = dialStartedAt,
+               Date().timeIntervalSince(started) > 40 {
+                abandonDial()
+            }
+            return
+        }
+        wakeLoop()
+    }
+
+    /// 放弃在途拨号（路径全换/冻结拨号）：代次 +1
+    /// 使迟到的票据/帧作废，cancel socket 解开泵，
+    /// 唤醒循环立即重拨，不等票据超时。
+    private func abandonDial() {
+        dialEpoch += 1
+        dialStartedAt = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        isConnected = false
+        isReady = false
+        failAllPending()
+        wakeLoop()
+    }
+
+    /// 网络路径四分类处置（抄 HQ）：lost 关 socket
+    /// 停拨并唤醒等待者立即失败；restored 强制重拨
+    /// （15 秒防抖）；replaced 关旧 socket 立即换拨；
+    /// verify ping 验活、活着保留连接。
+    func handlePathChange(_ change: GatewayPathChange) {
+        switch change {
+        case .none:
+            return
+        case .lost:
+            networkUp = false
+            lastError = "与服务器的连接已断开，正在重连"
+            abandonDial()
+            wakeReadyWaiters(false)
+        case .restored:
+            networkUp = true
+            let now = Date()
+            if let last = lastPathRedialAt,
+               now.timeIntervalSince(last) < 15 { return }
+            lastPathRedialAt = now
+            reconnectNow(forced: true)
+        case .replaced:
+            networkUp = true
+            if everReady { attempt = 0 }
+            abandonDial()
+        case .verify:
+            networkUp = true
+            guard let socket, isConnected else {
+                reconnectNow(forced: true)
+                return
+            }
+            Task { [weak self] in
+                let alive = await Self.ping(socket, timeout: 10)
+                guard let self, !alive,
+                      self.socket === socket else { return }
+                self.lastError = "与服务器的连接已断开，正在重连"
+                socket.cancel(with: .goingAway, reason: nil)
+            }
+        }
+    }
+
+    /// 切后台：grace 内保连接（bg task 保 25 秒，抄
+    /// HQ）；超 grace 关 socket 并置 backgroundClosed，
+    /// 后台不拨号（mayDial 闸）——删旧「断 socket 后
+    /// 循环后台继续乱拨」。会话 cookie 刷回 Keychain
+    /// 由 AppState 在 scene background 同拍做。
     func enterBackground() {
         backgroundGraceTask?.cancel()
+        beginBackgroundTask()
         backgroundGraceTask = Task { [weak self] in
             try? await Task.sleep(
                 for: .seconds(GatewayBackgroundPolicy.graceSeconds)
@@ -158,33 +349,52 @@ final class GatewaySyncClient {
             if GatewayBackgroundPolicy.onGraceExpired(
                 stillBackground: true
             ) == .disconnect {
+                self.backgroundClosed = true
+                self.dialEpoch += 1
                 self.socket?.cancel(with: .goingAway, reason: nil)
                 self.socket = nil
                 self.isConnected = false
                 self.isReady = false
                 self.sessionAuthority = false
+                self.helloTask?.cancel()
+                self.helloTask = nil
                 self.failAllPending()
+                self.wakeReadyWaiters(false)
+                self.endBackgroundTask()
             }
         }
     }
 
-    /// 回前台：取消 grace；连接已断则踢重连循环重挂，
-    /// 历史重读由调用方走既有对账（历史为准）。
+    /// 回前台（willEnterForeground 即触发，见
+    /// OneDayApp）：取消 grace；backgroundClosed 或
+    /// 未连 → reconnectNow 强制重拨（阶梯清零、打断
+    /// 退避）；旗说连着 → ping 探活 5 秒，不回即
+    /// cancel 进重连。不再 stop/start 硬重启。
     func enterForeground() {
+        // willEnterForeground 与 scenePhase active
+        // 双触发去重 2 秒（抄 HQ becameActive 去重）
+        let now = Date()
+        if let last = lastEnterForegroundAt,
+           now.timeIntervalSince(last) < 2,
+           !backgroundClosed { return }
+        lastEnterForegroundAt = now
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
-        guard let config = lastConfig, let ticket = ticketProvider
-        else { return }
-        if loopTask == nil || !isConnected {
-            // 旧循环可能卡在退避睡眠：停掉重起，立即重挂
-            let savedConfig = config
-            let savedTicket = ticket
-            stop()
-            start(config: savedConfig, ticket: savedTicket)
+        endBackgroundTask()
+        let wasBackgroundClosed = backgroundClosed
+        backgroundClosed = false
+        guard loopTask != nil else {
+            if let config = lastConfig,
+               let ticket = ticketProvider {
+                start(config: config, ticket: ticket)
+            }
+            return
+        }
+        if wasBackgroundClosed || !isConnected || !isReady {
+            reconnectNow(forced: true)
         } else if let socket {
             // 旗说连着可能是后台期间半开：回前台先
-            // ping 探活，不回即 cancel 走 pump 收口重连，
-            // 不等心跳环下一拍
+            // ping 探活，不回即 cancel 走 pump 收口重连
             Task { [weak self] in
                 let alive = await Self.ping(socket, timeout: 5)
                 guard let self, !alive, self.socket === socket
@@ -195,17 +405,61 @@ final class GatewaySyncClient {
         }
     }
 
+    private func beginBackgroundTask() {
+        #if canImport(UIKit)
+        guard backgroundTaskID == .invalid else { return }
+        backgroundTaskID = UIApplication.shared
+            .beginBackgroundTask(withName: "gateway-grace") {
+                [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.endBackgroundTask()
+                }
+            }
+        #endif
+    }
+
+    private func endBackgroundTask() {
+        #if canImport(UIKit)
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+        #endif
+    }
+
     // MARK: - 连接循环
+
+    /// mayDial 闸（抄 HQ）：后台已关/路径不可达时
+    /// 循环停泊等唤醒，不拨号、不爬梯、不烧票据。
+    private var mayDial: Bool {
+        !backgroundClosed && networkUp
+    }
 
     private func runLoop(
         config: ServerConfig,
         ticket: @escaping () async throws -> String
     ) async {
-        var attempt = 0
         while !Task.isCancelled {
+            if !mayDial {
+                await parkLoop()
+                continue
+            }
+            // minRedial 地板：上次拨号失败后至少隔
+            // 1 秒（与退避重叠计，唤醒也不许击穿）
+            if let failed = lastDialFailedAt {
+                let wait = GatewayReconnectLadder
+                    .minRedialSeconds
+                    - Date().timeIntervalSince(failed)
+                if wait > 0 {
+                    await sleepLoop(seconds: wait)
+                    if Task.isCancelled { break }
+                    if !mayDial { continue }
+                }
+            }
+            dialStartedAt = Date()
+            let epoch = dialEpoch
             do {
-                try await connectOnce(config: config, ticket: ticket)
-                attempt = 0
+                try await connectOnce(
+                    config: config, ticket: ticket, epoch: epoch)
             } catch {
                 if Task.isCancelled { break }
                 // 泵退出已写明人话原因时不覆盖成系统英文
@@ -215,27 +469,84 @@ final class GatewaySyncClient {
                     lastError = error.localizedDescription
                 }
             }
+            // stableOpen 重置（抄 HQ）：开满 5 秒断开
+            // 阶梯清零；接上即死继续爬梯。旧口径
+            // attempt 永不重置整删。
+            let openedSeconds = socketOpenedAt.map {
+                Date().timeIntervalSince($0)
+            }
+            let delayAttempt = (openedSeconds ?? 0)
+                >= GatewayReconnectLadder.stableOpenSeconds
+                ? 0 : attempt
+            attempt = GatewayReconnectLadder.nextAttempt(
+                attempt: attempt, openedSeconds: openedSeconds)
+            lastDialFailedAt = Date()
+            dialStartedAt = nil
+            socketOpenedAt = nil
             isConnected = false
             isReady = false
             sessionAuthority = false
             socket = nil
             attached = [:]
+            helloTask?.cancel()
+            helloTask = nil
             failAllPending()
             if Task.isCancelled { break }
+            if !mayDial { continue }
             let delay = GatewayReconnectLadder.delay(
-                attempt: attempt,
+                attempt: delayAttempt,
                 random01: Double.random(in: 0...1)
             )
-            attempt += 1
-            try? await Task.sleep(for: .seconds(delay))
+            if delay > 0 {
+                await sleepLoop(seconds: delay)
+            }
         }
+    }
+
+    /// 退避/停泊睡眠：可被 reconnectNow/路径恢复/
+    /// 回前台打断（抄 HQ retryTask 可取消），不再
+    /// Task.sleep 睡满为止。
+    private func sleepLoop(seconds: Double) async {
+        let token = UUID()
+        await withCheckedContinuation { cont in
+            loopWakeToken = token
+            loopWakeContinuation = cont
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                await self?.fireLoopWake(token: token)
+            }
+        }
+    }
+
+    private func parkLoop() async {
+        let token = UUID()
+        await withCheckedContinuation { cont in
+            loopWakeToken = token
+            loopWakeContinuation = cont
+        }
+    }
+
+    private func fireLoopWake(token: UUID) {
+        guard loopWakeToken == token else { return }
+        wakeLoop()
+    }
+
+    private func wakeLoop() {
+        loopWakeToken = nil
+        let cont = loopWakeContinuation
+        loopWakeContinuation = nil
+        cont?.resume()
     }
 
     private func connectOnce(
         config: ServerConfig,
-        ticket: () async throws -> String
+        ticket: () async throws -> String,
+        epoch: Int
     ) async throws {
         let wsTicket = try await ticket()
+        guard epoch == dialEpoch, mayDial else {
+            throw URLError(.cancelled)
+        }
         guard var comps = URLComponents(
             url: config.endpoint("/api/ws"),
             resolvingAgainstBaseURL: false
@@ -244,6 +555,7 @@ final class GatewaySyncClient {
         if comps.scheme == "http" { comps.scheme = "ws" }
         guard let url = comps.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 15
         // canonical 方言 + 一次性票据子协议（零期真实例实证形态）
         request.setValue(
             "hermes-gateway-v1, hermes-gateway-ticket.\(wsTicket)",
@@ -254,12 +566,9 @@ final class GatewaySyncClient {
         task.resume()
         defer { task.cancel(with: .goingAway, reason: nil) }
 
-        // 首帧 gateway.ready：判 authority 只认它，
-        // /api/status 的 gateway stopped 是误导信号（零期结论）。
-        // 首帧等待有界（10 秒）：服务端接受连接却永不发
-        // ready 时旧口径 connectOnce 永久挂起、pump 未起、
-        // 双旗不置位、runLoop 不进重连梯——超时 cancel
-        // socket、写人话原因后抛错进重连梯
+        // 首帧 gateway.ready：判 authority 只认它。
+        // 首帧等待有界（10 秒）：超时 cancel socket、
+        // 写人话原因后抛错进重连梯
         let readyData: Data
         do {
             readyData = try await receiveData(task, timeout: 10)
@@ -270,16 +579,19 @@ final class GatewaySyncClient {
             task.cancel(with: .goingAway, reason: nil)
             throw URLError(.networkConnectionLost)
         }
+        guard epoch == dialEpoch else {
+            throw URLError(.cancelled)
+        }
         guard let ready = GatewayReadyFrame.parse(readyData) else {
             throw URLError(.cannotParseResponse)
         }
         sessionAuthority = ready.sessionAuthority
+        socketOpenedAt = Date()
+        lastInboundAt = Date()
 
-        // 每 socket 必发两帧流水线连发：capabilities 先行
-        // （不发 approval/clarify 被 fail-fast），hello 单
-        // 往返拿能力+水位回放；hello 被拒（旧后端 -32601）
-        // 时同 socket 已有 capabilities，不重拨、降级只收
-        // sessions.changed。
+        // 每 socket 必发两帧：capabilities 先行
+        // （不发 approval/clarify 被 fail-fast），hello
+        // 单往返拿能力+水位回放（只报最近 8 游标）。
         let capsID = claimID()
         let helloID = claimID()
         if let frame = GatewayHandshake.requestFrame(
@@ -301,17 +613,11 @@ final class GatewaySyncClient {
             )
         )
         // 接收泵先起：处理直播帧并分发回帧；泵退出
-        // 即唤醒全部等待者（见 receivePump），hello
-        // 等待不再可能死锁。回帧抢先由 earlyResults
-        // 暂存，故先发帧再等也安全。
+        // 即唤醒全部等待者，hello 等待不死锁。
         let pump = Task { [weak self] in
             await self?.receivePump(task)
         }
         defer { pump.cancel() }
-        // 半开自愈：周期 ping＋pong 时限。NAT/代理/
-        // 服务端假死时收帧永不报错也不来帧，isReady
-        // 假活、RPC 逐个超时变 unknown——ping 不回即
-        // cancel socket，走既有 pump 退出收口进重连梯
         let heartbeat = Task { [weak self] in
             await self?.heartbeatLoop(task)
         }
@@ -320,29 +626,30 @@ final class GatewaySyncClient {
         if let helloFrame {
             try await task.send(.string(helloFrame))
         }
-
-        let helloBox = await awaitResult(id: helloID, timeout: 10)
-        var helloOK = false
-        if let result = helloBox?.dict,
-           let hello = GatewayHelloResult.parse(result: result) {
-            await applyHello(hello, task: task)
-            helloOK = true
-        }
-        if helloOK, sessionAuthority, isConnected {
-            // canonical 可发：hello 成功 + authority
-            isReady = true
-            lastError = nil
-            onReady?()
-        } else if isConnected, !sessionAuthority {
-            // 旧后端降级：socket 活着只收同步广播，
-            // 发送门不开，原因常驻呈现（不假装就绪）
+        // publish-before-hello（抄 HQ）：hello 帧发完
+        // 立刻放行发送；回帧/补帧异步并行，hello
+        // 失败同 socket 降级 events.since，不断线、
+        // 不进退避。旧「hello+串行补帧全完才 isReady」
+        // 整删。
+        if sessionAuthority {
+            publishReady()
+        } else {
             isReady = false
             lastError = "服务器不支持新版发送协议，消息将排队等待"
-        } else {
-            // authority 在但 hello 失败/超时，或等待
-            // 期间 socket 已死：抛错进重连梯，不许
-            // 坐在半死连接上无限转圈
-            throw URLError(.networkConnectionLost)
+        }
+        helloTask = Task { [weak self] in
+            guard let self else { return }
+            let helloBox = await self.awaitResult(
+                id: helloID, timeout: 10)
+            guard !Task.isCancelled, self.socket === task
+            else { return }
+            if let result = helloBox?.dict,
+               let hello = GatewayHelloResult.parse(
+                   result: result) {
+                await self.applyHello(hello, task: task)
+            } else if self.sessionAuthority {
+                await self.degradeHello(task: task)
+            }
         }
         await pump.value
         throw URLError(.networkConnectionLost)
@@ -371,21 +678,50 @@ final class GatewaySyncClient {
         finishAllStreams()
     }
 
-    /// 心跳环：20 秒一 ping、10 秒无 pong 判半开，
-    /// cancel socket 触发 pump 退出收口（关发送门、
-    /// 写断线原因、finish 事件流、runLoop 进重连梯）
+    /// 心跳环（抄 HQ 取舍、二选一写明）：有入站
+    /// 流量免 ping；空闲静默满 20 秒 ping、10 秒无
+    /// pong 判半开（保留咱们发现速度，不抄 HQ 空闲
+    /// 零唤醒省电档）；流式生成中（attached running）
+    /// 静默 5 秒即 ping、7 秒无 pong 记 miss、入站
+    /// 帧清零、3 miss 判死。cancel socket 触发 pump
+    /// 退出收口进重连梯。
     private func heartbeatLoop(
         _ task: URLSessionWebSocketTask
     ) async {
+        var misses = 0
         while !Task.isCancelled, socket === task {
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, socket === task else { return }
-            let alive = await Self.ping(task, timeout: 10)
-            guard !Task.isCancelled, socket === task else { return }
-            if !alive {
-                lastError = "与服务器的连接已断开，正在重连"
-                task.cancel(with: .goingAway, reason: nil)
-                return
+            let streaming = attached.values.contains { $0.running }
+            let silence = Date().timeIntervalSince(
+                lastInboundAt ?? Date())
+            if streaming {
+                guard silence >= 5 else { misses = 0; continue }
+                let alive = await Self.ping(task, timeout: 7)
+                guard !Task.isCancelled, socket === task
+                else { return }
+                if alive {
+                    misses = 0
+                    lastInboundAt = Date()
+                    continue
+                }
+                misses += 1
+                if misses >= 3 {
+                    lastError = "与服务器的连接已断开，正在重连"
+                    task.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            } else {
+                guard silence >= 20 else { continue }
+                let alive = await Self.ping(task, timeout: 10)
+                guard !Task.isCancelled, socket === task
+                else { return }
+                if !alive {
+                    lastError = "与服务器的连接已断开，正在重连"
+                    task.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+                lastInboundAt = Date()
             }
         }
     }
@@ -416,6 +752,7 @@ final class GatewaySyncClient {
     }
 
     private func handleFrame(_ data: Data) {
+        lastInboundAt = Date()
         guard let root = try? JSONSerialization.jsonObject(with: data)
             as? [String: Any] else { return }
         if let changed = GatewaySessionsChanged.parse(data) {
@@ -534,23 +871,80 @@ final class GatewaySyncClient {
 
     // MARK: - hello 回放与恢复三段夹逼
 
+    /// hello 回放并行补帧（抄 HQ）：每批 2 个会话
+    /// 并行、总期限 10 秒，超时剩余窗发快照信号
+    /// 交历史对账；全程异步，不挡发送（publish 已
+    /// 先行）。旧串行逐窗补帧整删。
     private func applyHello(
         _ hello: GatewayHelloResult,
         task: URLSessionWebSocketTask
     ) async {
-        for window in hello.windows {
-            var plan = GatewayRecoveryPlan()
-            let decision = GatewayReplayEvaluator.evaluate(
-                window: window,
-                watermark: book.marks[window.sessionID]
-            )
-            plan.replayFinished(decision)
-            await driveRecovery(
-                plan: &plan,
-                sessionID: window.sessionID,
-                firstDecision: decision,
-                task: task
-            )
+        let deadline = Date().addingTimeInterval(10)
+        var index = 0
+        while index < hello.windows.count {
+            if Task.isCancelled || socket !== task { return }
+            if Date() >= deadline {
+                for window in hello.windows[index...] {
+                    onSnapshotNeeded?(window.sessionID)
+                }
+                break
+            }
+            let batch = Array(
+                hello.windows[index..<min(
+                    index + 2, hello.windows.count)])
+            let jobs = batch.map { window in
+                Task { [weak self] in
+                    guard let self else { return }
+                    var plan = GatewayRecoveryPlan()
+                    let decision = GatewayReplayEvaluator
+                        .evaluate(
+                            window: window,
+                            watermark: self.book
+                                .marks[window.sessionID])
+                    plan.replayFinished(decision)
+                    await self.driveRecovery(
+                        plan: &plan,
+                        sessionID: window.sessionID,
+                        firstDecision: decision,
+                        task: task)
+                }
+            }
+            for job in jobs { await job.value }
+            index += batch.count
+        }
+        saveBook()
+    }
+
+    /// hello 失败/超时同 socket 降级（抄 HQ）：不
+    /// 断线、不进退避，按最近 8 游标走 events.since
+    /// 补帧；发送门保持 publish 状态。
+    private func degradeHello(
+        task: URLSessionWebSocketTask
+    ) async {
+        let sessionIDs = Array(book.order.suffix(
+            GatewayWatermarkBook.helloCursorBudget))
+        var index = 0
+        while index < sessionIDs.count {
+            if Task.isCancelled || socket !== task { return }
+            let batch = Array(
+                sessionIDs[index..<min(
+                    index + 2, sessionIDs.count)])
+            let jobs = batch.map { sessionID in
+                Task { [weak self] in
+                    guard let self else { return }
+                    var plan = GatewayRecoveryPlan()
+                    let decision = await self.eventsSince(
+                        sessionID: sessionID, task: task)
+                    plan.replayFinished(decision)
+                    await self.driveRecovery(
+                        plan: &plan,
+                        sessionID: sessionID,
+                        firstDecision: decision,
+                        task: task)
+                }
+            }
+            for job in jobs { await job.value }
+            index += batch.count
         }
         saveBook()
     }

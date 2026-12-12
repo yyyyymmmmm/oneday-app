@@ -1,30 +1,30 @@
 import Foundation
 import Network
+import OneDayCore
 import os
 
-/// 网络路径变化观察（0.36.20，§86.4，治审计 R3）：全
-/// App 只启一份、与 App 同寿。口径照苹果官方定版
-/// （WWDC19-712/713）：path 只看路由不是互联网——本
-/// 观察器**只做触发器**：路径恢复可达或接口切换
-/// （WiFi↔蜂窝）时通知上层立刻重探活＋聊天对账；永
-/// 不预判/拦截请求、永不凭它单独置离线呈现（在线判
-/// 定只认 Core ConnectionLiveness 的多信号迟滞）。
+/// 网络路径变化观察（2026-12-12 重连治本，抄 HQ
+/// PathWatcher）：签名＝可达性＋实际在用接口类型集
+/// （usesInterfaceType，不是 availableInterfaces
+/// 全集），变化后沉降 2 秒才上报、抖动合并，四分类
+/// （lost/restored/replaced/verify，判定在 Core
+/// GatewayPathChange）直达 GatewaySyncClient 处置，
+/// 不再只催 HTTP 探活。首报只播种基线。
 ///
-/// 回调隔离（硬验收，AGENTS 铁律同族）：NWPathMonitor
-/// 在自家队列投递 pathUpdateHandler——本类是非隔离的
-/// 普通类，handler 闭包不继承任何 actor 隔离，只碰
-/// OSAllocatedUnfairLock 护着的转手盒状态，跨界通知
-/// 走注册方提供的 @Sendable 闭包（由注册方自行跳回
-/// 主隔离），闭包内不直接碰任何 @MainActor 状态。
+/// 回调隔离（硬验收）：NWPathMonitor 在自家队列
+/// 投递 pathUpdateHandler——本类非隔离，handler
+/// 闭包不继承 actor 隔离，只碰 OSAllocatedUnfairLock
+/// 护着的转手盒，跨界走 @Sendable 闭包由注册方
+/// 跳回主隔离；沉降定时器同在 monitor 队列。
 final class NetworkPathObserver: @unchecked Sendable {
     static let shared = NetworkPathObserver()
 
-    /// 转手盒状态：上一次 path 快照，只在锁内读写、
-    /// 只由 monitor 队列的 handler 碰
-    private struct PathSnapshot {
+    private struct PathSnapshot: @unchecked Sendable {
         var started = false
         var satisfied: Bool?
-        var interfaceSignature: [String] = []
+        var interfaces: Set<String> = []
+        var settleWork: DispatchWorkItem?
+        var pendingChange: GatewayPathChange = .none
     }
 
     private let box = OSAllocatedUnfairLock(
@@ -37,41 +37,52 @@ final class NetworkPathObserver: @unchecked Sendable {
 
     private init() {}
 
-    /// 启动（幂等：只认第一次注册的回调，重复调用无
-    /// 动作——监听与 App 同寿、只启一次）。首次 path
-    /// 回报只播种基线、不触发；此后「由不可达变可达」
-    /// 或「可达状态下接口集合变化」才触发 onRecovered
-    func start(onRecovered: @escaping @Sendable () -> Void) {
+    /// 启动（幂等：只认第一次注册的回调）。
+    func start(
+        onChange: @escaping @Sendable (GatewayPathChange) -> Void
+    ) {
         let shouldStart = box.withLock { state -> Bool in
             if state.started { return false }
             state.started = true
             return true
         }
         guard shouldStart else { return }
-        monitor.pathUpdateHandler = { [box] path in
-            // 本闭包在 monitor 队列执行、非隔离：只读
-            // path、只写锁盒，触发与否在锁内一次判完
+        monitor.pathUpdateHandler = { [box, queue] path in
             let nowSatisfied = path.status == .satisfied
-            let signature = path.availableInterfaces
-                .map { String(describing: $0.type) }
-                .sorted()
-            let recovered = box.withLock { state -> Bool in
-                let wasSatisfied = state.satisfied
-                let wasSignature = state.interfaceSignature
+            let interfaces: Set<String> = Set(
+                [
+                    NWInterface.InterfaceType.wifi, .cellular,
+                    .wiredEthernet, .loopback, .other,
+                ].filter { path.usesInterfaceType($0) }
+                    .map { String(describing: $0) })
+            box.withLock { state in
+                let change = GatewayPathChange.classify(
+                    wasSatisfied: state.satisfied,
+                    nowSatisfied: nowSatisfied,
+                    oldInterfaces: state.interfaces,
+                    newInterfaces: interfaces)
                 state.satisfied = nowSatisfied
-                state.interfaceSignature = signature
-                guard let wasSatisfied else {
-                    // 首报只播种，不触发
-                    return false
+                state.interfaces = interfaces
+                guard change != .none else { return }
+                // 沉降 2 秒合并抖动：新变化覆盖待报的
+                // （lost 后立刻 restored 只报 restored，
+                // 不先杀连接再重拨一轮风暴）
+                state.pendingChange = change
+                state.settleWork?.cancel()
+                let item = DispatchWorkItem {
+                    let pending = box.withLock { state in
+                        let value = state.pendingChange
+                        state.pendingChange = .none
+                        state.settleWork = nil
+                        return value
+                    }
+                    if pending != .none {
+                        onChange(pending)
+                    }
                 }
-                if nowSatisfied && !wasSatisfied {
-                    return true
-                }
-                return nowSatisfied
-                    && signature != wasSignature
-            }
-            if recovered {
-                onRecovered()
+                state.settleWork = item
+                queue.asyncAfter(
+                    deadline: .now() + 2, execute: item)
             }
         }
         monitor.start(queue: queue)

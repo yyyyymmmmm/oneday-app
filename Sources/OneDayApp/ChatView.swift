@@ -2029,8 +2029,9 @@ struct ChatView: View {
             }
             if phase == .active {
                 ReplyCompletedNotifier.viewingThreadID = currentThreadID
-                // 双面联合探活：回前台先轻验对话网关（401 自动用密码静默换票）
-                Task { await appState.verifyGatewayReadinessIfNeeded() }
+                // 回前台不探钥（bootstrap 探钥链整删）：
+                // 连接层 reconnectNow 拨号、票据步
+                // 401→refresh 自愈
                 // 身份面同拍刷新（2026-12-02）：回前台人
                 // 在聊天页时名字/头像跟一拍——旧口径只靠
                 // App 级编排（connected 守卫＋30 秒节
@@ -2062,7 +2063,6 @@ struct ChatView: View {
         // 账——与回前台同一入口（resumeRunIfNeeded），
         // 路径信号只做触发器、不预判成败
         .onChange(of: appState.networkPathEpoch) {
-            Task { await appState.verifyGatewayReadinessIfNeeded() }
             Task { await resumeRunIfNeeded() }
             syncTailIfIdle(force: true)
             // 台账 154（DESIGN §336）：网络恢复同拍
@@ -2076,6 +2076,12 @@ struct ChatView: View {
         // 凭据恢复事件总线：重登 / 设置页更新密钥 / 401 自动换票成功后，
         // 立即解锁本线程排空配额并自动踢动提交泵，把之前卡在灰色时钟的消息自动发出去
         .onChange(of: appState.credentialsRecoveredEpoch) {
+            launchDrainedThreadIDs.removeAll()
+            drainOutboxIfNeeded()
+        }
+        // publish 恢复信号（onReady 接线）：连接一
+        // 恢复即踢泵续发停泊条目，不等固定钟
+        .onChange(of: appState.gatewayReadyEpoch) {
             launchDrainedThreadIDs.removeAll()
             drainOutboxIfNeeded()
         }
@@ -8159,7 +8165,7 @@ struct ChatView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(parked.isEmpty
                             ? "排队发送中… \(queued.count) 条"
-                            : "未连上服务器，\(queued.count + parked.count) 条消息排队等待发送")
+                            : "正在重连，\(queued.count + parked.count) 条消息排队中，恢复后自动发送")
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                         if !parked.isEmpty,

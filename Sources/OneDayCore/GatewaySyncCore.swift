@@ -15,6 +15,36 @@ import Foundation
 public enum GatewayReconnectLadder {
     public static let baseSeconds = 0.3
     public static let capSeconds = 15.0
+    /// HQ ConnectionSupport.stableOpenSeconds：socket
+    /// 开满 5 秒才算真连上过，断开时阶梯清零；
+    /// 接上即死的继续爬梯防打爆服务器（2026-12-12
+    /// 重连治本：旧口径 attempt 永不重置、封顶永久化）。
+    public static let stableOpenSeconds = 5.0
+    /// HQ minRedialSeconds：上次拨号失败后至少隔
+    /// 1 秒再拨，防忙屏/风暴打爆票据口。
+    public static let minRedialSeconds = 1.0
+    /// HQ ticketTimeout 阶梯（连超时才升档）。
+    public static func ticketTimeoutSeconds(
+        afterTimeouts count: Int
+    ) -> Double {
+        switch max(0, count) {
+        case 0: return 8
+        case 1: return 15
+        default: return 20
+        }
+    }
+    /// 断开后下一次 attempt：开满 stableOpen 清零，
+    /// 否则在原档上 +1（旧「connectOnce 正常返回才
+    /// 清零」是死代码——结尾恒抛错，整删）。
+    public static func nextAttempt(
+        attempt: Int, openedSeconds: Double?
+    ) -> Int {
+        if let openedSeconds,
+           openedSeconds >= stableOpenSeconds {
+            return 0
+        }
+        return max(0, attempt) + 1
+    }
 
     /// 第 attempt 次重连（0 起）的抖动上限。
     public static func ceiling(attempt: Int) -> Double {
@@ -70,15 +100,57 @@ public struct GatewayWatermarkBook: Codable, Equatable, Sendable {
         order.removeAll { $0 == sessionID }
     }
 
+    /// HQ cursorBudget：hello 只报最近活跃 8 个游标
+    /// （旧口径 256 全量上报＋串行补帧挡发送门）。
+    /// 账本本体仍留 maxSessions，截断只在上报面。
+    public static let helloCursorBudget = 8
+    private var helloSessionIDs: [String] {
+        Array(order.suffix(Self.helloCursorBudget))
+    }
+
     /// hello 上报形态：watermarks + session_epochs 两张表。
     public var helloWatermarks: [String: Int] {
-        Dictionary(uniqueKeysWithValues: marks.map { ($0.key, $0.value.seq) })
+        Dictionary(uniqueKeysWithValues: helloSessionIDs.compactMap {
+            id in marks[id].map { (id, $0.seq) }
+        })
     }
 
     public var helloEpochs: [String: String] {
-        Dictionary(uniqueKeysWithValues: marks.compactMap { key, value in
-            value.epoch.isEmpty ? nil : (key, value.epoch)
+        Dictionary(uniqueKeysWithValues: helloSessionIDs.compactMap {
+            id in
+            guard let mark = marks[id], !mark.epoch.isEmpty
+            else { return nil }
+            return (id, mark.epoch)
         })
+    }
+}
+
+/// 网络路径变化四分类（抄 HQ PathWatcher/PathChange）：
+/// lost 关 socket 停拨、restored 强制重拨、replaced
+/// 接口全换立即换拨、verify 保留部分接口 ping 验活。
+/// 接口集用实际在用接口类型（usesInterfaceType），
+/// 不是 availableInterfaces 全集。
+public enum GatewayPathChange: Equatable, Sendable {
+    case lost
+    case restored
+    case replaced
+    case verify
+    case none
+
+    public static func classify(
+        wasSatisfied: Bool?, nowSatisfied: Bool,
+        oldInterfaces: Set<String>, newInterfaces: Set<String>
+    ) -> GatewayPathChange {
+        guard let wasSatisfied else { return .none }
+        if !nowSatisfied {
+            return wasSatisfied ? .lost : .none
+        }
+        if !wasSatisfied { return .restored }
+        if oldInterfaces == newInterfaces { return .none }
+        // 旧接口一个不剩＝全换；还保留一部分（如
+        // VPN 叠加）只验活不杀健康连接。
+        return oldInterfaces.isDisjoint(with: newInterfaces)
+            ? .replaced : .verify
     }
 }
 

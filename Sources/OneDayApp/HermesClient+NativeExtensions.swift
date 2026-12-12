@@ -1157,13 +1157,50 @@ extension HermesClient {
 
     // MARK: 8. WebSocket 票据签发（/api/auth/ws-ticket — 供实时事件流与原生屏幕流共用）
 
+    /// 票据 fail-fast（抄 HQ ticketTimeout 阶梯）：
+    /// immediateSession 不等 connectivity、请求超时
+    /// 8 秒封顶（旧口径 standardSession waitsFor-
+    /// Connectivity＋45 秒资源上限，拨号链无期限）；
+    /// 池化旧连接 -1005 立即重试一次。401 原样上抛
+    /// 给 performAdmin 走 refresh 重试一次。
     func issueWebSocketTicket(config: ServerConfig) async throws -> String {
-        let raw: JSONValue = try await sendJSONDecoding(
-            config: config, path: "/api/auth/ws-ticket",
-            method: "POST", endpoint: L10n.string("签发实时连接票据"),
-            body: [:]
-        )
-        guard let ticket = raw.objectValue?["ticket"]?.stringValue, !ticket.isEmpty else {
+        var request = URLRequest(
+            url: config.endpoint("/api/auth/ws-ticket"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = GatewayReconnectLadder
+            .ticketTimeoutSeconds(afterTimeouts: 0)
+        request.setValue(
+            "application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        let transport = OneDayNetworkTransport.shared
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await transport.performHTTP(
+                request, using: transport.immediateSession)
+        } catch let error as URLError
+            where error.code == .networkConnectionLost {
+            // -1005：池化旧连接已死，立即重试一次
+            do {
+                (data, http) = try await transport.performHTTP(
+                    request, using: transport.immediateSession)
+            } catch {
+                throw mapNetworkError(error)
+            }
+        } catch {
+            throw mapNetworkError(error)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw HermesError.fromHTTPResponse(
+                endpoint: L10n.string("签发实时连接票据"),
+                status: http.statusCode,
+                data: data,
+                retryAfterSeconds: Self.retryAfterSeconds(from: http)
+            )
+        }
+        let raw = try? JSONDecoder().decode(JSONValue.self, from: data)
+        guard let ticket = raw?.objectValue?["ticket"]?.stringValue,
+              !ticket.isEmpty else {
             throw HermesError.decodingFailed(endpoint: L10n.string("签发实时连接票据"))
         }
         return ticket

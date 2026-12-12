@@ -44,6 +44,12 @@ protocol HermesClientProtocol: Sendable {
     func currentPasswordSession(
         config: ServerConfig
     ) -> PasswordSessionTokens?
+    /// cookie 回装（抄 HQ SavedCookie 恢复）：把
+    /// Keychain 里存的 AT/RT 装回传输层 jar，冷启/
+    /// 杀进程重开首张 WS 票据不吃 401、不走重登。
+    func restorePasswordSessionCookies(
+        config: ServerConfig, tokens: PasswordSessionTokens
+    )
     /// GET /api/status（免登录）
     func status(config: ServerConfig) async throws -> ServerStatus
     /// GET /api/hermes/update/check（需会话）：自更新
@@ -2081,4 +2087,8 @@ extension HermesClientProtocol {
     func currentPasswordSession(
         config: ServerConfig
     ) -> PasswordSessionTokens? { nil }
+
+    func restorePasswordSessionCookies(
+        config: ServerConfig, tokens: PasswordSessionTokens
+    ) {}
 }

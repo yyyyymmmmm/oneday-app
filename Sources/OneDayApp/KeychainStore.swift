@@ -42,9 +42,46 @@ enum KeychainStore {
 
     #if canImport(KeychainAccess)
     private static var keychain: Keychain {
+        // HQ 口径：显式 AfterFirstUnlockThisDeviceOnly
+        // ——锁屏后首次解锁起可读（回前台/推送唤起
+        // 不误判未登录），不随备份迁移到新设备。
         Keychain(service: service)
+            .accessibility(.afterFirstUnlockThisDeviceOnly)
     }
     #endif
+
+    /// 读结果三分（抄 HQ unavailable 档）：无记录
+    /// 与读不到（锁屏未首次解锁等）不许混为一谈
+    /// ——后者踢回连接页就是「切后台重登录」观感。
+    enum ReadResult: Equatable {
+        case found(String)
+        case notFound
+        case unavailable
+    }
+
+    static func readResult(account: String) -> ReadResult {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(
+            query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data,
+                  let text = String(data: data, encoding: .utf8)
+            else { return .unavailable }
+            return .found(text)
+        case errSecItemNotFound:
+            return .notFound
+        default:
+            return .unavailable
+        }
+    }
 
     static func save(_ value: String, account: String) {
         #if canImport(KeychainAccess)
@@ -60,7 +97,11 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String:
+                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var item = query

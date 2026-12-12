@@ -202,6 +202,14 @@ extension HermesClient {
         return refreshed
     }
 
+    /// cookie 回装：Keychain 会话 → jar（与 refresh
+    /// 后同步同一安装口，抄 HQ 恢复时装回 jar）。
+    func restorePasswordSessionCookies(
+        config: ServerConfig, tokens: PasswordSessionTokens
+    ) {
+        updatePasswordSessionCookies(config: config, tokens: tokens)
+    }
+
     /// native refresh 不下发 Set-Cookie；共享 cookie
     /// 存储必须同步新 AT/RT，否则仪表盘请求带旧 RT
     /// 触发服务端刷新与 reuse detection。
