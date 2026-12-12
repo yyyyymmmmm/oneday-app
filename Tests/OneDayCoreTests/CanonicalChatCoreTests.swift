@@ -245,7 +245,7 @@ final class CanonicalChatCoreTests: XCTestCase {
         ])
         XCTAssertTrue(snapshot.queueHeld)
         XCTAssertEqual(snapshot.pending.count, 1)
-        XCTAssertEqual(snapshot.pending(
+        XCTAssertEqual(snapshot.pendingAdmission(
             admissionID: nil, submissionID: "cm-9")?.admissionID,
             "a9")
         XCTAssertEqual(snapshot.pending.first?.controls,

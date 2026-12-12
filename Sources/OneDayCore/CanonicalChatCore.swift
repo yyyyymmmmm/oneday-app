@@ -466,7 +466,7 @@ public struct CanonicalSessionSnapshot: Equatable, Sendable {
     }
     /// Pending entry for a ledger row, by admission id first and
     /// by submission key (input_id) when the receipt was lost.
-    public func pending(
+    public func pendingAdmission(
         admissionID: String?, submissionID: String?
     ) -> CanonicalPendingAdmission? {
         if let admissionID,

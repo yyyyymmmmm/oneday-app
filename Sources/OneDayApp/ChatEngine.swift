@@ -747,7 +747,7 @@ final class ChatEngine {
                    // 排队未开轮时 running=false 也成立：
                    // 本轮 admission 仍在 pending 即未终局，
                    // 不许误判已确认摘账（终局只认帧/账清）
-                   snap.pending(
+                   snap.pendingAdmission(
                        admissionID: stopEntry.runID,
                        submissionID: stopEntry.idempotencyKey) == nil {
                     confirmed = true; break
