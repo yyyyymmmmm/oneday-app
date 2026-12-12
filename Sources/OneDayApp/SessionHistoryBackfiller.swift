@@ -259,7 +259,9 @@ enum SessionHistoryInserter {
                 && !pinnedRowIDs.contains($0.serverRowID!)
         }
         guard !serverItems.isEmpty else { return [] }
-        let localEntries = (localCandidates ?? entries.filter {
+        // 候选恒以未钉桩为准：调用方缓存的候选表
+        // 可能已被对账钉桩，误绑会覆写已钉条目
+        let localEntries = (localCandidates ?? entries).filter {
             $0.role == "assistant"
                 && $0.serverRowID == nil
                 && $0.toolCard == nil
@@ -267,7 +269,7 @@ enum SessionHistoryInserter {
                 && !$0.content.trimmingCharacters(
                     in: .whitespacesAndNewlines
                 ).isEmpty
-        }).sorted { $0.createdAt < $1.createdAt }
+        }.sorted { $0.createdAt < $1.createdAt }
         guard !localEntries.isEmpty else { return [] }
         let bindings = HistorySegmentBinder.bindings(
             local: localEntries.map {
@@ -719,8 +721,19 @@ final class SessionHistoryBackfiller {
             // 配不上——先按段绑定钉桩，再以行号＋指
             // 纹双过滤落新项，防同段重复落一份。未
             // 钉桩段只减不增（新落项自带行号），绑
-            // 完即不再逐页扫
+            // 完即不再逐页扫。候选表先剔除刚被对账
+            // 钉桩者——缓存候选若不刷新，已钉条目会
+            // 被误绑到另一行、覆写正文并吞掉那行新
+            // 项（149/150 实证）
+            unpinnedAssistants.removeAll {
+                $0.serverRowID != nil
+            }
             if !unpinnedAssistants.isEmpty {
+                let printsBeforeBind = Dictionary(
+                    uniqueKeysWithValues: unpinnedAssistants.map {
+                        ($0.id, SessionHistoryInserter.fingerprint(of: $0))
+                    }
+                )
                 let boundIDs = SessionHistoryInserter
                     .bindUnpinnedSegments(
                         items: items, entries: localEntries,
@@ -737,6 +750,16 @@ final class SessionHistoryBackfiller {
                     where bound.contains(entry.id) {
                         if let rowID = entry.serverRowID {
                             knownRowIDs.insert(rowID)
+                        }
+                        // 绑定覆写正文＝指纹变化：计数
+                        // 旧减新增，与条目实况对齐
+                        if let oldPrint = printsBeforeBind[entry.id] {
+                            fingerprintCounts[oldPrint, default: 0] -= 1
+                            fingerprintCounts[
+                                SessionHistoryInserter
+                                    .fingerprint(of: entry),
+                                default: 0
+                            ] += 1
                         }
                     }
                     unpinnedAssistants.removeAll {
