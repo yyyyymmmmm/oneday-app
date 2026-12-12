@@ -2,6 +2,15 @@ import Foundation
 import OneDayCore
 import SwiftData
 
+/// 单入口明文豁免（HQ 表一第 7 步例外同形，如
+/// HQ submitHidden/GroupTurn）：本服务是讨论/点子
+/// 派活的第三入口，不经提交泵——豁免条件恒守：
+/// ①受理前不落本地条目/账本（无账本自订阅踢投
+/// 递面）；②submission_id 确定性同键、服务端同
+/// 键只回同一 admission；③受理后才落条目＋已受
+/// 理账本（runID 在席，消费环据此驱动）；④受理
+/// 未知只停泊待发条目交泵同键续投，不自重试。
+/// 任一条件破即须并入泵，不许裸奔。
 /// 讨论/点子真派活（假动作扫查 1.1/1.2 根治）：
 /// 插件 discuss/run 只回 canonical 意图（text＋
 /// submission_id，session_id 恒 null），本服务复用

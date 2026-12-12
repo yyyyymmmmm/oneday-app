@@ -16,7 +16,10 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
     /// 口径解析为 .ignored 丢弃，模型思考多久
     /// 发送中挂多久。reasoning 为真时调用方另
     /// 置思考起点。
-    case accepted
+    /// userRowID：首轮帧若带 user_row_id 同点钉原
+    /// 气泡；上游不带恒 nil（明文降级：尾读按
+    /// submission_id/顺序文本认领，不靠指纹）
+    case accepted(userRowID: String?)
     /// 首轮 reasoning 同归约入口（内核1期）：delta
     /// 累加、available 整块对账，文本不再丢弃
     case reasoningDelta(String)
@@ -43,7 +46,7 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
         switch self {
         case .completed, .runFailed, .failed, .done:
             return true
-        case .accepted, .reasoningDelta, .reasoningAvailable,
+        case .accepted(_), .reasoningDelta, .reasoningAvailable,
              .delta, .commentary,
              .toolProgress, .ignored:
             return false
@@ -59,20 +62,23 @@ public enum APIFirstTurnSSE {
     ) -> APIFirstTurnEvent {
         let payload = (try? JSONSerialization.jsonObject(
             with: Data(data.utf8))) as? [String: Any] ?? [:]
+        let userRowID = (payload["user_row_id"] as? String)
+            ?? (payload["user_row_id"] as? NSNumber)
+                .map { "\($0)" }
         switch event {
         case "run.started", "message.started",
-             "assistant.started":
-            return .accepted
+             "assistant.started", "user.row":
+            return .accepted(userRowID: userRowID)
         case "reasoning.available":
             let text = payload["text"] as? String ?? ""
             return text.isEmpty
-                ? .accepted : .reasoningAvailable(text)
+                ? .accepted(userRowID: userRowID) : .reasoningAvailable(text)
         case "assistant.reasoning", "reasoning.delta",
              "thinking.delta":
             let text = payload["text"] as? String
                 ?? payload["delta"] as? String ?? ""
             return text.isEmpty
-                ? .accepted : .reasoningDelta(text)
+                ? .accepted(userRowID: userRowID) : .reasoningDelta(text)
         case "assistant.delta":
             let delta = payload["delta"] as? String ?? ""
             return delta.isEmpty ? .ignored : .delta(delta)
@@ -82,7 +88,7 @@ public enum APIFirstTurnSSE {
         case "tool.started", "tool.completed", "tool.failed",
              "tool.progress":
             let name = payload["tool_name"] as? String ?? ""
-            return name.isEmpty ? .accepted : .toolProgress(name: name)
+            return name.isEmpty ? .accepted(userRowID: userRowID) : .toolProgress(name: name)
         case "assistant.completed":
             return .completed(
                 content: payload["content"] as? String ?? "",

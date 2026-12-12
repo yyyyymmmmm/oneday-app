@@ -135,7 +135,7 @@ public struct TurnEventReducer: Equatable, Sendable {
                 RunEventEnvelope(
                     seq: nil, event: .contentDelta(text)),
                 now: now)
-        case .accepted, .toolProgress, .completed,
+        case .accepted(_), .toolProgress, .completed,
              .failed, .runFailed, .done, .ignored:
             return .none
         }

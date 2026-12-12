@@ -84,6 +84,14 @@ final class ChatEngine {
     var drivingRunToken: UUID?
     var outboxWakeTasks: [UUID: Task<Void, Never>] = [:]
     var outboxWakeAts: [UUID: Date] = [:]
+    /// HQ 停止序（表二）：epoch 作废在飞、本地先落标、
+    /// interrupt 回执不落定、终局帧确认。判定单点在
+    /// Core StopOrderMachine，引擎只执行
+    var stopOrder = StopOrderMachine()
+    /// interrupt 单飞（HQ 表二第 5 步）：在飞时连按
+    /// 只记 owed，当前发回来后仍 interrupted 再补一发
+    private var interruptInFlight = false
+    private var interruptOwed = false
 
     /// 同轮单驱槽（认领集整删后的唯一裁决点）：
     /// 前台 drive 与 App 级对账同经此槽，先到者驱、
@@ -123,12 +131,16 @@ final class ChatEngine {
         isDrivingRun = false; drivingRunToken = nil
         outboxWakeTasks = [:]; outboxWakeAts = [:]
         driveInFlightEntryIDs = []
+        stopOrder = StopOrderMachine()
+        interruptInFlight = false; interruptOwed = false
         lastLedgerEntryIDs = []
+        lastAdmittedEntryIDs = []
         observeGeneration += 1
     }
 
     // MARK: - 账本自订阅（互踢整删）
     private var lastLedgerEntryIDs: Set<String> = []
+    private var lastAdmittedEntryIDs: Set<String> = []
     private var observeGeneration = 0
 
     func bind(host: Host) {
@@ -161,11 +173,21 @@ final class ChatEngine {
     func ledgerChanged() {
         guard let appState, !appState.isDemo else { return }
         let ids = Set(appState.runLedger.entries.map(\.userEntryID))
+        let admitted = Set(appState.runLedger.entries
+            .filter { SingleEntryDelivery.isAdmitted(runID: $0.runID) }
+            .map(\.userEntryID))
         let added = ids.subtracting(lastLedgerEntryIDs)
+        let admittedAdded = admitted.subtracting(lastAdmittedEntryIDs)
         let removed = lastLedgerEntryIDs.subtracting(ids)
         lastLedgerEntryIDs = ids
-        guard !added.isEmpty || !removed.isEmpty else { return }
-        if !added.isEmpty { kickConsumer() }
+        lastAdmittedEntryIDs = admitted
+        guard !added.isEmpty || !removed.isEmpty
+            || !admittedAdded.isEmpty else { return }
+        // 单入口（HQ 表一第 7 步）：受理前账本新增
+        // （runID=nil）不踢消费环——泵是唯一投递者，
+        // 账本自订阅不许把投递再踢出来双投。只有
+        // 已受理轮新增（admission 到手）才踢消费环
+        if !admittedAdded.isEmpty { kickConsumer() }
         if !removed.isEmpty, let thread = host?.currentThread() {
             kickPump(thread: thread)
             kickConsumer()
@@ -236,11 +258,15 @@ final class ChatEngine {
         }
         while !Task.isCancelled {
             host.surfaceOrphans(thread)
-            let ledgerIDs = Set(
-                appState.runLedger.entries(
-                    forThreadID: thread.id
-                ).map(\.userEntryID)
-            )
+            let ledgerEntries = appState.runLedger.entries(
+                forThreadID: thread.id)
+            let ledgerIDs = Set(ledgerEntries.map(\.userEntryID))
+            // 已受理＝runID 在席（单入口口径）：受理前
+            // 账本（runID=nil）仍归泵同键续投，不算已
+            // 受理、不占车道已受理格
+            let admittedIDs = Set(ledgerEntries
+                .filter { SingleEntryDelivery.isAdmitted(runID: $0.runID) }
+                .map(\.userEntryID))
             var laneEntries: [SubmissionLane.Entry] = []
             var byID: [UUID: ChatEntry] = [:]
             // 本趟见到的最早退避到期点：泵退出时排唤
@@ -269,9 +295,11 @@ final class ChatEngine {
                         earliestBackoff ?? until, until
                     )
                 }
-                let hasLedger = ledgerIDs.contains(
+                let hasLedger = admittedIDs.contains(
                     entry.id.uuidString
                 )
+                let hasUnadmittedLedger = ledgerIDs.contains(
+                    entry.id.uuidString) && !hasLedger
                 // 运行面失败（生成失败/超时/模型报错等）说明该条早已
                 // 提交并被服务端受理过，不属于“未受理提交失败”，不许堵
                 // 后续新消息的提交车道
@@ -311,10 +339,14 @@ final class ChatEngine {
                         && (policy == .autoNow
                             || submitJobs[entry.id] != nil),
                     awaitingSubmission: !hasLedger && !failed
-                        && entry.sendState != .sending
                         && entry.sendState != .accepted
                         && (submitJobs[entry.id] != nil
-                            || policy == .autoNow)
+                            || policy == .autoNow
+                            // 受理前账本遗留（杀进程/未知态）：
+                            // 泵同键续投取回同一 admission，
+                            // 消费环不再代投（单入口）
+                            || (hasUnadmittedLedger
+                                && entry.sendState == .sending))
                 ))
             }
             switch SubmissionLane.decision(
@@ -582,7 +614,12 @@ final class ChatEngine {
                   let thread = host.currentThread(),
                   let head = appState.runLedger.entries(
                       forThreadID: thread.id
-                  ).first, !head.queueHeld
+                  ).first,
+                  // 单入口：消费环只驱动已受理轮；
+                  // runID=nil 队首归泵投递，环在此停
+                  // （FIFO 保序，不越过未受理头条）
+                  SingleEntryDelivery.consumerMayDrive(
+                      runID: head.runID, queueHeld: head.queueHeld)
             else { return }
             await host.drive(thread, head)
             if let uid = UUID(uuidString: head.userEntryID),
@@ -616,10 +653,18 @@ final class ChatEngine {
             .flatMap { appState.runLedger.entry(forThreadID: $0) } != nil
             || (activeRunThreadID
                 .flatMap { appState.runLedger.entry(forThreadID: $0) } != nil)
+        // HQ 表二第 2/3 步：epoch 作废在飞＋本地先
+        // 落标（同步段，先于网络）；发送前置段无账本
+        // 也算在飞（泵在投/排队条目），停止键不许无
+        // 反应（旧口子：无账本直接 return、条目照常投）
+        let pumpInFlight = host?.currentThread()
+            .map { submitPumpThreads.contains($0.id) } ?? false
         guard isDrivingRun
-            || activeRunThreadID != nil || sendTask != nil || hasLedger
+            || activeRunThreadID != nil || sendTask != nil
+            || hasLedger || pumpInFlight
         else { return }
         Haptics.impact(.light)
+        stopOrder.beginStop()
         let targetThreadID = activeRunThreadID ?? host?.currentThread()?.id
         // 半截取真直播数据（先生亲审④）：部件数组是
         // 正文真值，停止当刻整段捕获＋轮身份（owner
@@ -643,10 +688,28 @@ final class ChatEngine {
         }
         host?.showNotice(L10n.string("正在停止"))
         guard let stopEntry else {
+            // 未受理在飞被 epoch 作废：取消泵任务，
+            // performSubmit 各等待点查 epoch 撤回投递
+            // （已投递者回执到手补 interrupt，见
+            // performSubmit 受理段）。本地先落终局呈现
+            if let targetThreadID {
+                submitPumpTasks[targetThreadID]?.cancel()
+                submitPumpTasks[targetThreadID] = nil
+                submitPumpThreads.remove(targetThreadID)
+                submitPumpGenerations[targetThreadID] = nil
+                submitPumpRecheckThreads.remove(targetThreadID)
+            }
+            stopOrder.terminalFrameReached()
             host?.finishPresentation(false, true)
             host?.showNotice(L10n.string("已停止生成"))
             return
         }
+        // interrupt 单飞：连按只记 owed，不并发第二发
+        if interruptInFlight {
+            interruptOwed = true
+            return
+        }
+        interruptInFlight = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             appState.startGatewaySyncIfNeeded()
@@ -655,6 +718,19 @@ final class ChatEngine {
                 storedSessionID: stopEntry.sessionID,
                 generation: stopEntry.executionGeneration,
                 holdQueue: true)
+            // 回执≠终局（HQ 表二第 6 步）：只记送达/
+            // 待补发，不清 interrupted、不落定呈现
+            stopOrder.interruptReceipt(ok: ok)
+            interruptInFlight = false
+            if interruptOwed {
+                interruptOwed = false
+                if stopOrder.interrupted {
+                    _ = await appState.gatewaySync.interrupt(
+                        storedSessionID: stopEntry.sessionID,
+                        generation: stopEntry.executionGeneration,
+                        holdQueue: true)
+                }
+            }
             // 确认同轮结束：消费环收到终局帧会自行
             // 收口删账；此处轮询快照 running=false
             // 为第二证据，15 秒未确认不假终局。
@@ -667,11 +743,18 @@ final class ChatEngine {
                 if let snap = await appState.gatewaySync
                     .refreshSnapshot(
                         storedSessionID: stopEntry.sessionID),
-                   !snap.running {
+                   !snap.running,
+                   // 排队未开轮时 running=false 也成立：
+                   // 本轮 admission 仍在 pending 即未终局，
+                   // 不许误判已确认摘账（终局只认帧/账清）
+                   snap.pending(
+                       admissionID: stopEntry.runID,
+                       submissionID: stopEntry.idempotencyKey) == nil {
                     confirmed = true; break
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            if confirmed { stopOrder.terminalFrameReached() }
             guard confirmed else {
                 ChatDiagTrace.record(
                     "canonical_stop_unconfirmed: \(stopEntry.sessionID)")

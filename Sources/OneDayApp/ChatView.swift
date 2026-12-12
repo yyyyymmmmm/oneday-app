@@ -176,6 +176,12 @@ struct ChatView: View {
         get { engine.pumpInFlightEntryIDs } nonmutating set { engine.pumpInFlightEntryIDs = newValue }
     }
     @State var sendingLabelWakeEpoch = 0
+    /// 宽限唤醒已武装条目集（闪屏节流）：同条只武
+    /// 装一次，到期只敲一次 epoch——旧口径每次清标/
+    /// 重投都新起一记唤醒，epoch 高频自增整页重算、
+    /// 行戳翻转即闪。ChangeSet 只重建触碰行是第一
+    /// 道闸，本集是唤醒源头节流
+    @State var sendingLabelWakeArmed: Set<UUID> = []
     var sendDeliveryStartedAt: [UUID: Date] {
         get { engine.sendDeliveryStartedAt } nonmutating set { engine.sendDeliveryStartedAt = newValue }
     }

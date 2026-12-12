@@ -1406,6 +1406,10 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
     /// 服务端直出交付附件（2.6.1+：消息投影内联，
     /// 缺键＝[] 兼容旧版服务端）
     public let attachments: [BridgeDelivery]
+    /// 客户端 submission_id（服务端历史行若带
+    /// submission_id/input_id/client_message_id 任一
+    /// 键即解出；不带恒 nil，尾读认领降级顺序文本）
+    public let submissionID: String?
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, timestamp
@@ -1420,6 +1424,9 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         case options
         case vaultRequest = "vault_request"
         case attachments
+        case submissionID = "submission_id"
+        case inputID = "input_id"
+        case clientMessageID = "client_message_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1460,6 +1467,12 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         attachments = (try? container.decodeIfPresent(
             [BridgeDelivery].self, forKey: .attachments
         )) ?? []
+        submissionID = (try? container.decodeIfPresent(
+            String.self, forKey: .submissionID)) ?? nil
+            ?? ((try? container.decodeIfPresent(
+                String.self, forKey: .inputID)) ?? nil)
+            ?? ((try? container.decodeIfPresent(
+                String.self, forKey: .clientMessageID)) ?? nil)
     }
 
     /// 测试与拼装用直构（解码路径外）
@@ -1473,7 +1486,8 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         reactions: [MessageReaction] = [],
         options: MessageOptions? = nil,
         vaultRequest: MessageVaultRequest? = nil,
-        attachments: [BridgeDelivery] = []
+        attachments: [BridgeDelivery] = [],
+        submissionID: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -1490,6 +1504,7 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         self.options = options
         self.vaultRequest = vaultRequest
         self.attachments = attachments
+        self.submissionID = submissionID
     }
 
     public var date: Date? {

@@ -144,6 +144,9 @@ public enum SessionHistoryImport {
         /// 一次，不逐段重复）；其余段与非 assistant
         /// 项恒 nil。服务端行无思考则 nil
         public let reasoning: String?
+        /// 客户端 submission_id（历史行带才有）：
+        /// 尾读未钉条目按此认领一次、认领即钉行号
+        public let submissionID: String?
 
         public init(
             role: String, content: String, date: Date?,
@@ -155,7 +158,8 @@ public enum SessionHistoryImport {
             vaultRequest: MessageVaultRequest? = nil,
             quote: MessageQuote? = nil,
             sourceQuote: SourceQuote? = nil,
-            reasoning: String? = nil
+            reasoning: String? = nil,
+            submissionID: String? = nil
         ) {
             self.role = role
             self.content = content
@@ -170,6 +174,7 @@ public enum SessionHistoryImport {
             self.quote = quote
             self.sourceQuote = sourceQuote
             self.reasoning = reasoning
+            self.submissionID = submissionID
         }
     }
 
@@ -413,7 +418,8 @@ public enum SessionHistoryImport {
                         options: message.options,
                         vaultRequest: message.vaultRequest,
                         quote: normalized.quote,
-                        sourceQuote: normalized.sourceQuote
+                        sourceQuote: normalized.sourceQuote,
+                        submissionID: message.submissionID
                     )
                 }
                 let parsed = AttachedImageRef.parse(message.content)
