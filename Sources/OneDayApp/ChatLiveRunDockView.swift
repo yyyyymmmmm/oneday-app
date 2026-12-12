@@ -156,14 +156,11 @@ struct ChatLiveRunDockView: View {
             // 展开的实时工具流（分身 / CLI / 云电脑原生卡片）
             if showToolStream && !interactiveCards.isEmpty {
                 Divider().overlay(DesignTokens.separator)
-                ScrollView {
-                    VStack(spacing: OneDayMetrics.spacingS) {
-                        ForEach(interactiveCards) { card in
-                            liveCardRow(card)
-                        }
+                VStack(spacing: OneDayMetrics.spacingS) {
+                    ForEach(interactiveCards) { card in
+                        liveCardRow(card)
                     }
                 }
-                .frame(maxHeight: 220)
                 .transition(.opacity)
             }
         }
@@ -195,13 +192,11 @@ struct ChatLiveRunDockView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if !approval.command.isEmpty {
                 DisclosureGroup("查看详情") {
-                    ScrollView {
-                        Text(verbatim: approval.command)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 150)
+                    Text(verbatim: approval.command)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .font(.subheadline)
             }
@@ -265,8 +260,8 @@ struct ChatLiveRunDockView: View {
                 if multi {
                     Text("可多选，选好后发送").font(.caption).foregroundStyle(DesignTokens.secondaryText)
                 }
-                ScrollView {
-                    VStack(spacing: 8) {
+                // The composer shelf scrolls the question, all choices and the answer together.
+                VStack(spacing: 8) {
                     ForEach(Array(clarify.options.enumerated()), id: \.offset) { _, option in
                         Button {
                             if multi {
@@ -298,10 +293,7 @@ struct ChatLiveRunDockView: View {
                         }
                         .buttonStyle(.odPressable)
                     }
-                    }
                 }
-                .frame(maxHeight: min(200, CGFloat(clarify.options.count) * 58))
-                .scrollBounceBehavior(.basedOnSize)
             }
 
             HStack(spacing: OneDayMetrics.spacingS) {

@@ -90,6 +90,27 @@ struct ChatView: View {
         guard let entry = visibleRunEntry, !entry.stopRequested else { return nil }
         return entry.pendingClarify
     }
+    @State private var vaultSelection: HermesVaultPresenter.Selection?
+
+    private var vaultStoredID: String? {
+        currentThread?.serverSessionID ?? (isCurrentMainThread ? appState.sessionLedger.mainServerSessionID : nil)
+    }
+
+    private var vaultBanner: AnyView? {
+        let prompts = appState.gatewaySync.vaultPrompts
+        guard let session = vaultStoredID else { return nil }
+        if let request = prompts.current(session), let token = prompts.token(storedID: session) {
+            return AnyView(HermesVaultBanner(request: request) {
+                guard vaultStoredID == session,
+                      prompts.isCurrent(token: token, request: request, storedID: session) else { return }
+                Haptics.selection()
+                vaultSelection = .init(id: token, request: request)
+            })
+        }
+        guard let receipt = prompts.receipt(session) else { return nil }
+        return AnyView(HermesVaultReceiptCard(receipt: receipt) { prompts.dismissReceipt(receipt) })
+    }
+
     private var hasLiveRunDock: Bool {
         if activeRunApproval != nil || visibleClarify != nil { return true }
         guard let thread = currentThread, activeRunThreadID == nil || activeRunThreadID == thread.id else { return false }
@@ -1162,8 +1183,8 @@ struct ChatView: View {
         .task {
             await appState.resolveIdentityNameIfNeeded()
         }
-        .modifier(HermesVaultPresenter(gateway: appState.gatewaySync, storedID:
-            currentThread?.serverSessionID ?? (isCurrentMainThread ? appState.sessionLedger.mainServerSessionID : nil)))
+        .modifier(HermesVaultPresenter(gateway: appState.gatewaySync, storedID: vaultStoredID,
+                                       selected: $vaultSelection))
         .sheet(isPresented: $showPendingApprovalSheet, onDismiss: { SheetCoordinator.shared.dismiss(.pendingApproval) }) {
             PendingApprovalSheetView(store: appState.sharedHubStore())
                 .presentationDetents([.medium, .large])
@@ -2349,6 +2370,8 @@ struct ChatView: View {
             speechPlaybackBarView: SpeechPlayer.shared.machine
                 .showsPlaybackBar
                 ? AnyView(speechPlaybackBar) : nil,
+            promptThreadID: currentThreadID,
+            vaultBanner: vaultBanner,
             approvalZoneVisible: ChatApprovalZone.hasVisibleContent(
                 store: appState.sharedHubStore(),
                 anchoredRecordIDs: currentThreadAnchoredIDs,

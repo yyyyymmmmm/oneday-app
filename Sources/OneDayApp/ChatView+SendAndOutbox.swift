@@ -2406,7 +2406,7 @@ extension ChatView {
         let token = drivingRunToken
         let owner = appState.accountGeneration
         guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return false }
-        guard let messages = try? await appState
+        guard let history = try? await appState
             .performAdmin({ client, cfg in
                 try await client.sessionMessages(
                     config: cfg, id: entry.sessionID
@@ -2417,9 +2417,9 @@ extension ChatView {
         // 缺——存档有、本地缺的 user 条目补回（定
         // 案与口径见 healMissingUserEntries），补完
         // 再走既有落定，助手条目不归此路补造
-        appState.healMissingUserEntries(
+        let messages = appState.healMissingUserEntries(
             thread: thread, sessionID: entry.sessionID,
-            messages: messages, context: modelContext
+            messages: history, context: modelContext
         )
         // §451（App-4 硬门）：落定提取改锚本轮
         // serverRowID——多轮已受理时旧「末条 user

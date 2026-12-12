@@ -1747,7 +1747,7 @@ struct ChatNativeRowHeightComposer {
     func deliveryItemHeight(id: String) -> CGFloat {
         switch facetDeliveryMeta(id) {
         case nil, .failed:
-            return 64
+            return FilePartCardView.estimatedHeight
         case .notFound:
             return plainHeight(
                 AssistantDeliveryItem.notFoundText(for: id),
@@ -1763,10 +1763,7 @@ struct ChatNativeRowHeightComposer {
                 )
             }
             if meta.resolvedCatalogPart != nil {
-                // Catalog SHA 卡＝FilePartCard 定高 64
-                // （下载进度条出现时行高 provisional
-                // 纠偏，与结构化 file part 同口径）
-                return 64
+                return FilePartCardView.estimatedHeight
             }
             guard DeliveryResourceClient.workspacePath(for: meta) != nil else {
                 return plainHeight(AssistantDeliveryItem.notFoundText(for: id), .callout, width: contentWidth)

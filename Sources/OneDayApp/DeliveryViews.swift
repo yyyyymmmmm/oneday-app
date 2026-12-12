@@ -161,7 +161,7 @@ struct AssistantDeliveryItem: View {
                             .foregroundStyle(DesignTokens.accent)
                     }
                     .padding(.horizontal, OneDayMetrics.spacingSM)
-                    .frame(maxWidth: 280, minHeight: 64, maxHeight: 64, alignment: .leading)
+                    .filePartCardFrame()
                     .background(
                         DesignTokens.cardSurface,
                         in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard)
@@ -178,7 +178,7 @@ struct AssistantDeliveryItem: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, OneDayMetrics.spacingSM)
-                .frame(maxWidth: 240, minHeight: 64, maxHeight: 64, alignment: .leading)
+                .filePartCardFrame()
                 .background(
                     DesignTokens.cardSurface,
                     in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard)

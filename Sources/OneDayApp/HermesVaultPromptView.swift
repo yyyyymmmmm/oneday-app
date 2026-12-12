@@ -291,3 +291,49 @@ private extension View {
             .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: OneDayMetrics.settingsGroupCorner))
     }
 }
+
+/// A compact, dismissible confirmation in the same measured slot as the original request.
+struct HermesVaultReceiptCard: View {
+    let receipt: HermesVaultPrompts.Receipt
+    let dismiss: () -> Void
+
+    private var title: String {
+        switch receipt.kind {
+        case .login: L10n.string("登录信息已提交")
+        case .unlock: L10n.string("解锁请求已提交")
+        case .code: L10n.string("验证码已提交")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.title3)
+                .foregroundStyle(DesignTokens.success)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DesignTokens.primaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("chat.vault.submitted")
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("关闭提示"))
+            .accessibilityIdentifier("chat.vault.dismissReceipt")
+        }
+        .padding(.leading, 12)
+        .padding(.vertical, 4)
+        .background(DesignTokens.successSurface, in: RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            if UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .announcement, argument: title)
+            }
+        }
+    }
+}

@@ -116,14 +116,21 @@ final class GatewaySyncClient {
               let session = await refreshSnapshot(storedSessionID: storedID), self.socket === socket,
               prompt.sessionID == session.runtimeID || prompt.sessionID == storedID,
               vaultPrompts.isCurrent(token: token, request: prompt, storedID: storedID),
-              vaultPrompts.take(prompt, storedID: storedID),
               let data = try? JSONSerialization.data(withJSONObject: [
                   "jsonrpc": "2.0", "id": prompt.id, "result": ["value": value]
-              ]) else { return false }
+              ]),
+              vaultPrompts.take(prompt, storedID: storedID, submitting: value.isEmpty ? nil : token)
+        else { return false }
+        let sent: Bool
         do {
             try await socket.send(.string(String(decoding: data, as: UTF8.self)))
-            return self.socket === socket
-        } catch { return false }
+            sent = self.socket === socket && isReady && sessionAuthority
+                && attached[storedID]?.runtimeID == session.runtimeID
+        } catch { sent = false }
+        if !value.isEmpty {
+            vaultPrompts.completeSubmission(token: token, storedID: storedID, sent: sent)
+        }
+        return sent
     }
 
     private func restoreVaultPrompts(_ result: [String: Any], session: AttachedSession, prior: Set<UUID> = []) {

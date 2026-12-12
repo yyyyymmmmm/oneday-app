@@ -2223,7 +2223,7 @@ struct QuickDeployView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.settingsRowSurface) private var rowSurface
 
-    static let minimumReleaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/973236c702d6e7b1607b2ed93f7b4ca93e10ef34/Distribution/Hodie/hodie-kit.json"
+    static let minimumReleaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/a2391f8c2aa8fb86f97a15c3953a390b8a1c5997/Distribution/Hodie/hodie-kit.json"
     static let releaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json"
 
     @State private var store = QuickDeployStore()

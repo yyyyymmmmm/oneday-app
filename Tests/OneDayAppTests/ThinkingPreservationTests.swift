@@ -360,6 +360,146 @@ final class ThinkingPreservationTests: XCTestCase {
         }
     }
 
+    /// Hermes 的中断补充没有 submission_id，只有模型侧副本携带中断标记。
+    /// 第一批两个并行调用，后续 32 批单调用，尾页看不到最初的用户行。
+    private func longRedirectPage(text: String, otherSubmission: String? = nil) throws -> [SessionMessage] {
+        var rows: [[String: Any]] = [
+            ["id": 445, "role": "user", "content": "核对清单",
+             "display_metadata": ["submission_id": "original-445"]]
+        ]
+        var index = 446
+        while index < 513 {
+            let ids = index == 446 ? ["a", "b"] : ["step-\(index)"]
+            let calls: [[String: Any]] = ids.map { id in
+                ["id": id, "type": "function", "function": ["name": "terminal", "arguments": "{}"]]
+            }
+            rows.append(["id": index, "role": "assistant", "content": "", "tool_calls": calls])
+            index += 1
+            for id in ids {
+                rows.append(["id": index, "role": "tool", "tool_call_id": id, "content": "ok"])
+                index += 1
+            }
+        }
+        rows.append(["id": 513, "role": "assistant", "content": "", "display_kind": "hidden",
+                     "api_content": "[interrupt: no assistant output for this turn]"])
+        var correction: [String: Any] = ["id": 514, "role": "user", "content": text,
+                                         "message_uid": "msg-514", "display_identity": "row-514", "display_order": 514]
+        if let otherSubmission {
+            correction["submission_id"] = otherSubmission
+        } else {
+            correction["api_content"] = "[Context from the interrupted assistant response]\n"
+                + "[This response was interrupted by a user correction.]\n\n" + text
+        }
+        rows.append(correction)
+        rows.append(["id": 515, "role": "assistant", "content": "核对完毕"])
+        for offset in rows.indices { rows[offset]["timestamp"] = 445 + offset }
+        let data = try JSONSerialization.data(withJSONObject: ["messages": rows])
+        return try JSONDecoder().decode(SessionMessagesResponse.self, from: data).messages
+    }
+
+    private func deliveredRedirect(in context: ModelContext) throws -> (ChatThread, ChatEntry, ChatEntry) {
+        let thread = ChatThread(title: "长工具轮次")
+        thread.serverSessionID = "long-redirect"
+        context.insert(thread)
+        let owner = ChatEntry(role: "user", content: "核对清单", thread: thread)
+        owner.serverRowID = 445
+        owner.turnOwnerID = owner.id
+        owner.clientMessageID = "original-445"
+        owner.createdAt = Date(timeIntervalSince1970: 445)
+        owner.sendStateRaw = ChatSendState.delivered.rawValue
+        context.insert(owner)
+        let sent = ChatEntry(role: "user", content: "请把剩下的检查结果也发给我", thread: thread)
+        sent.createdAt = Date(timeIntervalSince1970: 512.5)
+        sent.clientMessageID = "local-correction"
+        sent.turnPartRole = "steer"
+        sent.turnOwnerID = owner.id
+        sent.steerTargetRunID = "run-445"
+        sent.sendStateRaw = ChatSendState.delivered.rawValue
+        context.insert(sent)
+        try context.save()
+        return (thread, owner, sent)
+    }
+
+    func testLongRedirectHealsFullAndTailReplayWithoutDuplicatingDeliveredUser() throws {
+        let state = AppState(demoMode: .connectPage)
+        for isTail in [false, true] {
+            for hasCopy in [false, true] {
+                let context = try makeContext()
+                let (thread, owner, sent) = try deliveredRedirect(in: context)
+                let originalID = sent.id
+                let text = sent.content
+                let rows = try longRedirectPage(text: text)
+                let page = isTail ? Array(rows.suffix(20)) : rows
+                XCTAssertEqual(page.first?.id, isTail ? 496 : 445)
+                if hasCopy {
+                    let copy = ChatEntry(role: "user", content: text, thread: thread)
+                    copy.serverRowID = 514
+                    copy.createdAt = Date(timeIntervalSince1970: 514)
+                    context.insert(copy)
+                    try context.save()
+                }
+                func heal(_ page: [SessionMessage]) throws -> [SessionMessage] {
+                    let result = state.healMissingUserEntries(
+                        thread: thread, sessionID: "long-redirect",
+                        messages: SessionHistoryImport.visibleTranscript(page), context: context)
+                    try context.save()
+                    let entries = thread.sortedEntries
+                    XCTAssertEqual(entries.filter(\.startsChatTurn).map(\.id), [owner.id])
+                    XCTAssertEqual(entries.filter { $0.role == "user" }.map(\.id), [owner.id, originalID])
+                    let saved = try XCTUnwrap(entries.first { $0.serverRowID == 514 })
+                    XCTAssertEqual(saved.id, originalID)
+                    XCTAssertEqual(saved.content, text)
+                    XCTAssertEqual(saved.createdAt, Date(timeIntervalSince1970: 512.5))
+                    XCTAssertEqual(saved.clientMessageID, "local-correction")
+                    XCTAssertEqual(saved.turnOwnerID, owner.id)
+                    XCTAssertEqual(saved.steerTargetRunID, "run-445")
+                    XCTAssertEqual(saved.turnPartRole, "steer")
+                    XCTAssertEqual(saved.sendState, .delivered)
+                    XCTAssertEqual(result.filter { $0.id == 514 }.map(\.content), [text])
+                    return result
+                }
+                _ = try heal(page)
+                let full = try heal(rows)
+                let turn = RunTranscriptSettle.settle(messages: full, anchorRowID: 445)
+                XCTAssertEqual(turn.userRowID, 445)
+                XCTAssertEqual(turn.assistantRowID, 515)
+                XCTAssertEqual(turn.displayTexts, ["核对完毕"])
+                XCTAssertEqual(turn.toolCards.count, 34)
+                let run = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "long-redirect",
+                                         runID: "run-445", idempotencyKey: "original-445",
+                                         userEntryID: owner.id.uuidString, submittedAt: owner.createdAt)
+                state.applySettledTurnData(thread: thread, entry: run, settled: turn, statusHint: nil,
+                                           context: context, presentation: .init())
+                _ = try heal(page)
+                let answers = thread.sortedEntries.filter { $0.role == "assistant" && $0.serverRowID == 515 }
+                XCTAssertEqual(answers.compactMap(\.turnOwnerID), [owner.id])
+                XCTAssertEqual(answers.map(\.content), ["核对完毕"])
+            }
+        }
+    }
+
+    func testLongRedirectDoesNotClaimAnotherSubmissionWithIdenticalText() throws {
+        let state = AppState(demoMode: .connectPage)
+        let context = try makeContext()
+        let (thread, owner, sent) = try deliveredRedirect(in: context)
+        let page = try longRedirectPage(text: sent.content, otherSubmission: "independent-514")
+        for _ in 0..<2 {
+            let result = state.healMissingUserEntries(
+                thread: thread, sessionID: "long-redirect", messages: page, context: context)
+            try context.save()
+            XCTAssertNil(sent.serverRowID)
+            XCTAssertEqual(sent.turnOwnerID, owner.id)
+            XCTAssertEqual(sent.sendState, .delivered)
+            XCTAssertEqual(thread.sortedEntries.filter { $0.role == "user" }.count, 3)
+            let other = try XCTUnwrap(thread.sortedEntries.first { $0.serverRowID == 514 })
+            XCTAssertNotEqual(other.id, sent.id)
+            XCTAssertEqual(other.content, sent.content)
+            XCTAssertTrue(other.startsChatTurn)
+            XCTAssertNil(RunTranscriptSettle.settle(messages: result, anchorRowID: 445).assistantRowID)
+            XCTAssertEqual(RunTranscriptSettle.settle(messages: result, anchorRowID: 514).assistantRowID, 515)
+        }
+    }
+
     func testInterruptedSteerRequiresUniqueDeliveredMessageAndItsOwnTurn() throws {
         let context = try makeContext()
         let thread = ChatThread(title: "主聊")

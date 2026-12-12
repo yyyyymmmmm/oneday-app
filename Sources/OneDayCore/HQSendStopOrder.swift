@@ -151,6 +151,8 @@ public enum HistoryMergePlanner {
     public static func plan(
         local: [Local], server: [Server]
     ) -> [Action] {
+        // Reserve explicit identities before matching an earlier identical text.
+        let explicit = Set(server.compactMap(\.submissionID).filter { !$0.isEmpty })
         var claimedLocal = Set<UUID>()
         var actions: [Action] = []
         // 顺序兜底游标：认领位置单调前进（HQ
@@ -194,6 +196,8 @@ public enum HistoryMergePlanner {
                       !claimedLocal.contains(candidate.id),
                       candidate.role == item.role,
                       candidate.isSteer == item.isSteer,
+                      candidate.submissionID.map({ $0.isEmpty || !explicit.contains($0) }) ?? true,
+                      item.submissionID?.isEmpty != false || candidate.submissionID?.isEmpty != false,
                       flat(candidate.content) == flat(item.content),
                       !flat(item.content).isEmpty
                 else { continue }

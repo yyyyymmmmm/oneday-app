@@ -41,6 +41,7 @@ nonisolated enum CardFenceLayout {
     /// live rows; delivery files use the catalog item
     /// height at the call site when known.
     static func estimatedHeight(for card: CardFence) -> CGFloat {
+        if card.deliveryID != nil { return FilePartCardView.estimatedHeight }
         if CardFence.documentKinds.contains(card.kind) {
             return card.kind == "connect" ? 164 : 72
         }

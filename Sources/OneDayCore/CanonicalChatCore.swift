@@ -477,8 +477,19 @@ public enum CanonicalEventParser {
             envelope(.toolStarted(id: id, name: name, preview: preview))
         case "tool.complete":
             let id = str("tool_id") ?? ""
-            let name = str("name") ?? ""
-            let preview = str("summary") ?? str("result_text") ?? ""
+            let name = str("name") ?? str("tool_name") ?? ""
+            var preview = str("summary") ?? str("result_text") ?? ""
+            // Only propagate the verification signal. Page text can contain private account data.
+            if ToolCardClassifier.shortName(forToolName: name).lowercased() == "browser_exec" {
+                let output = payload["result"]
+                let raw = (output as? String) ?? (output as? [String: Any]).flatMap {
+                    try? JSONSerialization.data(withJSONObject: $0)
+                }.map { String(decoding: $0, as: UTF8.self) }
+                if [raw, str("result_text"), str("summary")].compactMap({ $0 })
+                    .contains(where: CloudComputerActionParser.requiresBrowserVerification) {
+                    preview = "请完成安全验证"
+                }
+            }
             // 真服 tool.complete 失败标记是 is_error
             // （2026-12-12 实测字段表），旧口径只认
             // result.error/error，失败工具恒显成功

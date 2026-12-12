@@ -1294,7 +1294,7 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
     /// 服务端展示分类（failed_turn＝失败边界行、
     /// hidden＝不呈现；0.31.0 起解码，run 落定提取
     /// 据此分型）
-    public let displayKind: String?
+    public private(set) var displayKind: String?
     /// 消息反应全集（台账 187 起解码；网关与面板两
     /// 个 messages 投影面同形下发，缺键＝无反应）
     public let reactions: [MessageReaction]
@@ -1305,10 +1305,35 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
     /// 服务端直出交付附件（2.6.1+：消息投影内联，
     /// 缺键＝[] 兼容旧版服务端）
     public let attachments: [BridgeDelivery]
-    /// 客户端 submission_id（服务端历史行若带
-    /// submission_id/input_id/client_message_id 任一
-    /// 键即解出；不带恒 nil，尾读认领降级顺序文本）
+    /// 顶层提交标识优先，其次取 display_metadata.submission_id。
+    /// 真实缺失时保留 nil，不把历史行号或消息 UID 当作提交标识。
     public let submissionID: String?
+
+    /// 仅供已经确认本轮归属的用户行使用。沿用公开投影，避免把用户引用的协议示例再拆一次。
+    public func asConfirmedSteer() -> SessionMessage {
+        guard role == "user", displayKind == nil, !content.isEmpty,
+              SessionHistoryImport.isVisibleMessage(self) else { return self }
+        var copy = self
+        copy.displayKind = "steer"
+        return copy
+    }
+
+    /// Hermes _apply_active_turn_redirect 在单独的 api_content 中保存中断现场。
+    /// 仅核对三种写入格式和用户原话，模型上下文不用于展示或存储。
+    private static func isInterruptedCorrection(_ replay: String, content: String) -> Bool {
+        let header = "[Context from the interrupted assistant response]\n[This response was interrupted by a user correction.]\n\n"
+        guard replay.hasPrefix(header), content.contains(where: { !$0.isWhitespace }) else { return false }
+        let body = replay.dropFirst(header.count)
+        guard body.utf8.suffix(content.utf8.count).elementsEqual(content.utf8) else { return false }
+        let checkpoint = body.dropLast(content.count)
+        if checkpoint.isEmpty || checkpoint == "[the reply degenerated into a repetition loop and was interrupted]\n\n" {
+            return true
+        }
+        let visible = "Visible response before the interruption:\n\n"
+        guard checkpoint.hasPrefix(visible), checkpoint.hasSuffix("\n\n") else { return false }
+        let partial = checkpoint.dropFirst(visible.count).dropLast(2)
+        return partial.first?.isWhitespace == false && partial.last?.isWhitespace == false
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, timestamp
@@ -1363,7 +1388,15 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
             apiContent: kind == "steer" ? text(.apiContent) : nil, metadata: metadata
         )
         role = projection.role
-        displayKind = projection.kind
+        if projection.role == "user", projection.kind == nil, !projection.text.isEmpty,
+           !SessionHistoryImport.isRecoveryEnvelope(role: projection.role, content: projection.text),
+           let replay = try? container.decode(String.self, forKey: .apiContent),
+           let original = try? container.decode(String.self, forKey: .content),
+           Self.isInterruptedCorrection(replay, content: original) {
+            displayKind = "steer"
+        } else {
+            displayKind = projection.kind
+        }
         content = projection.text
         timestamp = try container.decodeIfPresent(Double.self, forKey: .timestamp)
         toolCalls = try container.decodeIfPresent(
@@ -1400,7 +1433,8 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
             String.self, forKey: .inputID)) ?? nil
         let sidClient: String? = (try? container.decodeIfPresent(
             String.self, forKey: .clientMessageID)) ?? nil
-        submissionID = sidPrimary ?? sidInput ?? sidClient
+        submissionID = [sidPrimary, sidInput, sidClient, metadata["submission_id"]?.stringValue]
+            .compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     /// 测试与拼装用直构（解码路径外）

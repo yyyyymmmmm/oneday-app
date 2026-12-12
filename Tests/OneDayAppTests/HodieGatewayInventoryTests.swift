@@ -4,6 +4,86 @@ import XCTest
 
 @MainActor
 final class HodieGatewayInventoryTests: XCTestCase {
+    private func vaultRequest(_ method: String, id: String = "srq-1") throws -> HermesVaultRequest {
+        try XCTUnwrap(HermesVaultRequest(frame: [
+            "method": method, "id": id,
+            "params": ["session_id": "runtime", "site": "example.org",
+                       "origin": "https://example.org", "backend": "local", "display_name": "Vault"]
+        ]))
+    }
+
+    func testVaultReceiptOnlyFollowsASentResponseOnItsOwnSession() throws {
+        for kind in [HermesVaultPrompts.Receipt.Kind.login, .code, .unlock] {
+            let vault = HermesVaultPrompts()
+            let request = try vaultRequest(kind.rawValue)
+            vault.offer(request, storedID: "main")
+            let token = try XCTUnwrap(vault.token(storedID: "main"))
+            XCTAssertFalse(vault.take(request, storedID: "main", submitting: UUID()))
+            XCTAssertTrue(vault.take(request, storedID: "main", submitting: token))
+            XCTAssertNil(vault.receipt("main"))
+            vault.completeSubmission(token: token, storedID: "other", sent: true)
+            vault.completeSubmission(token: UUID(), storedID: "main", sent: true)
+            XCTAssertNil(vault.receipt("other"))
+            XCTAssertNil(vault.receipt("main"))
+            vault.completeSubmission(token: token, storedID: "main", sent: true)
+            let receipt = try XCTUnwrap(vault.receipt("main"))
+            XCTAssertEqual(receipt.kind, kind)
+            XCTAssertEqual(receipt.id, token)
+            XCTAssertNil(vault.receipt("other"))
+            XCTAssertNil(vault.receipt(nil))
+            vault.dismissReceipt(receipt)
+            vault.completeSubmission(token: token, storedID: "main", sent: true)
+            XCTAssertNil(vault.receipt("main"))
+        }
+    }
+
+    func testVaultReceiptIgnoresCancelledExpiredFailedAndObsoleteRequests() throws {
+        let request = try vaultRequest("vault.save_login")
+        for reason in ["declined", "expired", "failed", "cancelled", "gap", "reconnected", "superseded"] {
+            let vault = HermesVaultPrompts()
+            vault.offer(request, storedID: "main")
+            let token = try XCTUnwrap(vault.token(storedID: "main"))
+            XCTAssertTrue(vault.take(request, storedID: "main", submitting: reason == "declined" ? nil : token))
+            switch reason {
+            case "expired":
+                vault.completeSubmission(token: token, storedID: "main", sent: true,
+                                         now: .now.advanced(by: .seconds(200)))
+            case "failed":
+                vault.completeSubmission(token: token, storedID: "main", sent: false)
+            case "cancelled":
+                vault.withdraw(id: request.id, method: request.method, sessionID: request.sessionID)
+            case "gap": vault.invalidate(storedID: "main")
+            case "reconnected": vault.reset()
+            case "superseded":
+                let next = try vaultRequest("vault.code", id: "srq-2")
+                vault.offer(next, storedID: "main")
+                XCTAssertTrue(vault.take(next, storedID: "main"))
+            default: break
+            }
+            vault.completeSubmission(token: token, storedID: "main", sent: true)
+            XCTAssertNil(vault.receipt("main"), reason)
+        }
+    }
+
+    func testVaultReceiptDoesNotBlockNextPromptOrDismissItsSuccessor() throws {
+        let vault = HermesVaultPrompts()
+        func submit(_ method: String, id: String) throws -> HermesVaultPrompts.Receipt {
+            let request = try vaultRequest(method, id: id)
+            vault.offer(request, storedID: "main")
+            XCTAssertNil(vault.receipt("main"))
+            let token = try XCTUnwrap(vault.token(storedID: "main"))
+            XCTAssertTrue(vault.take(request, storedID: "main", submitting: token))
+            vault.completeSubmission(token: token, storedID: "main", sent: true)
+            return try XCTUnwrap(vault.receipt("main"))
+        }
+        let first = try submit("vault.save_login", id: "srq-1")
+        let next = try submit("vault.code", id: "srq-2")
+        vault.dismissReceipt(first)
+        XCTAssertEqual(vault.receipt("main"), next)
+        vault.reset()
+        XCTAssertNil(vault.receipt("main"))
+    }
+
     @MainActor func testMountedRouterCompatibilityIsLimitedToTheVerifiedReleasePair() {
         let tools = ["oneday_post_card", "oneday_deliver_file", "oneday_computers", "oneday_device_list", "oneday_idea_save"]
         func status(_ version: String, _ names: [String]) -> HodiePluginStatus {

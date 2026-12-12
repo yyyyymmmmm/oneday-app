@@ -501,6 +501,112 @@ final class ChatNativeListR2AssemblyTests: XCTestCase {
         return nil
     }
 
+    private struct FrameProbe: UIViewRepresentable {
+        let name: String
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            view.accessibilityIdentifier = name
+            return view
+        }
+        func updateUIView(_ view: UIView, context: Context) {}
+    }
+
+    func testVaultAndLivePromptsReserveListSpaceAboveComposerAndKeyboard() throws {
+        assemble()
+        apply(rows: [settledRow("reply", "确认后继续。")])
+        let focus = ComposerFocusHandle()
+        let dictation = DictationController()
+        let main = UUID(), side = UUID()
+        func mount(_ thread: UUID, banner: AnyView? = nil, live: AnyView? = nil) {
+            let row = ChatView.ComposerBarLayout(draft: "草稿") {
+                Color.clear.frame(width: 30, height: 30)
+                ComposerTextView(text: .constant("草稿"), focusHandle: focus,
+                                 onFocusChange: { _ in }, caretColor: .systemBlue)
+                Button { XCTFail("Unexpected send") } label: {
+                    Image(systemName: "arrow.up").frame(width: 30, height: 30)
+                }.background(FrameProbe(name: "send.frame"))
+            }
+            controller.applyComposer(view: AnyView(ChatBottomBarView(
+                showsArrowRow: false, onScrollToBottom: {}, showsBackToBottomButton: false,
+                speechBarVisible: false, promptThreadID: thread,
+                vaultBanner: banner.map { AnyView($0.background(FrameProbe(name: "vault.frame"))) },
+                liveRunDockVisible: live != nil, liveRunDockView: live,
+                dictation: dictation, editBannerArmed: false, onCancelEditSent: {},
+                attachmentsCount: 0, onRemoveLinkPreview: {}, quoteSlotOccupied: false,
+                composerRowView: AnyView(row), composerShape: AnyShape(Capsule()),
+                onComposerTap: {}, composerCapsuleHeight: .constant(46)
+            )))
+            drain(0.3)
+        }
+        func find(_ name: String, in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == name { return view }
+            return view.subviews.lazy.compactMap { find(name, in: $0) }.first
+        }
+        func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
+        mount(main)
+        let keyboardTop: CGFloat = 480
+        postKeyboard(name: UIResponder.keyboardWillShowNotification, top: keyboardTop, duration: 0)
+        drain(0.4)
+        let editor = try XCTUnwrap(find("composerField", in: window))
+        let initial = frame(editor)
+        let plainInset = handle.bottomInset
+        func checkControls() throws {
+            let submit = try XCTUnwrap(find("send.frame", in: window))
+            XCTAssertTrue(editor === find("composerField", in: window))
+            XCTAssertEqual(frame(editor).minY, initial.minY, accuracy: 1)
+            XCTAssertLessThanOrEqual(frame(editor).maxY, keyboardTop)
+            XCTAssertLessThanOrEqual(frame(submit).maxY, keyboardTop)
+            XCTAssertGreaterThan(frame(submit).width, 0)
+            XCTAssertEqual(try composerBottomInWindow(), keyboardTop, accuracy: 1)
+            let top = try composerTopInWindow()
+            XCTAssertGreaterThan(top, fedTopInset + bottomMargin)
+            XCTAssertEqual(handle.bottomInset, windowH - top + bottomMargin, accuracy: 1)
+            if let banner = find("vault.frame", in: window) {
+                XCTAssertGreaterThanOrEqual(frame(banner).height, OneDayMetrics.minTapTarget)
+                XCTAssertLessThan(frame(banner).maxY, min(frame(editor).minY, frame(submit).minY))
+            }
+        }
+
+        let requests = ["vault.save_login", "vault.code", "vault.unlock_prompt"]
+        for (index, method) in requests.enumerated() {
+            let thread = index == 1 ? side : main
+            let request = try XCTUnwrap(HermesVaultRequest(frame: [
+                "id": "srq-test-\(index)", "method": method,
+                "params": ["session_id": thread.uuidString, "site": "example.org",
+                           "origin": "https://example.org", "backend": "local", "display_name": "本机"]
+            ]))
+            mount(thread, banner: AnyView(HermesVaultBanner(request: request) { XCTFail("Unexpected open") }))
+            XCTAssertNotNil(find("vault.frame", in: window))
+            XCTAssertGreaterThan(handle.bottomInset - plainInset, OneDayMetrics.minTapTarget)
+            try checkControls()
+        }
+        let approval = RunApprovalPrompt(requestID: "a", command: "", description: String(repeating: "核对这次操作。", count: 35),
+                                         choices: ["once", "session", "deny"], executionGeneration: 1)
+        let clarify = RunClarifyPrompt(requestID: "c", question: "选择要保留的内容",
+                                       options: (1...12).map { "选项 \($0)" }, executionGeneration: 1, multiSelect: true)
+        for reviewing in [true, false] {
+            let dock = ChatLiveRunDockView(
+                interactiveCards: [], pendingApproval: reviewing ? approval : nil,
+                pendingClarify: reviewing ? nil : clarify,
+                onRespondApproval: { _, _ in XCTFail("Unexpected approval") },
+                onRespondClarify: { _, _ in XCTFail("Unexpected clarification") })
+            mount(side, live: AnyView(dock.background(FrameProbe(name: "live.frame"))))
+            try checkControls()
+            let live = try XCTUnwrap(find("live.frame", in: window))
+            var ancestor = live.superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            let scroll = try XCTUnwrap(ancestor as? UIScrollView)
+            XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+            XCTAssertLessThan(frame(scroll).maxY, frame(editor).minY)
+        }
+        mount(main)
+        try checkControls()
+        XCTAssertNil(find("vault.frame", in: window))
+        XCTAssertNil(find("live.frame", in: window))
+        XCTAssertEqual(handle.bottomInset, plainInset, accuracy: 1)
+    }
+
     func testAccessoryChangesKeepEditorFrameAndIdentity() throws {
         assemble()
         apply(rows: [])

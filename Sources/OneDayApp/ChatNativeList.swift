@@ -1525,6 +1525,7 @@ final class ChatRootViewController: UIViewController,
     private(set) var testComposerCardFrame: CGRect?
     #endif
     private var composerHeightConstraint: NSLayoutConstraint?
+    private let promptViewport = ChatPromptViewport()
     private var pendingComposerHeight: CGFloat?
     /// §302：键盘帧更新回调（representable 桥接
     /// 回 ChatView 的 kbFrameUpdate 绑定）——与
@@ -3173,6 +3174,7 @@ final class ChatRootViewController: UIViewController,
         // Align its bottom during the resize to keep controls above the keyboard.
         AnyView(
             content
+                .environment(promptViewport)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     geometry.size.height
@@ -5245,6 +5247,8 @@ final class ChatRootViewController: UIViewController,
         measuredBottomSpace = max(
             0, frameInWindow.maxY - hostInWindow.minY
         )
+        // Use the anchored bottom, never the top that moves as prompts grow.
+        promptViewport.update(hostInWindow.maxY - frameInWindow.minY - fedTopInset - bottomMargin)
     }
 
     private var effectiveBottomSpace: CGFloat {

@@ -314,6 +314,58 @@ enum ComposerQueueNotice: Equatable {
     }
 }
 
+/// The native host already tracks the keyboard, dock and top bar. Publish their
+/// available span after layout so a prompt never starts a second keyboard animation.
+@MainActor @Observable
+final class ChatPromptViewport {
+    private(set) var height: CGFloat?
+    @ObservationIgnored private var pending: CGFloat?
+
+    func update(_ proposed: CGFloat) {
+        guard proposed.isFinite, proposed > 0 else { return }
+        let next = floor(proposed)
+        if pending != nil { pending = next; return }
+        guard next != height else { return }
+        pending = next
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let latest = self.pending else { return }
+            self.pending = nil
+            if self.height != latest { self.height = latest }
+        }
+    }
+}
+
+/// Short prompts take their own height. Longer requests share one scroll area,
+/// leaving the composer fixed below and part of the conversation visible above.
+private struct ChatPromptShelf<Content: View>: View {
+    let composerHeight: CGFloat
+    @ViewBuilder let content: Content
+    @Environment(ChatPromptViewport.self) private var viewport: ChatPromptViewport?
+    @State private var measured: CGFloat?
+
+    var body: some View {
+        let room = (viewport?.height ?? 0) - composerHeight - 2 * OneDayMetrics.spacingS
+        let limit = max(OneDayMetrics.minTapTarget, floor(room * 0.66))
+        ScrollView {
+            VStack(spacing: OneDayMetrics.spacingS) {
+                content
+            }
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                ceil(proxy.size.height)
+            } action: { height in
+                measured = height
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .frame(height: min(measured ?? OneDayMetrics.minTapTarget, limit))
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("chat.composer.prompts")
+    }
+}
+
 /// 发送区整栈（§257 起两承载共用）：条带行＋回底
 /// 钮行＋朗读播放条＋输入舱（ChatInputBarView）＋
 /// D3 编辑确认框（§352，自 0.50.88 起挂本子树）。
@@ -332,6 +384,8 @@ struct ChatBottomBarView: View {
     var scrollToBottomButtonView: AnyView?
     var speechBarVisible: Bool
     var speechPlaybackBarView: AnyView?
+    var promptThreadID: UUID? = nil
+    var vaultBanner: AnyView? = nil
     var approvalZoneVisible: Bool = false
     var approvalZoneView: AnyView?
     var slashCommandPaletteVisible: Bool = false
@@ -360,78 +414,79 @@ struct ChatBottomBarView: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
+    @ViewBuilder private var accessories: some View {
+        if let vaultBanner { vaultBanner.padding(.horizontal, 12) }
+        if let importRetryBarView {
+            importRetryBarView
+                .transition(.opacity)
+        }
+        if let queueNoticeView { queueNoticeView.transition(.opacity) }
+        if let errorBannerView {
+            errorBannerView
+                // 0.25.0（动效专包）：错误/提示条进出
+                // 原为无过渡硬入硬出（高度跳变）——补
+                // opacity 过渡，高度与淡入同走下方
+                // swap 容器动画（单调无过冲，与回到底
+                // 部钮同口径）
+                .transition(.opacity)
+        }
+        if let noticeBarView {
+            noticeBarView
+                .transition(.opacity)
+        }
+        // 回底钮行（§124 三代落位）：输入舱正上方
+        // 一行、右对齐承载——钮底缘与输入舱顶缘之
+        // 间只隔本栈 spacingS（既有 gap 口径），整
+        // 段随发送区被系统安全区顶起，键盘升/降两
+        // 态落位由构造恒成立、零几何推算；命中域
+        // 是布局流内的真实帧，恒在宿主 bounds 内
+        // （P-20 正案）。显隐由本行的存在承载：行
+        // 高（44 命中域）＋间距的变化随下方容器
+        // swap 动画与错误/提示条同口径滑动；显隐
+        // 抖动的护栏在判定层（迟滞双阈值，0.36.5
+        // 钉死；末条事实信号已于 §135 退役、显隐
+        // 改几何单源），不靠把钮逐出布局流——三
+        // 轮浮层落位病史见 DESIGN §124
+        if showsArrowRow, let scrollToBottomButtonView {
+            scrollToBottomButtonView
+                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        }
+        // 朗读播放条（台账 183）：输入舱装配的
+        // 一员（本栈内、舱正上方一行），非 overlay
+        // 野挂——舱高账与落位随栈自洽。显隐/文案
+        // 只读 SpeechPlayer 既有可观察面（Core 状
+        // 态机派生 showsPlaybackBar/playbackBar-
+        // Text），不新开状态通道；手动朗读与自动
+        // 朗读同走状态机、同一条出口
+        if speechBarVisible, let speechPlaybackBarView {
+            speechPlaybackBarView
+                .transition(.opacity)
+        }
+        if approvalZoneVisible, let approvalZoneView {
+            approvalZoneView
+                .padding(.horizontal, OneDayMetrics.pageGutter)
+                .transition(.opacity)
+        }
+        if let slashCommandPaletteSlot {
+            slashCommandPaletteSlot
+        } else if slashCommandPaletteVisible, let slashCommandPaletteView {
+            slashCommandPaletteView
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        if liveRunDockVisible, let liveRunDockView {
+            liveRunDockView
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
     var body: some View {
-        // 0.36.5（审计 bug 2 短修）：钮显隐走 Core 政
-        // 策——当时是几何判定离底之外并入事实信号；
-        // §135 改判几何单源（事实信号链退役，见
-        // BottomFollowPolicy §135 注，迟滞带晚消失列
-        // 真机待验）；显隐派生已提为全页单一出处
-        // showsBackToBottomButton（本函数不再自算）；
-        // 未读计数于 0.41.0 落地（AwayUnreadCounter），
-        // 钮的宿主与落位于 §124 改归本区布局流（输
-        // 入舱上方一行，见栈内钮行注）
-        return VStack(spacing: OneDayMetrics.spacingS) {
-            if let importRetryBarView {
-                importRetryBarView
-                    .transition(.opacity)
-            }
-            if let queueNoticeView { queueNoticeView.transition(.opacity) }
-            if let errorBannerView {
-                errorBannerView
-                    // 0.25.0（动效专包）：错误/提示条进出
-                    // 原为无过渡硬入硬出（高度跳变）——补
-                    // opacity 过渡，高度与淡入同走下方
-                    // swap 容器动画（单调无过冲，与回到底
-                    // 部钮同口径）
-                    .transition(.opacity)
-            }
-            if let noticeBarView {
-                noticeBarView
-                    .transition(.opacity)
-            }
-            // 回底钮行（§124 三代落位）：输入舱正上方
-            // 一行、右对齐承载——钮底缘与输入舱顶缘之
-            // 间只隔本栈 spacingS（既有 gap 口径），整
-            // 段随发送区被系统安全区顶起，键盘升/降两
-            // 态落位由构造恒成立、零几何推算；命中域
-            // 是布局流内的真实帧，恒在宿主 bounds 内
-            // （P-20 正案）。显隐由本行的存在承载：行
-            // 高（44 命中域）＋间距的变化随下方容器
-            // swap 动画与错误/提示条同口径滑动；显隐
-            // 抖动的护栏在判定层（迟滞双阈值，0.36.5
-            // 钉死；末条事实信号已于 §135 退役、显隐
-            // 改几何单源），不靠把钮逐出布局流——三
-            // 轮浮层落位病史见 DESIGN §124
-            if showsArrowRow, let scrollToBottomButtonView {
-                scrollToBottomButtonView
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
-            }
-            // 朗读播放条（台账 183）：输入舱装配的
-            // 一员（本栈内、舱正上方一行），非 overlay
-            // 野挂——舱高账与落位随栈自洽。显隐/文案
-            // 只读 SpeechPlayer 既有可观察面（Core 状
-            // 态机派生 showsPlaybackBar/playbackBar-
-            // Text），不新开状态通道；手动朗读与自动
-            // 朗读同走状态机、同一条出口
-            if speechBarVisible, let speechPlaybackBarView {
-                speechPlaybackBarView
-                    .transition(.opacity)
-            }
-            if approvalZoneVisible, let approvalZoneView {
-                approvalZoneView
-                    .padding(.horizontal, OneDayMetrics.pageGutter)
-                    .transition(.opacity)
-            }
-            if let slashCommandPaletteSlot {
-                slashCommandPaletteSlot
-            } else if slashCommandPaletteVisible, let slashCommandPaletteView {
-                slashCommandPaletteView
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if liveRunDockVisible, let liveRunDockView {
-                liveRunDockView
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        VStack(spacing: OneDayMetrics.spacingS) {
+            if vaultBanner != nil || approvalZoneVisible || liveRunDockVisible {
+                ChatPromptShelf(composerHeight: composerCapsuleHeight) { accessories }
+                    .id(promptThreadID)
+            } else {
+                accessories
             }
             ChatInputBarView(
                 dictation: dictation,

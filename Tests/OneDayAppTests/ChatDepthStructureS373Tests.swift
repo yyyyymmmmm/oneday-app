@@ -29,6 +29,9 @@ final class ChatDepthStructureS373Tests: XCTestCase {
             "Sources/OneDayApp/ChatBottomBarViews.swift"
         )
         for decl in [
+            "struct ChatSlashMentionPaletteSlot: View",
+            "struct ChatStandardComposerRowView: View",
+            "struct ChatPromptShelf<Content: View>: View",
             "struct ChatBottomBarView: View",
             "struct ChatInputBarView: View",
             "struct ChatComposerCardView: View",
@@ -38,15 +41,11 @@ final class ChatDepthStructureS373Tests: XCTestCase {
                 "§373：\(decl) 应在 ChatBottomBarViews.swift 内"
             )
         }
-        // 三段各有自有 body（非转发壳）
-        // 清扫改钉（2026-11-30 归因亲验）：同文件再提取两段
-        // ——ChatSlashMentionPaletteSlot 与 ChatStandard-
-        // ComposerRowView 同守 §373 提取形态（独立结构体＋
-        // 自有 body），3→5；提取纪律加强非回退
+        // 提示区负责独立量测和滚动，避免对话页内联展开六个组件。
         XCTAssertEqual(
             bar.components(separatedBy: "var body: some View")
                 .count - 1,
-            5,
+            6,
             "§373：底栏文件内结构体应各有自有 body"
         )
     }

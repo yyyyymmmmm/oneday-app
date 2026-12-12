@@ -999,10 +999,31 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
 
     /// 云电脑折叠卡首屏按图标与两行标题的较大值预留高度。
     func testCloudCardFitsComposer() {
+        for output in ["private: 请完成安全验证" as Any, ["output": "private: 请完成安全验证"] as Any] {
+            let event = CanonicalEventParser.parse(["method": "event", "params": [
+                "type": "tool.complete", "session_id": "test", "payload": [
+                    "tool_id": "example", "tool_name": "browser_exec", "result": output
+                ] as [String: Any]
+            ] as [String: Any]])
+            guard case .toolCompleted(_, _, let preview, _) = event?.envelope?.event else {
+                return XCTFail("Missing browser completion")
+            }
+            XCTAssertEqual(preview, "请完成安全验证")
+        }
+        let ordinary = structuredCard("field", "browser_exec", title: "浏览网页",
+                                      summary: "请完成安全验证", result: "普通登录页，密码或验证码登录")
+        XCTAssertNil(CloudComputerActionParser.parse(from: ordinary))
+        let verification = structuredCard("blocked", "browser_exec", title: "浏览网页",
+                                          summary: "", result: "百度安全验证，请完成验证后继续")
+        let notice = CloudComputerActionParser.parse(from: verification)
+        XCTAssertEqual(notice?.needsTakeover, false)
+        XCTAssertEqual(notice?.browserVerificationOnly, true)
+        XCTAssertTrue(notice?.detail.isEmpty == true)
         let composer = makeComposer(
             ledger: ChatRowStateLedger()
         )
         let forms: [(String, ToolCard)] = [
+            ("无桌面验证", verification),
             ("短题短详情", structuredCard(
                 "fit-cloud-0", "box_view",
                 title: "打开电脑画面",

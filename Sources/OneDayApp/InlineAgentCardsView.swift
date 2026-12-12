@@ -426,7 +426,43 @@ struct CloudComputerActionCardView: View {
     @State private var showNativeDisplaySheet = false
     @State private var previewExpanded = false
 
+    @State private var showVerificationHelp = false
+
     var body: some View {
+        if card.browserVerificationOnly {
+            Button { showVerificationHelp = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "globe")
+                        .font(DesignTokens.calloutText.weight(.semibold))
+                        .foregroundStyle(DesignTokens.warning)
+                        .frame(width: 36, height: 36)
+                        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("浏览器安全验证")
+                            .font(.body.weight(.semibold)).foregroundStyle(DesignTokens.primaryText)
+                        Text("需在原页面完成")
+                            .font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "info.circle").foregroundStyle(DesignTokens.secondaryText)
+                }
+                .padding(12)
+                .background(DesignTokens.pageBackground, in: RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.separator, lineWidth: 0.75) }
+            }
+            .buttonStyle(.odPressable)
+            .accessibilityIdentifier("chat.browser.verification")
+            .alert("浏览器安全验证", isPresented: $showVerificationHelp) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("请在原浏览器中手动完成验证。当前页面没有可接管的画面。如果打不开原页面，请先连接云电脑，再让助手在该电脑上重新打开网站。")
+            }
+        } else {
+            desktopCard
+        }
+    }
+
+    private var desktopCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {

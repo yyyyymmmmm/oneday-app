@@ -306,17 +306,20 @@ public struct CloudComputerActionCard: Equatable, Sendable {
     public let state: ToolCardPresentation.State
     /// true＝标题区用「需要你完成」+ 通栏「接管」
     public let needsTakeover: Bool
+    /// A browser verification result does not provide a session-bound desktop.
+    public let browserVerificationOnly: Bool
 
     public init(
         title: String,
         detail: String,
         state: ToolCardPresentation.State,
-        needsTakeover: Bool = true
+        needsTakeover: Bool = true, browserVerificationOnly: Bool = false
     ) {
         self.title = title
         self.detail = detail
         self.state = state
         self.needsTakeover = needsTakeover
+        self.browserVerificationOnly = browserVerificationOnly
     }
 }
 
@@ -341,6 +344,16 @@ public enum CloudComputerActionParser {
     ) -> CloudComputerActionCard? {
         let short = ToolCardClassifier.shortName(forToolName: card.toolName)
             .lowercased()
+
+        // browser_exec can run in a headless tab independent of the active Box.
+        // Never treat page text or a login field as permission to show another desktop.
+        if short == "browser_exec" {
+            guard let result = card.result, requiresBrowserVerification(result) else { return nil }
+            return CloudComputerActionCard(
+                title: "", detail: "", state: ToolCardPresentation.state(of: card, turnFinal: turnFinal),
+                needsTakeover: false, browserVerificationOnly: true
+            )
+        }
 
         if passiveBrowseShortNames.contains(short) {
             // 被动浏览里若工具结果明确卡在登录/人机，仍出单卡
@@ -367,6 +380,14 @@ public enum CloudComputerActionParser {
         }
 
         return nil
+    }
+
+    static func requiresBrowserVerification(_ output: String) -> Bool {
+        let text = output.lowercased()
+        return (text.contains("安全验证") && (text.contains("请完成") || text.contains("请先完成")))
+            || text.contains("请完成人机验证")
+            || text.contains("verify you are human")
+            || text.contains("captcha_required")
     }
 
     /// 是否为云电脑／浏览器系工具卡（合流去重用，含被动浏览）

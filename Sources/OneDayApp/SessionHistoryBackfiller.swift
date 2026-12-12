@@ -30,19 +30,20 @@ extension ChatEntry {
 /// 具卡 role="tool" 不进发送上下文（send 组装只
 /// 取 user/assistant 正文）。
 enum SessionHistoryInserter {
-    /// Hermes 中断并继续时可能保存「隐藏的助手行 + 普通 user」，省略 steer 和 submission_id。
-    /// 只在原始页仍能证明中断、且本机存在该轮唯一一条已确认补充时认领。普通同文消息仍独立。
+    /// 中断补充可能只有 Hermes 的模型侧中断标记，且本页只剩工具、补充和答案。
+    /// 先认领已送达的本地气泡，再做缺失补齐。普通同文消息不能单凭内容认领。
     @discardableResult
     static func bindInterruptedSteers(
         _ page: [SessionMessage], in thread: ChatThread, context: ModelContext
     ) -> Int {
-        guard page.contains(where: { $0.role == "assistant" && $0.displayKind == "hidden" }),
+        guard page.contains(where: { SessionHistoryImport.isSteerRow($0) || $0.displayKind == "hidden" }),
               thread.entries.contains(where: \.needsSteerBinding) else { return 0 }
         let entries = thread.entries.filter { !$0.isDeleted && $0.thread?.id == thread.id }
         let users = entries.filter { $0.role == "user" }
         let ordered = SessionHistoryPagePlanner.chronological(page)
         let interruptedRows = ordered.indices.filter { index in
-            index > 0 && ordered[index].role == "user" && ordered[index].displayKind == nil
+            if SessionHistoryImport.isSteerRow(ordered[index]) { return true }
+            return index > 0 && ordered[index].role == "user" && ordered[index].displayKind == nil
                 && ordered[index - 1].role == "assistant" && ordered[index - 1].displayKind == "hidden"
                 && ordered[index - 1].toolCalls.isEmpty
         }
@@ -54,17 +55,24 @@ enum SessionHistoryInserter {
         }
         var changed = 0
         var previousPrompt: Int?
-        for (offset, row) in ordered.enumerated() where row.role == "user" && !SessionHistoryImport.isSteerRow(row) {
+        for (offset, row) in ordered.enumerated() where row.role == "user" {
             guard let rowID = Int(exactly: row.id), rowID > 0 else { continue }
-            defer { previousPrompt = rowID }
+            let typed = SessionHistoryImport.isSteerRow(row)
+            defer { if !typed { previousPrompt = rowID } }
             guard interruptedRows.contains(offset), row.attachments.isEmpty, !row.content.isEmpty,
-                  ordered.filter({ $0.id == row.id }).count == 1,
-                  ordered.filter({ $0.id == ordered[offset - 1].id }).count == 1 else { continue }
+                  ordered.filter({ $0.id == row.id }).count == 1 else { continue }
             let promptRow = users.lazy.filter { !$0.isDeleted && $0.startsChatTurn }.compactMap(\.serverRowID)
                 .filter { $0 < rowID }.max()
             guard let promptRow, promptRow > 0,
-                  previousPrompt.map({ $0 == promptRow }) ?? (ordered[offset - 1].id == Double(promptRow) + 1),
-                  ordered[offset - 1].id > Double(promptRow), ordered[offset - 1].id < row.id else { continue }
+                  previousPrompt == nil || previousPrompt == promptRow else { continue }
+            // An untyped row still requires a unique adjacent hidden checkpoint.
+            if !typed {
+                guard offset > 0 else { continue }
+                let checkpoint = ordered[offset - 1].id
+                guard checkpoint > Double(promptRow), checkpoint < row.id,
+                      ordered.filter({ $0.id == checkpoint }).count == 1,
+                      previousPrompt != nil || checkpoint == Double(promptRow) + 1 else { continue }
+            }
             let prompts = users.filter { $0.startsChatTurn && $0.serverRowID == promptRow }
             guard prompts.count == 1, let owner = prompts.first else { continue }
             let candidates = users.filter {
@@ -87,6 +95,10 @@ enum SessionHistoryInserter {
                   !ordered.contains(where: {
                       $0.id > Double(promptRow) && $0.id < row.id && $0.role == "user" && $0.content == row.content
                   }) else { continue }
+            // A truncated page must not claim a steer from an unrelated turn outside the page.
+            if typed, previousPrompt == nil, row.submissionID == nil {
+                guard let date = row.date, abs(date.timeIntervalSince(original.createdAt)) <= 30 else { continue }
+            }
             let cached = entries.filter { !$0.isDeleted && $0.serverRowID == rowID }
             guard cached.count <= 1 else { continue }
             if let copy = cached.first {
@@ -102,6 +114,26 @@ enum SessionHistoryInserter {
             changed += 1
         }
         return changed
+    }
+
+    /// Some history surfaces omit the model-only sidecar. Once confirmed, a local
+    /// server row binding must have the same turn semantics on every replay.
+    static func projectedSteers(
+        _ rows: [SessionMessage], in thread: ChatThread
+    ) -> [SessionMessage] {
+        guard rows.contains(where: { $0.role == "user" && $0.displayKind == nil }) else { return rows }
+        let bound = thread.entries.filter {
+            !$0.isDeleted && $0.isHistorySteer && $0.serverRowID != nil && $0.thread?.id == thread.id
+        }
+        guard !bound.isEmpty else { return rows }
+        let byID = Dictionary(grouping: bound, by: \.serverRowID)
+        return rows.map { row in
+            guard row.role == "user", row.displayKind == nil, let rowID = Int(exactly: row.id), rowID > 0,
+                  let group = byID[rowID], group.count == 1, let original = group.first,
+                  original.historyDisplayContent == row.content,
+                  row.submissionID == nil || original.clientMessageID == row.submissionID else { return row }
+            return row.asConfirmedSteer()
+        }
     }
 
     /// 旧副本可能已成为工具的错误轮边界。只处理直接引用该副本的历史工具，
@@ -298,7 +330,7 @@ enum SessionHistoryInserter {
             thread.historyLoadedCount = thread.entries.count
             try? context.save()
         }
-        return visible
+        return projectedSteers(visible, in: thread)
     }
 
     /// hidden 行号集（纯判定，可离主线程算）：本页
@@ -983,10 +1015,17 @@ final class SessionHistoryBackfiller {
             // 网络和解析期间，尾同步或实时落定可能已写入同一页。
             if thread.entries.count != localEntries.count { rebuildIndex() }
             seedCandidate = prep.seed
-            let items = prep.items
             // hidden 删除是稀有路：删了就重建索引
             // （计数/行号/快照与删除后实况对齐）
             let bound = SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context)
+            let items: [SessionHistoryImport.RichItem]
+            if bound > 0 && prep.items.contains(where: { $0.role == "user" && !$0.isSteer }) {
+                let normalized = SessionHistoryInserter.projectedSteers(page, in: thread)
+                items = SessionHistoryImport.richItems(from: SessionHistoryPagePlanner.chronological(
+                    SessionHistoryImport.visibleTranscript(normalized)))
+            } else {
+                items = prep.items
+            }
             if SessionHistoryInserter.deleteHiddenEntries(
                 prep.hidden, entries: localEntries,
                 context: context

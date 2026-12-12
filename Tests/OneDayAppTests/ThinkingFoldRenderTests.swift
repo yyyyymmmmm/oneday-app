@@ -18,6 +18,65 @@ final class ThinkingFoldRenderTests: XCTestCase {
 
 
     @MainActor
+    func testLiveStatusShimmerMovesWithoutResizingAndFreezesWithReducedMotion() throws {
+        typealias Frame = (width: Int, height: Int, bytes: [UInt8])
+        func render(_ label: String, at time: Double, reduced: Bool) throws -> Frame {
+            let content = LiveShimmerText(text: label, bandColor: .black, tint: .blue)
+                .frame(at: time, reduceMotion: reduced)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.gray)
+                .fixedSize()
+                .background(Color.white)
+                .environment(\.colorScheme, .light)
+                .environment(\.layoutDirection, .leftToRight)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let w = image.width, h = image.height
+            let context = try XCTUnwrap(CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            return (w, h, Array(UnsafeBufferPointer(start: pixels, count: w * h * 4)))
+        }
+
+        // 与无光带的文字逐像素比较，测变化区域的横向重心，避免依赖设备帧率和字体的具体字形。
+        func center(_ frame: Frame, relativeTo base: Frame) -> Double {
+            guard frame.width == base.width && frame.height == base.height else {
+                XCTFail("流光改变了文字的布局尺寸")
+                return -1
+            }
+            var x = 0, count = 0
+            for pixel in 0..<(frame.width * frame.height) {
+                let p = pixel * 4
+                if abs(Int(frame.bytes[p]) - Int(base.bytes[p])) > 8 {
+                    x += pixel % frame.width
+                    count += 1
+                }
+            }
+            XCTAssertGreaterThan(count, 30, "没有足够可见的亮度变化")
+            return Double(x) / Double(max(1, frame.width * count))
+        }
+
+        for label in ["正在思考…", "正在搜索资料…"] {
+            let base = try render(label, at: 0.625, reduced: true)
+            let stopped = try render(label, at: 1.375, reduced: true)
+            XCTAssertEqual(base.width, stopped.width)
+            XCTAssertEqual(base.height, stopped.height)
+            XCTAssertTrue(base.bytes == stopped.bytes, "减弱动态效果时画面应保持一致")
+            let early = try render(label, at: 0.625, reduced: false)
+            let late = try render(label, at: 1.375, reduced: false)
+            let next = try render(label, at: 2.625, reduced: false)
+            XCTAssertLessThan(center(early, relativeTo: base), 0.4)
+            XCTAssertGreaterThan(center(late, relativeTo: base), 0.6)
+            XCTAssertTrue(early.bytes == next.bytes, "相隔一个周期应回到相同画面")
+        }
+    }
+
+    @MainActor
     func testOnlyRunningVisibleToolsDriveActivity() throws {
         let store = ChatLiveTurnStore()
         let pending = ProcessInlineStep(id: "pending", kind: .thought, text: " ", detail: nil, at: nil)

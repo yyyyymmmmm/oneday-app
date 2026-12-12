@@ -122,7 +122,7 @@ struct ProcessInlineContentView: View {
     var initialViewportHeight: CGFloat = 0
 
     @Environment(\.processInlineReader) private var storedReader
-    @Environment(\.pulsingProcessToolID) private var pulsingToolID
+    @Environment(\.activeProcessStepIDs) private var activeStepIDs
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -136,7 +136,7 @@ struct ProcessInlineContentView: View {
             UITraitCollection(preferredContentSizeCategory: typeSize.contentSizeCategory)).lineHeight
         ProcessInlineViewport(
             document: ProcessInlineDocument(steps: steps, emptyText: emptyText, typeSize: typeSize, scheme: scheme, contrast: contrast,
-                                             pulsingToolID: reduceMotion ? nil : pulsingToolID),
+                                             activeStepIDs: followLive && !reduceMotion && !voiceOver ? activeStepIDs : []),
             reader: storedReader ?? localReader, live: followLive,
             reduceMotion: reduceMotion, voiceOver: voiceOver, softenEdges: contrast != .increased && !voiceOver,
             limit: ProcessInlineMetrics.limit(viewport: availableHeight > 0 ? availableHeight : initialViewportHeight, lineHeight: line),
@@ -217,11 +217,11 @@ private struct ProcessInlineDocument: Equatable {
     let typeSize: DynamicTypeSize
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
-    let pulsingToolID: String?
+    let activeStepIDs: Set<String>
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.typeSize == rhs.typeSize && lhs.scheme == rhs.scheme && lhs.contrast == rhs.contrast && lhs.emptyText == rhs.emptyText
-            && lhs.pulsingToolID == rhs.pulsingToolID
+            && lhs.activeStepIDs == rhs.activeStepIDs
             && lhs.steps.elementsEqual(rhs.steps) { a, b in
                 a.id == b.id && a.kind == b.kind && a.text == b.text && a.detail == b.detail
                     && a.symbol == b.symbol && a.failed == b.failed
@@ -260,7 +260,7 @@ private struct ProcessInlineDocument: Equatable {
         .textSelection(.enabled)
         .environment(\.dynamicTypeSize, typeSize)
         .environment(\.colorScheme, scheme)
-        .environment(\.pulsingProcessToolID, pulsingToolID)
+        .environment(\.activeProcessStepIDs, activeStepIDs)
     }
 }
 
@@ -659,9 +659,9 @@ final class ProcessInlineScrollController: UIViewController, UIScrollViewDelegat
     }
 }
 
-/// 只有打开中的真实工具会收到脉冲。历史记录和静态摘要不继承活动状态。
+/// 仅直播中的步骤可用。历史记录和静态正文不继承活动状态。
 private extension EnvironmentValues {
-    @Entry var pulsingProcessToolID: String? = nil
+    @Entry var activeProcessStepIDs: Set<String> = []
 }
 
 /// 摘要按段排版。正文里的短进度语没有工具图标，失败保留文字说明。
@@ -669,7 +669,7 @@ struct ProcessInlineStepBlock: View {
     let step: ProcessInlineStep
     var thoughtAsPlaceholder: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.pulsingProcessToolID) private var pulsingToolID
+    @Environment(\.activeProcessStepIDs) private var activeStepIDs
     @ScaledMetric(relativeTo: .caption2) private var symbolWidth = ProcessInlineMetrics.baseSymbolWidth
 
     nonisolated static let bulletWidth: CGFloat = 6
@@ -690,7 +690,11 @@ struct ProcessInlineStepBlock: View {
                         .frame(width: Self.bulletWidth)
                         .accessibilityHidden(true)
                     if thoughtAsPlaceholder {
-                        Text(L10n.string("思考中"))
+                        if activeStepIDs.contains(step.id) {
+                            LiveShimmerText(text: L10n.string("思考中"), lineLimit: nil)
+                        } else {
+                            Text(L10n.string("思考中"))
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
                             ForEach(Array(Self.paragraphs(step.text).enumerated()), id: \.offset) { _, paragraph in
@@ -709,12 +713,17 @@ struct ProcessInlineStepBlock: View {
                             .font(.caption2)
                             .frame(width: symbolWidth)
                             .symbolEffect(.pulse, options: .nonRepeating.speed(0.8),
-                                          isActive: !step.failed && pulsingToolID == step.id)
+                                          isActive: !step.failed && activeStepIDs.contains(step.id))
                             .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: step.text)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if step.symbol != nil && !step.failed && activeStepIDs.contains(step.id) {
+                            LiveShimmerText(text: step.text, lineLimit: nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(verbatim: step.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let detail = step.detail, !detail.isEmpty {
                             Text(verbatim: detail)
                                 .font(.footnote)
@@ -732,13 +741,14 @@ struct ProcessInlineStepBlock: View {
     }
 }
 
-/// Only the dots redraw. Reserving three dots keeps the title and disclosure
-/// stationary, including at accessibility text sizes.
+/// 省略号保留固定空间，活动文字与箭头的排版不跟随点数变化。
 struct ProcessingStatusLabel: View {
     let title: String
+    var highlightsTitle = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var savingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     static func dots(at time: TimeInterval) -> String {
@@ -750,10 +760,15 @@ struct ProcessingStatusLabel: View {
     }
 
     var body: some View {
+        let running = scenePhase == .active && !reduceMotion && !voiceOver && !savingPower
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(verbatim: title)
+            if highlightsTitle && running && contrast != .increased {
+                LiveShimmerText(text: title, lineLimit: nil)
+            } else {
+                Text(verbatim: title)
+            }
             Text(verbatim: "...").hidden().overlay(alignment: .leading) {
-                if scenePhase == .active && !reduceMotion && !voiceOver && !savingPower {
+                if running {
                     TimelineView(.periodic(from: .now, by: 0.375)) { tick in
                         Text(verbatim: Self.dots(at: tick.date.timeIntervalSinceReferenceDate))
                             .contentTransition(.identity)
@@ -837,7 +852,7 @@ struct ProcessDisclosureHeader: View {
 
     @ViewBuilder private func words(lines: Int) -> some View {
         if processing {
-            ProcessingStatusLabel(title: title).lineLimit(lines)
+            ProcessingStatusLabel(title: title, highlightsTitle: true).lineLimit(lines)
         } else if let shimmer {
             LiveShimmerText(text: title, bandColor: shimmer, lineLimit: lines)
         } else {
@@ -889,11 +904,6 @@ struct ChatLiveActivityFooter: View {
             }
         }
 
-        var toolID: String? {
-            if case .tool(let id, _) = self { return id }
-            return nil
-        }
-
         var toolPhrase: String? {
             if case .tool(_, let phrase) = self { return phrase }
             return nil
@@ -924,6 +934,22 @@ struct ChatLiveActivityFooter: View {
             ? .thinking : .idle
     }
 
+    /// 并行工具各自按部件 ID 收尾。仅标题跟随最新工具，已完成的行和公开思考正文保持静止。
+    func activeStepIDs(for phase: Activity) -> Set<String> {
+        guard phase.running, showsActivity, !store.turnParts.isSettled else { return [] }
+        return Set(store.structureParts.compactMap { part in
+            guard part.isOpen else { return nil }
+            switch phase {
+            case .thinking where part.kind == .thinking:
+                return part.id
+            case .tool where part.kind == .tool && showToolProgress && !part.toolFailed
+                && !ChatRowBuilder.isSilentTool(part.toolName):
+                return part.id
+            default: return nil
+            }
+        })
+    }
+
     private var allowsMotion: Bool {
         scenePhase == .active && !reduceMotion && !voiceOver
             && !savingPower && contrast != .increased && elapsedOverride == nil
@@ -947,7 +973,7 @@ struct ChatLiveActivityFooter: View {
                         steps: steps, emptyText: L10n.string("思考中"),
                         followLive: !store.turnParts.isSettled, initialViewportHeight: initialViewportHeight
                     )
-                    .environment(\.pulsingProcessToolID, allowsMotion ? phase.toolID : nil)
+                    .environment(\.activeProcessStepIDs, allowsMotion ? activeStepIDs(for: phase) : [])
                     .transition(.opacity)
                 }
             }

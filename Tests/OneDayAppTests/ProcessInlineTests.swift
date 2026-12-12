@@ -546,6 +546,43 @@ final class ProcessInlineViewportTests: XCTestCase {
 /// 测试不点按、不访问服务器。卡片出现和卡片字段齐全是两项独立的检查。
 @MainActor
 final class CardSurfaceCoverageTests: XCTestCase {
+    func testDownloadPhasesKeepCardAndFollowingRowInPlace() throws {
+        let phases: [FileDownloadStore.Phase] = [
+            .idle, .downloading(received: 0, expected: -1),
+            .downloading(received: 123, expected: 987_654_321),
+            .downloading(received: 532_353_555, expected: 987_654_321),
+            .failed, .downloading(received: 999, expected: 1_000),
+            .downloaded(URL(fileURLWithPath: "/unused"))
+        ]
+        let names = ["a.pdf", "2026年12月个人出行安排与费用报销清单（最终版）.xlsx"]
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        for name in names {
+            let part = FilePart(fileID: "geometry", fileName: name, fileSize: 987_654_321, isCatalogFile: true)
+            for type in [DynamicTypeSize.large, .xxLarge, .accessibility3] {
+                for width in [CGFloat(214), 280, 390] {
+                    var baseline: CGSize?
+                    for (i, phase) in phases.enumerated() {
+                        let card = FilePartCardLabel(part: part, phase: phase).dynamicTypeSize(type)
+                        host.rootView = AnyView(VStack(alignment: .leading, spacing: 8) {
+                            card
+                            Color.clear.frame(width: 4, height: 12)
+                        })
+                        let size = host.sizeThatFits(in: CGSize(width: width, height: 1_000))
+                        let initial = baseline ?? size
+                        baseline = initial
+                        XCTAssertEqual(size.width, min(width, FileCardMetrics.cardWidth), accuracy: 0.5)
+                        XCTAssertEqual(size.height, initial.height, accuracy: 0.5, "\(name) \(type) \(phase)")
+                        XCTAssertGreaterThanOrEqual(size.height, FilePartCardView.estimatedHeight + 20)
+                        if width == 390 && type == .large && name == names[0] {
+                            print("FILE_TRANSFER phase=\(i) width=\(size.width) height=\(size.height - 20)")
+                            _ = try snapshot("transfer-\(i)", card, width: width, type: type)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Compare the chat route to the actual dedicated views on this device.
     /// A generic key/value fallback can pass a height check, but cannot match both renders.
     func testAllDedicatedCardSurfacesInTwoPhoneLayouts() throws {

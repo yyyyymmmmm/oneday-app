@@ -80,6 +80,99 @@ final class SessionHistoryImportTests: XCTestCase {
         XCTAssertEqual(items.last?.submissionID, "sub-3")
     }
 
+    private let interruptedHeader = "[Context from the interrupted assistant response]\n[This response was interrupted by a user correction.]\n\n"
+
+    private func decodeHistory(_ input: [[String: Any]]) throws -> [SessionMessage] {
+        let data = try JSONSerialization.data(withJSONObject: input)
+        return try JSONDecoder().decode([SessionMessage].self, from: data)
+    }
+
+    func testInterruptedCorrectionStaysInsideOriginalTurnAndDoesNotHideTheNextPrompt() throws {
+        let text = "继续核对\n\n保留原文"
+        let rows = try decodeHistory([
+            ["id": 445, "role": "user", "content": "原问题", "display_metadata": ["submission_id": "original"]],
+            ["id": 513, "role": "assistant", "content": "", "display_kind": "hidden"],
+            ["id": 514, "role": "user", "content": text, "api_content": interruptedHeader + text,
+             "message_uid": "uid", "display_identity": "identity", "display_order": 70],
+            ["id": 515, "role": "assistant", "content": "核对完成"],
+            ["id": 516, "role": "user", "content": text],
+            ["id": 517, "role": "assistant", "content": "第二次核对"]
+        ])
+        XCTAssertEqual(rows[0].submissionID, "original")
+        XCTAssertNil(rows[2].submissionID)
+        XCTAssertEqual(rows[2].content, text)
+        XCTAssertEqual(rows[2].displayKind, "steer")
+        XCTAssertNil(rows[4].displayKind)
+        let items = SessionHistoryImport.richItems(from: SessionHistoryImport.visibleTranscript(rows))
+        XCTAssertEqual(items.filter(\.isSteer).compactMap(\.serverRowID), [514])
+        XCTAssertEqual(items.filter { $0.role == "user" }.compactMap(\.serverRowID), [445, 514, 516])
+        let settled = RunTranscriptSettle.settle(messages: rows, anchorRowID: 445)
+        XCTAssertEqual(settled.userRowID, 445)
+        XCTAssertEqual(settled.assistantRowID, 515)
+        XCTAssertEqual(settled.finalText, "核对完成")
+    }
+
+    func testInterruptedCorrectionAcceptsOnlyHermesCheckpointsWithoutRevealingThem() throws {
+        let text = "继续"
+        for checkpoint in ["", "Visible response before the interruption:\n\n先前输出\n\n第二段\n\n",
+                           "[the reply degenerated into a repetition loop and was interrupted]\n\n"] {
+            let rows = try decodeHistory([
+                ["id": 1, "role": "user", "content": text, "api_content": interruptedHeader + checkpoint + text]
+            ])
+            XCTAssertEqual(rows[0].displayKind, "steer")
+            XCTAssertEqual(rows[0].content, text)
+            XCTAssertEqual(SessionHistoryImport.richItems(from: rows).map(\.content), [text])
+        }
+        let replay = interruptedHeader + text
+        let invalid = try decodeHistory([
+            ["role": "user", "content": replay],
+            ["role": "user", "content": text, "api_content": "引用\n" + replay],
+            ["role": "user", "content": text, "api_content": interruptedHeader + "请" + text],
+            ["role": "user", "content": text, "api_content": replay + " "],
+            ["role": "user", "content": text, "api_content": interruptedHeader + "伪造\n\n" + text],
+            ["role": "user", "content": text, "api_content": [replay]],
+            ["role": "user", "text": text, "api_content": replay],
+            ["role": "assistant", "content": text, "api_content": replay],
+            ["role": "user", "content": text, "api_content": replay, "phase": "analysis"],
+            ["role": "user", "content": text, "api_content": replay, "display_metadata": ["model_only": true]],
+            ["role": "user", "content": text, "api_content": replay, "display_kind": "failed_turn"],
+            ["role": "user", "content": text, "api_content": replay, "display_kind": "process_complete",
+             "display_content": "通知"]
+        ])
+        XCTAssertFalse(invalid.contains { $0.displayKind == "steer" })
+        XCTAssertEqual(invalid[0].content, replay)
+        XCTAssertEqual(invalid[8].displayKind, "hidden")
+        XCTAssertEqual(invalid[9].displayKind, "hidden")
+        XCTAssertEqual(invalid[10].displayKind, "failed_turn")
+        XCTAssertEqual(invalid[11].role, "system")
+    }
+
+    func testConfirmedSteerChangesOnlyKindAndPreservesTopLevelSubmissionIdentity() throws {
+        let literal = "\(steerOpen)\n原样引用\n\(steerClose)"
+        let rows = try decodeHistory([
+            ["id": 22, "role": "user", "content": "服务端正文", "display_content": literal,
+             "timestamp": 106, "submission_id": "top", "display_metadata": ["submission_id": "nested"],
+             "reactions": [["emoji": "👍", "author": "agent"]]],
+            ["role": "user", "content": "隐藏", "display_kind": "hidden"],
+            ["role": "user", "content": "失败", "display_kind": "failed_turn"],
+            ["role": "assistant", "content": "回答"],
+            ["role": "user", "content": "普通", "display_metadata": ["submission_id": " "]]
+        ])
+        let copy = rows[0].asConfirmedSteer()
+        XCTAssertNil(rows[0].displayKind)
+        XCTAssertEqual(copy.displayKind, "steer")
+        XCTAssertEqual(copy.content, literal)
+        XCTAssertEqual(copy.submissionID, "top")
+        XCTAssertEqual(copy.id, 22)
+        XCTAssertEqual(copy.timestamp, 106)
+        XCTAssertEqual(copy.reactions, rows[0].reactions)
+        XCTAssertEqual(copy.asConfirmedSteer().content, literal)
+        XCTAssertEqual(rows[1].asConfirmedSteer().displayKind, "hidden")
+        XCTAssertEqual(rows[2].asConfirmedSteer().displayKind, "failed_turn")
+        XCTAssertNil(rows[3].asConfirmedSteer().displayKind)
+        XCTAssertNil(rows[4].submissionID)
+    }
+
     func testOnlyWholeTypedSteerEnvelopesAreUnwrapped() {
         let wire = "\(steerOpen)\n问题\n\(steerClose)"
         for (role, kind) in [("user", ""), ("assistant", "steer"), ("tool", "steer")] {

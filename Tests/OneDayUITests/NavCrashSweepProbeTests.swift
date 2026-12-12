@@ -395,6 +395,10 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         try requireIdleChat(app)
         let verifyInventory = ProcessInfo.processInfo.environment["HODIE_VERIFY_READ_TOOLS"] == "1"
         let verifyCards = ProcessInfo.processInfo.environment["HODIE_VERIFY_CARDS"] == "1"
+        if ProcessInfo.processInfo.environment["HODIE_VERIFY_FILE_DOWNLOAD"] == "1" {
+            try checkFileTransfer(in: app, field: field)
+            return
+        }
         if ProcessInfo.processInfo.environment["HODIE_NATURAL_SCHEDULE"] == "1" {
             let request = "请把以下安排整理成一张直观的行程表，方便我在这里查看。明天上午九点散步，十点读书，下午两点喝茶。只展示，不写入日历，不建任务，不访问设备或外部服务。"
             field.typeText(request)
@@ -411,6 +415,36 @@ final class HodieConnectedPhoneChecks: XCTestCase {
             : "请调用 oneday_post_card 工具发一张示例清单卡，标题为「有天卡片验收」，列出早餐和散步。不设置任务、不访问设备或外部服务。"
         field.typeText(prompt)
         try finishProbe(prompt, in: app, verifyInventory: verifyInventory, verifyCards: verifyCards)
+    }
+
+    /// Only the newly requested artifact in this empty, unbound conversation may be tapped.
+    @MainActor private func checkFileTransfer(in app: XCUIApplication, field: XCUIElement) throws {
+        let name = "Hodie-\(UUID().uuidString.prefix(8)).html"
+        let request = "请在工作区 deliverables 新建 \(name)，内容只含标题“有天下载验证”和文件名的 UTF-8 静态 HTML，无链接、脚本、图片、表单。若重名请停止。调用 oneday_deliver_file 登记该文件，再用 oneday_post_card 将同一份文件的 html_ref 和 file 两张卡按顺序发给我。只做本次文件交付，不读取个人文件，不访问外部服务，不建任务。"
+        field.typeText(request)
+        let send = app.buttons["发送"].firstMatch
+        guard send.waitForExistence(timeout: 6) else { throw PhoneCheckError.composerNotIdle }
+        try requireIdleChat(app, draft: request)
+        try tap(send, in: app)
+        let cards = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + "，"))
+        let file = cards.firstMatch
+        guard file.waitForExistence(timeout: 150), cards.count == 1 else {
+            return XCTFail("Missing uniquely named file. No download attempted.")
+        }
+        let preview = app.descendants(matching: .any)["chat.hodieCard.html_ref"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        guard file.isHittable, file.label.hasSuffix("下载"), !file.label.contains("已下载") else {
+            return XCTFail("File not ready to download.")
+        }
+        let original = file.frame.size
+        try tap(file, in: app)
+        let done = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                    name + "，", "已下载")).firstMatch
+        guard done.waitForExistence(timeout: 30) else { return XCTFail("File did not reach downloaded state.") }
+        let final = done.frame.size
+        print("HODIE_FILE before=\(original) after=\(final)")
+        XCTAssertEqual(original.width, final.width, accuracy: 0.5)
+        XCTAssertEqual(original.height, final.height, accuracy: 0.5)
     }
 
     @MainActor private func finishProbe(_ prompt: String, in app: XCUIApplication,

@@ -318,7 +318,7 @@ extension AppState {
         let owner = accountGeneration
         guard thread.id.uuidString == entry.threadID,
               ownsRunSession(entry.sessionID, thread: thread, context: context),
-              let messages = try? await performAdmin(
+              let history = try? await performAdmin(
             { client, cfg in
                 try await client.sessionMessages(
                     config: cfg, id: entry.sessionID
@@ -332,9 +332,9 @@ extension AppState {
            current.runID == entry.runID, current.idempotencyKey == entry.idempotencyKey
         else { return false }
         // 与前台落定同序：段落定之前先对账补缺
-        healMissingUserEntries(
+        let messages = healMissingUserEntries(
             thread: thread, sessionID: entry.sessionID,
-            messages: messages, context: context
+            messages: history, context: context
         )
         // §451（App-4 硬门）同口径：锚解析不到且
         // 同线程还有别的未落定轮时不许走无锚口径
@@ -865,13 +865,15 @@ extension AppState {
     /// 发送链与落盘删除面一律不动。补缺发生时记
     /// 一条诊断读数（会话 id＋补回条数）留证，供
     /// 后续升格定案
+    @discardableResult
     func healMissingUserEntries(
         thread: ChatThread, sessionID: String,
-        messages: [SessionMessage],
+        messages history: [SessionMessage],
         context: ModelContext
-    ) {
+    ) -> [SessionMessage] {
+        let messages = SessionHistoryInserter.visiblePage(history, thread: thread, context: context)
         let localUsers = thread.entries
-            .filter { $0.role == "user" && !$0.isHistorySteer }
+            .filter { !$0.isDeleted && $0.role == "user" && !$0.isHistorySteer }
             .map {
                 (content: $0.content, createdAt: $0.createdAt,
                  filePaths: $0.remoteFilePaths,
@@ -924,7 +926,7 @@ extension AppState {
             guard let id = Int(exactly: message.id), id > 0 else { return true }
             return !knownUserIDs.contains(id)
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return messages }
         for message in missing {
             // 0.46.1（§116）：补回也走规范化——展开块
             // 还原成干净正文＋附件路径落盘，不把给模型
@@ -956,6 +958,7 @@ extension AppState {
         ChatDiagTrace.record(
             "落定补缺 session=\(sessionID) healed=\(missing.count)"
         )
+        return messages
     }
 }
 

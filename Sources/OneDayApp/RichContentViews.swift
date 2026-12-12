@@ -1328,7 +1328,8 @@ struct FileChip: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(pendingUpload == nil ? 2 : 1)
+                    .lineLimit(1)
+                    .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1340,7 +1341,7 @@ struct FileChip: View {
         }
         .padding(.horizontal, FileCardMetrics.horizontalPadding)
         .padding(.vertical, FileCardMetrics.verticalPadding)
-        .frame(width: FileCardMetrics.cardWidth)
+        .frame(minWidth: 0, idealWidth: FileCardMetrics.cardWidth, maxWidth: FileCardMetrics.cardWidth)
         .overlay(alignment: .bottom) {
             if let pendingUpload, pendingUpload.isActive {
                 ProgressView(value: pendingUpload.percent.map { Double($0) / 100 })

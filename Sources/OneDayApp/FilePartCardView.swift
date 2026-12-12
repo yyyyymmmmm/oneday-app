@@ -29,10 +29,8 @@ struct FilePartCardView: View {
         appState.connectedDashboardCapabilities?.supportsFileSend == false
     }
 
-    /// 直播行估算高（卡高 64＋气泡内边距，下载中另
-    /// 加进度条 12；行高是 provisional、量实纠偏）
-    nonisolated static let estimatedHeight: CGFloat = 76
-    nonisolated static let estimatedHeightDownloading: CGFloat = 88
+    /// Card body only. The row owns bubble padding and resolves larger text at runtime.
+    nonisolated static let estimatedHeight: CGFloat = 64
 
     private var store: FileDownloadStore { .shared }
 
@@ -52,25 +50,11 @@ struct FilePartCardView: View {
         store.state(for: part.fileID)
     }
 
-    private var subtitle: String {
-        switch phase {
-        case .idle:
-            return part.humanSize
-                ?? DeliverableFileType.label(forFileName: part.fileName)
-        case .downloading(let received, let expected):
-            if expected > 0 {
-                return "\(FileSizeText.compact(received)) / \(FileSizeText.compact(expected))"
-            }
-            return "\(FileSizeText.compact(received)) / …"
-        case .downloaded:
-            if let size = part.humanSize {
-                return "\(size) · \(L10n.string("已下载"))"
-            }
-            return L10n.string("已下载")
-        case .failed:
-            return L10n.string("下载失败，点按重试")
-        }
+    private var label: FilePartCardLabel {
+        FilePartCardLabel(part: part, phase: phase)
     }
+
+    private var subtitle: String { label.subtitle }
 
     private var accessibilityLabelText: String {
         switch phase {
@@ -103,35 +87,7 @@ struct FilePartCardView: View {
 
     private var downloadCard: some View {
         Button(action: tap) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: OneDayMetrics.spacingSM) {
-                    FileTypeIconView(fileName: part.fileName, height: 40, usesGenericDocumentSymbol: true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(part.fileName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryText)
-                            .lineLimit(1)
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    trailingIcon
-                }
-                .padding(.horizontal, OneDayMetrics.spacingSM)
-                .frame(maxWidth: 280, minHeight: 64, alignment: .leading)
-                if case .downloading(let received, let expected) = phase {
-                    ProgressView(
-                        value: expected > 0
-                            ? Double(received) / Double(expected) : nil
-                    )
-                    .tint(DesignTokens.accent)
-                    .padding(.horizontal, OneDayMetrics.spacingSM)
-                    .padding(.bottom, OneDayMetrics.spacingXS)
-                }
-            }
-            .chatFileCardSurface()
+            label
         }
         .buttonStyle(.odPressable)
         .accessibilityElement(children: .ignore)
@@ -157,28 +113,6 @@ struct FilePartCardView: View {
         case .downloading: return L10n.string("正在下载…")
         case .downloaded: return L10n.string("用其他应用打开")
         case .failed: return L10n.string("重试")
-        }
-    }
-
-    @ViewBuilder
-    private var trailingIcon: some View {
-        switch phase {
-        case .idle:
-            Image(systemName: "arrow.down.circle")
-                .font(DesignTokens.sectionTitle)
-                .foregroundStyle(DesignTokens.accent)
-        case .downloading:
-            Image(systemName: "pause.circle")
-                .font(DesignTokens.sectionTitle)
-                .foregroundStyle(DesignTokens.accent)
-        case .downloaded:
-            Image(systemName: "chevron.forward")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(DesignTokens.secondaryText)
-        case .failed:
-            Image(systemName: "arrow.clockwise")
-                .font(DesignTokens.sectionTitle)
-                .foregroundStyle(DesignTokens.accent)
         }
     }
 
@@ -253,12 +187,102 @@ struct FilePartCardView: View {
                 .foregroundStyle(DesignTokens.accent)
         }
         .padding(.horizontal, OneDayMetrics.spacingSM)
-        .frame(maxWidth: 280, minHeight: 64, alignment: .leading)
+        .filePartCardFrame()
         .chatFileCardSurface()
     }
 }
 
+/// Progress replaces the accessory. Neither its intrinsic size nor the byte count
+/// participates in choosing a new card width when the conversation remeasures it.
+struct FilePartCardLabel: View {
+    let part: FilePart
+    let phase: FileDownloadStore.Phase
+
+    var subtitle: String {
+        switch phase {
+        case .idle:
+            return part.humanSize
+                ?? DeliverableFileType.label(forFileName: part.fileName)
+        case .downloading(let received, let expected):
+            if expected > 0 {
+                return "\(FileSizeText.compact(received)) / \(FileSizeText.compact(expected))"
+            }
+            return "\(FileSizeText.compact(received)) / …"
+        case .downloaded:
+            if let size = part.humanSize {
+                return "\(size) · \(L10n.string("已下载"))"
+            }
+            return L10n.string("已下载")
+        case .failed:
+            return L10n.string("下载失败，点按重试")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: OneDayMetrics.spacingSM) {
+            FileTypeIconView(fileName: part.fileName, height: 40, usesGenericDocumentSymbol: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(part.fileName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DesignTokens.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(subtitle)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailingIcon
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, OneDayMetrics.spacingSM)
+        .filePartCardFrame()
+        .chatFileCardSurface()
+    }
+
+    @ViewBuilder
+    private var trailingIcon: some View {
+        switch phase {
+        case .idle:
+            Image(systemName: "arrow.down.circle")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.accent)
+        case .downloading(let received, let expected):
+            if expected > 0 {
+                ZStack {
+                    Circle().stroke(DesignTokens.separator, lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: min(1, max(0, CGFloat(received) / CGFloat(expected))))
+                        .stroke(DesignTokens.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DesignTokens.accent)
+                }
+                .frame(width: 20, height: 20)
+            } else {
+                ProgressView().controlSize(.small).tint(DesignTokens.accent)
+            }
+        case .downloaded:
+            Image(systemName: "chevron.forward")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryText)
+        case .failed:
+            Image(systemName: "arrow.clockwise")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.accent)
+        }
+    }
+}
+
 extension View {
+    func filePartCardFrame() -> some View {
+        frame(minWidth: 0, idealWidth: FileCardMetrics.cardWidth, maxWidth: FileCardMetrics.cardWidth,
+              minHeight: FilePartCardView.estimatedHeight, alignment: .leading)
+    }
+
     func chatFileCardSurface() -> some View {
         let shape = RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard)
         return background(DesignTokens.attachmentSurface, in: shape)
