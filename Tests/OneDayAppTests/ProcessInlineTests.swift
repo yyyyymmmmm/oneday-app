@@ -546,6 +546,22 @@ final class ProcessInlineViewportTests: XCTestCase {
 /// 测试不点按、不访问服务器。卡片出现和卡片字段齐全是两项独立的检查。
 @MainActor
 final class CardSurfaceCoverageTests: XCTestCase {
+    func testAllCardKindsCanBeMeasuredOnTheBackgroundQueue() async throws {
+        let cards = try CardFence.allowedKinds.sorted().map { kind in
+            try checkedFence(kind: kind, title: "示例", data: ["items": ["早餐", ["title": "散步"]]])
+        }
+        let measures = await Task.detached {
+            cards.map { card in
+                (CardFenceLayout.estimatedHeight(for: card), CardFenceLayout.bodyLines(for: card))
+            }
+        }.value
+        XCTAssertEqual(measures.count, CardFence.allowedKinds.count)
+        for (height, lines) in measures {
+            XCTAssertEqual(height, 96)
+            XCTAssertEqual(lines, ["早餐", "散步"])
+        }
+    }
+
     private let fileID = "d1df68fccc7805ae314921f25ebfcdc6c9f91b1d51283970f765cee8dd4fe162"
 
     /// 旧技能的嵌套数据仍可能出现在历史消息里。保留真实输出供对照，
@@ -587,7 +603,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
             if kind == "file" {
                 XCTAssertEqual(card.deliveryID, fileID)
             } else {
-                let lines = CardFenceView.bodyLines(for: card).prefix(8)
+                let lines = CardFenceLayout.bodyLines(for: card).prefix(8)
                 evidence.append("\(kind) \(card.dataJSON)\n→ \(lines.joined(separator: " / "))")
             }
             try snapshot("history-\(kind)", stack(card).environment(state))
@@ -636,7 +652,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
             let items = try XCTUnwrap(data["items"] as? [Any])
             let card = try checkedFence(kind: kind, title: title, data: data)
             XCTAssertEqual(card.title, title)
-            let visible = Array(CardFenceView.bodyLines(for: card).prefix(8))
+            let visible = Array(CardFenceLayout.bodyLines(for: card).prefix(8))
             XCTAssertFalse(visible.isEmpty, kind)
             XCTAssertEqual(visible.count, items.count, kind)
             for (line, item) in zip(visible, items) {
@@ -670,7 +686,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
                 kind: kind, title: title, data: ["items": [["title": name, "detail": detail]]]
             )
             XCTAssertEqual(card.title, title)
-            XCTAssertEqual(CardFenceView.bodyLines(for: card), ["\(name) · \(detail)"], kind)
+            XCTAssertEqual(CardFenceLayout.bodyLines(for: card), ["\(name) · \(detail)"], kind)
             try snapshot("items-\(kind)", stack(card))
         }
     }

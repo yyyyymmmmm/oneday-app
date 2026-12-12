@@ -4509,7 +4509,7 @@ struct ChatView: View {
                     )
                 }
                 let cardsHeight = liveCards.reduce(CGFloat(0)) {
-                    $0 + CardFenceView.estimatedHeight(for: $1)
+                    $0 + CardFenceLayout.estimatedHeight(for: $1)
                         + OneDayMetrics.spacingS
                 }
                 let height = text.isEmpty

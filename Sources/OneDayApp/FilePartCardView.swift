@@ -31,8 +31,8 @@ struct FilePartCardView: View {
 
     /// 直播行估算高（卡高 64＋气泡内边距，下载中另
     /// 加进度条 12；行高是 provisional、量实纠偏）
-    static let estimatedHeight: CGFloat = 76
-    static let estimatedHeightDownloading: CGFloat = 88
+    nonisolated static let estimatedHeight: CGFloat = 76
+    nonisolated static let estimatedHeightDownloading: CGFloat = 88
 
     private var store: FileDownloadStore { .shared }
 

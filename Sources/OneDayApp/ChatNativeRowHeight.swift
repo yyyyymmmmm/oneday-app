@@ -3784,7 +3784,7 @@ struct ChatNativeRowHeightComposer {
                 )
             } else {
                 slots.append(
-                    CardFenceView.estimatedHeight(for: card)
+                    CardFenceLayout.estimatedHeight(for: card)
                 )
             }
         }

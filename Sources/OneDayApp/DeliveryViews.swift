@@ -110,7 +110,7 @@ struct AssistantDeliveryItem: View {
     var onPreviewFile: ((URL, String) -> Void)? = nil
 
     /// 显示可读的文件路径。文件标识不可用时显示原因，行高测量共用同一文案。
-    static func notFoundText(for id: String) -> String {
+    nonisolated static func notFoundText(for id: String) -> String {
         if BridgeDelivery.isValidID(id) {
             return L10n.string("此历史附件暂不可用")
         }

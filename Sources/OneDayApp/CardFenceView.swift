@@ -32,22 +32,9 @@ struct CardFenceStack: View {
     }
 }
 
-struct CardFenceView: View {
-    let card: CardFence
-    var onOpenImage: ((BridgeDelivery) -> Void)? = nil
-    var onOpenFile: ((BridgeDelivery) -> Void)? = nil
-    var onOpenURL: ((URL) -> Void)? = nil
-    var onPreviewFile: ((URL, String) -> Void)? = nil
-
-    private var data: [String: Any] {
-        (try? JSONSerialization.jsonObject(
-            with: Data(card.dataJSON.utf8))) as? [String: Any] ?? [:]
-    }
-
-    private var deliveryID: String? {
-        data["delivery_id"] as? String
-    }
-
+/// Both detached row measurement and the UI consume the same immutable content.
+/// Keeping this out of View also keeps compactMap closures off the main actor.
+nonisolated enum CardFenceLayout {
     /// Row-height estimate shared by history composer and
     /// live rows; delivery files use the catalog item
     /// height at the call site when known.
@@ -88,6 +75,23 @@ struct CardFenceView: View {
             return nil
         }
     }
+}
+
+struct CardFenceView: View {
+    let card: CardFence
+    var onOpenImage: ((BridgeDelivery) -> Void)? = nil
+    var onOpenFile: ((BridgeDelivery) -> Void)? = nil
+    var onOpenURL: ((URL) -> Void)? = nil
+    var onPreviewFile: ((URL, String) -> Void)? = nil
+
+    private var data: [String: Any] {
+        (try? JSONSerialization.jsonObject(
+            with: Data(card.dataJSON.utf8))) as? [String: Any] ?? [:]
+    }
+
+    private var deliveryID: String? {
+        data["delivery_id"] as? String
+    }
 
     private var iconName: String {
         switch card.kind {
@@ -125,7 +129,7 @@ struct CardFenceView: View {
                     Spacer(minLength: 0)
                 }
                 ForEach(
-                    Array(Self.bodyLines(for: card).prefix(8).enumerated()),
+                    Array(CardFenceLayout.bodyLines(for: card).prefix(8).enumerated()),
                     id: \.offset
                 ) { _, line in
                     Text(line)

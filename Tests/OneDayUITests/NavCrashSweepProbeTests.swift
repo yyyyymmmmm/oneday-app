@@ -391,6 +391,24 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         try tap(send, in: app)
 
         // 只认渲染组件内部的标题和两行，不接受回显、普通文字、工具回执或代码块。
+        assertRenderedListCard(card, in: app)
+    }
+
+    @MainActor
+    func testReopenHodieListCardOnPhone() throws {
+        guard let raw = ProcessInfo.processInfo.environment["HODIE_LOCAL_LIST_THREAD"],
+              let thread = UUID(uuidString: raw) else { throw XCTSkip("Requires a local test thread.") }
+        let app = try connectedApp()
+        let card = app.descendants(matching: .any)["chat.hodieCard.list"].firstMatch
+        if !card.waitForExistence(timeout: 5) {
+            try tap(app.buttons["drawer.open"].firstMatch, in: app)
+            try tap(app.buttons["drawer.row.side.local." + thread.uuidString].firstMatch, in: app)
+        }
+        assertRenderedListCard(card, in: app)
+    }
+
+    @MainActor
+    private func assertRenderedListCard(_ card: XCUIElement, in app: XCUIApplication) {
         guard card.waitForExistence(timeout: 120) else { return XCTFail("未收到原生清单卡。") }
         XCTAssertTrue(app.buttons["停止生成"].firstMatch.waitForNonExistence(timeout: 45))
         XCTAssertTrue(card.staticTexts["有天卡片验收"].firstMatch.waitForExistence(timeout: 10))
