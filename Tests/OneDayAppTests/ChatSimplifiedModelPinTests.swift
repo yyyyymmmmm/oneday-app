@@ -181,7 +181,7 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
         // 比较引用）
         XCTAssertEqual(
             chatView.components(
-                separatedBy: "key: \"activity-\\(liveStreamRowKey())\""
+                separatedBy: "let key = \"activity-\\(liveStreamRowKey())\""
             ).count - 1,
             1,
             "activity 行键须单点构造"
