@@ -573,54 +573,77 @@ struct ChatMapCardView: View {
         return "\(places)#\(route)#\(tint)#\(displayScale)#\(colorScheme == .dark ? "d" : "l")"
     }
 
+    private var placeLabel: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "map")
+                .font(DesignTokens.calloutText.weight(.semibold))
+                .foregroundStyle(DesignTokens.accent)
+                .frame(width: 36, height: 36)
+                .background(DesignTokens.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.places.first?.name ?? L10n.string("地图"))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(DesignTokens.primaryText)
+                Text((card.places.first?.address).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.string("轻点展开查看地图"))
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var navigationButton: some View {
+        if let place = card.places.first {
+            Button { openMaps(place) } label: {
+                Text("打开导航")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DesignTokens.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(DesignTokens.accent, in: Capsule())
+                    .frame(minHeight: OneDayMetrics.minTapTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.hodieCard.map.navigate")
+        }
+    }
+
+    private var disclosureButton: some View {
+        Button { mapExpanded.toggle() } label: {
+            Image(systemName: mapExpanded ? "chevron.up" : "chevron.down")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(mapExpanded ? L10n.string("收起地图") : L10n.string("展开地图"))
+        .accessibilityIdentifier("chat.hodieCard.map.toggle")
+    }
+
     var body: some View {
         let key = snapshotCacheKey
         let displayed = loadedKey == key ? snapshotImage : ChatMapSnapshotCache.shared.cache.object(forKey: key as NSString)
         MuseCardChrome {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(DesignTokens.accent.opacity(0.12))
-                        Image(systemName: "map")
-                            .font(DesignTokens.calloutText.weight(.semibold))
-                            .foregroundStyle(DesignTokens.accent)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        placeLabel.fixedSize(horizontal: true, vertical: true)
+                        Spacer(minLength: 0)
+                        navigationButton.fixedSize(horizontal: true, vertical: true)
+                        disclosureButton
                     }
-                    .frame(width: 36, height: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(card.places.first?.name ?? L10n.string("地图"))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryText)
-                            .lineLimit(1)
-                        Text((card.places.first?.address).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.string("轻点展开查看地图"))
-                            .font(.subheadline)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if let place = card.places.first {
-                        Button { openMaps(place) } label: {
-                            Text("打开导航")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DesignTokens.onAccent)
-                                .padding(.horizontal, 12)
-                                .frame(height: 36)
-                                .background(DesignTokens.accent, in: Capsule())
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            placeLabel
+                            Spacer(minLength: 0)
+                            disclosureButton
                         }
-                        .buttonStyle(.plain)
-                        .frame(minHeight: OneDayMetrics.minTapTarget)
-                        .accessibilityLabel(L10n.string("打开导航"))
-                        .accessibilityIdentifier("chat.hodieCard.map.navigate")
+                        navigationButton
                     }
-                    Button { mapExpanded.toggle() } label: {
-                        Image(systemName: mapExpanded ? "chevron.up" : "chevron.down")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(mapExpanded ? L10n.string("收起地图") : L10n.string("展开地图"))
-                    .accessibilityIdentifier("chat.hodieCard.map.toggle")
                 }
                 .padding(12)
                 if mapExpanded {
@@ -929,16 +952,16 @@ struct ChatHotelCardView: View {
                     .clipped()
 
                     LinearGradient(
-                        colors: [DesignTokens.scrimBlack.opacity(0.55), .clear],
+                        colors: [.black.opacity(0.76), .black.opacity(0.58), .black.opacity(0.12)],
                         startPoint: .bottom,
                         endPoint: .top
                     )
-                    .frame(height: 70)
+                    .frame(height: 120)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.name)
                             .font(.headline)
-                            .foregroundStyle(DesignTokens.onAccent)
+                            .foregroundStyle(Color.white)
                         HStack(spacing: 8) {
                             if let rating = card.rating {
                                 Label(
@@ -946,12 +969,12 @@ struct ChatHotelCardView: View {
                                     systemImage: "star.fill"
                                 )
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(DesignTokens.onAccent.opacity(0.95))
+                                .foregroundStyle(Color.white)
                             }
                             if let location = card.location, !location.isEmpty {
                                 Text(location)
                                     .font(.caption)
-                                    .foregroundStyle(DesignTokens.onAccent.opacity(0.9))
+                                    .foregroundStyle(Color.white)
                                     .lineLimit(1)
                             }
                         }

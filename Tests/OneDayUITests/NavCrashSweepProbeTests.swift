@@ -348,12 +348,15 @@ final class HodieConnectedPhoneChecks: XCTestCase {
               !busy.firstMatch.exists, !conflicts.firstMatch.exists else {
             throw PhoneCheckError.composerNotIdle
         }
-        // 用匹配条件验证输入框，不打印或断言用户的原始草稿。
-        let predicate = draft.map { NSPredicate(format: "identifier == %@ AND value == %@", "composerField", $0) }
-            ?? NSPredicate(format: "identifier == %@ AND (value == nil OR value == '')", "composerField")
-        guard app.textViews.matching(predicate).count == 1,
+        // Compare the actual value in-process. Long strings in predicates can be
+        // truncated by the UI test transport, and must not be printed in logs.
+        let value = field.value as? String
+        guard app.textViews.matching(identifier: "composerField").count == 1,
+              (draft == nil ? (value ?? "").isEmpty : value == draft),
               app.buttons.matching(NSPredicate(format: "label == %@", "发送")).count == (draft == nil ? 0 : 1)
-        else { throw PhoneCheckError.composerNotIdle }
+        else {
+            throw PhoneCheckError.composerNotIdle
+        }
     }
 
     /// 单独授权后新建一条本地旁聊。绝不选已有聊天、频道、草稿或重试发送。
@@ -391,15 +394,37 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         try tap(field, in: app)
         try requireIdleChat(app)
         let verifyInventory = ProcessInfo.processInfo.environment["HODIE_VERIFY_READ_TOOLS"] == "1"
-        let prompt = verifyInventory
+        let verifyCards = ProcessInfo.processInfo.environment["HODIE_VERIFY_CARDS"] == "1"
+        if ProcessInfo.processInfo.environment["HODIE_NATURAL_SCHEDULE"] == "1" {
+            let request = "请把以下安排整理成一张直观的行程表，方便我在这里查看。明天上午九点散步，十点读书，下午两点喝茶。只展示，不写入日历，不建任务，不访问设备或外部服务。"
+            field.typeText(request)
+            let send = app.buttons["发送"].firstMatch
+            guard send.waitForExistence(timeout: 6) else { throw PhoneCheckError.composerNotIdle }
+            try requireIdleChat(app, draft: request)
+            try tap(send, in: app)
+            let schedule = app.descendants(matching: .any)["chat.hodieCard.schedule"].firstMatch
+            XCTAssertTrue(schedule.waitForExistence(timeout: 90))
+            return
+        }
+        let prompt = verifyCards ? Self.cardRequest : verifyInventory
             ? "只读核查。请调用 oneday_feed_manage，action=list、limit=1，再调用 oneday_ideas_list 只读现有点子。工具按需加载请用 tool_search。不要输出任何标题、内容或个人信息，不要发布、写入、修改、删除或执行定时任务。不调用终端或外部服务。两者均返回列表只回复 READ-CHECK-OK，其他情况只回复 READ-CHECK-FAILED。"
             : "请调用 oneday_post_card 工具发一张示例清单卡，标题为「有天卡片验收」，列出早餐和散步。不设置任务、不访问设备或外部服务。"
         field.typeText(prompt)
+        try finishProbe(prompt, in: app, verifyInventory: verifyInventory, verifyCards: verifyCards)
+    }
+
+    @MainActor private func finishProbe(_ prompt: String, in app: XCUIApplication,
+                                        verifyInventory: Bool, verifyCards: Bool) throws {
+        let card = app.descendants(matching: .any)["chat.hodieCard.list"].firstMatch
         let send = app.buttons["发送"].firstMatch
         guard send.waitForExistence(timeout: 6) else { throw PhoneCheckError.composerNotIdle }
         try requireIdleChat(app, draft: prompt)
         try tap(send, in: app)
 
+        if verifyCards {
+            try verifyLiveCards(app)
+            return
+        }
         if verifyInventory {
             let result = app.descendants(matching: .any).matching(NSPredicate(
                 format: "label == %@ OR label == %@", "READ-CHECK-OK", "READ-CHECK-FAILED")).firstMatch
@@ -414,6 +439,40 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         assertRenderedListCard(card, in: app)
     }
 
+    private static let cardRequest = """
+    有天卡片真机验收。仅用 tool_search、tool_describe 和 oneday_post_card。按下列顺序逐一调用，给每张卡独立 id，标题标注验收。最后一次回复原样放入全部10个返回的独立围栏，每张空一行。只用下列无个人信息的测试内容，不查询外部、不打开链接、不授权、不下单、不做其他操作。1.map 的 places 上海 31.2304,121.4737。2.schedule 的 events 上午九点散步。3.letter 的 subject 问候，body 你好。4.hotel 的 name 春天酒店且有 rooms。5.flight 的 flights 写 XX123 示例航班含起降时间。6.image_pick 的 image_urls 只填 https://example.invalid/test.jpg 测试占位。7.product 的 items 写水杯单价39元。8.product 的 lines 写 product 水杯单价39元 quantity 2，含 total。9.connect 的 data 只填 service 示例、permission_summary 仅读、auth_url https://example.com/authorize 。10.html 的 data 只填 html 字段 <h1>验收结束</h1>。如有失败照常给其余卡。
+    """
+
+    @MainActor private func verifyLiveCards(_ app: XCUIApplication) throws {
+        let expected: Set<String> = ["map", "schedule", "letter", "hotel", "flight", "image_pick",
+            "product", "cart.total", "connect", "html"]
+        let prefix = "chat.hodieCard."
+        let end = app.descendants(matching: .any)[prefix + "html"].firstMatch
+        let stopped = app.buttons["停止生成"].firstMatch
+        _ = end.waitForExistence(timeout: 180)
+        guard stopped.waitForNonExistence(timeout: 80) else { return XCTFail("回复尚未完成") }
+        let surface = app.collectionViews.firstMatch
+        guard surface.exists else { return XCTFail("聊天记录未显示") }
+        var seen = Set<String>()
+        let identifiers = expected.map { prefix + $0 }
+        for _ in 0..<12 {
+            try checkNoAlert(app)
+            let cards = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", identifiers))
+            for element in cards.allElementsBoundByIndex {
+                let name = String(element.identifier.dropFirst(prefix.count))
+                if expected.contains(name) && !element.frame.isEmpty { seen.insert(name) }
+            }
+            if seen == expected { break }
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.47, dy: 0.26))
+                .press(forDuration: 0.08, thenDragTo:
+                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.47, dy: 0.72)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        print("HODIE_CARDS rendered=\(seen.sorted())")
+        XCTAssertEqual(seen, expected)
+    }
+
     @MainActor
     func testReopenHodieListCardOnPhone() throws {
         guard let raw = ProcessInfo.processInfo.environment["HODIE_LOCAL_LIST_THREAD"],
@@ -424,6 +483,10 @@ final class HodieConnectedPhoneChecks: XCTestCase {
             try tap(app.buttons["drawer.open"].firstMatch, in: app)
         }
         try tap(row, in: app)
+        if ProcessInfo.processInfo.environment["HODIE_REOPEN_GROUP"] == "1" {
+            try verifyLiveCards(app)
+            return
+        }
         // The thread may now have more recent lists. Find the specific card by
         // its own heading, even when the table has recycled the original cells.
         let transcript = app.collectionViews.firstMatch

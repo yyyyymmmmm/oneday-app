@@ -130,7 +130,7 @@ extension CardFence {
             }
         }
         if cart, !lines.isEmpty {
-            return .cart(ChatCartCard(id: id, lines: lines, totalPrice: data.text("total_price") ?? "",
+            return .cart(ChatCartCard(id: id, lines: lines, totalPrice: data.text("total_price", "total") ?? "",
                                       checkoutURL: data.webLink("checkout_url")))
         }
         guard !products.isEmpty else { return nil }
@@ -230,8 +230,8 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var flight: ChatFlightLeg? {
         let number = text("flight_number") ?? label
         let route = cardText(text("route"), detail)
-        let start = text("depart_time")
-        let end = text("arrive_time")
+        let start = text("depart_time", "departure_time")
+        let end = text("arrive_time", "arrival_time")
         guard number != nil || route != nil || start != nil || end != nil || text("airline") != nil
         else { return nil }
         return ChatFlightLeg(

@@ -546,6 +546,186 @@ final class ProcessInlineViewportTests: XCTestCase {
 /// 测试不点按、不访问服务器。卡片出现和卡片字段齐全是两项独立的检查。
 @MainActor
 final class CardSurfaceCoverageTests: XCTestCase {
+    /// Compare the chat route to the actual dedicated views on this device.
+    /// A generic key/value fallback can pass a height check, but cannot match both renders.
+    func testAllDedicatedCardSurfacesInTwoPhoneLayouts() throws {
+        let cases: [(String, [String: Any])] = [
+            ("list", ["rows": [["kind": "reply", "title": "明天出发", "send_text": "选明天"],
+                               ["kind": "link", "title": "行程说明", "url": "https://example.org/trip"]]]),
+            ("map", ["places": [["name": "上海虹桥国际机场", "address": "上海市闵行区",
+                                  "lat": 31.1979, "lng": 121.3364]]]),
+            ("schedule", ["date": "2026-12-13", "events": [
+                ["start": "09:00", "end": "10:00", "title": "确认行程", "location": "会议室"]]]),
+            ("letter", ["subject": "出行提醒", "salutation": "早上好，", "body": "记得带上证件。"]),
+            // An IP host exercises the picker's explicit link controls without starting AsyncImage.
+            ("image_pick", ["image_urls": ["https://192.0.2.1/1.png", "https://192.0.2.1/2.png"]]),
+            ("product", ["items": [["name": "旅行收纳袋", "spec": "中号", "price": "¥32", "merchant": "旅行店"]]]),
+            ("cart", ["layout": "cart", "lines": [
+                ["product": ["name": "旅行收纳袋", "spec": "中号", "price": "¥32"], "quantity": 2]],
+                "total_price": "¥64", "checkout_url": "https://example.org/cart"]),
+            ("hotel", ["name": "城市酒店", "location": "市中心", "stay": "12-13 至 12-14",
+                       "rooms": [["name": "标准间", "bed": "双床", "total_price": "¥500"]]]),
+            ("flight", ["flights": [["airline": "东航", "flight_number": "MU5137", "depart_time": "08:00",
+                                     "arrive_time": "10:25", "route": "SHA → PEK", "price": "¥680"]]]),
+            ("file", ["delivery_id": fileID, "name": "行程单.pdf"]),
+            ("connect", ["service": "日历", "permission_summary": "读取行程，核对会议安排",
+                         "auth_url": "https://calendar.example.org/authorize"]),
+            ("html", ["html": "<p>静态行程摘要</p>"]),
+            ("html_ref", ["delivery_id": fileID])
+        ]
+        XCTAssertEqual(Set(cases.map(\.0)), CardFence.allowedKinds.union(["cart"]))
+        // Do not restore the device's account or fetch the catalog over the network.
+        let state = AppState(demoMode: .connectPage)
+        let file = FilePart(fileID: fileID, fileName: "行程单.pdf", fileSize: 1024, isCatalogFile: true)
+        DeliveryStore.shared.ingest([BridgeDelivery(catalogPart: file)])
+        let layouts: [(CGFloat, DynamicTypeSize)] = [(300, .xxLarge), (350, .large)]
+        for (name, data) in cases {
+            let kind = name == "cart" ? "product" : name
+            let card = try checkedFence(kind: kind, title: nil, data: data)
+            let expected = try dedicatedView(name, card: card, file: file)
+            let routed = CardFenceStack(
+                cards: [card], onOpenImage: { _ in XCTFail("Unexpected image action") },
+                onOpenFile: { _ in XCTFail("Unexpected download") },
+                onOpenURL: { _ in XCTFail("Unexpected navigation") },
+                onPreviewFile: { _, _ in XCTFail("Unexpected preview") },
+                onChoose: { _ in XCTFail("Unexpected reply") })
+            for (width, type) in layouts {
+                let label = "chat-\(name)-\(Int(width))"
+                let actual = try snapshot(label, routed.environment(state), width: width, type: type)
+                let reference = try snapshot(label, expected.environment(state), width: width, type: type, attach: false)
+                XCTAssertEqual(actual.size.width, width + 20, accuracy: 1, label)
+                XCTAssertEqual(actual.size.height, reference.size.height, accuracy: 1, label)
+                let a = try grayscale(actual), b = try grayscale(reference)
+                XCTAssertGreaterThan(Int(a.max()!) - Int(a.min()!), 12, "Empty surface \(label)")
+                let delta = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+                XCTAssertLessThan(Double(delta) / Double(a.count), 2, "Wrong component \(label)")
+            }
+        }
+    }
+
+    private func dedicatedView(_ name: String, card: CardFence, file: FilePart) throws -> AnyView {
+        if name == "file" { return AnyView(FilePartCardView(part: file, onPreview: { _ in })) }
+        if CardFence.documentKinds.contains(name) {
+            let document = try XCTUnwrap(card.document)
+            switch (name, document) {
+            case ("connect", .connect), ("html", .html), ("html_ref", .htmlReference): break
+            default: XCTFail("Wrong document type \(name)")
+            }
+            return AnyView(CardFenceDocumentView(document: document, title: card.title))
+        }
+        let payload = try XCTUnwrap(card.nativePayload, name)
+        switch (name, payload) {
+        case ("list", .list(let model)):
+            return AnyView(ChatListCardView(card: model, onChoose: { _ in }, onOpenURL: { _ in }))
+        case ("map", .map(let model)):
+            XCTAssertFalse(model.places.isEmpty)
+            return AnyView(ChatMapCardView(card: model))
+        case ("schedule", .schedule(let model)): return AnyView(ChatScheduleCardView(card: model))
+        case ("letter", .letter(let model)): return AnyView(ChatLetterCardView(card: model))
+        case ("image_pick", .imagePick(let model)):
+            XCTAssertEqual(model.imageURLs.count, 2)
+            return AnyView(ChatImagePickCardView(card: model, onChoose: { _ in }, onOpenURL: { _ in }))
+        case ("product", .product(let model)): return AnyView(ChatProductCardView(card: model, onOpenURL: { _ in }))
+        case ("cart", .cart(let model)):
+            XCTAssertEqual(model.lines.first?.quantity, 2)
+            XCTAssertEqual(model.totalPrice, "¥64")
+            return AnyView(ChatCartCardView(card: model, title: card.title, onOpenURL: { _ in }))
+        case ("hotel", .hotel(let model)): return AnyView(ChatHotelCardView(card: model))
+        case ("flight", .flight(let model)): return AnyView(ChatFlightCardView(card: model, onChoose: { _ in }))
+        default:
+            XCTFail("Missing dedicated view for \(name)")
+            return AnyView(EmptyView())
+        }
+    }
+
+    private func grayscale(_ image: UIImage) throws -> [UInt8] {
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let side = 64
+        var pixels = [UInt8](repeating: 0, count: side * side)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(
+                data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.interpolationQuality = .high
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        return pixels
+    }
+
+    /// Exercise the real SwiftUI form and its UIKit inputs without tapping a submit button.
+    func testVaultFormsSecureFieldsAndClearWhenRequestOrVisibilityChanges() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        func request(_ method: String, session: String = "main") throws -> HermesVaultRequest {
+            let fields: [String: String]
+            switch method {
+            case "vault.save_login": fields = ["site": "example.org", "origin": "https://example.org"]
+            case "vault.code": fields = ["site": "example.org", "hint": "验证此次登录"]
+            default: fields = ["backend": "test-vault", "display_name": "测试密码管理器"]
+            }
+            return try XCTUnwrap(HermesVaultRequest(frame: [
+                "method": method, "id": "srq-render", "params": fields.merging(["session_id": session]) { _, rhs in rhs }
+            ]))
+        }
+        func form(_ request: HermesVaultRequest, phase: ScenePhase = .active, captured: Bool = false) -> some View {
+            HermesVaultPromptView(request: request) { _ in XCTFail("A layout pass must never submit a response") }
+                .environment(\.scenePhase, phase)
+                .environment(\.isSceneCaptured, captured)
+                .environment(\.dynamicTypeSize, .xLarge)
+        }
+        let login = try request("vault.save_login")
+        let host = UIHostingController(rootView: form(login))
+        window.rootViewController = host
+        window.isHidden = false
+        func visibleFields(_ view: UIView) -> [UITextField] {
+            guard !view.isHidden, view.alpha > 0.01 else { return [] }
+            if let field = view as? UITextField { return [field] }
+            return view.subviews.flatMap { visibleFields($0) }
+        }
+        func inputs(count: Int) -> [UITextField] {
+            let deadline = Date().addingTimeInterval(1)
+            repeat {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                let fields = visibleFields(host.view)
+                if fields.count == count { return fields }
+            } while Date() < deadline
+            let fields = visibleFields(host.view)
+            XCTAssertEqual(fields.count, count)
+            return fields
+        }
+        for method in ["vault.save_login", "vault.code", "vault.unlock_prompt"] {
+            let main = try request(method)
+            host.rootView = form(main)
+            let count = method == "vault.save_login" ? 2 : 1
+            let fields = inputs(count: count)
+            let secret = try XCTUnwrap(fields.first(where: \.isSecureTextEntry), method)
+            XCTAssertEqual(secret.textContentType, method == "vault.code" ? .oneTimeCode : .password, method)
+            XCTAssertEqual(secret.keyboardType, method == "vault.code" ? .asciiCapable : .default, method)
+            if count == 2 {
+                let user = try XCTUnwrap(fields.first { !$0.isSecureTextEntry })
+                XCTAssertEqual(user.textContentType, .username)
+            }
+            for field in fields {
+                XCTAssertGreaterThan(field.bounds.width, 44)
+                XCTAssertTrue(field.text?.isEmpty != false)
+                field.text = "000000"
+                field.sendActions(for: .editingChanged)
+            }
+            // Same method and same request id, different runtime. No contents may follow it.
+            let replacement = try request(method, session: "side")
+            host.rootView = form(replacement)
+            let reset = inputs(count: count)
+            XCTAssertTrue(reset.allSatisfy { $0.text?.isEmpty != false }, method)
+            host.rootView = form(replacement, captured: true)
+            XCTAssertTrue(inputs(count: 0).isEmpty)
+            host.rootView = form(replacement, phase: .background)
+            XCTAssertTrue(inputs(count: 0).isEmpty)
+        }
+    }
+
     func testProcessSizingKeepsAccessibilitySymbolsAndAnEmptyLineAligned() {
         XCTAssertEqual(ProcessInlineMetrics.symbolWidth(for: .large), 12, accuracy: 0.1)
         XCTAssertGreaterThan(ProcessInlineMetrics.symbolWidth(for: .accessibilityExtraExtraExtraLarge), 12)
@@ -817,7 +997,9 @@ final class CardSurfaceCoverageTests: XCTestCase {
                        onOpenURL: { _ in }, onPreviewFile: { _, _ in })
     }
 
-    private func snapshot(_ name: String, _ view: some View) throws {
+    @discardableResult
+    private func snapshot(_ name: String, _ view: some View, width: CGFloat = 350,
+                          type: DynamicTypeSize = .large, attach: Bool = true) throws -> UIImage {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let parent = UIViewController()
@@ -826,25 +1008,28 @@ final class CardSurfaceCoverageTests: XCTestCase {
         defer { window.isHidden = true }
 
         let host = UIHostingController(rootView: view
-            .frame(width: 350, alignment: .leading)
+            .frame(width: width, alignment: .leading)
             .padding(10)
             .background(DesignTokens.pageBackground)
             .environment(\.colorScheme, .light)
-            .environment(\.dynamicTypeSize, .large))
+            .environment(\.dynamicTypeSize, type))
         parent.addChild(host)
         parent.view.addSubview(host.view)
         host.didMove(toParent: parent)
-        let size = host.sizeThatFits(in: CGSize(width: 370, height: 2000))
+        let size = host.sizeThatFits(in: CGSize(width: width + 20, height: 2000))
         XCTAssertGreaterThan(size.height, 20, name)
         host.view.frame = CGRect(origin: parent.view.safeAreaLayoutGuide.layoutFrame.origin, size: size)
         host.view.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true), name)
         }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        if attach {
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        return image
     }
 }
 

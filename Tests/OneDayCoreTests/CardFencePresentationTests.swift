@@ -121,6 +121,18 @@ final class CardFencePresentationTests: XCTestCase {
                                               signoff: "天天", date: "12-01", briefingID: "morning"))
     }
 
+    func testLiveToolAlternateFieldsKeepDepartureArrivalAndCartTotal() throws {
+        guard case .flight(let flight) = try payload("flight", ["flights": [
+            ["flight_number": "XX123", "departure_time": "08:30", "arrival_time": "11:15"]
+        ]]), case .cart(let cart) = try payload("product", [
+            "lines": [["name": "水杯", "product": "水杯", "price": "39", "quantity": 2]],
+            "total": "78"
+        ]) else { return XCTFail() }
+        XCTAssertEqual(flight.flights.first?.departTime, "08:30")
+        XCTAssertEqual(flight.flights.first?.arriveTime, "11:15")
+        XCTAssertEqual(cart.totalPrice, "78")
+    }
+
     func testProductsAndCartUseOneTransportType() throws {
         let item = ["id": "same", "name": "水杯", "price": "¥88", "merchant": "甲店", "spec": "350 mL",
                     "url": "https://example.org/product", "image_url": "https://example.org/cup.jpg"]

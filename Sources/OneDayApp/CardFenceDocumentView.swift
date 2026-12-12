@@ -46,12 +46,11 @@ private struct ConnectionCard: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
-                    Text(verbatim: "https://" + connection.host)
+                    Text(verbatim: connection.host)
                         .font(.caption.monospaced())
                         .foregroundStyle(DesignTokens.secondaryText)
                         .environment(\.layoutDirection, .leftToRight)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text(verbatim: connection.permissionSummary)

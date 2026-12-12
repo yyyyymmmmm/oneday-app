@@ -394,8 +394,10 @@ extension ChatCardPayload {
             if card.places.isEmpty, !card.fallbackRows.isEmpty {
                 return 40 + 40 * CGFloat(card.fallbackRows.count)
             }
-            // Two lines plus 12 pt on each edge. The 160 pt snapshot is initially folded.
-            return 66
+            // A long address moves navigation below the title; the map stays folded.
+            let place = card.places.first
+            let longest = max(place?.name.count ?? 0, place?.address?.count ?? 8)
+            return longest > 6 ? 120 : 68
         case .product(let card):
             var height = CGFloat(max(0, card.items.count - 1)) * 10
             for item in card.items {
