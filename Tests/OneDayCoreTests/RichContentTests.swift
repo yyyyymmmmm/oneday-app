@@ -711,36 +711,6 @@ final class RichContentTests: XCTestCase {
 
     // MARK: - 流式工具分片累积
 
-    func testStreamAccumulatorAssemblesFragments() {
-        var accumulator = ToolCallStreamAccumulator()
-        let frag = { (index: Int, id: String?, name: String?, args: String?) in
-            ChatStreamChunk.ToolCallFragment(
-                index: index, id: id,
-                function: .init(name: name, arguments: args)
-            )
-        }
-        XCTAssertTrue(
-            accumulator.ingest([frag(0, "call_x", "term", "{\"comm")])
-                .isEmpty
-        )
-        XCTAssertTrue(
-            accumulator.ingest([frag(0, nil, "inal", "and\": \"ls\"}")])
-                .isEmpty
-        )
-        // index 切换 → 前一调用成卡
-        let completed = accumulator.ingest(
-            [frag(1, "call_y", "tool_search", "{\"queries\": [\"a\"]}")]
-        )
-        XCTAssertEqual(completed.count, 1)
-        XCTAssertEqual(completed.first?.toolName, "terminal")
-        XCTAssertEqual(completed.first?.category, .terminal)
-        XCTAssertEqual(completed.first?.summary, "ls")
-        XCTAssertNil(completed.first?.result)
-        let tail = accumulator.flush()
-        XCTAssertEqual(tail.count, 1)
-        XCTAssertEqual(tail.first?.toolName, "tool_search")
-        XCTAssertEqual(tail.first?.title, "查找工具")
-    }
 
 }
 

@@ -49,9 +49,4 @@ final class ModelsDecodeTests: XCTestCase {
         XCTAssertEqual(models.ids, ["hermes-agent"])
     }
 
-    func testStreamChunk() throws {
-        let json = #"{"choices": [{"delta": {"content": "在的"}, "finish_reason": null}]}"#
-        let chunk = try decoder.decode(ChatStreamChunk.self, from: Data(json.utf8))
-        XCTAssertEqual(chunk.deltaText, "在的")
-    }
 }

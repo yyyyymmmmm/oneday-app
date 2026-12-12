@@ -267,3 +267,19 @@ events, status polling and control endpoints are deleted from Sources.
   `oneday-fork-*` minting lives only on that path). Deleting
   the first-turn/import/seed layer waits for stock sessions
   to finish converting; it is not deleted in this phase.
+
+## Dead-code sweep (kernel phase 6, 1.0.37/372)
+
+- Deleted test-only legacy types with zero production callers:
+  `CanonicalStopController` (stop is owned by ChatEngine;
+  confirmed-only reporting), `CanonicalQueue`/
+  `CanonicalQueueEntry`, `CanonicalStreamPolicy`,
+  `ChatStreamChunk`, `ToolCallStreamAccumulator`, plus their
+  tests. `CanonicalRowBuilder` and `LiveTitlePolling` were
+  already deleted in earlier phases; grep for all seven names
+  in Sources+Tests is zero.
+- Not deleted: SwiftData V1-V5 migrations, HTTP first-turn
+  stock conversion, seed import for fork/history (phase 5
+  note). File-card/capability/push surfaces keep their live
+  implementations; no second implementation was found to
+  sweep in this phase.
