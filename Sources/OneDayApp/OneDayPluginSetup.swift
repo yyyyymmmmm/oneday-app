@@ -33,8 +33,16 @@ enum OneDayPluginSpec {
 struct OneDayPluginContext: Decodable, Sendable, Equatable {
     let plugin: String?
     let pluginVersion: String?
+    /// 服务端已剔除 unavailable 的可用功能清单
+    /// （plugin/oneday/core.py context()）。现行无
+    /// 消费方、保留字段作兼容门证据，不许当死账删
+    /// ——删了将来判功能可用性又得重解一遍
     let features: [String]?
-    let unavailable: [String]?
+    /// 功能→不可用原因码（真服形态
+    /// {"push":"relay_not_configured"}，是字典不是
+    /// 数组——旧口径按 [String] 解，unavailable 非
+    /// 空时整份 context 解码失败、插件误判连不上）
+    let unavailable: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case plugin, features, unavailable
@@ -47,7 +55,7 @@ struct OneDayPluginContext: Decodable, Sendable, Equatable {
         plugin: String? = nil,
         pluginVersion: String? = nil,
         features: [String]? = nil,
-        unavailable: [String]? = nil
+        unavailable: [String: String]? = nil
     ) {
         self.plugin = plugin
         self.pluginVersion = pluginVersion
@@ -62,7 +70,7 @@ struct OneDayPluginContext: Decodable, Sendable, Equatable {
             ?? container.decodeIfPresent(String.self, forKey: .version)
             ?? container.decodeIfPresent(String.self, forKey: .pluginVersionSnake)
         features = try container.decodeIfPresent([String].self, forKey: .features)
-        unavailable = try container.decodeIfPresent([String].self, forKey: .unavailable)
+        unavailable = try container.decodeIfPresent([String: String].self, forKey: .unavailable)
     }
 }
 
@@ -177,6 +185,27 @@ final class OneDayPluginSetupStore: ObservableObject {
     @Published private(set) var state: OneDayPluginState = .unknown
     @Published private(set) var phase: OneDayPluginPhase = .idle
     @Published private(set) var failure: OneDayPluginFailure?
+    /// 最近一次 context 回文的 unavailable（功能→
+    /// 原因码）：插件就绪但某功能不可用时呈现原因，
+    /// 不许只报「已就绪」把不可用藏起来
+    @Published private(set) var unavailableReasons: [String: String] = [:]
+
+    /// unavailable 人话一行（呈现口）：已知功能/原因
+    /// 译人话，未知码原文保留不吞；空表 nil
+    var unavailableSummary: String? {
+        guard !unavailableReasons.isEmpty else { return nil }
+        let featureNames = ["push": L10n.string("推送")]
+        let reasonNames = [
+            "relay_not_configured": L10n.string("推送中继还没配置"),
+            "seal_key_missing": L10n.string("推送封缄密钥还没配置"),
+        ]
+        return unavailableReasons.keys.sorted().map { feature in
+            let reason = unavailableReasons[feature] ?? ""
+            let name = featureNames[feature] ?? feature
+            let why = reasonNames[reason] ?? reason
+            return L10n.format("%@暂不可用（%@）", name, why)
+        }.joined(separator: "；")
+    }
 
     private let client: OneDayPluginSetupClient
     /// 重启等待轮询：间隔×次数 ≈ 60 秒（HQ 口径约一分钟）。
@@ -236,6 +265,7 @@ final class OneDayPluginSetupStore: ObservableObject {
         probeFailureKind = nil
         do {
             let context = try await client.oneDayPluginContext(config: config)
+            unavailableReasons = context.unavailable ?? [:]
             state = Self.state(forContextVersion: context.pluginVersion)
             if state == .unknown {
                 probeFailureKind = .unconfirmed
@@ -462,6 +492,7 @@ final class OneDayPluginSetupStore: ObservableObject {
                 if case .ready(let version) = probed {
                     phase = .verifying
                     if await hubConfirmsEnabledLocked(config: config) {
+                        unavailableReasons = context.unavailable ?? [:]
                         state = .ready(version: version)
                         failure = nil
                         phase = .done
