@@ -154,6 +154,15 @@ public enum HermesError: Error, Sendable {
             return L10n.string(
                 "登录凭证无效。请到服务器页用面板密码重新登录。", locale: locale
             )
+        case .unexpectedStatus(_, let status) where status == 413:
+            // 413 真因明示（2026-12-12 二进制文件事
+            // 故：43MB ipa 经 base64 膨胀撞入口 50m
+            // 上限，旧文案只说没预料到、用户无从下
+            // 手）：点名是体积被入口拒收＋上限口径
+            return L10n.string(
+                "文件太大了，被服务器入口拒收（HTTP 413）。单文件上限 100MB，压缩或拆分后再发。",
+                locale: locale
+            )
         case .unexpectedStatus:
             // 发送失败机制包（横扫 P5-1 关账）：与
             // serverError 分句——旧口径两 case 共用

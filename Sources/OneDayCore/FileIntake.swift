@@ -147,55 +147,6 @@ public enum FileIntake {
         return sentences.joined()
     }
 
-    // MARK: - 二进制文件提示（入列不硬拒、明示读不了）
-
-    /// 已知二进制扩展名：可执行/安装包/压缩包/办公
-    /// 容器/音视频/字体/数据库等——智能体按文本读
-    /// 不了内容，只能收到文件本身。PDF 不在此列
-    /// （服务端有文本抽取路）；图片不在此列（多模
-    /// 态路可看）
-    public static let binaryExtensions: Set<String> = [
-        "exe", "dll", "so", "dylib", "bin", "ipa", "apk",
-        "dmg", "pkg", "msi", "deb", "rpm", "iso", "img",
-        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
-        "docx", "xlsx", "pptx", "odt", "ods", "odp",
-        "mp3", "wav", "flac", "aac", "ogg", "m4a",
-        "mp4", "mov", "mkv", "avi", "webm",
-        "ttf", "otf", "woff", "woff2",
-        "sqlite", "sqlite3", "db", "pyc", "class", "jar",
-        "o", "a", "obj", "lib", "wasm",
-    ]
-
-    /// 图片扩展名：文件路选入的图片走多模态可看，
-    /// 不按二进制提示
-    public static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif",
-        "bmp", "tiff", "svg",
-    ]
-
-    /// 二进制判定（纯函数）：已知二进制扩展名直接
-    /// 判；文本/图片扩展名不判；其余扩展名看内容
-    /// ——前 8KiB 含 NUL 字节即二进制（与 git 的
-    /// 同款启发式）。只决定提示、不决定拒收
-    public static func isBinary(fileName: String, data: Data) -> Bool {
-        let ext = (fileName as NSString).pathExtension.lowercased()
-        if binaryExtensions.contains(ext) { return true }
-        if textExtensions.contains(ext)
-            || imageExtensions.contains(ext)
-            || ext == "pdf" { return false }
-        return data.prefix(8192).contains(0)
-    }
-
-    /// 二进制入列提示汇总（点名＋人话；空名单回
-    /// nil）：明示智能体读不了内容、文件仍随消息
-    /// 发送，不硬拒、不静默
-    public static func binaryNotice(names: [String]) -> String? {
-        guard !names.isEmpty else { return nil }
-        return "\(namedList(names))是二进制文件，"
-            + "智能体读不了里面的内容，只能收到文件本身；"
-            + "仍会随消息发送。"
-    }
-
     /// 被拒文件汇总点名：超限与读失败各成一句、都有
     /// 才并列；名单 1 个直名、2 个并列、3 个以上取
     /// 前两名＋「等 N 个文件」，不让用户对着一个名

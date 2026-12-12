@@ -9706,14 +9706,6 @@ struct ComposerBarLayout: Layout {
                     transcoded: outcome.transcoded,
                     undecodable: outcome.undecodable
                 ),
-                // 二进制入列明示（不硬拒）：智能体读
-                // 不了内容，只收到文件本身
-                FileIntake.binaryNotice(
-                    names: included.filter {
-                        FileIntake.isBinary(
-                            fileName: $0.name, data: $0.data)
-                    }.map(\.name)
-                ),
                 AttachmentPanel.overLimitNotice(
                     rejectedCount: capacity.rejected),
             ].compactMap { $0 }

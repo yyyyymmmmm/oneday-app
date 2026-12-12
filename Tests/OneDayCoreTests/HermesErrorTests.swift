@@ -100,4 +100,14 @@ final class HermesErrorTests: XCTestCase {
         XCTAssertFalse(HermesError.sessionBusy.isSessionNotFound)
         XCTAssertFalse(HermesError.decodingFailed(endpoint: "会话消息").isSessionNotFound)
     }
+
+    /// 413 真因文案（2026-12-12 二进制文件事故）：
+    /// 入口拒收大文件不许再报「没预料到的结果」
+    func test413NamesTooLarge() {
+        let msg = HermesError.unexpectedStatus(
+            endpoint: "文件上传", status: 413
+        ).userMessage(locale: Locale(identifier: "zh-Hans"))
+        XCTAssertTrue(msg.contains("413"), msg)
+        XCTAssertTrue(msg.contains("100MB"), msg)
+    }
 }
