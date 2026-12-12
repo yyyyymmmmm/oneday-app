@@ -610,6 +610,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
         XCTAssertThrowsError(try HodieKitManifest.source("http://example.org/hodie-kit.json"))
         XCTAssertThrowsError(try HodieKitManifest.source("https://user:password@example.org/hodie-kit.json"))
         XCTAssertEqual(package.pluginVersion, "0.3.0")
+        XCTAssertEqual(package.pluginRevision, manifest.plugin.revision)
         XCTAssertEqual(package.cronPresets.count, 4)
         XCTAssertEqual(package.deployConfig?.version, 2)
         XCTAssertEqual(Set(package.coreSkills.map(\.folderName)),
@@ -780,6 +781,41 @@ final class CardSurfaceCoverageTests: XCTestCase {
 
 
 final class QuickDeployLocationTests: XCTestCase {
+    func testPluginRevisionRequiresVerifiedManifestAndFullGitSHA() throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Distribution/Hodie")
+        let data = try Data(contentsOf: directory.appendingPathComponent("hodie-kit.json"))
+        let source = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let sourcePlugin = try XCTUnwrap(source["plugin"] as? [String: Any])
+        func manifest(_ revision: String?) throws -> HodieKitManifest {
+            var payload = source
+            var plugin = sourcePlugin
+            plugin["revision"] = revision
+            payload["plugin"] = plugin
+            return try JSONDecoder().decode(
+                HodieKitManifest.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let pin = "3a6f31d3a901ad35e6307ec4e8e73252a05c3bea"
+        let release = try manifest(pin)
+        let bytes = try Data(contentsOf: directory.appendingPathComponent(release.file))
+        XCTAssertEqual(release.plugin.revision, pin)
+        XCTAssertEqual(try release.verifiedPackage(bytes).pluginRevision, pin)
+        XCTAssertThrowsError(try release.verifiedPackage(bytes.dropLast()))
+        let local = try QuickDeployKitPackage.parse(archiveData: bytes, sourceName: release.file)
+        XCTAssertNil(local.pluginRevision)
+        let legacy = try manifest(nil)
+        XCTAssertNil(legacy.plugin.revision)
+        XCTAssertNil(try legacy.verifiedPackage(bytes).pluginRevision)
+
+        let url = try XCTUnwrap(URL(string: "https://example.org/kits/hodie-kit.json"))
+        for revision in ["", "main", "3a6f31d3", pin.uppercased(), pin + "\n", pin + "/..",
+                         String(repeating: "g", count: 40), String(repeating: "0", count: 40)] {
+            let invalid = try manifest(revision)
+            XCTAssertThrowsError(try invalid.archiveURL(relativeTo: url), revision)
+            XCTAssertThrowsError(try invalid.verifiedPackage(bytes), revision)
+        }
+    }
+
     private func root(_ path: String, locked: Bool = true) throws -> FilesListing {
         var fields: [String: Any] = ["path": path, "entries": [], "can_change_path": !locked]
         if locked { fields["locked_root"] = path }

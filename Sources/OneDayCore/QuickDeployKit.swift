@@ -247,6 +247,8 @@ private struct CronPresetsEnvelope: Decodable {
 public struct QuickDeployKitPackage: Sendable {
     public static let sizeLimit = 16 * 1024 * 1024
     public let pluginVersion: String?
+    /// Only populated after the release manifest, archive and contents agree.
+    public let pluginRevision: String?
     public let containsInstaller: Bool
     public var sha256: String { HodieKitManifest.digest(archiveData) }
 
@@ -275,6 +277,12 @@ public struct QuickDeployKitPackage: Sendable {
     }
 
     public static func parse(archiveData: Data, sourceName: String) throws -> QuickDeployKitPackage {
+        try parse(archiveData: archiveData, sourceName: sourceName, verifiedPluginRevision: nil)
+    }
+
+    fileprivate static func parse(
+        archiveData: Data, sourceName: String, verifiedPluginRevision: String?
+    ) throws -> QuickDeployKitPackage {
         let rawEntries = try MinimalZipReader.extractFiles(from: archiveData)
 
         // 兼容压缩包外层包了一层顶层文件夹（如 hermes-kit-cn-v3.9/skills/...）
@@ -389,6 +397,7 @@ public struct QuickDeployKitPackage: Sendable {
         }
         return QuickDeployKitPackage(
             pluginVersion: pluginVersion,
+            pluginRevision: verifiedPluginRevision,
             containsInstaller: installer,
             sourceName: sourceName,
             versionLabel: versionLabel,
@@ -443,6 +452,7 @@ public struct QuickDeployKitPackage: Sendable {
 public struct HodieKitManifest: Decodable, Sendable {
     public struct Plugin: Decodable, Sendable {
         public let id, version: String
+        public let revision: String?
     }
     public let schema, size, skills, coreSkills, scheduledTasks: Int
     public let product, version, file, sha256: String
@@ -474,17 +484,29 @@ public struct HodieKitManifest: Decodable, Sendable {
 
     public func archiveURL(relativeTo url: URL) throws -> URL {
         _ = try Self.source(url.absoluteString)
+        try validate()
+        return url.deletingLastPathComponent().appendingPathComponent(file)
+    }
+
+    private func validate() throws {
+        if let revision = plugin.revision {
+            guard revision.utf8.count == 40, revision.contains(where: { $0 != "0" }),
+                  revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw Problem.invalidManifest }
+        }
         guard schema == 1, product == "Hodie", plugin.id == "oneday",
               (1...QuickDeployKitPackage.sizeLimit).contains(size),
               version.range(of: #"^\d+\.\d+(\.\d+)?$"#, options: .regularExpression) != nil,
               file == "hodie-kit-cn-v\(version).zip",
               sha256.count == 64, sha256.allSatisfy(\.isHexDigit) else { throw Problem.invalidManifest }
-        return url.deletingLastPathComponent().appendingPathComponent(file)
     }
 
     public func verifiedPackage(_ data: Data) throws -> QuickDeployKitPackage {
+        try validate()
         guard data.count == size, Self.digest(data) == sha256 else { throw Problem.mismatch }
-        let kit = try QuickDeployKitPackage.parse(archiveData: data, sourceName: file)
+        let kit = try QuickDeployKitPackage.parse(
+            archiveData: data, sourceName: file, verifiedPluginRevision: plugin.revision
+        )
         guard kit.versionLabel == "v" + version, kit.pluginVersion == plugin.version,
               kit.skills.count == skills, kit.coreSkills.count == coreSkills,
               kit.cronPresets.count == scheduledTasks else { throw Problem.mismatch }

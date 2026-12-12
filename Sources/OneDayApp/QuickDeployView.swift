@@ -320,6 +320,7 @@ enum HodiePluginAvailability: Equatable {
 
 private extension AppState {
     func performDeploymentOperation<T>(target: ServerConfig?, _ operation: (HermesClientProtocol, ServerConfig) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
         guard let target, config == target else { throw CancellationError() }
         return try await performAdmin(operation)
     }
@@ -347,6 +348,9 @@ final class QuickDeployStore {
     private(set) var downloadProgress: Double?
     private(set) var installedVersion: String?
     private(set) var pluginStatus = HodiePluginAvailability.unknown
+    private(set) var pluginEndpointsReady = false
+    private static var cachedRelease: (digest: String, content: Data)?
+    private var sourceVerified = false
     private(set) var terminalPlugin = false
     private(set) var terminalSkills = false
     private var terminalFull = false
@@ -374,7 +378,7 @@ final class QuickDeployStore {
         if includeTemplates && snapshot.missingTemplateCount != 0 { return false }
         if includeCron && !selectedJobs.isSubset(of: snapshot.existingCronNames) { return false }
         if includePlugin {
-            guard case .installed(let version, true) = pluginStatus, let target = kit.pluginVersion,
+            guard case .installed(let version, _) = pluginStatus, pluginEndpointsReady, let target = kit.pluginVersion,
                   OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 else { return false }
         }
         return true
@@ -460,6 +464,7 @@ final class QuickDeployStore {
     private func replacePackage(_ parsed: QuickDeployKitPackage, local: Bool) {
         package = parsed
         isCustomPackage = local
+        sourceVerified = !local
         includePlugin = parsed.pluginVersion != nil
         selectedJobs.removeAll()
         includeSkills = !parsed.skills.isEmpty
@@ -498,13 +503,19 @@ final class QuickDeployStore {
             let archive = try manifest.archiveURL(relativeTo: url)
             loadStatus = "正在下载有天 v\(manifest.version)…"
             downloadProgress = 0
-            let data = try await KitTransfer.load(archive, maximum: manifest.size) { [weak self] bytes in
-                self?.downloadProgress = Double(bytes) / Double(manifest.size)
+            let data: Data
+            if let cached = Self.cachedRelease, cached.digest == manifest.sha256 {
+                data = cached.content
+            } else {
+                data = try await KitTransfer.load(archive, maximum: manifest.size) { [weak self] bytes in
+                    self?.downloadProgress = Double(bytes) / Double(manifest.size)
+                }
             }
             loadStatus = "正在校验文件和插件版本…"
             downloadProgress = nil
             let parsed = try await Task.detached(priority: .userInitiated) { try manifest.verifiedPackage(data) }.value
             try Task.checkCancellation()
+            Self.cachedRelease = (manifest.sha256, data)
             replacePackage(parsed, local: false)
         } catch {
             loadError = error.localizedDescription
@@ -536,23 +547,58 @@ final class QuickDeployStore {
         }
     }
 
+    // The server can retain loaded routes after an uninstall. Always check the installation
+    // list first. A stale route by itself is not evidence of an installed plugin.
     private func readPluginStatus(_ appState: AppState) async -> HodiePluginAvailability {
+        pluginEndpointsReady = false
         do {
-            return try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                guard let native = client as? HermesClient else { return .unavailable }
+            let report: (HodiePluginAvailability, Bool) = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                guard let native = client as? HermesClient else { return (.unavailable, false) }
+                let plugins = try await client.pluginsHub(config: config)
+                let matches = plugins.filter { $0.name.lowercased() == "oneday" }
+                guard let item = matches.first else { return (.absent, false) }
+                guard matches.count == 1 else { return (.unavailable, false) }
+                guard item.enabled else { return (.disabled, false) }
                 do {
-                    let status: HodiePluginStatus = try await native.getJSON(
+                    let status: HodiePluginStatus = try await native.freshHodieJSON(
                         config: config, path: "/api/plugins/oneday/status", endpoint: "有天插件状态")
-                    guard status.ok, status.id == "oneday" else { return .unavailable }
-                    return .installed(status.version, status.verified)
-                } catch let error as HermesError where OneDayPluginSetupStore.isRouteMissing(error) {
-                    if let item = try await client.pluginsHub(config: config).first(where: { $0.name == "oneday" }) {
-                        return item.enabled ? .installed(item.version ?? "", false) : .disabled
+                    guard status.ok, status.id == "oneday", status.dashboard_ready,
+                          !status.version.isEmpty, status.device_protocol >= 2,
+                          Set(status.tools).isSuperset(of: ["oneday_computers", "oneday_device_list", "oneday_idea_save"]) else {
+                        return (.installed(item.version ?? "", false), false)
                     }
-                    return .absent
+                    return (.installed(status.version, status.verified), true)
+                } catch let error as HermesError where OneDayPluginSetupStore.isRouteMissing(error) {
+                    return (.installed(item.version ?? "", false), false)
                 }
             }
+            guard Self.targetConfig == appState.config else { return .unavailable }
+            pluginEndpointsReady = report.1
+            return report.0
         } catch { return .unavailable }
+    }
+
+    // Limit parallel requests to avoid flooding smaller NAS servers.
+    private func existingTemplatePaths(_ templates: [QuickDeployTemplateFile], root: String,
+                                       appState: AppState) async throws -> Set<String> {
+        let names = templates.map(\.relativePath)
+        return try await withThrowingTaskGroup(of: String?.self) { group in
+            var result = Set<String>()
+            var next = 0
+            func enqueue(_ name: String) {
+                let path = Self.joinPath(root, name)
+                group.addTask { [self] in
+                    try Task.checkCancellation()
+                    return try await existingFile(at: path, appState: appState) == nil ? nil : name
+                }
+            }
+            while next < min(5, names.count) { enqueue(names[next]); next += 1 }
+            while let path = try await group.next() {
+                if let path { result.insert(path) }
+                if next < names.count { enqueue(names[next]); next += 1 }
+            }
+            return result
+        }
     }
 
     // MARK: - 服务器权限与实时资产盘点
@@ -569,7 +615,7 @@ final class QuickDeployStore {
         guard let kit = package, let snapshot = probeSnapshot, deploymentLocation == probedLocation,
               deploymentConfig == appState.config else { return }
         if terminalPlugin || (includePlugin && hasCompletedRun),
-           case .installed(let version, true) = pluginStatus,
+           case .installed(let version, _) = pluginStatus, pluginEndpointsReady,
            let required = kit.pluginVersion, OneDayPluginSetupStore.compareVersion(version, to: required) >= 0 {
             terminalPlugin = false
             stepStates[.plugin] = .succeeded(summary: "已验证 v\(version)")
@@ -654,17 +700,12 @@ final class QuickDeployStore {
             let installedCoreCount = QuickDeployLocation.enabledCount(existingSkills, in: kit?.coreSkills ?? [])
 
             let templates = kit?.templateFiles ?? []
-            var existingTemplates = Set<String>()
-            for tpl in templates {
-                let targetPath = Self.joinPath(resolvedWorkspace, tpl.relativePath)
-                do {
-                    if try await existingFile(at: targetPath, appState: appState) != nil {
-                        existingTemplates.insert(tpl.relativePath)
-                    }
-                } catch {
-                    if Self.targetConfig == appState.config { probeError = "部分已安装内容无法核实，请检查服务器权限后重试。" }
-                    return
-                }
+            let existingTemplates: Set<String>
+            do {
+                existingTemplates = try await existingTemplatePaths(templates, root: resolvedWorkspace, appState: appState)
+            } catch {
+                if Self.targetConfig == appState.config { probeError = "无法确认工作区现有文件，请检查访问权限。" }
+                return
             }
 
             let promptFiles = templates.filter { Self.promptRelativePaths.contains($0.relativePath) }
@@ -853,6 +894,15 @@ final class QuickDeployStore {
             notice = reason
             return
         }
+        if includePlugin && !terminalPlugin && !pluginEndpointsReady {
+            let reason = "插件尚未就绪，请查看插件步骤。"
+            if case .failed = stepStates[.plugin] {} else {
+                recordLog(category: "插件", name: "安装验证", status: .failed(reason))
+            }
+            stepStates[.verify] = .failed(message: reason)
+            notice = reason
+            return
+        }
         stepStates[.verify] = .succeeded(summary: "已回读当前档案")
         currentProgressLabel = "校验完成"
 
@@ -861,7 +911,7 @@ final class QuickDeployStore {
             return
         }
         if !pendingChanges.isEmpty && failedCount == 0 {
-            notice = "部署完成，另有 \(pendingChanges.count) 项你改过的内容待确认，请在弹窗里逐项决定。"
+            notice = "有 \(pendingChanges.count) 项修改需要确认。"
             Haptics.success()
             return
         }
@@ -899,7 +949,12 @@ final class QuickDeployStore {
     private func stageArchive(_ kit: QuickDeployKitPackage, root: String, appState: AppState) async throws {
         guard kit.containsInstaller else { throw QuickDeployKitError.invalidKitStructure }
         if uploadedFallbackZipPath != nil { return }
-        let path = Self.joinPath(root, "hodie-\(UUID().uuidString).zip")
+        let path = Self.joinPath(root, "hodie-\(kit.sha256).zip")
+        if let stored = try await existingFile(at: path, appState: appState) {
+            guard stored == kit.archiveData else { throw HodieKitManifest.Problem.mismatch }
+            uploadedFallbackZipPath = path
+            return
+        }
         let dataURL = "data:application/zip;base64," + kit.archiveData.base64EncodedString()
         try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
             try await client.uploadFile(config: config, path: path, dataURL: dataURL, overwrite: false)
@@ -913,30 +968,59 @@ final class QuickDeployStore {
         do {
             guard let target = kit.pluginVersion else { throw QuickDeployKitError.invalidKitStructure }
             let status = await readPluginStatus(appState)
-            if case .installed(let version, let verified) = status,
-               OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
-                let summary = verified ? "已部署 v\(version)" : "已安装 v\(version)，工具尚未验证，请重启服务后检查"
-                stepStates[.plugin] = verified ? .succeeded(summary: summary) : .warning(summary: summary)
-                recordLog(category: "插件", name: "有天", status: .skipped(summary))
+            pluginStatus = status
+            if case .installed(let version, _) = status {
+                guard OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 else {
+                    throw HodieReleaseInstall.Problem.versionMismatch
+                }
+                guard pluginEndpointsReady else { throw HodieReleaseInstall.Problem.needsRestart }
+                stepStates[.plugin] = .succeeded(summary: "已启用 v\(version)")
+                recordLog(category: "插件", name: "有天", status: .skipped("已安装并启用 v\(version)"))
                 return
             }
-            if status == .unavailable {
-                throw QuickDeployPluginIssue.unavailable
-            }
+            guard status == .absent || status == .disabled else { throw QuickDeployPluginIssue.unavailable }
+            currentProgressLabel = status == .disabled ? "正在启用有天插件…" : "正在安装有天插件…"
+            stepStates[.plugin] = .running(detail: currentProgressLabel)
             if status == .disabled {
                 try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                     try await client.setAgentPluginEnabled(config: config, name: "oneday", enabled: true)
                 }
-                let message = "已请求启用，请重启服务并复查版本"
-                stepStates[.plugin] = .warning(summary: message)
-                recordLog(category: "插件", name: "启用有天", status: .skipped(message))
+            } else if sourceVerified, let revision = kit.pluginRevision ?? Self.originalRevision(for: kit) {
+                do {
+                    _ = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                        guard let native = client as? HermesClient else { throw QuickDeployPluginIssue.unavailable }
+                        return try await native.installHodieRelease(config: config, revision: revision)
+                    }
+                } catch let issue as HodieReleaseInstall.Problem {
+                    switch issue {
+                    case .needsRestart, .unconfirmed, .interrupted, .alreadyInstalled: break
+                    default: throw issue
+                    }
+                }
+            } else {
+                // The native installer cannot accept an arbitrary local ZIP.
+                guard isCustomPackage else { throw HodieReleaseInstall.Problem.invalidRevision }
+                try await stageArchive(kit, root: root, appState: appState)
+                terminalPlugin = true
+                stepStates[.plugin] = .warning(summary: "本地包待确认安装")
+                recordLog(category: "插件", name: "有天", status: .skipped("待确认本地包"))
                 return
             }
-            currentProgressLabel = "正在上传有天插件…"
-            try await stageArchive(kit, root: root, appState: appState)
-            terminalPlugin = true
-            stepStates[.plugin] = .warning(summary: "已上传 v\(target)，待终端安装")
-            recordLog(category: "插件", name: "有天", status: .skipped("等待终端安装及重启"))
+            currentProgressLabel = "正在验证插件服务…"
+            stepStates[.plugin] = .running(detail: currentProgressLabel)
+            for attempt in 0..<4 {
+                if attempt > 0 { try await Task.sleep(for: .seconds(attempt)) }
+                pluginStatus = await readPluginStatus(appState)
+                if case .installed(let version, _) = pluginStatus, pluginEndpointsReady,
+                   OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
+                    await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
+                    stepStates[.plugin] = .succeeded(summary: "已安装并启用 v\(version)")
+                    recordLog(category: "插件", name: "有天", status: .succeeded("已验证 v\(version)"))
+                    return
+                }
+            }
+            if case .installed = pluginStatus { throw HodieReleaseInstall.Problem.needsRestart }
+            throw HodieReleaseInstall.Problem.unconfirmed
         } catch {
             let message = (error as? HermesError)?.userMessage ?? error.localizedDescription
             stepStates[.plugin] = .failed(message: message)
@@ -944,9 +1028,82 @@ final class QuickDeployStore {
         }
     }
 
+    /// First published 4.2 manifest may still be cached without its revision. Only accept
+    /// the exact archive whose nine packaged files were checked against this commit.
+    private static func originalRevision(for kit: QuickDeployKitPackage) -> String? {
+        guard kit.sha256 == "949129c0faec06d9b46e9fcaadf04147aa95d7e1eb45cb2ec7035024bce75687" else { return nil }
+        return "3a6f31d3a901ad35e6307ec4e8e73252a05c3bea"
+    }
+
     private enum QuickDeployPluginIssue: LocalizedError {
         case unavailable
         var errorDescription: String? { "无法确认已有插件，未执行覆盖。请检查插件管理权限。" }
+    }
+
+    private struct SkillResult: Sendable {
+        let name: String
+        let changed: Bool
+        let failure: String?
+    }
+
+    private func syncSkill(_ skill: QuickDeploySkillBundle, root: String, appState: AppState) async -> SkillResult {
+        let skillDir = Self.joinPath(root, skill.folderName)
+        var firstError: String?
+        var changed = false
+        do {
+            let found: FilesListing?
+            do {
+                found = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                    try await client.files(config: config, path: skillDir)
+                }
+            } catch HermesError.unexpectedStatus(_, 404) {
+                found = nil
+            }
+            if let found {
+                try QuickDeployLocation.check(found, expected: skillDir)
+            } else {
+                try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                    try await client.makeDirectory(config: config, path: skillDir)
+                }
+            }
+            // 同名目录不能证明来自部署包。先检查全部现有文件，避免覆盖用户版本。
+            var writes: [(QuickDeploySkillBundle.FileItem, Bool)] = []
+            for file in skill.files {
+                let path = Self.joinPath(skillDir, file.relativePath)
+                let current = found == nil ? nil : try await existingFile(at: path, appState: appState)
+                if let current {
+                    if current == file.data { continue }
+                    guard managedMarker.files[path]?.writtenHash == QuickDeployTierPlanner.sha256Hex(data: current) else {
+                        firstError = "保留已有内容，未覆盖 \(file.relativePath)"
+                        break
+                    }
+                }
+                writes.append((file, current != nil))
+            }
+            if firstError == nil {
+                var prepared: Set<String> = []
+                for (file, overwrite) in writes {
+                    let fileFull = Self.joinPath(skillDir, file.relativePath)
+                    let parent = (fileFull as NSString).deletingLastPathComponent
+                    if parent != skillDir, prepared.insert(parent).inserted {
+                        try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                            try await client.makeDirectory(config: config, path: parent)
+                        }
+                    }
+                    let dataURL = Self.makeDataURL(data: file.data, path: file.relativePath)
+                    try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                        try await client.uploadFile(config: config, path: fileFull, dataURL: dataURL,
+                                                    overwrite: overwrite)
+                    }
+                    changed = true
+                    managedMarker.files[fileFull] = .init(writtenHash: QuickDeployTierPlanner.sha256Hex(data: file.data))
+                    markerDirty = true
+                }
+            }
+        } catch {
+            firstError = (error as? HermesError)?.userMessage ?? error.localizedDescription
+        }
+        return SkillResult(name: skill.displayName, changed: changed, failure: firstError)
     }
 
     private func deploySkillsStep(
@@ -1005,80 +1162,37 @@ final class QuickDeployStore {
                 destinationRoot: String,
                 tag: String
             ) async {
-                for skill in group {
-                    let skillDir = Self.joinPath(destinationRoot, skill.folderName)
-                    if destinationRoot == libRoot, activeDirectories.contains(skill.folderName) {
-                        retainedActive += 1
-                        processedSkills += 1
-                        recordLog(category: tag, name: skill.displayName, status: .skipped("已在常驻目录，保留原件，不重复写入技能库"))
-                        continue
-                    }
-                    var firstError: String?
-                    do {
-                        let found: FilesListing?
-                        do {
-                            found = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                                try await client.files(config: config, path: skillDir)
-                            }
-                        } catch HermesError.unexpectedStatus(_, 404) {
-                            found = nil
-                        }
-                        if let found {
-                            try QuickDeployLocation.check(found, expected: skillDir)
-                        } else {
-                            try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                                try await client.makeDirectory(config: config, path: skillDir)
-                            }
-                        }
-                        // 同名目录不能证明来自部署包。先检查全部现有文件，避免覆盖用户版本。
-                        var writes: [(QuickDeploySkillBundle.FileItem, Bool)] = []
-                        for file in skill.files {
-                            let path = Self.joinPath(skillDir, file.relativePath)
-                            let current = found == nil ? nil : try await existingFile(at: path, appState: appState)
-                            if let current {
-                                if current == file.data { continue }
-                                guard managedMarker.files[path]?.writtenHash == QuickDeployTierPlanner.sha256Hex(data: current) else {
-                                    firstError = "保留已有内容，未覆盖 \(file.relativePath)"
-                                    break
-                                }
-                            }
-                            writes.append((file, current != nil))
-                        }
-                        if firstError == nil {
-                            var prepared: Set<String> = []
-                            for (file, overwrite) in writes {
-                                let fileFull = Self.joinPath(skillDir, file.relativePath)
-                                let parent = (fileFull as NSString).deletingLastPathComponent
-                                if parent != skillDir, prepared.insert(parent).inserted {
-                                    try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                                        try await client.makeDirectory(config: config, path: parent)
-                                    }
-                                }
-                                let dataURL = Self.makeDataURL(data: file.data, path: file.relativePath)
-                                try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                                    try await client.uploadFile(config: config, path: fileFull, dataURL: dataURL,
-                                                                overwrite: overwrite)
-                                }
-                                managedMarker.files[fileFull] = .init(writtenHash: QuickDeployTierPlanner.sha256Hex(data: file.data))
-                                markerDirty = true
-                            }
-                        }
-                    } catch {
-                        firstError = (error as? HermesError)?.userMessage ?? error.localizedDescription
-                    }
-
+                let selected = group.filter { skill in
+                    guard destinationRoot == libRoot, activeDirectories.contains(skill.folderName) else { return true }
+                    retainedActive += 1
                     processedSkills += 1
-                    let ratio = totalSkills > 0 ? Double(processedSkills) / Double(totalSkills) : 1
-                    stepProgress[.skills] = ratio
-                    currentProgressLabel = "\(tag) \(skill.displayName)（\(processedSkills)/\(totalSkills)）"
-                    stepStates[.skills] = .running(detail: currentProgressLabel)
-
-                    if let err = firstError {
-                        failedSkills += 1
-                        recordLog(category: tag, name: skill.displayName, status: .failed(err))
-                    } else {
-                        succeededSkills += 1
-                        recordLog(category: tag, name: skill.displayName, status: .succeeded("\(skill.files.count) 文件"))
+                    recordLog(category: tag, name: skill.displayName, status: .skipped("保留已启用的技能"))
+                    return false
+                }
+                currentProgressLabel = "正在核对\(tag)…"
+                stepStates[.skills] = .running(detail: currentProgressLabel)
+                await withTaskGroup(of: SkillResult.self) { requests in
+                    var next = 0
+                    func enqueue(_ skill: QuickDeploySkillBundle) {
+                        requests.addTask { [self] in
+                            await syncSkill(skill, root: destinationRoot, appState: appState)
+                        }
+                    }
+                    while next < min(5, selected.count) { enqueue(selected[next]); next += 1 }
+                    for await result in requests {
+                        processedSkills += 1
+                        stepProgress[.skills] = Double(processedSkills) / Double(max(1, totalSkills))
+                        currentProgressLabel = "\(tag) · \(result.name)（\(processedSkills)/\(totalSkills)）"
+                        stepStates[.skills] = .running(detail: currentProgressLabel)
+                        if let err = result.failure {
+                            failedSkills += 1
+                            recordLog(category: tag, name: result.name, status: .failed(err))
+                        } else {
+                            succeededSkills += 1
+                            recordLog(category: tag, name: result.name, status: result.changed
+                                ? .succeeded("已同步") : .skipped("已是最新"))
+                        }
+                        if next < selected.count { enqueue(selected[next]); next += 1 }
                     }
                 }
             }
@@ -1091,7 +1205,7 @@ final class QuickDeployStore {
             guard let verifiedSkills = try? await appState.performDeploymentOperation(target: Self.targetConfig, { client, config in
                 try await client.skills(config: config)
             }) else {
-                stepStates[.skills] = .warning(summary: "写入成功 \(succeededSkills) 本，失败 \(failedSkills) 本；服务端识别情况尚未确认")
+                stepStates[.skills] = .warning(summary: "核对通过 \(succeededSkills) 本，失败 \(failedSkills) 本；服务端识别情况尚未确认")
                 return
             }
             let verifiedCount = QuickDeployLocation.enabledCount(verifiedSkills, in: activeSkills)
@@ -1099,7 +1213,7 @@ final class QuickDeployStore {
             if failedSkills == 0 && retainedActive > 0 {
                 stepStates[.skills] = .warning(summary: "保留了原有的 \(retainedActive) 项常驻技能，未自动停用")
             } else if failedSkills == 0 && verifiedCount < activeSkills.count {
-                stepStates[.skills] = .warning(summary: "已写入 \(succeededSkills) 本，服务端已启用 \(verifiedCount)/\(activeSkills.count) 本常驻技能")
+                stepStates[.skills] = .warning(summary: "已核对 \(succeededSkills) 本，服务端已启用 \(verifiedCount)/\(activeSkills.count) 本常驻技能")
             } else if failedSkills == 0 {
                 stepStates[.skills] = .succeeded(
                     summary: "成功 \(succeededSkills) 本（服务端已启用 \(verifiedCount) 本）"
@@ -1787,7 +1901,7 @@ final class QuickDeployStore {
             digest: package.sha256, skills: terminalSkills, plugin: terminalPlugin)
     }
 
-    private static func joinPath(_ root: String, _ relative: String) -> String {
+    nonisolated private static func joinPath(_ root: String, _ relative: String) -> String {
         let cleanRel = relative.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if root.isEmpty { return cleanRel }
         let cleanRoot = root.hasSuffix("/") ? String(root.dropLast()) : root
@@ -1834,116 +1948,67 @@ struct QuickDeployView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.settingsRowSurface) private var rowSurface
+
+    static let releaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json"
 
     @State private var store = QuickDeployStore()
     @State private var showingFileImporter = false
     @State private var showingLogSheet = false
     @State private var deployLogShareItem: FileShareItem?
-    @State private var showingPendingAlert = false
     @State private var showingPendingSheet = false
     @State private var pendingChoices: [String: Bool] = [:]
     @State private var toast: AppToast?
-    static let releaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json"
     @State private var confirmDeploy = false
+    @State private var showScope = false
+    @State private var showJobs = false
+    @State private var showMore = false
     @State private var showPackageDetails = false
+    @State private var showDomain = false
+    @State private var showSteps = false
 
     var body: some View {
         List {
-            sourceSection
+            overview
             if store.isDeploying || store.hasCompletedRun { reportSection }
-            if store.package != nil {
-                if !store.isDeploying {
-                    configSection
-                    inventorySection
-                }
-                actionSection
-            }
-
-            if store.needsTerminalFallback {
-                terminalFallbackSection
-            }
-
-            if store.runOutcome == .allSucceeded {
-                completionSection
+            if !store.isDeploying {
+                if needsCommand { terminalFallbackSection }
+                if store.package != nil { optionsSection }
+                moreSection
+                if verifiedRun { completionSection }
             }
         }
-        .settingsListLayout()
+        .settingsListLayout(minimumRowHeight: 48)
+        .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
         .navigationTitle("部署中心")
         .modifier(SettingsDetailTitle())
         .navigationBarBackButtonHidden(store.isDeploying)
         .interactiveDismissDisabled(store.isDeploying)
-        .confirmationDialog("确认部署到当前 Hermes 档案？", isPresented: $confirmDeploy, titleVisibility: .visible) {
-            Button("开始部署") { Task { await store.deploy(appState: appState) } }
+        .confirmationDialog("确认部署到当前档案？", isPresented: $confirmDeploy, titleVisibility: .visible) {
+            Button("开始部署") {
+                guard store.canDeploy, !needsProbe else { return }
+                showScope = false
+                showMore = false
+                showJobs = false
+                showSteps = false
+                Task { await store.deploy(appState: appState) }
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text((store.isCustomPackage ? "本地包未经发布清单验证，请只使用可信文件。" : "已通过 GitHub 发布清单校验。") +
-                 (store.includePlugin ? "有天插件可访问当前档案下的数据并调用已授权的设备操作。安装或升级可能需要在服务器终端确认。" : "") +
-                 "已修改的模板和配置会单独询问。")
+            Text(confirmationMessage)
         }
-        .sheet(isPresented: $showingLogSheet) {
-            deployLogsSheet
-        }
-        // 待确认项：先走系统 .alert 一次问完（全换/全留/逐项决定）；
-        // 逐项决定才进 sheet——逐项开关＋新旧差异是长内容，系统 alert 装不下，
-        // 按 ConfirmAction 定版的长内容同意例外保留 sheet，并在此注明理由。
-        .blurScaleAlert(Text("有 \(store.pendingChanges.count) 项你改过的内容"), isPresented: $showingPendingAlert) {
-            Button("全部换成新版") {
-                let all = Dictionary(
-                    uniqueKeysWithValues: store.pendingChanges.map { ($0.id, true) }
-                )
-                Task { await store.applyPendingDecisions(all, appState: appState) }
-            }
-            Button("全部保留我的") {
-                let all = Dictionary(
-                    uniqueKeysWithValues: store.pendingChanges.map { ($0.id, false) }
-                )
-                Task { await store.applyPendingDecisions(all, appState: appState) }
-            }
-            Button("逐项决定") {
-                pendingChoices = Dictionary(
-                    uniqueKeysWithValues: store.pendingChanges.map { ($0.id, false) }
-                )
-                showingPendingSheet = true
-            }
-            Button("稍后再说", role: .cancel) {}
-        } message: {
-            Text(store.pendingChanges.map(\.label).joined(separator: "、")
-                + "：这些内容与配置包新版不同，部署没有擅自覆盖。换成新版前会先备份你的旧版，可随时恢复；保留我的则本次不做任何改动。")
-        }
-        .sheet(isPresented: $showingPendingSheet) {
-            pendingDecisionsSheet
-        }
-        .onChange(of: store.pendingChanges) { _, changes in
-            if !changes.isEmpty, !store.isDeploying {
-                showingPendingAlert = true
-            }
-        }
-        .onChange(of: store.isDeploying) { _, busy in
-            if !busy && !store.pendingChanges.isEmpty { showingPendingAlert = true }
-        }
+        .sheet(isPresented: $showingLogSheet) { deployLogsSheet }
+        .sheet(isPresented: $showingPendingSheet) { pendingDecisionsSheet }
         .appToast($toast)
-        .onChange(of: store.notice) { _, notice in
-            guard let notice else { return }
-            if store.failedCount > 0 {
-                toast = .error(notice)
-            } else {
-                toast = .info(notice)
-            }
-        }
         .task(id: appState.accountGeneration) {
+            confirmDeploy = false
             if store.package == nil && !store.isLoading {
                 await store.download(source: Self.releaseSource)
             }
-            await store.refresh(appState: appState)
+            if !Task.isCancelled { await store.refresh(appState: appState) }
         }
-        .refreshable {
-            await store.refresh(appState: appState)
-        }
-        .fileImporter(
-            isPresented: $showingFileImporter,
-            allowedContentTypes: [.zip],
-            allowsMultipleSelection: false
-        ) { result in
+        .refreshable { await store.refresh(appState: appState) }
+        .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
                 if let url = urls.first {
@@ -1953,232 +2018,211 @@ struct QuickDeployView: View {
                     }
                 }
             case .failure(let error):
-                toast = .error("读取失败：\(error.localizedDescription)")
+                toast = .error(error.localizedDescription)
             }
         }
     }
 
-    private var sourceSection: some View {
+    private var target: String {
+        [appState.config?.host, store.targetProfile].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var selectedItems: String {
+        var names: [String] = []
+        if store.includePlugin { names.append("有天插件") }
+        if store.includeSkills { names.append(store.installMode == .core ? "常用技能" : "全部技能") }
+        if store.includeTemplates { names.append("提示词与模板") }
+        if store.includeCron { names.append("\(store.selectedJobs.count) 个定时任务") }
+        return names.joined(separator: "、")
+    }
+
+    private var confirmationMessage: String {
+        var lines = [target, selectedItems]
+        if !store.includeCron { lines.append("不会新增定时任务。") }
+        if store.includeTemplates { lines.append("你改过的内容会保留，替换前会单独询问。") }
+        if store.includePlugin { lines.append("有天插件可访问当前档案，并使用已授权的设备功能。") }
+        if store.isCustomPackage { lines.append("本地文件未经官方校验，请确认来源可信。") }
+        return lines.joined(separator: "\n")
+    }
+
+    private var needsProbe: Bool {
+        appState.phase != .connected || appState.isDemo || store.targetProfile == nil ||
+            store.probeError != nil || store.probeSnapshot == nil
+    }
+
+    private var hasCurrentPlugin: Bool {
+        guard case .installed(let version, _) = store.pluginStatus, !version.isEmpty,
+              let required = store.package?.pluginVersion else { return false }
+        return OneDayPluginSetupStore.compareVersion(version, to: required) >= 0
+    }
+
+    private var needsCommand: Bool {
+        store.needsTerminalFallback && (store.terminalSkills || (store.terminalPlugin && !hasCurrentPlugin))
+    }
+
+    private var verifiedRun: Bool {
+        guard store.runOutcome == .allSucceeded, !needsProbe, !store.needsTerminalFallback,
+              store.pendingChanges.isEmpty, store.failedCount == 0 else { return false }
+        if store.includePlugin {
+            guard hasCurrentPlugin, store.pluginEndpointsReady else { return false }
+        }
+        return store.alreadyDeployed
+    }
+
+    private var status: (title: String, tone: SettingsStatusTone) {
+        if store.isDeploying { return ("部署中", .neutral) }
+        if store.isLoading { return ("正在准备", .neutral) }
+        if store.isProbing { return ("检查中", .neutral) }
+        if appState.phase != .connected || appState.isDemo { return ("未连接", .neutral) }
+        if store.loadError != nil || store.probeError != nil { return ("待重试", .warning) }
+        if store.failedCount > 0 { return ("有项目失败", .error) }
+        if needsCommand || !store.pendingChanges.isEmpty { return ("待处理", .warning) }
+        if store.targetProfile != nil && store.alreadyDeployed { return ("已安装", .healthy) }
+        if let installed = store.installedVersion, !installed.isEmpty {
+            return installed == store.package?.versionLabel ? ("已安装", .neutral) : ("版本不同", .warning)
+        }
+        return store.targetProfile == nil ? ("待检查", .neutral) : ("待部署", .neutral)
+    }
+
+    private var pluginSummary: String {
+        if store.isProbing && store.targetProfile == nil { return "正在检查…" }
+        switch store.pluginStatus {
+        case .absent: return "未安装"
+        case .unknown: return "待检查"
+        case .disabled: return "已安装，未启用"
+        case .unavailable: return "暂时无法确认"
+        case .installed(let version, let verified):
+            let release = version.isEmpty ? "" : " v\(version)"
+            if !store.pluginEndpointsReady { return "已启用\(release) · 服务待确认" }
+            return "已启用\(release)" + (verified ? "" : " · 工具待验证")
+        }
+    }
+
+    private var overview: some View {
         Section {
             HStack(spacing: 12) {
                 Image(systemName: "shippingbox.fill")
                     .font(.title2)
                     .foregroundStyle(DesignTokens.accent)
+                    .frame(width: 44, height: 44)
+                    .background(DesignTokens.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 13))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("有天部署包").font(.headline)
-                    Text(inventoryHeaderTitle).font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("有天").font(.title3.weight(.semibold))
+                        if let version = store.installedVersion, !version.isEmpty {
+                            Text(version).font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                                .accessibilityLabel("已安装 \(version)")
+                                .accessibilityIdentifier("hodie.deployment.installed")
+                        } else if let version = store.package?.versionLabel, !version.isEmpty {
+                            Text(version).font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                        }
+                    }
+                    if let profile = store.targetProfile, !profile.isEmpty {
+                        Text(target).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                            .accessibilityLabel("当前档案")
+                            .accessibilityValue(target)
+                            .accessibilityIdentifier("hodie.deployment.profile")
+                    } else {
+                        Text(appState.config?.host ?? "请先连接服务器").font(.footnote)
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
                 }
-                Spacer()
-                if store.isProbing || store.isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    SettingsStatusPill(text: statusPillText, tone: statusPillTone)
-                }
+                Spacer(minLength: 0)
+                SettingsStatusPill(text: status.title, tone: status.tone)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(status.title)
+                    .accessibilityIdentifier("hodie.deployment.status")
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
+
             if store.isLoading {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(store.loadStatus).font(.subheadline)
                     ProgressView(value: store.downloadProgress).tint(DesignTokens.accent)
                 }
+                .padding(.vertical, 5)
+            } else if !store.isDeploying {
+                LabeledContent("有天插件", value: pluginSummary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("有天插件")
+                    .accessibilityValue(pluginSummary)
+                    .accessibilityIdentifier("hodie.deployment.plugin.status")
             }
-            if let error = store.loadError { InlineError(error) }
-            if let error = store.probeError { InlineError(error) }
-            if case .disconnected = store.capability, store.probeError == nil {
-                Text("请先连接 Hermes 服务器，再检查部署状态。").foregroundStyle(DesignTokens.secondaryText)
-            }
-            if let version = store.installedVersion, !version.isEmpty {
-                LabeledContent("已有部署记录", value: version)
-            }
-            if let target = store.targetProfile { LabeledContent("当前档案", value: target).accessibilityIdentifier("hodie.deployment.profile") }
-            LabeledContent("有天插件", value: store.pluginStatus.label)
-            if let kit = store.package {
-                DisclosureGroup("文件与校验", isExpanded: $showPackageDetails) {
-                    Text(kit.sourceName).font(.footnote).textSelection(.enabled)
-                    Text((store.isCustomPackage ? "本地导入，未与发布清单比对。" : "已核对清单、大小与 SHA-256。") +
-                         " \(kit.archiveData.count.formatted()) 字节")
-                        .font(.caption).foregroundStyle(DesignTokens.secondaryText)
-                    Text(kit.sha256).font(.caption.monospaced()).textSelection(.enabled)
-                }.accessibilityIdentifier("hodie.deployment.checksum")
-            }
-            HStack {
-                Button(store.package == nil ? "重新下载" : "检查新版") {
-                    Task {
-                        await store.download(source: Self.releaseSource)
-                        await store.refresh(appState: appState)
-                    }
+
+            if !store.isBusy {
+                if store.invalidDomain && (!showMore || !showDomain) {
+                    problem("请在更多选项中检查公网域名，或将它留空。")
+                } else if store.loadError != nil {
+                    problem("未能读取部署包。请重试，或从更多选项导入可信的本地文件。")
+                } else if appState.phase != .connected || appState.isDemo {
+                    problem("请先连接 Hermes 服务器，再检查部署状态。")
+                } else if store.probeError != nil || store.targetProfile == nil {
+                    problem("未能确认服务器上的安装情况。请检查连接和当前档案的权限。")
+                } else if let installed = store.installedVersion, let latest = store.package?.versionLabel,
+                          installed != latest, !latest.isEmpty {
+                    Text("已安装 \(installed)，本次可部署 \(latest)。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                 }
-                Spacer()
-                Button("导入本地包") { showingFileImporter = true }
             }
-            .buttonStyle(.borderless).disabled(store.isBusy)
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(rowSurface)
     }
 
-    private var reportSection: some View {
+    private func problem(_ message: String) -> some View {
+        Label {
+            Text(message).font(.footnote).foregroundStyle(DesignTokens.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var recommended: Bool {
+        store.includePlugin && store.includeSkills && store.includeTemplates && store.installMode == .core
+    }
+
+    private var optionsSection: some View {
         Section {
-            HStack(alignment: .firstTextBaseline) {
-                metric("成功", store.succeededCount, DesignTokens.successText)
-                metric("失败", store.failedCount, DesignTokens.danger)
-                metric("跳过", store.skippedCount, DesignTokens.secondaryText)
-                metric("待确认", store.pendingChanges.count + (store.terminalPlugin ? 1 : 0) + (store.terminalSkills ? 1 : 0),
-                       DesignTokens.warning)
-            }
-            .padding(.vertical, 6)
-            if store.isDeploying {
-                ProgressView(value: store.progressFraction) {
-                    Text(store.currentProgressLabel).font(.caption)
-                } currentValueLabel: {
-                    Text(store.progressFraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                }.tint(DesignTokens.accent)
-            }
-            ForEach(store.plan) { step in
-                let state = store.stepStates[step] ?? .idle
-                HStack(alignment: .top, spacing: 12) {
-                    if case .running = state {
-                        ProgressView().controlSize(.small).frame(width: 22)
-                    } else {
-                        Image(systemName: state.symbolName).foregroundStyle(state.tint).frame(width: 22)
+            expansion("自定义范围", symbol: "slider.horizontal.3",
+                      value: recommended ? "推荐方案" : "已自定义", id: "scope", open: $showScope)
+            if showScope {
+                if let version = store.package?.pluginVersion {
+                    Toggle(isOn: $store.includePlugin) {
+                        Text("有天插件 v\(version)")
                     }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(step.title).font(.subheadline.weight(.medium))
-                        Text(state.detail).font(.caption).foregroundStyle(DesignTokens.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("hodie.deployment.plugin")
+                }
+                if store.package?.skills.isEmpty == false {
+                    Toggle("技能包", isOn: $store.includeSkills)
+                        .accessibilityIdentifier("hodie.deployment.skills")
+                    if store.includeSkills {
+                        Picker("启用技能", selection: $store.installMode) {
+                            Text("常用技能（推荐）").tag(QuickDeployInstallMode.core)
+                            Text("全部技能").tag(QuickDeployInstallMode.full)
+                        }
+                        .accessibilityIdentifier("hodie.deployment.mode")
                     }
-                }.accessibilityElement(children: .combine)
-            }
-        } header: {
-            SettingsSectionHeader("部署进度")
-        }
-        .listRowBackground(DesignTokens.rowBackground)
-    }
-
-    private func metric(_ title: String, _ count: Int, _ color: Color) -> some View {
-        VStack(spacing: 4) {
-            Text(count.formatted()).font(.title3.monospacedDigit().weight(.semibold))
-                .foregroundStyle(count > 0 ? color : DesignTokens.secondaryText)
-            Text(title).font(.caption).foregroundStyle(DesignTokens.secondaryText)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var inventorySection: some View {
-        let pkg = store.package
-        let snap = store.probeSnapshot
-        let targetSkills = store.installMode == .core
-            ? (pkg?.coreSkills.count)
-            : (pkg?.skills.count)
-        let installedSkills = snap?.installedSkillCount(for: store.installMode)
-
-        let totalPrompts = snap?.totalPromptCount
-            ?? (pkg?.templateFiles.filter { QuickDeployStore.promptRelativePaths.contains($0.relativePath) }.count)
-        let installedPrompts = snap?.installedPromptCount
-
-        let totalTemplates = snap?.totalWorkspaceTemplateCount
-            ?? (pkg?.templateFiles.filter { !QuickDeployStore.promptRelativePaths.contains($0.relativePath) }.count)
-        let installedTemplates = snap?.installedWorkspaceTemplateCount
-
-        let totalCron = snap?.totalCronCount ?? pkg?.cronPresets.count
-        let installedCron = snap?.installedCronCount
-
-        return Section {
-            inventoryRow("技能", installedSkills, targetSkills)
-            inventoryRow("提示词", installedPrompts, totalPrompts)
-            inventoryRow("模板", installedTemplates, totalTemplates)
-            inventoryRow("定时任务", installedCron, totalCron)
-        } header: {
-            HStack(spacing: 8) {
-                SettingsSectionHeader(inventoryHeaderTitle)
-                Spacer()
-                if store.isProbing {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    SettingsStatusPill(text: statusPillText, tone: statusPillTone)
+                }
+                if store.package?.templateFiles.isEmpty == false {
+                    Toggle("提示词与模板", isOn: $store.includeTemplates)
+                        .accessibilityIdentifier("hodie.deployment.templates")
+                }
+                if !recommended && !store.isCustomPackage {
+                    Button("恢复推荐范围") {
+                        store.installMode = .core
+                        store.includePlugin = store.package?.pluginVersion != nil
+                        store.includeSkills = store.package?.skills.isEmpty == false
+                        store.includeTemplates = store.package?.templateFiles.isEmpty == false
+                    }
                 }
             }
-        }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
-    }
-
-    private var inventoryHeaderTitle: String {
-        if let ver = store.package?.versionLabel, !ver.isEmpty {
-            return store.isCustomPackage ? "本地包 · \(ver)" : "GitHub · \(ver)"
-        }
-        return store.isCustomPackage ? "本地包" : "GitHub · 有天官方发布"
-    }
-
-    private var statusPillText: String {
-        switch store.runOutcome {
-        case .running: return "部署中"
-        case .allSucceeded: return "已同步"
-        case .partialFailure: return store.failedCount == 0 ? "待核对" : "失败 \(store.failedCount)"
-        case .allFailed: return "部署失败"
-        case .idle:
-            if store.probeError != nil { return "检查未通过" }
-            if case .disconnected = store.capability { return "未连接" }
-            if store.alreadyDeployed {
-                return "已就绪"
-            }
-            if store.package == nil { return "待加载" }
-            return "待同步"
-        }
-    }
-
-    private var statusPillTone: SettingsStatusTone {
-        switch store.runOutcome {
-        case .running: return .neutral
-        case .allSucceeded: return .healthy
-        case .partialFailure: return .warning
-        case .allFailed: return .error
-        case .idle:
-            if case .disconnected = store.capability { return .neutral }
-            if store.alreadyDeployed {
-                return .healthy
-            }
-            return .neutral
-        }
-    }
-
-    private func inventoryRow(_ title: LocalizedStringKey, _ installed: Int?, _ target: Int?) -> some View {
-        LabeledContent(title, value: (installed.map(String.init) ?? "—") + " / " + (target.map(String.init) ?? "—"))
-            .monospacedDigit()
-    }
-
-    // MARK: - 2. 档位与范围（极简单行，无双行罗列）
-
-    private var configSection: some View {
-        let coreCount = store.package?.coreSkills.count
-        let totalSkills = store.package?.skills.count
-        let totalTemplates = store.probeSnapshot?.totalTemplateCount
-            ?? store.package?.templateFiles.count
-        return Section {
-            if let version = store.package?.pluginVersion {
-                compactToggleRow(symbol: "puzzlepiece.extension", title: "安装或启用有天插件",
-                                 badge: "v\(version)", isOn: $store.includePlugin)
-                    .accessibilityIdentifier("hodie.deployment.plugin")
-            }
-            Picker("部署模式", selection: $store.installMode) {
-                ForEach(QuickDeployInstallMode.allCases) { mode in Text(mode.title).tag(mode) }
-            }.disabled(store.isDeploying)
-
-            compactToggleRow(
-                symbol: "puzzlepiece.extension",
-                title: "技能包",
-                badge: "\((store.installMode == .core ? coreCount : totalSkills).map(String.init) ?? "—") 项",
-                isOn: $store.includeSkills
-            )
-            compactToggleRow(
-                symbol: "doc.text",
-                title: "提示词与模板",
-                badge: "\(totalTemplates.map(String.init) ?? "—") 份",
-                isOn: $store.includeTemplates
-            )
             if let jobs = store.package?.cronPresets, !jobs.isEmpty {
-                DisclosureGroup("定时任务 · 已选 \(store.selectedJobs.count)/\(jobs.count)") {
+                expansion("定时任务", symbol: "calendar.badge.clock",
+                          value: store.selectedJobs.isEmpty ? "不新增" : "已选 \(store.selectedJobs.count) 项",
+                          id: "jobs", open: $showJobs)
+                if showJobs {
                     ForEach(jobs) { job in
                         Toggle(isOn: Binding(get: { store.selectedJobs.contains(job.id) }, set: { enabled in
                             if enabled { store.selectedJobs.insert(job.id) } else { store.selectedJobs.remove(job.id) }
@@ -2187,197 +2231,310 @@ struct QuickDeployView: View {
                                 Text(job.name == "oneday-feed-daily" ? "工作日早报" : job.name)
                                 Text(scheduleLabel(job)).font(.caption).foregroundStyle(DesignTokens.secondaryText)
                             }
+                            .padding(.vertical, 3)
                         }
                     }
-                    Text("已有同名任务会保留。结果保存在 Hermes 本地，早报另写入动态。")
-                        .font(.caption).foregroundStyle(DesignTokens.secondaryText)
-                }.accessibilityIdentifier("hodie.deployment.jobs")
-            }
-            if store.includeTemplates {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: OneDayMetrics.spacingSM) {
-                    SettingsRowIcon(symbol: "globe")
-                    Text("公网域名")
-                        .font(.rowTitleL)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer(minLength: 4)
-                    TextField("选填，如 hermes.example.com", text: $store.publicDomain)
-                        .font(.footnote)
-                        .multilineTextAlignment(.trailing)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        .disabled(store.isDeploying)
+                    Text("已有同名任务会保留。取消选择不会删除服务器上的任务。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                 }
-                Text("用 Notion 等 OAuth 连接器才需要；不填将无法完成这类连接器的授权。")
-                    .font(.caption2)
-                    .foregroundStyle(DesignTokens.secondaryText)
             }
-            .frame(minHeight: OneDayMetrics.settingsRowHeight)
-            if store.invalidDomain { InlineError("请填写 HTTPS 域名，或留空。") }
-            }
-        } header: {
-            SettingsSectionHeader("安装范围")
-        }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
-    }
-
-    private func scheduleLabel(_ job: QuickDeployCronPreset) -> String {
-        let display = ["30 8 * * 1-5": "工作日 08:30", "30 21 * * *": "每日 21:30",
-                       "30 23 * * *": "每日 23:30", "30 20 * * 0": "周日 20:30"]
-        return (display[job.schedule] ?? job.schedule) + " · " + (job.timezone ?? "服务器时区")
-    }
-
-    private func compactToggleRow(
-        symbol: String,
-        title: String,
-        badge: String,
-        isOn: Binding<Bool>
-    ) -> some View {
-        Toggle(isOn: isOn) {
-            HStack(spacing: OneDayMetrics.spacingSM) {
-                SettingsRowIcon(symbol: symbol)
-                Text(title)
-                    .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
-                Spacer(minLength: 4)
-                Text(badge)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .contentTransition(.numericText())
+        } footer: {
+            if selectedItems.isEmpty {
+                Text("请至少选择一项。")
+            } else {
+                Text("本次部署包括\(selectedItems)。")
             }
         }
         .tint(DesignTokens.accent)
-        .disabled(store.isDeploying)
-        .frame(minHeight: OneDayMetrics.settingsRowHeight)
+        .disabled(store.isBusy)
+        .listRowBackground(rowSurface)
     }
 
-    // MARK: - 3. 主动作 + 内联进度 + 折叠日志入口
+    private func scheduleLabel(_ job: QuickDeployCronPreset) -> String {
+        let times = ["30 8 * * 1-5": "工作日 08:30", "30 21 * * *": "每日 21:30",
+                     "30 23 * * *": "每日 23:30", "30 20 * * 0": "周日 20:30"]
+        return (times[job.schedule] ?? job.schedule) + " · " + (job.timezone ?? "服务器时区")
+    }
 
-    private var actionSection: some View {
+    private func expansion(_ title: String, symbol: String, value: String = "", id: String,
+                           open: Binding<Bool>) -> some View {
+        Button {
+            open.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 10) {
+                SettingsRowIcon(symbol: symbol)
+                Text(title).foregroundStyle(DesignTokens.primaryText)
+                Spacer(minLength: 4)
+                if !value.isEmpty {
+                    Text(value).font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                    .rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+            }
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityHint(open.wrappedValue ? "轻点收起" : "轻点展开")
+        .accessibilityIdentifier("hodie.deployment." + id)
+    }
+
+    private var moreSection: some View {
         Section {
-            if store.hasCompletedRun {
-                outcomeSummaryBanner
-                    .padding(.vertical, 4)
-            }
-
-            Button {
-                confirmDeploy = true
-            } label: {
-                HStack(spacing: 8) {
-                    if store.isDeploying {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(DesignTokens.onAccent)
-                    } else {
-                        Image(systemName: store.runOutcome == .allFailed || store.runOutcome == .partialFailure ? "arrow.clockwise" : "arrow.down.circle.fill")
-                            .font(DesignTokens.calloutText.weight(.semibold))
+            expansion("更多选项", symbol: "ellipsis.circle", id: "more", open: $showMore)
+            if showMore {
+                if let kit = store.package {
+                    Text((store.isCustomPackage ? "本地文件 · " : "GitHub · ") + kit.versionLabel)
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("hodie.deployment.release")
+                    expansion("文件与校验", symbol: "checkmark.shield", id: "checksum", open: $showPackageDetails)
+                    if showPackageDetails {
+                        Text(kit.sourceName).font(.footnote).textSelection(.enabled)
+                        Text((store.isCustomPackage ? "本地文件未经官方校验。" : "已核对清单、大小与 SHA-256。") +
+                             " \(kit.archiveData.count.formatted()) 字节")
+                            .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                        Text(kit.sha256).font(.caption.monospaced()).textSelection(.enabled)
+                            .accessibilityIdentifier("hodie.deployment.digest")
                     }
-                    Text(primaryButtonTitle)
-                        .font(.body.weight(.semibold))
                 }
-                .frame(maxWidth: .infinity, minHeight: 36)
+                if let snapshot = store.probeSnapshot {
+                    DisclosureGroup("服务器上的已有内容") {
+                        inventoryRow("技能", snapshot.installedSkillCount(for: store.installMode),
+                                     snapshot.targetSkillCount(for: store.installMode))
+                        inventoryRow("提示词", snapshot.installedPromptCount, snapshot.totalPromptCount)
+                        inventoryRow("模板", snapshot.installedWorkspaceTemplateCount, snapshot.totalWorkspaceTemplateCount)
+                        inventoryRow("定时任务", snapshot.installedCronCount, snapshot.totalCronCount)
+                    }
+                }
+                if store.includeTemplates && store.package != nil {
+                    DisclosureGroup("公网域名（选填）", isExpanded: $showDomain) {
+                        TextField("例如 hermes.example.com", text: $store.publicDomain)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                            .settingsFieldLabel("公网域名")
+                        Text("仅当外部服务需要回到你的服务器完成授权时填写。留空会保留原设置。")
+                            .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                        if store.invalidDomain { problem("请填写有效的 HTTPS 域名，或留空。") }
+                    }
+                }
+                if let error = store.loadError ?? store.probeError {
+                    Text(FeedbackDiagnosticSnapshot.scrub(error)).font(.footnote).textSelection(.enabled)
+                }
+                Button(store.isCustomPackage ? "切回官方版本" : "检查新版") {
+                    Task { await fetchRelease() }
+                }
+                .disabled(!canReplacePackage)
+                Button("导入本地包") { showingFileImporter = true }
+                    .disabled(!canReplacePackage)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(DesignTokens.accent)
-            .disabled(!store.canDeploy)
-            .padding(.vertical, 8)
+        }
+        .tint(DesignTokens.accent)
+        .listRowBackground(rowSurface)
+    }
 
-            if !store.pendingChanges.isEmpty {
-                Button {
-                    Haptics.selection()
-                    showingPendingAlert = true
-                } label: {
-                    HStack(spacing: OneDayMetrics.spacingSM) {
-                        SettingsRowIcon(symbol: "questionmark.circle")
-                        Text("待确认变更")
-                            .font(.rowTitleL)
-                            .foregroundStyle(DesignTokens.primaryText)
+    private func inventoryRow(_ name: String, _ installed: Int, _ total: Int) -> some View {
+        LabeledContent { Text("\(installed) / \(total)").monospacedDigit() } label: { Text(name) }
+    }
+
+    private var canReplacePackage: Bool {
+        !store.isBusy && store.pendingChanges.isEmpty && !store.needsTerminalFallback
+    }
+
+    private func fetchRelease() async {
+        guard canReplacePackage else { return }
+        await store.download(source: Self.releaseSource)
+        await store.refresh(appState: appState)
+    }
+
+    private var currentStep: QuickDeployStepID? {
+        store.plan.first { step in
+            if case .running = store.stepStates[step] ?? .idle { return true }
+            return false
+        }
+    }
+
+    private func stepTitle(_ step: QuickDeployStepID) -> String {
+        switch step {
+        case .prepare: return "确认服务器和档案"
+        case .plugin: return "安装有天插件"
+        case .skills: return "准备技能"
+        case .templates: return "整理提示词与模板"
+        case .cron: return "添加定时任务"
+        case .config: return "应用设置"
+        case .verify: return "核对安装结果"
+        }
+    }
+
+    private var pendingCount: Int {
+        var count = store.pendingChanges.count
+        if store.terminalSkills { count += 1 }
+        if store.terminalPlugin { count += 1 }
+        else if store.includePlugin, case .installed(_, false) = store.pluginStatus { count += 1 }
+        return count
+    }
+
+    private var summary: String {
+        var counts = ["成功 \(store.succeededCount) 项", "失败 \(store.failedCount) 项"]
+        if pendingCount > 0 { counts.append("待处理 \(pendingCount) 项") }
+        if store.skippedCount > 0 { counts.append("跳过 \(store.skippedCount) 项") }
+        return counts.joined(separator: " · ")
+    }
+
+    private var resultTitle: String {
+        if store.failedCount > 0 || store.runOutcome == .allFailed {
+            return store.succeededCount > 0 ? "部分项目未成功" : "部署未成功"
+        }
+        if needsCommand { return "还需在服务器上安装" }
+        if !store.pendingChanges.isEmpty { return "已保留你修改过的内容" }
+        if store.includePlugin, case .installed(_, false) = store.pluginStatus {
+            return store.pluginEndpointsReady ? "插件已启用，工具待验证" : "插件已启用，服务待确认"
+        }
+        return verifiedRun ? "已核对安装结果" : "仍有项目待核对"
+    }
+
+    private var reportSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                if store.isDeploying {
+                    HStack {
+                        Text(currentStep.map(stepTitle) ?? "正在处理…").font(.headline)
                         Spacer()
-                        Text("\(store.pendingChanges.count) 项")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(DesignTokens.warning)
-                        DisclosureChevron(font: .caption2.weight(.semibold))
+                        Text(store.progressFraction, format: .percent.precision(.fractionLength(0)))
+                            .font(.subheadline.monospacedDigit())
                     }
-                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                    .contentShape(Rectangle())
+                    ProgressView(value: store.progressFraction).tint(DesignTokens.accent)
+                        .accessibilityIdentifier("hodie.deployment.progress")
+                } else {
+                    Text(resultTitle).font(.headline)
+                        .foregroundStyle(store.failedCount > 0 ? DesignTokens.danger : DesignTokens.primaryText)
                 }
-                .buttonStyle(.plain)
+                Text(summary).font(.footnote.monospacedDigit()).foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(store.isDeploying ? (currentStep.map(stepTitle) ?? "部署中") : resultTitle)
+            .accessibilityValue(summary)
+            .accessibilityIdentifier(store.isDeploying ? "hodie.deployment.running" : "hodie.deployment.result")
 
+            if !store.isDeploying {
+                if let failure = store.failedLogs.first, case .failed(let reason) = failure.status {
+                    problem(ServerErrorText.userSafe(reason) ?? "请在部署记录中检查失败原因，处理后再试。")
+                } else if !store.pendingChanges.isEmpty {
+                    Text("你可以对照新版逐项决定。保留原有内容不会替换它们。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                } else if !verifiedRun && !needsCommand {
+                    Text("请重新检查安装状态。如果刚启用插件，可能需要重启 Hermes 后再检查。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                }
+                if !store.plan.isEmpty {
+                    expansion("查看步骤", symbol: "list.bullet", id: "steps", open: $showSteps)
+                }
+            }
+            if store.isDeploying || showSteps {
+                ForEach(store.plan) { step in
+                    stepRow(step, state: store.stepStates[step] ?? .idle)
+                }
+            }
             if !store.logs.isEmpty {
                 Button {
-                    Haptics.selection()
                     showingLogSheet = true
                 } label: {
-                    HStack(spacing: OneDayMetrics.spacingSM) {
-                        SettingsRowIcon(symbol: "list.bullet.rectangle")
-                        Text("查看日志")
-                            .font(.rowTitleL)
-                            .foregroundStyle(DesignTokens.primaryText)
-                        Spacer()
-                        HStack(spacing: 8) {
-                            Text("成功 \(store.succeededCount)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(DesignTokens.successText)
-                            if store.failedCount > 0 {
-                                Text("失败 \(store.failedCount)")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(DesignTokens.danger)
-                            }
-                        }
-                        DisclosureChevron(font: .caption2.weight(.semibold))
-                    }
-                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                    .contentShape(Rectangle())
+                    Label("部署记录", systemImage: "doc.text.magnifyingglass")
                 }
-                .buttonStyle(.plain)
             }
         }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
+        .listRowBackground(rowSurface)
     }
 
-    @ViewBuilder
-    private var outcomeSummaryBanner: some View {
-        switch store.runOutcome {
-        case .allSucceeded:
-            SettingsInlineBanner(
-                symbol: "checkmark.seal.fill",
-                message: "已同步：写入 \(store.succeededCount) 项，跳过 \(store.skippedCount) 项",
-                tone: .healthy
-            )
-        case .partialFailure:
-            SettingsInlineBanner(
-                symbol: "exclamationmark.triangle.fill",
-                message: "部分完成：成功 \(store.succeededCount) 项，失败 \(store.failedCount) 项",
-                tone: .warning
-            )
-        case .allFailed:
-            SettingsInlineBanner(
-                symbol: "xmark.octagon.fill",
-                message: "部署失败（\(store.failedCount) 项），请点下方查看日志",
-                tone: .error
-            )
-        default:
-            EmptyView()
-        }
-    }
-
-    private var primaryButtonTitle: String {
-        if store.isDeploying { return "部署中…" }
-        switch store.runOutcome {
-        case .allFailed, .partialFailure:
-            return "重新检查并部署"
-        case .allSucceeded:
-            return "同步更新"
-        default:
-            if store.alreadyDeployed {
-                return "同步更新"
+    private func stepRow(_ step: QuickDeployStepID, state: QuickDeployStepState) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            if case .running = state {
+                ProgressView().controlSize(.small).frame(width: 22)
+            } else {
+                Image(systemName: state.symbolName).foregroundStyle(state.tint).frame(width: 22)
             }
-            return "确认安装范围"
+            VStack(alignment: .leading, spacing: 3) {
+                Text(stepTitle(step)).font(.subheadline.weight(.medium))
+                if state != .idle {
+                    Text(FeedbackDiagnosticSnapshot.scrub(state.detail))
+                        .font(.caption).foregroundStyle(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var shouldRecheck: Bool {
+        needsProbe || needsCommand ||
+            (store.hasCompletedRun && !verifiedRun && store.failedCount == 0 && store.pendingChanges.isEmpty)
+    }
+
+    private var buttonTitle: String {
+        if store.isDeploying { return "正在部署…" }
+        if store.isLoading { return "正在准备…" }
+        if store.isProbing { return "正在检查…" }
+        if store.loadError != nil || store.package == nil { return "重新获取部署包" }
+        if store.invalidDomain { return "检查公网域名" }
+        if needsProbe { return "重新检查服务器" }
+        if !store.pendingChanges.isEmpty { return "查看待确认的内容" }
+        if shouldRecheck { return "重新检查安装状态" }
+        if store.failedCount > 0 { return "重试部署" }
+        return store.installedVersion == nil ? "部署到当前档案" : "检查并更新"
+    }
+
+    private var actionEnabled: Bool {
+        guard !store.isBusy else { return false }
+        if store.loadError != nil || store.package == nil { return canReplacePackage }
+        guard appState.phase == .connected && !appState.isDemo else { return false }
+        return store.invalidDomain || shouldRecheck || !store.pendingChanges.isEmpty || store.canDeploy
+    }
+
+    private func primaryAction() {
+        guard actionEnabled else { return }
+        if store.loadError != nil || store.package == nil {
+            Task { await fetchRelease() }
+        } else if store.invalidDomain {
+            showMore = true
+            showDomain = true
+        } else if needsProbe {
+            Task { await store.refresh(appState: appState) }
+        } else if !store.pendingChanges.isEmpty {
+            pendingChoices = Dictionary(uniqueKeysWithValues: store.pendingChanges.map { ($0.id, false) })
+            showingPendingSheet = true
+        } else if shouldRecheck {
+            Task {
+                await store.refresh(appState: appState)
+                await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
+            }
+        } else {
+            confirmDeploy = true
+        }
+    }
+
+    private var actionBar: some View {
+        Button(action: primaryAction) {
+            HStack(spacing: 8) {
+                if store.isBusy { ProgressView().controlSize(.small).tint(DesignTokens.onAccent) }
+                Text(buttonTitle).font(.body.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 36)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .tint(DesignTokens.accent)
+        .disabled(!actionEnabled)
+        .accessibilityIdentifier("hodie.deployment.primary")
+        .padding(.horizontal, OneDayMetrics.pageGutter)
+        .padding(.vertical, 10)
+        .background(DesignTokens.pageBackground)
     }
 
     // MARK: - 待确认项逐项决定 Sheet（长内容例外，理由见 body 处注释）
@@ -2552,13 +2709,13 @@ struct QuickDeployView: View {
                         .foregroundStyle(entry.isFailure ? DesignTokens.danger : DesignTokens.primaryText)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(logStatusTail(entry.status))
+                    Text(FeedbackDiagnosticSnapshot.scrub(logStatusTail(entry.status)))
                         .font(.caption2)
                         .foregroundStyle(entry.isFailure ? DesignTokens.danger : DesignTokens.secondaryText)
                         .lineLimit(1)
                 }
                 if case .failed(let reason) = entry.status, !reason.isEmpty {
-                    Text(reason)
+                    Text(FeedbackDiagnosticSnapshot.scrub(reason))
                         .font(.caption2)
                         .foregroundStyle(DesignTokens.danger)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2579,25 +2736,21 @@ struct QuickDeployView: View {
 
     private var terminalFallbackSection: some View {
         Section {
-            Text("在当前 Hermes 服务器的系统终端执行命令。命令会校验文件、安装所选项目并清理临时目录。安装插件后请重启 Hermes 服务，再回到这里检查。")
+            Text("安装文件已上传。请在当前服务器的系统终端执行下方命令，完成后回到这里重新检查。")
                 .font(.subheadline)
+                .foregroundStyle(DesignTokens.primaryText)
             DisclosureGroup("查看安装命令") {
                 Text(store.manualTerminalCommand).font(.caption.monospaced()).textSelection(.enabled)
             }
             Button("复制安装命令") {
                 UIPasteboard.general.string = store.manualTerminalCommand
                 toast = .info("已复制安装命令")
-            }.disabled(store.isDeploying)
-            Button("重新检查安装状态") {
-                Task {
-                    await store.refresh(appState: appState)
-                    await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
-                }
-            }.disabled(store.isBusy)
+            }
+            .disabled(store.isBusy || store.manualTerminalCommand.isEmpty)
         } header: {
-            SettingsSectionHeader("等待终端安装")
+            SettingsSectionHeader("下一步")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(rowSurface)
     }
 
     // MARK: - 全部成功后的极简下一步
@@ -2609,7 +2762,7 @@ struct QuickDeployView: View {
             } label: {
                 HStack(spacing: OneDayMetrics.spacingSM) {
                     SettingsRowIcon(symbol: "sparkles")
-                    Text("初始化个人偏好")
+                    Text("设置个人偏好")
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
                     Spacer()
@@ -2633,7 +2786,7 @@ struct QuickDeployView: View {
         } header: {
             SettingsSectionHeader("下一步")
         }
-        .listRowBackground(DesignTokens.rowBackground)
+        .listRowBackground(rowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
@@ -2645,7 +2798,7 @@ struct QuickDeployView: View {
         modelContext.insert(thread)
         try? modelContext.save()
         appState.sideChats.setDraft(
-            "刚部署好有天部署包，帮我初始化一下个人偏好和记忆吧，按流程问我 3 个简单问题就行，并顺便告诉我当前常驻技能数。",
+            "天天，请先确认我已有的偏好，再问我三个简单问题，帮我完善个人设置。",
             for: thread.id
         )
         appState.router.drawerThreadSelection = thread.id

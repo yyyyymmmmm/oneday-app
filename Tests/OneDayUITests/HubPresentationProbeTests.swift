@@ -622,8 +622,8 @@ final class HubPresentationProbeTests: XCTestCase {
 }
 
 
-/// Explicit opt-in, existing account only. Never sends a prompt or modifies
-/// data. Run on a connected, idle device with the production launch path.
+/// Explicit opt-in on the configured physical phone. Deployment requires a separate
+/// opt-in and a checked official release. Each test states its own allowed actions.
 final class ConnectedAccountChecks: XCTestCase {
     /// Real account, read only. Do not attach UI trees, profile names, addresses or screenshots.
     func testHodieReleaseOnDevice() throws {
@@ -631,6 +631,22 @@ final class ConnectedAccountChecks: XCTestCase {
         throw XCTSkip("Requires a connected iPhone.")
         #else
         try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
+        inspectHodieDeployment(install: false)
+        #endif
+    }
+
+    /// Explicitly enabled for the approved v4.2 deployment only. No settings, scheduled
+    /// jobs, or decisions about already edited files are selected by the test.
+    func testApplyHodieOnDevice() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires the configured iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_CONFIRM_PRODUCTION"] == "1")
+        inspectHodieDeployment(install: true)
+        #endif
+    }
+
+    private func inspectHodieDeployment(install: Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.activate()
@@ -678,47 +694,111 @@ final class ConnectedAccountChecks: XCTestCase {
             return XCTFail("Deployment Center unavailable. Settings model row visible: \(app.descendants(matching: .any)["settings.models"].firstMatch.exists)")
         }
         center.tap()
-        let details = text("文件与校验", identifier: "hodie.deployment.checksum")
-        guard details.waitForExistence(timeout: 90) else { return XCTFail("Release check did not complete.") }
-        let github = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label MATCHES %@", #".*GitHub\s*·\s*v[0-9]+(\.[0-9]+)+.*"#)
-        ).firstMatch
-        XCTAssertTrue(github.exists, "Missing official release version.")
-        let profile = text("当前档案", identifier: "hodie.deployment.profile")
-        XCTAssertTrue(profile.waitForExistence(timeout: 50), "Hermes did not confirm the current profile.")
-        XCTAssertFalse(text("请先连接 Hermes").exists)
-        XCTAssertFalse(text("本地包 ·").exists)
-        XCTAssertTrue(text("有天插件").waitForExistence(timeout: 5))
-        guard reveal(details, attempts: 2) else { return XCTFail("Release details unavailable.") }
-        details.tap()
-        XCTAssertTrue(text("已核对清单、大小与 SHA-256").waitForExistence(timeout: 8))
-        let digest = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label MATCHES %@", "[a-fA-F0-9]{64}")
-        ).firstMatch
-        XCTAssertTrue(digest.waitForExistence(timeout: 4) || reveal(digest, attempts: 2))
-        guard details.exists && details.isHittable else { return XCTFail("Release disclosure missing.") }
-        details.tap()
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["hodie.deployment." + id].firstMatch
+        }
+        func value(_ element: XCUIElement) -> String { element.value as? String ?? "" }
+        func verifiedPlugin() -> Bool {
+            let item = element("plugin.status")
+            guard item.waitForExistence(timeout: 20) else { return false }
+            return ["已启用 v0.3.0", "已启用 v0.3.0 · 工具待验证"].contains(value(item))
+        }
+        let profile = element("profile")
+        let action = app.buttons["hodie.deployment.primary"].firstMatch
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true"), object: action)
+        guard profile.waitForExistence(timeout: 110),
+              XCTWaiter.wait(for: [ready], timeout: 90) == .completed,
+              value(profile).hasSuffix(" · default") else {
+            return XCTFail("Could not confirm the connected default profile.")
+        }
+        let expectedTarget = value(profile)
+        guard !expectedTarget.hasPrefix(" ·"), !text("请先连接 Hermes").exists else {
+            return XCTFail("Missing connected server.")
+        }
+        if !install {
+            XCTAssertTrue(verifiedPlugin(), "The installed plugin must be enabled at version 0.3.0.")
+        }
+        let scope = element("scope")
+        guard reveal(scope), value(scope) == "推荐方案" else {
+            return XCTFail("The recommended scope was not selected.")
+        }
+        scope.tap()
+        for id in ["plugin", "skills", "templates"] {
+            let option = app.switches["hodie.deployment." + id].firstMatch
+            guard option.waitForExistence(timeout: 5), value(option) == "1" else {
+                return XCTFail("Expected selected defaults for \(id).")
+            }
+        }
+        guard app.switches["hodie.deployment.plugin"].firstMatch.label.contains("v0.3.0"),
+              scope.exists && scope.isHittable else { return XCTFail("Missing bundled plugin version.") }
+        scope.tap()
+        let jobs = element("jobs")
+        guard reveal(jobs), value(jobs) == "不新增" else { return XCTFail("Scheduled tasks must be off.") }
+        if !install {
+            jobs.tap()
+            XCTAssertTrue(text("工作日早报").waitForExistence(timeout: 6))
+            guard jobs.exists && jobs.isHittable else { return XCTFail("Task disclosure unavailable.") }
+            jobs.tap()
+        }
 
-        XCTAssertTrue(text("安装范围").waitForExistence(timeout: 4) || reveal(text("安装范围"), attempts: 3), "Missing install scope.")
-        let plugin = text("安装或启用有天插件", identifier: "hodie.deployment.plugin")
-        XCTAssertTrue(reveal(plugin, attempts: 2), "Missing optional plugin.")
-        let semanticVersion = #"v[0-9]+\.[0-9]+\.[0-9]+"#
-        let pluginVersion = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", semanticVersion)).firstMatch
-        let pluginLabel = plugin.label + " " + (plugin.value as? String ?? "")
-        XCTAssertTrue(pluginLabel.range(of: semanticVersion, options: .regularExpression) != nil
-                      || pluginVersion.exists, "Missing bundled plugin version.")
-        XCTAssertTrue(text("部署模式").exists)
-        XCTAssertTrue(text("技能包").exists || reveal(text("技能包"), attempts: 2))
-        XCTAssertTrue(text("提示词与模板").exists || reveal(text("提示词与模板"), attempts: 2))
-        let jobs = text("定时任务 · 已选", identifier: "hodie.deployment.jobs")
-        guard reveal(jobs), jobs.label.contains("定时任务") else { return XCTFail("Optional jobs unavailable.") }
-        XCTAssertTrue(jobs.label.range(of: #"[0-9]+/[1-9][0-9]*"#, options: .regularExpression) != nil)
-        jobs.tap()
-        let daily = text("工作日早报")
-        XCTAssertTrue(daily.waitForExistence(timeout: 5) || reveal(daily, attempts: 2))
-        XCTAssertTrue(reveal(text("已有同名任务会保留"), attempts: 4))
-        XCTAssertFalse(text("确认部署到当前 Hermes 档案？").exists)
-        print("HODIE_RELEASE_CHECK manifest=verified profile=connected plugin=versioned scope=visible scheduledTasks=optional")
+        let more = element("more")
+        guard reveal(more) else { return XCTFail("Missing package details.") }
+        more.tap()
+        let release = element("release")
+        guard release.waitForExistence(timeout: 5), release.label == "GitHub · v4.2" else {
+            return XCTFail("Requires official Hodie v4.2.")
+        }
+        let details = element("checksum")
+        guard reveal(details, attempts: 2) else { return XCTFail("Release disclosure unavailable.") }
+        details.tap()
+        let digest = element("digest")
+        guard text("已核对清单、大小与 SHA-256").waitForExistence(timeout: 6),
+              digest.waitForExistence(timeout: 6),
+              digest.label.range(of: #"^[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil else {
+            return XCTFail("The official package did not pass manifest verification.")
+        }
+        if install {
+            // Collapse the details before checking the target again. A small phone may
+            // have recycled the first list row while presenting the SHA-256 digest.
+            if more.exists && more.isHittable { more.tap() }
+            if !profile.exists {
+                let window = app.windows.firstMatch
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.45))
+                    .press(forDuration: 0.08, thenDragTo:
+                        window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.77)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            guard ProcessInfo.processInfo.environment["HODIE_CONFIRM_PRODUCTION"] == "1",
+                  profile.exists, value(profile) == expectedTarget,
+                  value(scope) == "推荐方案", value(jobs) == "不新增",
+                  ["部署到当前档案", "检查并更新"].contains(action.label),
+                  action.isEnabled, action.isHittable, !element("result").exists else {
+                return XCTFail("Deployment preconditions changed. Nothing submitted.")
+            }
+            action.tap()
+            let confirm = app.buttons["开始部署"].firstMatch
+            guard confirm.waitForExistence(timeout: 6), confirm.isHittable,
+                  app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "不会新增定时任务")).firstMatch.exists else {
+                return XCTFail("Confirmation must explicitly exclude scheduled tasks.")
+            }
+            let started = Date()
+            confirm.tap()
+            let result = element("result")
+            guard result.waitForExistence(timeout: 900) else { return XCTFail("No deployment receipt.") }
+            let counts = value(result)
+            print("HODIE_APPLY elapsed=\(Int(Date().timeIntervalSince(started)))s summary=\(counts)")
+            XCTAssertTrue(counts.contains("失败 0 项"), "Deployment reported failures.")
+            XCTAssertTrue(verifiedPlugin(), "Plugin 0.3.0 is not enabled.")
+            XCTAssertTrue(element("installed").exists && element("installed").label == "已安装 v4.2")
+            XCTAssertTrue(profile.exists && value(profile) == expectedTarget)
+            XCTAssertFalse(text("未安装").exists || value(element("plugin.status")).contains("未安装"))
+            // Leave the receipt and any pending decisions on screen. Never accept overwrites.
+            return
+        }
+
+        XCTAssertFalse(text("确认部署到当前档案？").exists)
+        print("HODIE_RELEASE_CHECK manifest=verified profile=connected plugin=enabled_0.3.0 scope=recommended scheduledTasks=off")
         // Leave the production app in chat. Only use known navigation controls.
         if !close.exists || !close.isHittable {
             let back = app.navigationBars.buttons["BackButton"].firstMatch
@@ -730,9 +810,7 @@ final class ConnectedAccountChecks: XCTestCase {
                 app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
             }
         }
-        #endif
     }
-
 
     /// Use the existing account. Never select a notification, mark it read, or change a preference.
     func testConnectedHubMessagesAndReplySettings() throws {

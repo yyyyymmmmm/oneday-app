@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// 318 横扫回归探针：导航闪退＋推页卡顿。
 /// - 根因：推页过渡期 blurScaleSheet 的 overlay 就求值 content()、
@@ -219,5 +220,114 @@ final class NavCrashSweepProbeTests: XCTestCase {
             container().swipeUp()
         }
         return row
+    }
+}
+
+
+/// Requires a separate opt-in for the single supported real-device removal.
+final class HodiePluginRemovalChecks: XCTestCase {
+    @MainActor
+    func testRemoveInstalledHodieFromPhone() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ONEDAY_CHECK_CONNECTED_HUB"] == "1" && env["HODIE_REMOVE_PHONE_PLUGIN"] == "1")
+        #if targetEnvironment(simulator)
+        return XCTFail("Removal requires the connected iPhone.")
+        #else
+        continueAfterFailure = false
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return XCTFail("An iPhone is required.") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-appLanguage", "zh-Hans"]
+        app.launch()
+
+        func label(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+
+        func reveal(_ element: XCUIElement, down: Bool = false, limit: Int = 14) -> Bool {
+            let window = app.windows.firstMatch
+            for step in 0...limit {
+                if element.exists && element.isHittable { return true }
+                guard step < limit, app.state == .runningForeground else { break }
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: down ? 0.42 : 0.76))
+                    .press(forDuration: 0.07, thenDragTo:
+                        window.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: down ? 0.76 : 0.42)),
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            return false
+        }
+
+        let settings = app.buttons["设置"].firstMatch
+        if !settings.exists || !settings.isHittable {
+            let drawer = app.buttons["drawer.open"].firstMatch
+            guard drawer.waitForExistence(timeout: 25), drawer.isHittable else {
+                return XCTFail("未进入已连接的聊天页面。")
+            }
+            drawer.tap()
+        }
+        guard settings.waitForExistence(timeout: 12), settings.isHittable else {
+            return XCTFail("无法进入设置。")
+        }
+        settings.tap()
+        guard app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 12) else {
+            return XCTFail("设置首页未打开。")
+        }
+        let developer = label("开发者")
+        guard reveal(developer) else { return XCTFail("开发者入口不可用。") }
+        developer.tap()
+        guard app.navigationBars["开发者"].firstMatch.waitForExistence(timeout: 10) else {
+            return XCTFail("未打开开发者页。")
+        }
+        let plugins = label("Hermes 插件")
+        guard reveal(plugins) else { return XCTFail("Hermes 插件入口不可用。") }
+        plugins.tap()
+
+        let installed = app.buttons["plugins.installed.hodie.0.3.0"].firstMatch
+        guard installed.waitForExistence(timeout: 45) else {
+            return XCTFail("未能从真实安装列表确认唯一的有天 v0.3.0，已停止。")
+        }
+        let menu = app.descendants(matching: .any)["plugins.installed.hodie.0.3.0.more"].firstMatch
+        guard reveal(menu), menu.label == "插件「有天」的更多操作", menu.isEnabled else {
+            return XCTFail("未找到有天 v0.3.0 专属菜单，已停止。")
+        }
+        menu.tap()
+        let remove = app.buttons["卸载插件"].firstMatch
+        guard remove.waitForExistence(timeout: 6), remove.isHittable else {
+            return XCTFail("未找到有天插件卸载操作。")
+        }
+        remove.tap()
+
+        let title = app.staticTexts["卸载插件「有天」？"].firstMatch
+        guard title.waitForExistence(timeout: 8),
+              app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "将移除 Hermes 上的有天插件")).firstMatch.exists,
+              app.buttons["取消"].firstMatch.exists else {
+            return XCTFail("确认框未明确指向有天插件，未执行卸载。")
+        }
+        let confirmations = app.buttons.matching(NSPredicate(format: "label == %@", "卸载"))
+            .allElementsBoundByIndex.filter { $0.isHittable && $0.isEnabled }
+        guard confirmations.count == 1, title.exists else {
+            return XCTFail("无法唯一确认有天插件卸载按钮。")
+        }
+        confirmations[0].tap()
+        guard title.waitForNonExistence(timeout: 8) else { return XCTFail("确认框未关闭。") }
+
+        let success = label("已卸载有天插件。")
+        let uncertain = label("暂未确认卸载完成，请检查插件状态和 Hermes 服务。")
+        let absent = app.buttons["plugins.installed.withoutHodie"].firstMatch
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline, app.state == .runningForeground {
+            if uncertain.exists {
+                return XCTFail("服务端尚未确认卸载。可能需要重启 Hermes，请先核查。")
+            }
+            if success.exists && absent.exists && !installed.exists && !menu.exists {
+                return
+            }
+            if !success.exists && !absent.exists && !installed.exists {
+                _ = reveal(success, down: true, limit: 1)
+            } else {
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        XCTFail("未同时获得卸载成功回执和安装列表缺席证明，不能确认已卸载。")
+        #endif
     }
 }

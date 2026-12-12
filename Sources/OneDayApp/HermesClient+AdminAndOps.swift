@@ -135,12 +135,75 @@ extension HermesClient {
         return "/api/dashboard/agent-plugins/\(encoded)\(suffix)"
     }
 
+    /// 安装前的 404 和空清单不能用于安装后的核验。沿用 Dashboard 登录会话。
+    func freshHodieJSON<T: Decodable>(
+        config: ServerConfig, path: String, endpoint: String
+    ) async throws -> T {
+        var request = URLRequest(url: config.endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, http) = try await dataRequest(request)
+        guard http.statusCode == 200 else {
+            throw HermesError.fromHTTPResponse(endpoint: endpoint, status: http.statusCode, data: data)
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw HermesError.decodingFailed(endpoint: endpoint)
+        }
+    }
+
+    private struct PluginDirectory: Decodable {
+        let plugins, agent_plugins: [AgentPluginItem]?
+    }
+
     func pluginsHub(config: ServerConfig) async throws -> [AgentPluginItem] {
-        let response: AgentPluginsHubResponse = try await getJSON(
-            config: config, path: "/api/dashboard/plugins/hub",
-            endpoint: L10n.string("插件中心")
+        let endpoint = L10n.string("插件中心")
+        let response: PluginDirectory = try await freshHodieJSON(
+            config: config, path: "/api/dashboard/plugins/hub", endpoint: endpoint
         )
-        return response.plugins
+        // 缺字段或格式错误不能据此判定未安装，更不能作为卸载完成的证据。
+        guard let items = response.plugins ?? response.agent_plugins,
+              items.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw HermesError.decodingFailed(endpoint: endpoint)
+        }
+        return items
+    }
+
+    /// 首装随部署清单发布的固定提交。POST 只投递一次，回执与安装后查询分别核对。
+    func installHodieRelease(config: ServerConfig, revision: String) async throws -> String {
+        typealias Problem = HodieReleaseInstall.Problem
+        let body = try HodieReleaseInstall.body(revision: revision)
+        var request = URLRequest(url: config.endpoint("/api/dashboard/agent-plugins/install"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(body)
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await dataRequest(request, retryIdempotent: false)
+        } catch {
+            try Task.checkCancellation()
+            throw Problem.interrupted
+        }
+        try Task.checkCancellation()
+        if (200...299).contains(http.statusCode) {
+            await OneDayPluginSetupSession.shared.store.refreshAfterInstall(config: config)
+        }
+        try HodieReleaseInstall.checkReceipt(data, status: http.statusCode)
+        do {
+            let plugins = try await pluginsHub(config: config)
+            let context: OneDayPluginContext = try await freshHodieJSON(
+                config: config, path: "/api/plugins/oneday/context", endpoint: L10n.string("有天插件状态")
+            )
+            try Task.checkCancellation()
+            return try await HodieReleaseInstall.confirmedMessage(plugins: plugins, context: context)
+        } catch let problem as Problem {
+            throw problem
+        } catch {
+            try Task.checkCancellation()
+            throw Problem.unconfirmed
+        }
     }
 
     func pluginsCatalog(config: ServerConfig) async throws -> [AgentPluginCatalogEntry] {

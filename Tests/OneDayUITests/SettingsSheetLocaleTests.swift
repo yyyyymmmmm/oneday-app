@@ -36,9 +36,18 @@ enum MessageHistoryNavigation {
         let closeHistory = app.buttons["hub.messages.close"].firstMatch
         XCTAssertTrue(closeHistory.waitForExistence(timeout: 5))
         if requireConnection {
-            // Keep the message history open across a full overview refresh.
-            XCTAssertFalse(history.waitForNonExistence(timeout: 32))
-            XCTAssertTrue(closeHistory.isHittable)
+            // Stay on the page across a full overview refresh. Touch only the non-actionable
+            // navigation title so phones with a 30-second lock interval stay awake.
+            let title = history.staticTexts.matching(NSPredicate(
+                format: "label IN %@", ["消息记录", "Message records"]
+            )).firstMatch
+            for index in 0..<3 {
+                guard !history.waitForNonExistence(timeout: 11),
+                      app.state == .runningForeground, closeHistory.isHittable else {
+                    return XCTFail("History interrupted during refresh. Foreground \(app.state == .runningForeground), sheet \(closeHistory.exists), hub \(closeHub.exists)")
+                }
+                if index < 2, title.exists && title.isHittable { title.tap() }
+            }
             XCTAssertFalse(app.staticTexts["暂时联系不上"].firstMatch.exists)
         }
         XCTAssertFalse(app.descendants(matching: .any)["notifications.replyMode"].firstMatch.exists)
@@ -670,6 +679,8 @@ final class SettingsSheetLocaleTests: XCTestCase {
         app.buttons["设置"].firstMatch.tap()
         tapSettingsRow("部署中心", app: app)
         XCTAssertTrue(app.navigationBars["部署中心"].waitForExistence(timeout: 8))
+        let more = app.buttons["hodie.deployment.more"].firstMatch
+        if more.waitForExistence(timeout: 5), more.isHittable { more.tap() }
         XCTAssertTrue(app.buttons["导入本地包"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 8))

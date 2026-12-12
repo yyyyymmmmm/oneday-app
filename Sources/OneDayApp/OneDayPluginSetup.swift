@@ -22,6 +22,104 @@ enum OneDayPluginSpec {
     }
 }
 
+/// 只接受远程部署清单中已核验的完整提交。已安装同名插件时不强制替换。
+enum HodieReleaseInstall {
+    enum Problem: LocalizedError, Equatable {
+        case invalidRevision, consent, blocked, permission, unsupported, alreadyInstalled
+        case rejected, disabled, needsRestart, loadFailed, unconfirmed, versionMismatch, interrupted
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidRevision: return "部署清单缺少有效的插件提交版本，请重新下载。"
+            case .consent: return "Hermes 要求确认插件权限，请前往 Dashboard 核对授权。"
+            case .blocked: return "Hermes 的安全检查未通过，请在 Dashboard 查看详情。"
+            case .permission: return "当前登录无权安装插件，请确认 Dashboard 登录和管理权限。"
+            case .unsupported: return "当前 Hermes 未提供插件安装接口。"
+            case .alreadyInstalled: return "服务器已存在同名插件，未覆盖。请刷新部署状态。"
+            case .rejected: return "Hermes 未接受安装，请检查服务器能否访问插件仓库及指定版本。"
+            case .disabled: return "插件尚未启用，请在服务器的插件管理中检查。"
+            case .needsRestart: return "有天插件已安装，需重启 Hermes 服务后重新检查。"
+            case .loadFailed: return "Hermes 未能加载有天插件，请核对依赖和服务日志。"
+            case .unconfirmed: return "暂时无法确认有天插件的安装结果，请刷新部署状态。"
+            case .versionMismatch: return "插件文件与运行中的版本不一致，或版本过低。请重启服务后复查。"
+            case .interrupted: return "未收到完整的安装回执，请先刷新状态，避免重复安装。"
+            }
+        }
+    }
+
+    static func body(revision: String) throws -> [String: JSONValue] {
+        guard revision.utf8.count == 40,
+              revision.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        else { throw Problem.invalidRevision }
+        return [
+            "identifier": .string("yyyyymmmmm/oneday-app/plugin/oneday"),
+            "ref": .string(revision.lowercased()), "enable": .bool(true), "force": .bool(false)
+        ]
+    }
+
+    private struct Receipt: Decodable {
+        struct Activation: Decodable {
+            let name, key, load_error: String?
+            let missing_dependencies: [String]?
+            let deferred: [String: [String]]?
+        }
+        let ok, enabled, kept_disabled, gateway_reloaded, restart_required: Bool?
+        let consent_required, scan_blocked: Bool?
+        let plugin_name, backend_error, error: String?
+        let missing_env: [String]?
+        let activation: Activation?
+    }
+
+    static func checkReceipt(_ data: Data, status: Int) throws {
+        switch status {
+        case 401, 403: throw Problem.permission
+        case 404, 405, 501: throw Problem.unsupported
+        case 200...299: break
+        default:
+            let message = HermesErrorCodeCatalog.extractMessage(from: data)?.lowercased() ?? ""
+            if message.contains("already exists") || message.contains("already installed") {
+                throw Problem.alreadyInstalled
+            }
+            if message.contains("consent") { throw Problem.consent }
+            if message.contains("security scan") || message.contains("scan_blocked") { throw Problem.blocked }
+            throw Problem.rejected
+        }
+
+        guard let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else { throw Problem.unconfirmed }
+        if receipt.consent_required == true { throw Problem.consent }
+        if receipt.scan_blocked == true { throw Problem.blocked }
+        guard receipt.ok == true, receipt.plugin_name == OneDayPluginSpec.pluginName,
+              receipt.error?.isEmpty != false else { throw Problem.unconfirmed }
+        guard receipt.enabled == true, receipt.kept_disabled != true else { throw Problem.disabled }
+        guard receipt.backend_error?.isEmpty != false,
+              receipt.activation?.load_error?.isEmpty != false,
+              receipt.missing_env?.isEmpty != false else { throw Problem.loadFailed }
+        if receipt.restart_required == true || receipt.gateway_reloaded == false
+            || receipt.activation?.missing_dependencies?.isEmpty == false {
+            throw Problem.needsRestart
+        }
+        guard receipt.restart_required == false, receipt.gateway_reloaded == true,
+              let activation = receipt.activation,
+              (activation.name ?? activation.key) == OneDayPluginSpec.pluginName,
+              activation.deferred?["tools"]?.contains(where: { $0.hasPrefix("oneday_") }) == true
+        else { throw Problem.unconfirmed }
+    }
+
+    @MainActor
+    static func confirmedMessage(plugins: [AgentPluginItem], context: OneDayPluginContext) throws -> String {
+        let matches = plugins.filter { $0.name.lowercased() == OneDayPluginSpec.pluginName }
+        guard matches.count == 1, let plugin = matches.first,
+              context.plugin?.lowercased() == OneDayPluginSpec.pluginName else { throw Problem.unconfirmed }
+        guard plugin.enabled else { throw Problem.disabled }
+        guard let version = plugin.version, let loaded = context.pluginVersion,
+              case .ready = OneDayPluginSetupStore.state(forContextVersion: version),
+              OneDayPluginSetupStore.compareVersion(loaded, to: version) == 0 else {
+            throw Problem.versionMismatch
+        }
+        return "有天插件 v\(version) 已启用，工具将在新会话加载。"
+    }
+}
+
 struct OneDayPluginContext: Decodable, Sendable, Equatable {
     let plugin: String?
     let pluginVersion: String?
@@ -29,7 +127,7 @@ struct OneDayPluginContext: Decodable, Sendable, Equatable {
     let unavailable: [String: String]?
 
     enum CodingKeys: String, CodingKey {
-        case plugin, features, unavailable
+        case plugin, id, features, unavailable
         case pluginVersion
         case version
         case pluginVersionSnake = "plugin_version"
@@ -50,11 +148,16 @@ struct OneDayPluginContext: Decodable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         plugin = try container.decodeIfPresent(String.self, forKey: .plugin)
+            ?? container.decodeIfPresent(String.self, forKey: .id)
         pluginVersion = try container.decodeIfPresent(String.self, forKey: .pluginVersion)
             ?? container.decodeIfPresent(String.self, forKey: .version)
             ?? container.decodeIfPresent(String.self, forKey: .pluginVersionSnake)
         features = try container.decodeIfPresent([String].self, forKey: .features)
-        unavailable = try container.decodeIfPresent([String: String].self, forKey: .unavailable)
+        if let names = try? container.decode([String].self, forKey: .unavailable) {
+            unavailable = Dictionary(uniqueKeysWithValues: Set(names).map { ($0, "unavailable") })
+        } else {
+            unavailable = try container.decodeIfPresent([String: String].self, forKey: .unavailable)
+        }
     }
 }
 
@@ -84,7 +187,12 @@ private struct HermesPluginSetupClient: OneDayPluginSetupClient {
     let client: HermesClientProtocol
 
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
-        try await client.oneDayPluginContext(config: config)
+        if let native = client as? HermesClient {
+            return try await native.freshHodieJSON(
+                config: config, path: "/api/plugins/oneday/context", endpoint: L10n.string("有天插件状态")
+            )
+        }
+        return try await client.oneDayPluginContext(config: config)
     }
 
     func pluginsHub(config: ServerConfig) async throws -> [AgentPluginItem] {
@@ -103,6 +211,7 @@ final class OneDayPluginSetupStore: ObservableObject {
     @Published private(set) var unavailableReasons: [String: String] = [:]
     private let client: OneDayPluginSetupClient
     private var generation = UUID()
+    private var lastProbedConfig: ServerConfig?
     private var removing = Set<String>()
 
     init(client: HermesClientProtocol = HermesClient()) {
@@ -115,6 +224,7 @@ final class OneDayPluginSetupStore: ObservableObject {
 
     func reset() {
         generation = UUID()
+        lastProbedConfig = nil
         unavailableReasons = [:]
         state = .unknown
     }
@@ -146,7 +256,14 @@ final class OneDayPluginSetupStore: ObservableObject {
         (error as? HermesError)?.userMessage ?? L10n.string("暂时无法连接服务器。")
     }
 
+    func refreshAfterInstall(config: ServerConfig) async {
+        // 安装可能发生在后台，且安装期间用户可能已切到另一台服务器。
+        guard lastProbedConfig == config else { return }
+        await probe(config: config)
+    }
+
     func probe(config: ServerConfig) async {
+        lastProbedConfig = config
         let request = UUID()
         generation = request
         let (newState, unavailable) = await readState(config: config)

@@ -7,7 +7,8 @@
   "sha256": "949129c0faec06d9b46e9fcaadf04147aa95d7e1eb45cb2ec7035024bce75687",
   "plugin": {
     "id": "oneday",
-    "version": "0.3.0"
+    "version": "0.3.0",
+    "revision": "3a6f31d3a901ad35e6307ec4e8e73252a05c3bea"
   },
   "skills": 35,
   "coreSkills": 3,

@@ -190,6 +190,19 @@ struct AgentPluginsView: View {
         .listRowSeparator(.hidden)
     }
 
+    /// Mark the entire unfiltered inventory, including rows outside the viewport.
+    private var installedTabIdentifier: String {
+        guard activeTab == .installed, trimmedQuery.isEmpty, !appState.isDemo,
+              appState.config != nil, !isLoading, errorMessage == nil, busyNames.isEmpty
+        else { return "plugins.installed" }
+        let matches = installed.filter { OneDayPluginSpec.isBundled($0.name) }
+        if matches.count == 1, let plugin = matches.first, plugin.name == OneDayPluginSpec.pluginName,
+           plugin.version == "0.3.0" || plugin.version == "v0.3.0" {
+            return "plugins.installed.hodie.0.3.0"
+        }
+        return matches.isEmpty ? "plugins.installed.withoutHodie" : "plugins.installed"
+    }
+
     private var pluginTabSwitcher: some View {
         HStack(spacing: 4) {
             ForEach(PluginTab.allCases) { tab in
@@ -225,6 +238,7 @@ struct AgentPluginsView: View {
                 .buttonStyle(.plain)
                 .contentShape(Rectangle())
                 .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
+                .accessibilityIdentifier(tab == .installed ? installedTabIdentifier : "plugins.catalog")
             }
         }
         .padding(4)
@@ -409,6 +423,10 @@ struct AgentPluginsView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("插件「\(displayName(plugin))」的更多操作")
+                .accessibilityIdentifier(
+                    plugin.name == OneDayPluginSpec.pluginName && installedTabIdentifier == "plugins.installed.hodie.0.3.0"
+                        ? "plugins.installed.hodie.0.3.0.more" : "plugins.installed.more"
+                )
             }
         }
         .padding(.vertical, 4)

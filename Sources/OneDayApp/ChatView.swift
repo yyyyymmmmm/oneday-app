@@ -4767,9 +4767,11 @@ struct ChatView: View {
                 seenTools.removeAll(keepingCapacity: true)
                 textEntries.removeAll(keepingCapacity: true)
             }
-            guard let rowID = answer?.id ?? lastText?.id ?? anchor
-            else { return }
-            let end = answer?.createdAt ?? lastText?.createdAt
+            // Keep the mutable SwiftData entry out of the nil-coalescing autoclosures.
+            let lastTextID = lastText?.id
+            let lastTextDate = lastText?.createdAt
+            guard let rowID = answer?.id ?? lastTextID ?? anchor else { return }
+            let end = answer?.createdAt ?? lastTextDate
             let turnSeconds = root.flatMap { start in
                 end.map {
                     max(0, $0.timeIntervalSince(start.createdAt))
