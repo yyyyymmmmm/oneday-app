@@ -5061,7 +5061,13 @@ struct ChatView: View {
         let store = liveTurnStore
         let responding = store.hasOpenPublishedText && !showTool
         let showThinking = flags.showReasoning && store.structureParts.contains { $0.kind == .thinking && $0.isOpen }
-        let showsActivity = activity.isThinkingPhase && !responding && (showTool || showThinking)
+        // Replayed open parts do not prove that the server is still executing them.
+        let confirmedLive: Bool
+        switch runMachine.phase {
+        case .reconciling, .unknown, .generating(stopping: true): confirmedLive = false
+        default: confirmedLive = true
+        }
+        let showsActivity = confirmedLive && activity.isThinkingPhase && !responding && (showTool || showThinking)
         let processing = activity.isThinkingPhase && !responding && !showsActivity
             && steps.isEmpty && !store.turnParts.isSettled
         let label: String

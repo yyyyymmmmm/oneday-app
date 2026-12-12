@@ -20,6 +20,7 @@ private struct ModelSettingsContent: View {
     @Environment(\.settingsRowSurface) private var settingsRowSurface
 
     let store: ModelManagementStore
+    @State private var reasoningStore = ReasoningEffortStore()
     @State private var showProviderEditor = false
     @State private var editingProvider: ProviderRegistry.Entry?
     @State private var pendingDeleteProvider: ProviderRegistry.Entry?
@@ -380,15 +381,15 @@ private struct ModelSettingsContent: View {
         Section {
             let activeModelName = store.defaultAssignment?.model ?? store.currentModel ?? "default"
             NavigationLink {
-                ReasoningEffortSheet(modelName: activeModelName)
+                ReasoningEffortSheet(modelName: activeModelName, store: reasoningStore)
             } label: {
                 HStack(spacing: OneDayMetrics.spacingSM) {
                     SettingsRowIcon(symbol: "brain.head.profile")
-                    Text("推理强度与 Fast 档位")
+                    Text("推理与响应速度")
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
                     Spacer(minLength: OneDayMetrics.spacingS)
-                    Text(ReasoningEffortStore.shared.summaryBadge(for: activeModelName))
+                    Text(reasoningStore.summaryBadge(for: activeModelName))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(DesignTokens.accent)
                         .padding(.horizontal, 8)

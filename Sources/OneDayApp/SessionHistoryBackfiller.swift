@@ -418,17 +418,8 @@ enum SessionHistoryInserter {
     /// 引用块的（修复前回补落的原文行），就地拆回
     /// （干净正文＋引用槽位）；单行无孪生也治——换
     /// 机导入的孤行靠这步回正呈现；
-    /// ②同指纹合并（计数配对）：留存数＝max(不同
-    /// serverRowID 数, 不同 clientMessageID 数, 1)
-    /// ——同文同秒连发两条（两行号或两本地发送身
-    /// 份）全保留，只合并超出计数者（导入孪生行）。
-    /// 留存序：有引用槽位者胜（结构在位）→
-    /// serverRowID 在位者胜（服务端锚）→ createdAt
-    /// 早者胜。被并条目的 serverRowID 转移给首留
-    /// 存者（已有则不动）；反应镜像只在首留存者为
-    /// 空时接（镜像下轮对账以服务端真源覆写自
-    /// 愈，不在此拼凑）；被并条目删除。返回删除条
-    /// 数（观测/钉测用）
+    /// ②同指纹仅合并身份相容的副本，思考和计时一起保留。
+    /// ③累计快照按线程、用户边界和明确的轮归属分别处理。
     @discardableResult
     static func convergeStockDuplicates(
         entries: [ChatEntry], context: ModelContext
@@ -489,105 +480,125 @@ enum SessionHistoryInserter {
                     try? JSONEncoder().encode(normalized.imagePaths)
             }
         }
-        // ② 同指纹合并＋删除被并条目
-        var groups: [HistoryFingerprint: [ChatEntry]] = [:]
-        for entry in entries {
-            groups[fingerprint(of: entry), default: []]
-                .append(entry)
+        // ② 秒级指纹只提供候选。遇到多条真实消息或不同轮次，不凭时间猜归属。
+        struct Candidate: Hashable {
+            let thread: UUID?
+            let boundary: UUID?
+            let fingerprint: HistoryFingerprint
         }
-        var removed = 0
-        for group in groups.values where group.count > 1 {
-            // 计数配对：不同行号/不同本地发送身份都
-            // 是真实连发计数，留存数取两者较大者
-            let keepCount = max(
-                Set(group.compactMap(\.serverRowID)).count,
-                Set(group.compactMap(\.clientMessageID)).count,
-                1
-            )
-            guard group.count > keepCount else { continue }
+        let ordered = entries.sorted { a, b in
+            if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+            if let x = a.serverRowID, let y = b.serverRowID, x != y { return x < y }
+            if (a.serverRowID != nil) != (b.serverRowID != nil) { return a.serverRowID != nil }
+            return a.id.uuidString < b.id.uuidString
+        }
+        var boundary: UUID?
+        var groups: [Candidate: [ChatEntry]] = [:]
+        let referenced = Set(entries.compactMap(\.turnOwnerID))
+        for entry in ordered {
+            if entry.role == "user" { boundary = entry.id }
+            guard !entry.isSystemAnchored else { continue }
+            let key = Candidate(thread: entry.thread?.id,
+                                boundary: entry.role == "user" ? nil : boundary,
+                                fingerprint: fingerprint(of: entry))
+            groups[key, default: []].append(entry)
+        }
+
+        // 冲突时两份都保留。只有能完整接收元数据的同轮副本才允许删除。
+        func transfer(_ source: ChatEntry, to target: ChatEntry) -> Bool {
+            if let a = source.turnOwnerID, let b = target.turnOwnerID, a != b { return false }
+            if let a = source.turnPartRole, let b = target.turnPartRole, a != b { return false }
+            if let a = source.reasoning, !a.isEmpty,
+               let b = target.reasoning, !b.isEmpty, a != b { return false }
+            if let a = source.reasoningSeconds, let b = target.reasoningSeconds, a != b { return false }
+            if target.reasoning?.isEmpty != false { target.reasoning = source.reasoning }
+            if target.reasoningSeconds == nil { target.reasoningSeconds = source.reasoningSeconds }
+            if target.turnOwnerID == nil { target.turnOwnerID = source.turnOwnerID }
+            if target.turnPartRole == nil { target.turnPartRole = source.turnPartRole }
+            if target.reactions.isEmpty, !source.reactions.isEmpty { target.applyReactions(source.reactions) }
+            return true
+        }
+
+        var removedIDs = Set<UUID>()
+        for (candidate, group) in groups where group.count > 1 {
+            if let boundary = candidate.boundary,
+               group.contains(where: { $0.turnOwnerID == nil }),
+               group.contains(where: { $0.turnOwnerID != nil && $0.turnOwnerID != boundary }) {
+                continue
+            }
+            guard Set(group.compactMap(\.serverRowID)).count <= 1,
+                  Set(group.compactMap(\.clientMessageID)).count <= 1,
+                  Set(group.compactMap(\.turnOwnerID)).count <= 1,
+                  Set(group.compactMap(\.steerTargetRunID)).count <= 1 else { continue }
             let ranked = group.sorted { lhs, rhs in
-                if (lhs.quote != nil) != (rhs.quote != nil) {
-                    return lhs.quote != nil
+                if referenced.contains(lhs.id) != referenced.contains(rhs.id) {
+                    return referenced.contains(lhs.id)
                 }
-                if (lhs.serverRowID != nil)
-                    != (rhs.serverRowID != nil) {
-                    return lhs.serverRowID != nil
+                if (lhs.clientMessageID != nil) != (rhs.clientMessageID != nil) {
+                    return lhs.clientMessageID != nil
                 }
+                if (lhs.quote != nil) != (rhs.quote != nil) { return lhs.quote != nil }
+                if (lhs.serverRowID != nil) != (rhs.serverRowID != nil) { return lhs.serverRowID != nil }
                 return lhs.createdAt < rhs.createdAt
             }
             let keeper = ranked[0]
-            for duplicate in ranked.dropFirst(keepCount) {
-                if keeper.serverRowID == nil {
-                    keeper.serverRowID = duplicate.serverRowID
-                }
-                if keeper.reactions.isEmpty,
-                   !duplicate.reactions.isEmpty {
-                    keeper.applyReactions(duplicate.reactions)
-                }
+            for duplicate in ranked.dropFirst() {
+                guard !referenced.contains(duplicate.id), keeper.id != duplicate.id,
+                      duplicate.steerTargetRunID == keeper.steerTargetRunID,
+                      duplicate.vaultReceiptService == keeper.vaultReceiptService,
+                      transfer(duplicate, to: keeper) else { continue }
+                if keeper.serverRowID == nil { keeper.serverRowID = duplicate.serverRowID }
+                if keeper.clientMessageID == nil { keeper.clientMessageID = duplicate.clientMessageID }
+                removedIDs.insert(duplicate.id)
                 context.delete(duplicate)
-                removed += 1
             }
         }
-        // ③ 累积快照链收敛（2026-12-02 同轮去重
-        // 包）：修复前流式期状态口累积快照逐拍晋
-        // 级落盘的「前条全文＋续写」条目对——指纹
-        // 不等、②收不了。判定单源在 Core Cumula-
-        // tiveEntryConverger（身份优先：已钉桩永
-        // 不删；未钉桩靠前缀链＋同轮＋相邻三条件
-        // 兜底），本处只喂事实（按 sortedEntries
-        // 同序：行号优先、次 createdAt）并执行删
-        // 除。被删条目的反应/思考若留存者缺，转
-        // 移给其后最近的留存助手条目（与②的转移
-        // 纪律同向：镜像不拼凑、缺者才接）
-        let ordered = entries.sorted { a, b in
-            switch (a.serverRowID, b.serverRowID) {
-            case let (x?, y?):
-                if x != y { return x < y }
-                return a.createdAt < b.createdAt
-            default:
-                return a.createdAt < b.createdAt
+
+        // ③ 显式轮归属不同即截断。旧数据没有轮标记时，仍允许在同一用户行下收敛。
+        // 不能沿用已删除条目。正文拼接的重述没有唯一接收者，带思考时宁可保留。
+        func converge(_ chain: [ChatEntry]) {
+            guard chain.count > 1 else { return }
+            let facts = chain.map {
+                ConvergeEntryFact(role: $0.role, content: $0.content, isPinned: $0.serverRowID != nil,
+                                  isAnchored: $0.isSystemAnchored, hasToolCard: $0.toolCard != nil)
             }
-        }
-        let facts = ordered.map { entry in
-            ConvergeEntryFact(
-                role: entry.role,
-                content: entry.content,
-                isPinned: entry.serverRowID != nil,
-                isAnchored: entry.isSystemAnchored,
-                hasToolCard: entry.toolCard != nil
-            )
-        }
-        let doomed = CumulativeEntryConverger
-            .indicesToDelete(facts)
-        if !doomed.isEmpty {
-            let doomedSet = Set(
-                doomed.map { ordered[$0].id }
-            )
-            for index in doomed.sorted() {
-                let duplicate = ordered[index]
-                let survivor = ordered[(index + 1)...]
-                    .first {
-                        $0.role == "assistant"
-                            && !doomedSet.contains($0.id)
-                    }
-                if let survivor {
-                    if survivor.reactions.isEmpty,
-                       !duplicate.reactions.isEmpty {
-                        survivor.applyReactions(
-                            duplicate.reactions
-                        )
-                    }
-                    if survivor.reasoning == nil,
-                       let reasoning = duplicate.reasoning,
-                       !reasoning.isEmpty {
-                        survivor.reasoning = reasoning
-                    }
+            let doomed = CumulativeEntryConverger.indicesToDelete(facts)
+            var next: ChatEntry?
+            for index in chain.indices.reversed() {
+                let row = chain[index]
+                guard doomed.contains(index) else {
+                    next = row
+                    continue
                 }
-                context.delete(duplicate)
-                removed += 1
+                if let next, next.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .hasPrefix(row.content.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    guard transfer(row, to: next) else { continue }
+                } else if row.reasoning?.isEmpty == false || row.reasoningSeconds != nil || !row.reactions.isEmpty {
+                    continue
+                }
+                removedIDs.insert(row.id)
+                context.delete(row)
             }
         }
-        return removed
+        var chain: [ChatEntry] = []
+        for row in ordered where !removedIDs.contains(row.id) {
+            if row.role != "assistant" || row.isSystemAnchored || row.toolCard != nil
+                || row.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !row.remoteFilePaths.isEmpty || !row.remoteImagePaths.isEmpty {
+                converge(chain)
+                chain.removeAll(keepingCapacity: true)
+                continue
+            }
+            if let previous = chain.last,
+               previous.thread?.id != row.thread?.id || previous.turnOwnerID != row.turnOwnerID
+                || previous.turnPartRole != row.turnPartRole {
+                converge(chain)
+                chain.removeAll(keepingCapacity: true)
+            }
+            chain.append(row)
+        }
+        converge(chain)
+        return removedIDs.count
     }
 }
 

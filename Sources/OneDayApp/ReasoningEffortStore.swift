@@ -3,15 +3,16 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 逐模型推理强度档位（对齐 Hermes v0.23.0 `apps/shared/src/reasoning-effort.ts`
-/// 与 `agent.reasoning_overrides` 配置契约）。
+/// 以 Hermes VALID_REASONING_EFFORTS 为顺序，再按当前模型声明收窄。
 enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable {
     case none
     case minimal
     case low
     case medium
     case high
+    case xhigh
     case max
+    case ultra
 
     var id: String { rawValue }
 
@@ -22,7 +23,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "轻度"
         case .medium: return "均衡"
         case .high: return "深度"
+        case .xhigh: return "超深"
         case .max: return "极限"
+        case .ultra: return "极致"
         }
     }
 
@@ -33,18 +36,22 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "Low"
         case .medium: return "Med"
         case .high: return "High"
+        case .xhigh: return "XHigh"
         case .max: return "Max"
+        case .ultra: return "Ultra"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .none: return "直接作答，不消耗额外思考 Token"
+        case .none: return "请求关闭额外推理"
         case .minimal: return "最短链路校验，适合简单问答"
         case .low: return "快速推理，兼顾响应速度与准确度"
         case .medium: return "默认推荐，平衡深度与延迟"
         case .high: return "适合复杂代码、架构与多步分析"
-        case .max: return "最大推理预算，用于疑难攻关"
+        case .xhigh: return "适合需要深入推演的复杂问题"
+        case .max: return "为高难度任务分配更多推理预算"
+        case .ultra: return "最高推理档位，可能增加耗时和费用"
         }
     }
 
@@ -55,7 +62,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "gauge.with.dots.needle.33percent"
         case .medium: return "gauge.with.dots.needle.50percent"
         case .high: return "gauge.with.dots.needle.67percent"
+        case .xhigh: return "gauge.with.dots.needle.100percent"
         case .max: return "flame.fill"
+        case .ultra: return "flame.circle.fill"
         }
     }
 
@@ -65,264 +74,256 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .minimal: return DesignTokens.success
         case .low: return DesignTokens.accent
         case .medium: return DesignTokens.accent
-        case .high: return DesignTokens.warning
-        case .max: return DesignTokens.systemPurple
+        case .high, .xhigh: return DesignTokens.warning
+        case .max, .ultra: return DesignTokens.systemPurple
         }
     }
 }
 
-/// 逐模型推理强度与 Fast 模式状态仓（本地持久化 + 同步 Hermes `PUT /api/config`）。
+struct ReasoningModelCapabilities: Equatable {
+    let levels: [ReasoningEffortLevel]
+    let fast: Bool
+    let provider: String?
+
+    init?(model: String, options: JSONValue) {
+        guard !model.isEmpty, let root = options.objectValue,
+              root["model"]?.stringValue == model else { return nil }
+        let providers = root["providers"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let slug = root["provider"]?.stringValue
+        let row = providers.first { $0["is_current"]?.boolValue == true }
+            ?? providers.first { slug != nil && $0["slug"]?.stringValue == slug }
+        provider = row?["slug"]?.stringValue ?? slug
+        let caps = row?["capabilities"]?.objectValue?[model]?.objectValue ?? [:]
+        fast = caps["fast"]?.boolValue == true
+        let declared = caps["reasoning_efforts"]?.arrayValue?.compactMap { $0.stringValue?.lowercased() } ?? []
+        levels = ReasoningEffortLevel.allCases.filter { level in
+            guard caps["reasoning"]?.boolValue != false else { return false }
+            if level == .none { return caps["can_disable_reasoning"]?.boolValue != false }
+            return declared.isEmpty || declared.contains(level.rawValue)
+        }
+    }
+}
+
+enum ReasoningConfigChange: Equatable {
+    case effort(ReasoningEffortLevel)
+    case fast(Bool)
+
+    func patch(model: String) -> [String: JSONValue] {
+        let agent: [String: JSONValue]
+        switch self {
+        case .effort(let level):
+            agent = ["reasoning_overrides": .object([model: .string(level.rawValue)])]
+        case .fast(let on):
+            agent = ["service_tier": .string(on ? "fast" : "")]
+        }
+        return ["agent": .object(agent)]
+    }
+
+    func confirmed(model: String, config: [String: JSONValue]) -> Bool {
+        let agent = config["agent"]?.objectValue
+        switch self {
+        case .effort(let level):
+            return Self.level(agent?["reasoning_overrides"]?.objectValue?[model]) == level
+        case .fast(let on):
+            guard let tier = agent?["service_tier"]?.stringValue else { return false }
+            return Self.fastState(tier) == on
+        }
+    }
+
+    static func fastState(_ tier: String) -> Bool? {
+        switch tier.lowercased() {
+        case "fast", "priority", "on": return true
+        case "", "normal", "default", "off", "standard", "none": return false
+        default: return nil
+        }
+    }
+
+    static func level(_ value: JSONValue?) -> ReasoningEffortLevel? {
+        if value?.boolValue == false || value?.objectValue?["enabled"]?.boolValue == false {
+            return ReasoningEffortLevel.none
+        }
+        let raw = value?.stringValue ?? value?.objectValue?["effort"]?.stringValue
+        guard let word = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        if ["disabled", "false"].contains(word) { return ReasoningEffortLevel.none }
+        return ReasoningEffortLevel(rawValue: word)
+    }
+}
+
 @MainActor
 @Observable
 final class ReasoningEffortStore {
-    static let shared = ReasoningEffortStore()
-
-    private static let overridesKey = "oneday.reasoning.effort.overrides.v1"
-    private static let fastModelsKey = "oneday.reasoning.fast.models.v1"
-    private static let appliedKey = "oneday.reasoning.effort.applied.v1"
-
-    /// modelName -> ReasoningEffortLevel
-    /// 本机已选（用户选了即记，未必已到服务器）
-    var overrides: [String: ReasoningEffortLevel] = [:]
-    /// 服务器已生效（同步成功才记；与已选不一致时
-    /// 界面明示两档，不许把本机选择冒充已生效）
-    var appliedOverrides: [String: ReasoningEffortLevel] = [:]
-    /// 开启 Fast 低延迟通道的模型集合
-    var fastModels: Set<String> = []
-    var isSyncing = false
-    var lastSyncMessage: String?
-
-    private init() {
-        load()
-    }
-
-    func effort(for model: String) -> ReasoningEffortLevel {
-        overrides[model] ?? .medium
-    }
-
-    func isFastEnabled(for model: String) -> Bool {
-        fastModels.contains(model)
-    }
-
-    func appliedEffort(for model: String) -> ReasoningEffortLevel? {
-        appliedOverrides[model]
-    }
-
-    /// 深度档状态文案：区分本机已选/服务器已生效
-    func effortStatusText(for model: String) -> String {
-        let selected = effort(for: model)
-        guard let applied = appliedOverrides[model] else {
-            return "本机已选 \(selected.title)，服务器尚未生效"
-        }
-        return applied == selected
-            ? "服务器已生效 \(applied.title)"
-            : "本机已选 \(selected.title)，服务器已生效 \(applied.title)"
-    }
+    private(set) var capabilities: ReasoningModelCapabilities?
+    private(set) var selected: ReasoningEffortLevel?
+    private(set) var fast: Bool?
+    private(set) var message: String?
+    private(set) var busy = false
+    private(set) var loadedModel: String?
+    private var owner: UUID?
 
     func summaryBadge(for model: String) -> String {
-        let level = effort(for: model).title
-        let base = appliedOverrides[model] == effort(for: model)
-            ? level : "\(level)（待生效）"
-        return isFastEnabled(for: model) ? "\(base) · Fast" : base
+        guard loadedModel == model else { return "查看" }
+        return selected?.title ?? "跟随配置"
     }
 
-    func setEffort(_ level: ReasoningEffortLevel, for model: String) {
-        overrides[model] = level
-        save()
-    }
-
-    func setFast(_ enabled: Bool, for model: String) {
-        if enabled {
-            fastModels.insert(model)
-        } else {
-            fastModels.remove(model)
+    private func snapshot(model: String, app: AppState) async throws -> ReasoningModelCapabilities {
+        let options = try await app.performAdmin { client, config in
+            try await client.modelOptionsRaw(config: config)
         }
-        save()
+        guard let route = ReasoningModelCapabilities(model: model, options: options) else {
+            throw HermesError.decodingFailed(endpoint: "当前模型")
+        }
+        return route
     }
 
-    func syncToServer(model: String, appState: AppState) async {
-        guard appState.config != nil else { return }
-        isSyncing = true
-        defer { isSyncing = false }
+    private func adopt(_ config: [String: JSONValue], model: String) {
+        let agent = config["agent"]?.objectValue
+        selected = ReasoningConfigChange.level(agent?["reasoning_overrides"]?.objectValue?[model])
+        fast = ReasoningConfigChange.fastState(agent?["service_tier"]?.stringValue ?? "")
+        loadedModel = model
+    }
 
-        let patch: [String: JSONValue] = [
-            "agent": .object([
-                "reasoning_overrides": .object(overrides.mapValues { .string($0.rawValue) }),
-                "fast_mode": .bool(isFastEnabled(for: model)),
-            ]),
-        ]
-
+    func refresh(model: String, app: AppState) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        owner = app.accountGeneration
+        capabilities = nil
+        selected = nil
+        loadedModel = nil
+        message = nil
         do {
-            try await appState.applyDashboardConfig(patch
-            )
-            appliedOverrides = overrides
-            save()
-            lastSyncMessage = "已同步至 Hermes 服务端（\(effort(for: model).title)\(isFastEnabled(for: model) ? " + Fast" : "")）"
+            let route = try await snapshot(model: model, app: app)
+            guard owner == app.accountGeneration else { return }
+            let config = try await app.readDashboardConfig()
+            guard owner == app.accountGeneration else { return }
+            capabilities = route
+            adopt(config, model: model)
+        } catch {
+            message = "无法确认当前模型和配置，请返回模型页刷新后重试。"
+        }
+    }
+
+    func apply(_ change: ReasoningConfigChange, model: String, app: AppState) async {
+        guard !busy, loadedModel == model, owner == app.accountGeneration, let route = capabilities else { return }
+        switch change {
+        case .effort(let level): guard route.levels.contains(level) else { return }
+        case .fast: guard route.fast, fast != nil else { return }
+        }
+        busy = true
+        message = "正在保存并核对服务器配置…"
+        defer { busy = false }
+        var written = false
+        do {
+            guard try await snapshot(model: model, app: app) == route,
+                  owner == app.accountGeneration else {
+                capabilities = nil
+                message = "当前模型或能力已变化，请刷新后重试。"
+                return
+            }
+            try await app.applyDashboardConfig(change.patch(model: model))
+            written = true
+            guard owner == app.accountGeneration else { return }
+            let config = try await app.readDashboardConfig()
+            guard owner == app.accountGeneration else { return }
+            adopt(config, model: model)
+            guard change.confirmed(model: model, config: config) else {
+                message = "服务器回读与选择不一致，已显示服务器配置。"
+                return
+            }
+            message = "服务器配置已核对。实际推理强度由模型和服务商决定。"
             Haptics.success()
         } catch {
-            lastSyncMessage = "已保存在本机，服务端同步失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func load() {
-        if let data = UserDefaults.standard.data(forKey: Self.overridesKey),
-           let decoded = try? JSONDecoder().decode([String: ReasoningEffortLevel].self, from: data) {
-            overrides = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: Self.appliedKey),
-           let decoded = try? JSONDecoder().decode([String: ReasoningEffortLevel].self, from: data) {
-            appliedOverrides = decoded
-        }
-        if let list = UserDefaults.standard.stringArray(forKey: Self.fastModelsKey) {
-            fastModels = Set(list)
-        }
-    }
-
-    private func save() {
-        if let data = try? JSONEncoder().encode(overrides) {
-            UserDefaults.standard.set(data, forKey: Self.overridesKey)
-        }
-        UserDefaults.standard.set(Array(fastModels), forKey: Self.fastModelsKey)
-        if let data = try? JSONEncoder().encode(appliedOverrides) {
-            UserDefaults.standard.set(data, forKey: Self.appliedKey)
+            message = written ? "服务器已接收，暂时无法核对配置，请下拉刷新。" : "保存未确认，请下拉刷新后重试。"
+            if written { loadedModel = nil; selected = nil; fast = nil }
         }
     }
 }
 
-/// 逐模型推理强度与 Fast 档位选择器（可作为设置二级页或对话内 Sheet 复用）。
 struct ReasoningEffortSheet: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
-
     let modelName: String
-    /// 若在对话内调用，点击「同步并应用到当前对话」可顺带触发 `/reasoning` 通知
-    var onApplySlashCommand: ((String) -> Void)? = nil
-
-    @State private var store = ReasoningEffortStore.shared
-
-    private var currentEffort: ReasoningEffortLevel {
-        store.effort(for: modelName)
-    }
-
-    private var isFast: Bool {
-        store.isFastEnabled(for: modelName)
-    }
+    let store: ReasoningEffortStore
 
     var body: some View {
         List {
-            SettingsHeroCard(
-                symbol: "brain.head.profile",
-                tint: currentEffort.tint,
-                title: "推理强度与 Fast 档位",
-                subtitle: "只调整 \(modelName) 的思考深度。\(store.effortStatusText(for: modelName))",
-                statusText: store.summaryBadge(for: modelName),
-                statusTone: isFast ? .warning : .healthy
-            )
-
-            Section {
-                Toggle(isOn: Binding(
-                    get: { isFast },
-                    set: { newValue in
-                        Haptics.selection()
-                        store.setFast(newValue, for: modelName)
-                        Task { await store.syncToServer(model: modelName, appState: appState) }
-                    }
-                )) {
-                    HStack(spacing: OneDayMetrics.spacingSM) {
-                        SettingsRowIcon(symbol: "bolt.fill", color: DesignTokens.warning)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Fast 快速通道")
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Text("优先使用低延迟推理路由，适合高频交互")
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                    }
-                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                }
-                .tint(DesignTokens.warning)
-            } header: {
-                SettingsSectionHeader("响应速度")
+            if store.busy { ProgressView() }
+            if let message = store.message {
+                Text(message).font(.footnote).foregroundStyle(DesignTokens.secondaryText)
             }
-            .listRowBackground(DesignTokens.rowBackground)
-            .listRowInsets(OneDayMetrics.settingsRowInsets)
-
-            Section {
-                ForEach(ReasoningEffortLevel.allCases) { level in
-                    Button {
-                        Haptics.selection()
-                        store.setEffort(level, for: modelName)
-                        Task { await store.syncToServer(model: modelName, appState: appState) }
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: level.symbol, color: level.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(level.title)
-                                        .font(.rowTitleL)
-                                        .foregroundStyle(DesignTokens.primaryText)
-                                    Text(level.shortBadge)
-                                        .font(.caption2.monospaced().weight(.semibold))
-                                        .foregroundStyle(level.tint)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(level.tint.opacity(0.12), in: Capsule())
+            if let route = store.capabilities, store.loadedModel == modelName {
+                if route.fast {
+                    Section {
+                        if let isFast = store.fast {
+                            Toggle(isOn: Binding(
+                                get: { isFast },
+                                set: { value in
+                                    Task { await store.apply(.fast(value), model: modelName, app: appState) }
                                 }
-                                Text(level.subtitle)
-                                    .font(.footnote)
-                                    .foregroundStyle(DesignTokens.secondaryText)
+                            )) {
+                                Text("Fast 快速通道")
                             }
-                            Spacer()
-                            if currentEffort == level {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(DesignTokens.accent)
-                            }
+                        } else {
+                            Text("当前使用高级服务档位，请在 Hermes 中调整。")
                         }
-                        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                        .contentShape(Rectangle())
+                    } header: {
+                        SettingsSectionHeader("响应速度")
+                    } footer: {
+                        Text("Fast 是当前档案的共享配置，可能增加服务商费用。")
                     }
-                    .buttonStyle(.plain)
+                    .listRowBackground(DesignTokens.rowBackground)
                 }
-            } header: {
-                SettingsSectionHeader("逐模型推理深度")
-            } footer: {
-                if let msg = store.lastSyncMessage {
-                    Text(msg)
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                } else {
-                    Text("不同模型可分别记住本机已选的推理档位；同步成功后服务器已生效，未同步时标待生效。")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            .listRowBackground(DesignTokens.rowBackground)
-            .listRowInsets(OneDayMetrics.settingsRowInsets)
-
-            if let onApplySlashCommand {
                 Section {
-                    Button {
-                        Haptics.success()
-                        onApplySlashCommand("/reasoning \(currentEffort.rawValue)")
-                        dismiss()
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: "paperplane.fill", color: DesignTokens.accent)
-                            Text("立即发送 /reasoning \(currentEffort.rawValue) 生效")
-                                .font(.rowTitleL.weight(.medium))
-                                .foregroundStyle(DesignTokens.accent)
-                            Spacer()
-                        }
-                        .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                    if route.levels.isEmpty {
+                        Text("该模型未提供可调节的推理档位。")
                     }
+                    ForEach(route.levels) { level in
+                        Button {
+                            Haptics.selection()
+                            Task { await store.apply(.effort(level), model: modelName, app: appState) }
+                        } label: {
+                            HStack(spacing: OneDayMetrics.spacingSM) {
+                                SettingsRowIcon(symbol: level.symbol, color: level.tint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(level.title)
+                                            .font(.rowTitleL)
+                                            .foregroundStyle(DesignTokens.primaryText)
+                                        Text(level.shortBadge)
+                                            .font(.caption2.monospaced().weight(.semibold))
+                                            .foregroundStyle(level.tint)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(level.tint.opacity(0.12), in: Capsule())
+                                    }
+                                    Text(level.subtitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(DesignTokens.secondaryText)
+                                }
+                                Spacer()
+                                if store.selected == level {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(DesignTokens.accent)
+                                }
+                            }
+                            .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    SettingsSectionHeader("推理强度 · \(modelName)")
+                } footer: {
+                    Text("推理档位按模型保存。未单独设置时沿用 Hermes 配置。现有对话可能保留自己的设置。")
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             }
         }
+        .disabled(store.busy)
         .settingsListLayout()
-        .navigationTitle("推理强度与 Fast")
+        .navigationTitle("推理与响应速度")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: modelName) { await store.refresh(model: modelName, app: appState) }
+        .refreshable { await store.refresh(model: modelName, app: appState) }
     }
 }

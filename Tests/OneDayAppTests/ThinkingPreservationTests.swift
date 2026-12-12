@@ -577,3 +577,55 @@ final class LiveReasoningFlowTests: XCTestCase {
         capture("reasoning-dark-accessibility")
     }
 }
+
+
+final class ReasoningEffortContractTests: XCTestCase {
+    func testLadderAndProviderSpecificCapabilities() throws {
+        XCTAssertEqual(ReasoningEffortLevel.allCases.map(\.rawValue),
+                       ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+        let options: JSONValue = .object([
+            "model": .string("demo"),
+            "providers": .array([
+                .object(["is_current": .bool(false)]),
+                .object(["is_current": .bool(true), "slug": .string("active"),
+                    "capabilities": .object(["demo": .object([
+                        "reasoning": .bool(true), "can_disable_reasoning": .bool(false),
+                        "reasoning_efforts": .array([.string("ultra"), .string("xhigh")]),
+                        "fast": .bool(true)
+                    ])])])
+            ])
+        ])
+        let caps = try XCTUnwrap(ReasoningModelCapabilities(model: "demo", options: options))
+        XCTAssertTrue(caps.fast)
+        XCTAssertEqual(caps.levels, [.xhigh, .ultra])
+        XCTAssertNil(ReasoningModelCapabilities(model: "changed", options: options))
+    }
+
+    func testDisabledAndUnspecifiedReasoning() throws {
+        let options: JSONValue = .object(["model": .string("plain"), "providers": .array([
+            .object(["is_current": .bool(true), "capabilities": .object([
+                "plain": .object(["reasoning": .bool(false)])
+            ])])
+        ])])
+        let caps = try XCTUnwrap(ReasoningModelCapabilities(model: "plain", options: options))
+        XCTAssertTrue(caps.levels.isEmpty)
+        XCTAssertFalse(caps.fast)
+        let generic = try XCTUnwrap(ReasoningModelCapabilities(
+            model: "unlisted", options: .object(["model": .string("unlisted")])))
+        XCTAssertEqual(generic.levels, ReasoningEffortLevel.allCases)
+    }
+
+    func testWriteTouchesOnlyChosenFieldAndRequiresMatchingReadback() {
+        let effort = ReasoningConfigChange.effort(.xhigh)
+        let patch = effort.patch(model: "a")
+        XCTAssertEqual(patch, ["agent": .object(["reasoning_overrides": .object(["a": .string("xhigh")])])])
+        XCTAssertTrue(effort.confirmed(model: "a", config: patch))
+        XCTAssertFalse(effort.confirmed(model: "b", config: patch))
+        XCTAssertFalse(ReasoningConfigChange.effort(.ultra).confirmed(model: "a", config: patch))
+        XCTAssertEqual(ReasoningConfigChange.level(.bool(false)), ReasoningEffortLevel.none)
+        XCTAssertFalse(ReasoningConfigChange.fast(false).confirmed(model: "a", config: [:]))
+        XCTAssertTrue(ReasoningConfigChange.fast(true).confirmed(
+            model: "a", config: ["agent": .object(["service_tier": .string("priority")])]))
+        XCTAssertNil(ReasoningConfigChange.fastState("auto"))
+    }
+}
