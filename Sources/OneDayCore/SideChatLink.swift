@@ -58,9 +58,31 @@ public enum SideChatSendPlan: Equatable, Sendable {
 }
 
 public enum SideChatLink {
-    /// 旁聊服务端会话 id 的 App 生成格式（与主线
-    /// oneday-main-<uuid> 同族；服务端若改派以回执
-    /// 为准、生成值只是请求值）
+    /// 链接路线（内核5期停铸旧 id）：无自有 id 且
+    /// 无历史种子＝全新会话，一律 session.create
+    /// 服务端铸 canonical id，不许本地铸 oneday-*
+    /// 再 import 落行（落行无 binding、首轮只读）。
+    /// 有种子（分支克隆/本地历史待落）保留 import
+    /// 种子路；已有自有 id 是存量，照旧认链、首轮
+    /// 转换层保留至存量转换完成
+    public enum LinkRoute: Equatable, Sendable {
+        case canonicalCreate
+        case importSeed
+        case existingOwn
+    }
+
+    public static func linkRoute(
+        existingID: String?, seedEmpty: Bool
+    ) -> LinkRoute {
+        if let existingID, isOwnSessionID(existingID) {
+            return .existingOwn
+        }
+        return seedEmpty ? .canonicalCreate : .importSeed
+    }
+
+    /// 旁聊服务端会话 id 的 App 生成格式：内核5期
+    /// 起只许种子 import 路（分支克隆/本地历史）
+    /// 使用，全新空会话走 session.create 停铸
     public static func newSessionID() -> String {
         "oneday-side-\(UUID().uuidString.lowercased())"
     }

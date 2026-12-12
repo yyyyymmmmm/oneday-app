@@ -420,7 +420,6 @@ struct DemoHermesClient: HermesClientProtocol {
         return page.sessions.first { $0.id == id } ?? page.sessions[0]
     }
 
-    func createServerSession(config: ServerConfig, apiKey: String, id: String?, title: String?) async throws -> ServerSession { throw HermesError.demoLimitReached }
     func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws { throw HermesError.demoLimitReached }
 
     /// 演示建会话（0.21.0 旧注作废）：0.27.0 起无头
@@ -429,7 +428,6 @@ struct DemoHermesClient: HermesClientProtocol {
     /// 就是全假数据面，就地回一份假会话让链接/会话
     /// 模式形态在演示里同样走通，会话头只进演示请
     /// 求、不碰生产
-    func createLinkedServerSession(config: ServerConfig, apiKey: String, id: String, model: String) async throws -> ServerSession { throw HermesError.demoLimitReached }
 
     /// 演示种子导入（0.27.0）：无操作成功——演示历
     /// 史只在本地，导入形态走通即可

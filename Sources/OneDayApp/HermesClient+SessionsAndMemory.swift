@@ -431,46 +431,7 @@ extension HermesClient {
         return (http.statusCode, data)
     }
 
-    func createServerSession(config: ServerConfig, apiKey: String, id: String?, title: String?) async throws -> ServerSession {
-        // 公网 nginx 下 Gateway `POST /api/sessions`（Bearer）常不可达
-        // （打到 Dashboard → 405/401）。统一走 Dashboard import（cookie）。
-        // apiKey 保留协议签名，落行不再依赖 Bearer。
-        _ = apiKey
-        let sessionID = (id?.trimmingCharacters(in: .whitespacesAndNewlines))
-            .flatMap { $0.isEmpty ? nil : $0 }
-            ?? "oneday-main-\(UUID().uuidString.lowercased())"
-        let body = SideChatLink.importSessionBody(
-            id: sessionID, title: title, model: nil, messages: [],
-            lockUpdatedAt: Date().timeIntervalSince1970
-        )
-        try await importServerSession(
-            config: config,
-            requestID: SideChatLink.seedRequestID(
-                sessionID: sessionID, messages: []
-            ),
-            expectedRevision: 0,
-            sessionBody: body
-        )
-        return try await serverSession(config: config, id: sessionID)
-    }
 
-    func createLinkedServerSession(config: ServerConfig, apiKey: String, id: String, model: String) async throws -> ServerSession {
-        // 旁聊：同上，Dashboard import 落行＋model 锁；不打网关 POST。
-        _ = apiKey
-        let body = SideChatLink.importSessionBody(
-            id: id, title: nil, model: model, messages: [],
-            lockUpdatedAt: Date().timeIntervalSince1970
-        )
-        try await importServerSession(
-            config: config,
-            requestID: SideChatLink.seedRequestID(
-                sessionID: id, messages: []
-            ),
-            expectedRevision: 0,
-            sessionBody: body
-        )
-        return try await serverSession(config: config, id: id)
-    }
 
     func createGatewaySessionRow(config: ServerConfig, apiKey: String, id: String, title: String?, model: String?) async throws {
         // 网关面 Bearer 直建：POST /api/sessions 是网关（档案属主）
