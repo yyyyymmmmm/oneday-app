@@ -271,6 +271,12 @@ async def session_first_turn(session_id: str, body: dict = Body(...)):
     task = _asyncio.create_task(pump())
 
     async def gen():
+        # Accepted evidence first frame: claim succeeded and the
+        # upstream turn is starting; the client clears its
+        # "sending" state on this instead of waiting for the
+        # first body/tool frame (tool turns may stream none
+        # for minutes, and proxies may buffer SSE chunks).
+        yield _sse("run.started", {"session_id": session_id})
         while True:
             item = await queue.get()
             if item[0] == "chunk":

@@ -2465,6 +2465,11 @@ extension ChatView {
                    event.admissionID == admissionID {
                     runMachine.apply(.statusTerminal(
                         terminalStatusHint?.status ?? .completed))
+                    // 同终局帧口径：running=false 即
+                    // 同步落定，不等 transcript 对账
+                    flushStreamPublish()
+                    settleRunFromStatusOutput(
+                        thread: thread, entry: entry)
                     return .received
                 }
                 continue
@@ -2580,6 +2585,20 @@ extension ChatView {
                 }
                 flushStreamPublish()
                 runMachine.apply(.statusTerminal(kind))
+                // 结束时序治本（2026-12-12，照 HQ）：
+                // 终局帧到达即同步落定——思考行结束
+                // 态、震动、直播行退场同帧完成，字完
+                // 即结束即震。旧口径终局只定格直播，
+                // 落定等对账环拉 transcript（重试
+                // 5×1s＋往返），字都出完了还挂约
+                // 2 秒才结束震动。transcript 降为事
+                // 后校正：applySettledTurn 末尾 1 秒
+                // syncTail 尾读补服务端行号/收敛，
+                // 同 HQ complete 同步封口＋1.2 秒尾
+                // 读不对账门控。账本已摘，对账环见
+                // 账空即退，不双落定
+                settleRunFromStatusOutput(
+                    thread: thread, entry: entry)
                 return .received
             case .other:
                 break
@@ -2930,6 +2949,11 @@ extension ChatView {
                 case .terminal, .cancelled:
                     followTask.cancel()
                     _ = await followTask.value
+                    // 终局帧已同步落定摘账则不二次落定
+                    if appState.runLedger.entry(
+                        forUserEntryID: entryID) == nil {
+                        return
+                    }
                     terminalStatusHint = receipt.terminalHint(
                         stopRequested: entry.stopRequested)
                     terminalOutputHint = receipt.resultText
@@ -2970,6 +2994,13 @@ extension ChatView {
             }
             if Task.isCancelled { return }
             if runMachine.isSettled {
+                // 终局帧已同步落定并摘账（照 HQ）：
+                // transcript 只作事后校正（syncTail
+                // 尾读），对账环不再等它落定
+                if appState.runLedger.entry(
+                    forUserEntryID: entryID) == nil {
+                    return
+                }
                 for _ in 0..<5 {
                     if await settleRunFromTranscript(
                         thread: thread, entry: entry) { return }

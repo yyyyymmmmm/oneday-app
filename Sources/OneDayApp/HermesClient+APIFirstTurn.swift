@@ -73,6 +73,14 @@ extension HermesClient {
                             data: data,
                             retryAfterSeconds: nil)
                     }
+                    // 受理即清（2026-12-12 结束时序专
+                    // 题）：HTTP 200 建流＝服务端已受理
+                    // 本条（插件 claim 后才建流），同
+                    // HQ prompt.submit ack 清 Sending…
+                    // 口径。旧口径等首个 SSE 帧，代理
+                    // 缓冲/工具轮无正文帧时「发送中」
+                    // 挂满整轮（先生 ZIP 条 101 秒实证）
+                    continuation.yield(.accepted(reasoning: false))
                     var eventName = ""
                     var dataLines: [String] = []
                     func flushFrame() {
