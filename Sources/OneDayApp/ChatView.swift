@@ -1108,7 +1108,8 @@ struct ChatView: View {
                 FetchDescriptor<ChatEntry>()) else { return }
             try? stagedSendStore.prune(
                 keeping: Set(all.map(\.id)))
-        }        // 身份名全局解析（0.6.1）：聊天页是默认格、首
+        }
+        // 身份名全局解析（0.6.1）：聊天页是默认格、首
         // 先出现，在此触发一次（AppState 内幂等）；胶
         // 囊/抽屉/活动页三处显示名共用解析结果
         .task {
@@ -8157,7 +8158,8 @@ struct ChatView: View {
     /// stagedSends 排队呈现：WS 同步未就绪时发件箱
     /// 排队条目在底部显示排队中；断线多久都不自动
     /// 撤回、不清附件、不拼回输入框（内核0期保数据
-    /// 闸），就绪后由提交泵按序 drain。    @ViewBuilder
+    /// 闸），就绪后由提交泵按序 drain。
+    @ViewBuilder
     var stagedSendsBar: some View {
         if let thread = currentThread,
            !appState.gatewaySync.isReady {
