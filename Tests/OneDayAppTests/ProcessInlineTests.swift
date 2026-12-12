@@ -609,7 +609,8 @@ final class CardSurfaceCoverageTests: XCTestCase {
         XCTAssertThrowsError(try manifest.verifiedPackage(bytes.dropLast()))
         XCTAssertThrowsError(try HodieKitManifest.source("http://example.org/hodie-kit.json"))
         XCTAssertThrowsError(try HodieKitManifest.source("https://user:password@example.org/hodie-kit.json"))
-        XCTAssertEqual(package.pluginVersion, "0.3.0")
+        XCTAssertEqual(package.pluginVersion, manifest.version)
+        XCTAssertEqual(manifest.version, OneDayPluginSpec.targetVersion)
         XCTAssertEqual(package.pluginRevision, manifest.plugin.revision)
         XCTAssertEqual(package.cronPresets.count, 4)
         XCTAssertEqual(package.deployConfig?.version, 2)
@@ -805,7 +806,13 @@ final class QuickDeployLocationTests: XCTestCase {
         XCTAssertNil(local.pluginRevision)
         let legacy = try manifest(nil)
         XCTAssertNil(legacy.plugin.revision)
-        XCTAssertNil(try legacy.verifiedPackage(bytes).pluginRevision)
+        XCTAssertThrowsError(try legacy.verifiedPackage(bytes))
+        var mixed = source
+        var oldPlugin = sourcePlugin
+        oldPlugin["version"] = "0.3.0"
+        mixed["plugin"] = oldPlugin
+        let mismatched = try JSONDecoder().decode(HodieKitManifest.self, from: JSONSerialization.data(withJSONObject: mixed))
+        XCTAssertThrowsError(try mismatched.verifiedPackage(bytes))
 
         let url = try XCTUnwrap(URL(string: "https://example.org/kits/hodie-kit.json"))
         for revision in ["", "main", "3a6f31d3", pin.uppercased(), pin + "\n", pin + "/..",
@@ -884,8 +891,9 @@ final class QuickDeployLocationTests: XCTestCase {
         """.utf8))
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Distribution/Hodie/hodie-kit-cn-v4.2.zip")
-        let package = try QuickDeployKitPackage.parse(archiveData: Data(contentsOf: url), sourceName: "test")
+            .appendingPathComponent("Distribution/Hodie")
+        let manifest = try JSONDecoder().decode(HodieKitManifest.self, from: Data(contentsOf: url.appendingPathComponent("hodie-kit.json")))
+        let package = try manifest.verifiedPackage(Data(contentsOf: url.appendingPathComponent(manifest.file)))
         XCTAssertEqual(QuickDeployLocation.enabledCount(server, in: package.coreSkills), 1)
     }
 }

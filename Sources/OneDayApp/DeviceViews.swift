@@ -7,26 +7,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// 本机连接器详情页组（0.34.0 批一，设计档 §6.2 通
-/// 用骨架）：状态头 → 内容区（逐件形态）。被拒/
-/// 未授权时内容区换降级说明、不留空白页；每次进
-/// 页重读系统权限（不缓存上次的绿）。设备同步副
-/// 本面已整删（假动作扫查 1.4：桥全桩＋假成功回
-/// 执）——数据现读现回，状态头统一领头段＋授权区
-/// ＋通道状态区。
-/// 0.36.3（详情页语法重做，用户 18:05 点名）：状
-/// 态头按五段式模板重排——瓷砖＋名称＋一句话能力
-/// 领头（居中）、系统权限行带可操作控件（S4）、
-/// 开关副文压一行、门面口径下沉节脚注；三页撤
-/// .navigationTitle 居中标题、内容领头。
-///
-/// 诚实边界（本版）：设备会话在线只说明手机侧通道
-/// 活着；Hermes 侧工具门面注册留收官窗口——状态头
-/// 与总览页都明说「智能体实际调用待服务器侧开通」，
-/// 不许写成已可调用。
-
-/// Color(hex:) 单源已迁至 OneDayDesign/Palette.swift（public），
-/// 本文件留指引不留第二份定义（两模块同签名会歧义）。
+// 设备权限总览按能力列出一次。系统访问、天天读取与修改授权分别在详情管理。
 
 // MARK: - 设备五件图标（0.36.5，宪法 §4 修订）
 // 0.36.0 的「白底＋SF 字形」瓷砖退役：宪法 §4 已
@@ -224,205 +205,150 @@ struct DeviceAppIconView: View {
     }
 }
 
-// MARK: - 状态头（五件共用）
+// MARK: - 本机权限详情
+
+/// 系统访问与当前账号的助手授权相互独立。界面观察既有偏好键，
+/// 更改仍统一走控制器和 DevicePreferences，包括关闭读取时撤销修改。
+private struct DeviceAccessControls: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage private var readEnabled: Bool
+    @AppStorage private var writeEnabled: Bool
+    @State private var requesting = false
+    let source: DeviceSourceID?
+    let tool: String
+
+    init(source: DeviceSourceID?) {
+        self.source = source
+        let key = source?.rawValue ?? "appearance"
+        tool = key
+        _readEnabled = AppStorage(wrappedValue: false, DevicePreferences.grantKey(key))
+        _writeEnabled = AppStorage(wrappedValue: false, DevicePreferences.grantKey(key + "_write"))
+    }
+
+    private var controller: DeviceSessionController { appState.deviceSession }
+    private var permission: DevicePermissionState {
+        guard let source else { return .notApplicable }
+        return controller.permissions[source] ?? .notDetermined
+    }
+
+    private func binding(write: Bool) -> Binding<Bool> {
+        Binding(get: { write ? writeEnabled : readEnabled }, set: { enabled in
+            // 系统访问未授予时不能新增授权，但始终允许用户撤销。
+            if enabled, let source, DevicePermissions.currentStates()[source]?.isUsable != true {
+                controller.refreshPermissions()
+                return
+            }
+            if write {
+                DevicePreferences.setGrant(tool + "_write", enabled)
+            } else if let source {
+                controller.setAgentCallEnabled(source, enabled)
+            } else {
+                DevicePreferences.setGrant(tool, enabled)
+            }
+        })
+    }
+
+    private var explanation: String {
+        switch permission {
+        case .notDetermined: return L10n.string("先允许有天访问，再选择是否向天天开放。")
+        case .denied, .restricted: return L10n.string("请先在系统设置中允许有天访问这项数据。")
+        case .writeOnly: return L10n.string("在系统设置里改成「完全访问」后，这里就能看到安排。")
+        default:
+            if let source { return DeviceSourceDirectory.descriptor(source).footnote }
+            return L10n.string("只管理有天的外观，不会更改系统外观。")
+        }
+    }
+
+    var body: some View {
+        Section {
+            if let source {
+                Button {
+                    if permission == .notDetermined {
+                        guard !requesting else { return }
+                        requesting = true
+                        Task {
+                            defer { requesting = false }
+                            await controller.requestAccess(for: source)
+                        }
+                    } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: OneDayMetrics.spacingS) {
+                        Text("系统权限")
+                            .font(.rowTitleL)
+                            .foregroundStyle(DesignTokens.primaryText)
+                        Spacer()
+                        if requesting {
+                            ProgressView()
+                        } else {
+                            Text(permission == .notDetermined ? L10n.string("请求访问") : permission.label)
+                                .foregroundStyle(DesignTokens.accent)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote)
+                                .foregroundStyle(DesignTokens.secondaryText)
+                        }
+                    }
+                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                }
+                .disabled(requesting)
+                .accessibilityIdentifier("settings.device.\(tool).system")
+            }
+            Toggle(DeviceGrant.label(tool), isOn: binding(write: false))
+                .disabled(!permission.isUsable && !readEnabled)
+                .accessibilityIdentifier("settings.device.\(tool).read")
+            if readEnabled && DeviceGrant.writes.contains(tool + "_write") {
+                Toggle(DeviceGrant.label(tool + "_write"), isOn: binding(write: true))
+                    .disabled(!permission.isUsable && !writeEnabled)
+                    .accessibilityIdentifier("settings.device.\(tool).write")
+            }
+        } header: {
+            headerText("天天可用的权限")
+        } footer: {
+            Text(explanation)
+        }
+        .listRowBackground(DesignTokens.rowBackground)
+        .listRowInsets(deviceRowInsets)
+        .onAppear { controller.refreshPermissions() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { controller.refreshPermissions() }
+        }
+    }
+}
 
 struct DeviceStatusHeader: View {
     @Environment(AppState.self) private var appState
     let source: DeviceSourceID
 
-    private var controller: DeviceSessionController { appState.deviceSession }
-    private var descriptor: DeviceSourceDescriptor {
-        DeviceSourceDirectory.descriptor(source)
-    }
-    private var permission: DevicePermissionState {
-        controller.permissions[source] ?? .notDetermined
-    }
-    /// 通道脚注（0.36.10，只剩健康/家庭用）：只由
-    /// 本地可验事实拼——系统权限、调用开关、设备
-    /// 会话在线三件，与目录行状态字同源同口径，不
-    /// 许再出现 App 验不了的服务端状态宣称
-    private var supportsNativeContextInjection: Bool {
-        source == .location || source == .calendar || source == .reminders
-    }
-
-    private var channelNote: String {
-        guard controller.agentCallEnabled[source] == true else {
-            return L10n.string("读取已关闭，天天无法获取这项数据。")
-        }
-        guard permission.isUsable else {
-            return L10n.string("请先在系统设置中允许有天访问这项数据。")
-        }
-        return source == .location
-            ? L10n.string("询问位置时，天天可以读取定位时间和精度。较早的位置会注明时间。")
-            : L10n.string("天天可以按需读取。创建或修改需在设备与权限中单独开启。")
-    }
-
     var body: some View {
-        Group {
-            // 领头段（0.36.3，详情页语法五段式）：
-            // 居中大真图标（苹果画法瓷砖 64）→名称→
-            // 一句话说明。旧设置式分组头＋居中导航
-            // 标题退役（对照授权页参考图）。
-            Section {
-                VStack(spacing: OneDayMetrics.spacingS) {
-                    DeviceAppIconView(source: source, size: 64)
-                    Text(descriptor.name)
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(DesignTokens.primaryText)
-                        .multilineTextAlignment(.center)
-                    Text(descriptor.blurb)
+        let descriptor = DeviceSourceDirectory.descriptor(source)
+        Section {
+            VStack(spacing: OneDayMetrics.spacingS) {
+                DeviceAppIconView(source: source, size: 64)
+                Text(descriptor.name)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(DesignTokens.primaryText)
+                Text(descriptor.blurb)
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, OneDayMetrics.spacingSM)
             }
-            .listRowBackground(Color.clear)
-
-            // 授权区＋通道状态区（全件统一）：剪贴板/
-            // 文件无系统权限时不画假的「系统权限」行，
-            // 只剩调用开关这一个门，卡内一句说清区别
-                Section {
-                    if permission != .notApplicable {
-                        permissionRow
-                    }
-                    Toggle(isOn: agentCallBinding) {
-                        VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                            Text(DeviceGrant.label(source.rawValue))
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            // 0.36.3：副文压到一行短文案
-                            // （capabilityLine），长说明
-                            // agentNote 不再成段塞卡
-                            Text(descriptor.capabilityLine)
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                    if permission == .notApplicable {
-                        Text("这一件没有系统权限可开可关：这个开关就是唯一的门，关掉后智能体就读不到、也写不了。")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                } header: {
-                    headerText("授权与调用")
-                }
-                .listRowBackground(DesignTokens.rowBackground)
-
-                Section {
-                    detailRow(
-                        supportsNativeContextInjection ? "连接方式" : "设备会话",
-                        supportsNativeContextInjection
-                            ? ((permission.isUsable && (controller.agentCallEnabled[source] ?? false)) ? "已允许读取" : "未放行")
-                            : (controller.sessionOnline ? "在线" : "仅本机模式")
-                    )
-                    if let entry = controller.lastCallEntries[source] {
-                        detailRow("最近调用", entry.summaryLine)
-                        detailRow(
-                            "调用时刻",
-                            DisplayDate.dateTime(
-                                Date(timeIntervalSince1970: entry.at)
-                            )
-                        )
-                        detailRow("调用工具", entry.tool)
-                    } else {
-                        detailRow("最近调用", "暂无调用记录")
-                    }
-                    if let error = controller.sessionError {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.danger)
-                    }
-                } header: {
-                    headerText("通道状态")
-                } footer: {
-                    // 0.36.10（判词 3/4 口径统一）：脚
-                    // 注由本地可验事实动态拼（channel-
-                    // Note），与目录行 DeviceRowStatus
-                    // 同源同口径；服务端状态 App 验不
-                    // 了、不许写
-                    Text(channelNote)
-                }
-                .listRowBackground(DesignTokens.rowBackground)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, OneDayMetrics.spacingSM)
         }
-        .listRowInsets(OneDayMetrics.settingsRowInsets)
-    }
-
-    /// 系统权限行（0.36.5，用户 19:03 点名改开关
-    /// 式控件；0.36.3 的「去开启/去设置」按钮与整
-    /// 行点按式退役，S4「权限行须带动作」的口径由
-    /// 开关承接）：样式是开关、行为不造假——平台
-    /// 实情：应用内关不掉已授出的系统权限。落法：
-    /// · 未定：拨开→触发系统权限请求（request-
-    ///   Access 走真实授权流并回读状态，开关随真
-    ///   实结果落位、不预先假开）；
-    /// · 被拒/受限/仅写入：开关呈关态，拨开→跳系
-    ///   统设置（系统不再弹请求框，只能去设置开）；
-    /// · 已授权/有限：开关呈开态，拨关→跳系统设
-    ///   置由用户在系统侧关，App 不假装已关。
-    /// 状态文案（permission.label）留在标题右侧如
-    /// 实报态。与下方「允许智能体调用」是两个独
-    /// 立开关：系统权限（系统层）vs 应用内授权
-    /// （续编 S3 双层语义），互不联动、各自落账。
-    private var permissionRow: some View {
-        Toggle(isOn: permissionBinding) {
-            HStack(spacing: OneDayMetrics.spacingSM) {
-                permissionTitle
-                Text(permission.label)
-                    .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.secondaryText)
+        .listRowBackground(Color.clear)
+        DeviceAccessControls(source: source)
+            .id(appState.accountGeneration)
+        if let entry = appState.deviceSession.lastCallEntries[source] {
+            Section {
+                detailRow("最近调用", entry.summaryLine)
+                detailRow("调用时刻", DisplayDate.dateTime(Date(timeIntervalSince1970: entry.at)))
+                detailRow("调用工具", entry.tool)
             }
+            .listRowBackground(DesignTokens.rowBackground)
+            .listRowInsets(deviceRowInsets)
         }
-        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-    }
-
-    private var permissionBinding: Binding<Bool> {
-        Binding(
-            get: { permission.isUsable },
-            set: { newValue in
-                if newValue {
-                    switch permission {
-                    case .notDetermined:
-                        Task {
-                            await controller.requestAccess(for: source)
-                        }
-                    case .denied, .restricted, .writeOnly:
-                        openSystemSettings()
-                    case .granted, .limited:
-                        break
-                    case .notApplicable:
-                        // 无系统权限两件不渲染权限行，
-                        // 此臂仅为穷尽（不会走到）
-                        break
-                    }
-                } else if permission.isUsable {
-                    openSystemSettings()
-                }
-            }
-        )
-    }
-
-    private var permissionTitle: some View {
-        Text("系统权限")
-            .font(.rowTitleL)
-            .foregroundStyle(DesignTokens.primaryText)
-    }
-
-    private func openSystemSettings() {
-        if let url = URL(string: UIApplication.openSettingsURLString) {
-            UIApplication.shared.open(url)
-        }
-    }
-
-    private var agentCallBinding: Binding<Bool> {
-        Binding(
-            get: { controller.agentCallEnabled[source] ?? false },
-            set: { controller.setAgentCallEnabled(source, $0) }
-        )
     }
 
     private func detailRow(_ title: String, _ value: String) -> some View {
@@ -440,23 +366,6 @@ struct DeviceStatusHeader: View {
     }
 }
 
-/// 授权卡相位在总览镜像行上的状态字（§244）
-private func permissionCardPhaseLine(
-    _ phase: PermissionCardPhase
-) -> String {
-    switch phase {
-    case .primer, .asking: return "等你确认"
-    case .blocked: return "还没打开"
-    case .parked: return "先放着了"
-    case .switchOff: return "差开开关"
-    case .resuming: return "正在接着办"
-    case .done: return "已办完"
-    case .declined: return "已算了"
-    case .expired: return "已作废"
-    case .failed: return "没办成"
-    }
-}
-
 private func headerText(_ title: String) -> some View {
     Text(title)
         .font(.sectionLabel)
@@ -465,63 +374,6 @@ private func headerText(_ title: String) -> some View {
 }
 
 private let deviceRowInsets = OneDayMetrics.settingsRowInsets
-
-/// 未授权/被拒时的降级说明（内容区替换，不留空白页）
-struct DevicePermissionGate: View {
-    let source: DeviceSourceID
-    let permission: DevicePermissionState
-
-    var body: some View {
-        Section {
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-                Text(gateTitle)
-                    .font(.rowTitleL)
-                    .foregroundStyle(DesignTokens.primaryText)
-                Text(gateMessage)
-                    .font(.callout)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                if source == .calendar, permission == .writeOnly {
-                    Text("在系统设置里改成「完全访问」后，这里就能看到安排。")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            .padding(.vertical, OneDayMetrics.spacingS)
-        }
-        .listRowBackground(DesignTokens.rowBackground)
-        .listRowInsets(deviceRowInsets)
-    }
-
-    private var gateTitle: String {
-        switch permission {
-        case .notDetermined: return "还没有授权"
-        case .denied, .restricted: return "系统权限被拒"
-        case .writeOnly: return "当前只有写入权限"
-        default: return "暂不可用"
-        }
-    }
-
-    /// 降级说明（0.36.3 瘦身）：一句事实＋一个下
-    /// 一步，不成段（续编 S11 空态句式同理）。
-    /// 0.36.18：指路对象改成上方那一个权限开关
-    /// 批二两件是动作型（设闹钟/发通知），未定文案
-    /// 的动词随件走，不许拿「读取」糊弄动作权限
-    private var gateVerb: String { "读取" }
-
-    private var gateMessage: String {
-        let name = DeviceSourceDirectory.descriptor(source).name
-        switch permission {
-        case .notDetermined:
-            return "打开上方那一个开关，系统会问你是否允许\(gateVerb)\(name)。"
-        case .denied, .restricted:
-            return "打开上方那一个开关会跳到系统设置，在那里打开\(name)权限后即可。"
-        case .writeOnly:
-            return "当前只有写入权限，看不到已有安排。"
-        default:
-            return "当前状态下读不到数据。"
-        }
-    }
-}
 
 /// sheet 内禁用下拉刷新（0.36.5）：详情以 sheet
 /// 呈现时下拉手势归 sheet 的交互式关闭——
@@ -572,8 +424,6 @@ struct CalendarDetailView: View {
             DeviceStatusHeader(source: .calendar)
             if permission.isUsable {
                 agendaSections
-            } else {
-                DevicePermissionGate(source: .calendar, permission: permission)
             }
         }
         .settingsListLayout()
@@ -598,7 +448,7 @@ struct CalendarDetailView: View {
                 load()
             }
         }
-        .task { load() }
+        .task(id: permission) { load() }
         .modifier(
             RefreshableIfEnabled(enabled: !inSheet) { load() }
         )
@@ -771,10 +621,6 @@ struct RemindersDetailView: View {
             DeviceStatusHeader(source: .reminders)
             if permission.isUsable {
                 reminderSections
-            } else {
-                DevicePermissionGate(
-                    source: .reminders, permission: permission
-                )
             }
             if let actionError {
                 Section {
@@ -807,7 +653,7 @@ struct RemindersDetailView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .task { await load() }
+        .task(id: permission) { await load() }
         .modifier(
             RefreshableIfEnabled(enabled: !inSheet) { await load() }
         )
@@ -971,81 +817,71 @@ private struct AddReminderView: View {
     }
 }
 
-// MARK: - 设备与权限总览（设置页入口，设计档 §6.3）
+// MARK: - 设备与权限总览
 
-/// 设备与权限页（台账 198 收敛 S1 后）：只管本页的
-/// 授权/数据切面——等你确认的授权卡镜像、通道状态
-/// （行点进各件详情走共用 DeviceDetailDestination）。「你的设
-/// 备」名单不在本页复刻：名单正主是连接器页（同一
-/// 份 DeviceSourceDirectory 名单数据、详情同源），
-/// 本页旧名单段（第二张列表页）已撤除
 struct DevicePermissionsView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var grants = Set<String>()
 
     private var controller: DeviceSessionController { appState.deviceSession }
 
+    private func refresh() {
+        controller.refreshPermissions()
+        grants = Set(DeviceGrant.available(permissions: controller.permissions))
+    }
+
+    private func status(tool: String, source: DeviceSourceID?) -> String {
+        if let source {
+            if controller.permissionFlow.cards.contains(where: { $0.source == source && !$0.phase.isTerminal }) {
+                return L10n.string("等你确认")
+            }
+            let system = controller.permissions[source] ?? .notDetermined
+            if !system.isUsable { return system.label }
+        }
+        if grants.contains(tool + "_write") { return L10n.string("可读取和修改") }
+        return grants.contains(tool) ? L10n.string("可读取") : L10n.string("已关闭")
+    }
+
     var body: some View {
         List {
-            // §244 P-6 镜像：有授权卡等着时总览页如实
-            // 显形（只读镜像，处理在对话里）——不让卡
-            // 只活在聊天流里就找不回来
-            if controller.permissionFlow.hasVisibleCards {
-                Section {
-                    ForEach(controller.permissionFlow.cards) { card in
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            Image(
-                                systemName: DeviceSourceDirectory
-                                    .descriptor(card.source).tileSymbol
-                            )
-                            .foregroundStyle(DesignTokens.accent)
-                            Text(DeviceSourceDirectory.descriptor(card.source).name)
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Spacer(minLength: OneDayMetrics.spacingS)
-                            Text(permissionCardPhaseLine(card.phase))
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                        .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                    }
-                } header: {
-                    headerText("等你确认")
-                }
-                .listRowBackground(DesignTokens.rowBackground)
-                .listRowInsets(deviceRowInsets)
-            }
-            // 纯原生单一权限真源总览（替代已退役的旧设备桥副本同步区）
             Section {
-                ForEach([DeviceSourceID.location, .calendar, .reminders], id: \.self) { source in
-                    let perm = controller.permissions[source] ?? .notDetermined
-                    let allowed = perm.isUsable && (controller.agentCallEnabled[source] ?? false)
+                ForEach(DeviceGrant.tools, id: \.self) { tool in
+                    let source = DeviceSourceID(rawValue: tool)
+                    let descriptor = source.map { DeviceSourceDirectory.descriptor($0) }
                     NavigationLink {
-                        DeviceDetailDestination(source: source)
+                        if let source {
+                            DeviceDetailDestination(source: source)
+                        } else {
+                            List {
+                                DeviceAccessControls(source: nil)
+                                    .id(appState.accountGeneration)
+                            }
+                            .settingsListLayout()
+                            .navigationTitle("外观")
+                            .modifier(SettingsDetailTitle())
+                        }
                     } label: {
                         HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: DeviceSourceDirectory.descriptor(source).tileSymbol)
-                            Text(DeviceSourceDirectory.descriptor(source).name)
+                            SettingsRowIcon(symbol: descriptor?.tileSymbol ?? "circle.lefthalf.filled")
+                            Text(descriptor?.name ?? L10n.string("外观"))
                                 .font(.rowTitleL)
                                 .foregroundStyle(DesignTokens.primaryText)
                             Spacer()
-                            Text(allowed ? "已就绪" : (perm.isUsable ? "开关已关" : perm.label))
+                            Text(status(tool: tool, source: source))
                                 .font(.footnote)
-                                .foregroundStyle(allowed ? DesignTokens.successText : DesignTokens.secondaryText)
+                                .foregroundStyle(grants.contains(tool) ? DesignTokens.successText : DesignTokens.secondaryText)
                         }
                         .frame(minHeight: OneDayMetrics.settingsRowHeight)
                     }
+                    .accessibilityIdentifier("settings.device.\(tool)")
                 }
-            } header: {
-                headerText("设备权限")
             } footer: {
-                Text("选择一项以管理系统权限和智能体访问。")
-            }
-            .listRowBackground(DesignTokens.rowBackground)
-            .listRowInsets(deviceRowInsets)
-            Section {
-                DeviceConnectCardView()
-            } header: {
-                headerText("智能体设备工具")
+                VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
+                    Text("仅对当前账号生效。开启后，天天可在聊天中读取对应数据。修改操作需单独开启，关闭读取会一并关闭修改。")
+                    Text("本机标识末尾 \(String(DevicePreferences.deviceID.suffix(8)))")
+                        .monospacedDigit()
+                }
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(deviceRowInsets)
@@ -1053,12 +889,14 @@ struct DevicePermissionsView: View {
         .settingsListLayout()
         .navigationTitle("设备与权限")
         .modifier(SettingsDetailTitle())
-        .task {
-            controller.refreshPermissions()
+        .onAppear { refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refresh() }
         }
+        .onChange(of: appState.accountGeneration) { _, _ in refresh() }
     }
-
 }
+
 // MARK: - 定位详情（设备扩容批四）
 
 /// 定位详情：状态头（真系统权限、权限开关终形态）
@@ -1090,14 +928,10 @@ struct LocationDetailView: View {
                 } header: {
                     headerText("在这台手机上试一次")
                 } footer: {
-                    Text("只现读这一次，不做后台定位、不存位置副本。")
+                    Text("只查询这一次，不在后台定位。")
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(deviceRowInsets)
-            } else {
-                DevicePermissionGate(
-                    source: .location, permission: permission
-                )
             }
         }
         .settingsListLayout()

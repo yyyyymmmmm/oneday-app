@@ -223,111 +223,182 @@ final class NavCrashSweepProbeTests: XCTestCase {
     }
 }
 
-
-/// Requires a separate opt-in for the single supported real-device removal.
-final class HodiePluginRemovalChecks: XCTestCase {
+/// 真机本地验收。只通过有天的正常登录界面操作，不导出聊天、日历或提醒内容。
+final class HodieConnectedPhoneChecks: XCTestCase {
     @MainActor
-    func testRemoveInstalledHodieFromPhone() throws {
-        let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["ONEDAY_CHECK_CONNECTED_HUB"] == "1" && env["HODIE_REMOVE_PHONE_PLUGIN"] == "1")
+    private func connectedApp() throws -> XCUIApplication {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
         #if targetEnvironment(simulator)
-        return XCTFail("Removal requires the connected iPhone.")
+        throw XCTSkip("需要已连接的 iPhone。")
         #else
         continueAfterFailure = false
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return XCTFail("An iPhone is required.") }
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let app = XCUIApplication()
         app.launchArguments = ["-appLanguage", "zh-Hans"]
         app.launch()
+        // 非演示启动时只有 .connected 进入 ContentView，交互体验另有独立横幅。
+        guard app.buttons["drawer.open"].firstMatch.waitForExistence(timeout: 25),
+              app.textViews["composerField"].firstMatch.waitForExistence(timeout: 12),
+              !app.staticTexts["体验模式 · 模拟数据不会写入本机"].firstMatch.exists,
+              app.state == .runningForeground else {
+            throw PhoneCheckError.connectedChatRequired
+        }
+        return app
+        #endif
+    }
 
-        func label(_ name: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
-        }
+    private enum PhoneCheckError: Error {
+        case connectedChatRequired, blockedByAlert, controlUnavailable, composerNotIdle, newLocalChatNotVerified
+    }
 
-        func reveal(_ element: XCUIElement, down: Bool = false, limit: Int = 14) -> Bool {
-            let window = app.windows.firstMatch
-            for step in 0...limit {
-                if element.exists && element.isHittable { return true }
-                guard step < limit, app.state == .runningForeground else { break }
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: down ? 0.42 : 0.76))
-                    .press(forDuration: 0.07, thenDragTo:
-                        window.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: down ? 0.76 : 0.42)),
-                        withVelocity: .slow, thenHoldForDuration: 0.15)
-            }
-            return false
-        }
+    @MainActor
+    private func checkNoAlert(_ app: XCUIApplication) throws {
+        // 只查询系统是否弹框，不读取提示内容，也不替用户选择允许或拒绝。
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        guard app.state == .runningForeground, !app.alerts.firstMatch.exists,
+              !springboard.alerts.firstMatch.exists else { throw PhoneCheckError.blockedByAlert }
+    }
 
-        let settings = app.buttons["设置"].firstMatch
-        if !settings.exists || !settings.isHittable {
-            let drawer = app.buttons["drawer.open"].firstMatch
-            guard drawer.waitForExistence(timeout: 25), drawer.isHittable else {
-                return XCTFail("未进入已连接的聊天页面。")
-            }
-            drawer.tap()
+    @MainActor
+    private func tap(_ control: XCUIElement, in app: XCUIApplication) throws {
+        try checkNoAlert(app)
+        guard control.waitForExistence(timeout: 10), control.isEnabled, control.isHittable else {
+            throw PhoneCheckError.controlUnavailable
         }
-        guard settings.waitForExistence(timeout: 12), settings.isHittable else {
-            return XCTFail("无法进入设置。")
-        }
-        settings.tap()
+        control.tap()
+    }
+
+    /// 只点导航入口和返回，绝不点权限按钮、开关、日程或定位试用。
+    @MainActor
+    func testDevicePermissionsAppearOnceOnPhone() throws {
+        let app = try connectedApp()
+        try tap(app.buttons["drawer.open"].firstMatch, in: app)
+        try tap(app.buttons["设置"].firstMatch, in: app)
         guard app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 12) else {
             return XCTFail("设置首页未打开。")
         }
-        let developer = label("开发者")
-        guard reveal(developer) else { return XCTFail("开发者入口不可用。") }
-        developer.tap()
-        guard app.navigationBars["开发者"].firstMatch.waitForExistence(timeout: 10) else {
-            return XCTFail("未打开开发者页。")
+        let entry = app.buttons["设备权限"].firstMatch
+        for _ in 0..<8 {
+            if entry.exists && entry.isHittable { break }
+            try checkNoAlert(app)
+            app.swipeUp()
         }
-        let plugins = label("Hermes 插件")
-        guard reveal(plugins) else { return XCTFail("Hermes 插件入口不可用。") }
-        plugins.tap()
-
-        let installed = app.buttons["plugins.installed.hodie.0.3.0"].firstMatch
-        guard installed.waitForExistence(timeout: 45) else {
-            return XCTFail("未能从真实安装列表确认唯一的有天 v0.3.0，已停止。")
-        }
-        let menu = app.descendants(matching: .any)["plugins.installed.hodie.0.3.0.more"].firstMatch
-        guard reveal(menu), menu.label == "插件「有天」的更多操作", menu.isEnabled else {
-            return XCTFail("未找到有天 v0.3.0 专属菜单，已停止。")
-        }
-        menu.tap()
-        let remove = app.buttons["卸载插件"].firstMatch
-        guard remove.waitForExistence(timeout: 6), remove.isHittable else {
-            return XCTFail("未找到有天插件卸载操作。")
-        }
-        remove.tap()
-
-        let title = app.staticTexts["卸载插件「有天」？"].firstMatch
-        guard title.waitForExistence(timeout: 8),
-              app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "将移除 Hermes 上的有天插件")).firstMatch.exists,
-              app.buttons["取消"].firstMatch.exists else {
-            return XCTFail("确认框未明确指向有天插件，未执行卸载。")
-        }
-        let confirmations = app.buttons.matching(NSPredicate(format: "label == %@", "卸载"))
-            .allElementsBoundByIndex.filter { $0.isHittable && $0.isEnabled }
-        guard confirmations.count == 1, title.exists else {
-            return XCTFail("无法唯一确认有天插件卸载按钮。")
-        }
-        confirmations[0].tap()
-        guard title.waitForNonExistence(timeout: 8) else { return XCTFail("确认框未关闭。") }
-
-        let success = label("已卸载有天插件。")
-        let uncertain = label("暂未确认卸载完成，请检查插件状态和 Hermes 服务。")
-        let absent = app.buttons["plugins.installed.withoutHodie"].firstMatch
-        let deadline = Date().addingTimeInterval(90)
-        while Date() < deadline, app.state == .runningForeground {
-            if uncertain.exists {
-                return XCTFail("服务端尚未确认卸载。可能需要重启 Hermes，请先核查。")
+        try tap(entry, in: app)
+        let overview = app.navigationBars["设备与权限"].firstMatch
+        guard overview.waitForExistence(timeout: 10) else { return XCTFail("设备权限页未打开。") }
+        let tools = ["location", "calendar", "reminders", "appearance"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "settings.device."))
+        XCTAssertEqual(rows.count, tools.count)
+        XCTAssertEqual(app.switches.count, 0, "总览不应再重复列出授权开关。")
+        for tool in tools {
+            let id = "settings.device." + tool
+            let matches = app.buttons.matching(identifier: id)
+            guard matches.count == 1 else { return XCTFail("设备入口缺失或重复 \(tool)") }
+            let row = matches.firstMatch
+            let status = row.label
+            try tap(row, in: app)
+            let read = app.switches[id + ".read"].firstMatch
+            guard read.waitForExistence(timeout: 8) else { return XCTFail("缺少读取开关 \(tool)") }
+            let system = app.buttons[id + ".system"].firstMatch
+            XCTAssertEqual(system.exists, tool != "appearance")
+            let write = app.switches[id + ".write"].firstMatch
+            let readValue = read.value as? String
+            let writeValue = write.exists ? write.value as? String : nil
+            XCTAssertEqual(write.exists, tool != "location" && readValue == "1")
+            try checkNoAlert(app)
+            // 等待详情加载完成，防止延迟申请系统访问或自动修改助手权限。
+            Thread.sleep(forTimeInterval: 0.6)
+            try checkNoAlert(app)
+            XCTAssertEqual(read.value as? String, readValue)
+            XCTAssertEqual(write.exists ? write.value as? String : nil, writeValue)
+            try tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+            guard overview.waitForExistence(timeout: 8), row.waitForExistence(timeout: 5) else {
+                return XCTFail("未能返回设备权限总览。")
             }
-            if success.exists && absent.exists && !installed.exists && !menu.exists {
-                return
-            }
-            if !success.exists && !absent.exists && !installed.exists {
-                _ = reveal(success, down: true, limit: 1)
-            } else {
-                Thread.sleep(forTimeInterval: 0.5)
-            }
+            XCTAssertEqual(row.label, status, "打开详情不应改变权限状态。")
+            try checkNoAlert(app)
         }
-        XCTFail("未同时获得卸载成功回执和安装列表缺席证明，不能确认已卸载。")
-        #endif
+        XCTAssertEqual(rows.count, tools.count)
+    }
+
+    @MainActor
+    private func requireIdleChat(_ app: XCUIApplication, draft: String? = nil) throws {
+        try checkNoAlert(app)
+        let field = app.textViews["composerField"].firstMatch
+        let busy = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", [
+                "chat.awaitingResponse", "chat.liveActivity", "chat.liveActivityLabel",
+                "chat.liveThinkingDisclosure", "chat.resumeQueue", "chat.deliveryReceipt"
+            ]
+        ))
+        let conflicts = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN %@", [
+                "停止生成", "引导当前回复", "排队发送", "正在核对预算", "正在载入这段对话",
+                "取消引用", "移除附件", "取消编辑"
+            ]
+        ))
+        guard field.waitForExistence(timeout: 10), field.isHittable, field.isEnabled,
+              !busy.firstMatch.exists, !conflicts.firstMatch.exists else {
+            throw PhoneCheckError.composerNotIdle
+        }
+        // 用匹配条件验证输入框，不打印或断言用户的原始草稿。
+        let predicate = draft.map { NSPredicate(format: "identifier == %@ AND value == %@", "composerField", $0) }
+            ?? NSPredicate(format: "identifier == %@ AND (value == nil OR value == '')", "composerField")
+        guard app.textViews.matching(predicate).count == 1,
+              app.buttons.matching(NSPredicate(format: "label == %@", "发送")).count == (draft == nil ? 0 : 1)
+        else { throw PhoneCheckError.composerNotIdle }
+    }
+
+    /// 单独授权后新建一条本地旁聊。绝不选已有聊天、频道、草稿或重试发送。
+    @MainActor
+    func testRenderHodieListCardOnPhone() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_CARD_TEST"] == "1")
+        let app = try connectedApp()
+        try requireIdleChat(app)
+        let drawer = app.buttons["drawer.open"].firstMatch
+        try tap(drawer, in: app)
+        let create = app.buttons["新建会话"].firstMatch
+        guard create.waitForExistence(timeout: 10) else { return XCTFail("未找到新建会话。") }
+        // 新建会话由 DrawerView 插入未绑定渠道的 ChatThread，重新从本地旁聊行确认它。
+        let prefix = "drawer.row.side.local."
+        let placeholders = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", prefix, "新会话"
+        ))
+        let existing = Set(placeholders.allElementsBoundByIndex.map { $0.identifier })
+        try tap(create, in: app)
+        try requireIdleChat(app)
+        try tap(drawer, in: app)
+        guard create.waitForExistence(timeout: 10) else { throw PhoneCheckError.newLocalChatNotVerified }
+        let candidates = placeholders.allElementsBoundByIndex.filter { !existing.contains($0.identifier) }
+        guard candidates.count == 1, let fresh = candidates.first,
+              UUID(uuidString: String(fresh.identifier.dropFirst(prefix.count))) != nil else {
+            throw PhoneCheckError.newLocalChatNotVerified
+        }
+        let freshID = fresh.identifier
+        try tap(app.buttons[freshID].firstMatch, in: app)
+        try requireIdleChat(app)
+        let card = app.descendants(matching: .any)["chat.hodieCard.list"].firstMatch
+        guard app.staticTexts["发消息…"].firstMatch.waitForExistence(timeout: 6),
+              !card.exists else { throw PhoneCheckError.newLocalChatNotVerified }
+        let field = app.textViews["composerField"].firstMatch
+        try tap(field, in: app)
+        try requireIdleChat(app)
+        let prompt = "请调用 oneday_post_card 工具发一张示例清单卡，标题为「有天卡片验收」，列出早餐和散步。不设置任务、不访问设备或外部服务。"
+        field.typeText(prompt)
+        let send = app.buttons["发送"].firstMatch
+        guard send.waitForExistence(timeout: 6) else { throw PhoneCheckError.composerNotIdle }
+        try requireIdleChat(app, draft: prompt)
+        try tap(send, in: app)
+
+        // 只认渲染组件内部的标题和两行，不接受回显、普通文字、工具回执或代码块。
+        guard card.waitForExistence(timeout: 120) else { return XCTFail("未收到原生清单卡。") }
+        XCTAssertTrue(app.buttons["停止生成"].firstMatch.waitForNonExistence(timeout: 45))
+        XCTAssertTrue(card.staticTexts["有天卡片验收"].firstMatch.waitForExistence(timeout: 10))
+        for (item, other) in [("早餐", "散步"), ("散步", "早餐")] {
+            let line = card.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS %@ AND NOT (label CONTAINS %@)", item, other
+            ))
+            XCTAssertEqual(line.count, 1, "清单缺少独立条目 \(item)")
+        }
     }
 }

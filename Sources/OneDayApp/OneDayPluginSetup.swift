@@ -5,7 +5,7 @@ import OneDayCore
 /// 插件名用于匹配 Hermes 注册表。安装和升级统一使用部署包。
 enum OneDayPluginSpec {
     static let pluginName = "oneday"
-    static let targetVersion = "0.3.0"
+    static let targetVersion = "4.3.0"
 
     static func isBundled(_ identifier: String?) -> Bool {
         guard let identifier else { return false }
@@ -116,7 +116,7 @@ enum HodieReleaseInstall {
               OneDayPluginSetupStore.compareVersion(loaded, to: version) == 0 else {
             throw Problem.versionMismatch
         }
-        return "有天插件 v\(version) 已启用，工具将在新会话加载。"
+        return "有天插件已启用，工具将在新会话加载。"
     }
 }
 

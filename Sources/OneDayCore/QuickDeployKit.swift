@@ -393,7 +393,9 @@ public struct QuickDeployKitPackage: Sendable {
            manifest.contains("name: oneday"),
            let line = manifest.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("version:") }),
            let range = line.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) {
-            pluginVersion = String(line[range])
+            let bundledVersion = String(line[range])
+            guard versionLabel == "v" + bundledVersion else { throw QuickDeployKitError.invalidKitStructure }
+            pluginVersion = bundledVersion
         }
         return QuickDeployKitPackage(
             pluginVersion: pluginVersion,
@@ -489,6 +491,7 @@ public struct HodieKitManifest: Decodable, Sendable {
     }
 
     private func validate() throws {
+        guard plugin.version == version, plugin.revision != nil else { throw Problem.invalidManifest }
         if let revision = plugin.revision {
             guard revision.utf8.count == 40, revision.contains(where: { $0 != "0" }),
                   revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
@@ -496,7 +499,7 @@ public struct HodieKitManifest: Decodable, Sendable {
         }
         guard schema == 1, product == "Hodie", plugin.id == "oneday",
               (1...QuickDeployKitPackage.sizeLimit).contains(size),
-              version.range(of: #"^\d+\.\d+(\.\d+)?$"#, options: .regularExpression) != nil,
+              version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
               file == "hodie-kit-cn-v\(version).zip",
               sha256.count == 64, sha256.allSatisfy(\.isHexDigit) else { throw Problem.invalidManifest }
     }

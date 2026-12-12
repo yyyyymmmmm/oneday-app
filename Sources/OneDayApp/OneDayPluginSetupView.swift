@@ -55,8 +55,8 @@ struct OneDayPluginSetupEmptyState: View {
         switch session.store.state {
         case .installedDisabled:
             return "有天插件已安装，启用后即可使用\(featureName)。"
-        case .updateAvailable(let current, let target):
-            return "当前插件版本为 \(current)，请在部署中心更新到 \(target) 或更高版本。"
+        case .updateAvailable:
+            return "请在部署中心更新有天，完成后再打开此功能。"
         default:
             return "请在部署中心安装有天插件，安装后即可使用\(featureName)。聊天不受影响。"
         }

@@ -175,7 +175,7 @@ extension HermesClient {
         let body = try HodieReleaseInstall.body(revision: revision)
         var request = URLRequest(url: config.endpoint("/api/dashboard/agent-plugins/install"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 120
+        request.timeoutInterval = 325
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try encoder.encode(body)
         let data: Data

@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import OneDayCore
 import SwiftUI
@@ -63,6 +64,8 @@ final class GatewaySyncClient {
         var supportsQueueHold = false
         var pending: [CanonicalPendingAdmission] = []
         var lastSequence: Int?
+        // Keep only the surface classification. The rest of info can include a private system prompt.
+        var isLocalChat = false
         func redirectTarget(_ id: String?, run: RunLedgerEntry?) -> RunLedgerEntry? {
             BusySendPolicy.redirectTarget(
                 target: id, session: storedID, generation: generation, running: running,
@@ -1181,7 +1184,8 @@ final class GatewaySyncClient {
                 queueHeld: snapshot.queueHeld,
                 supportsQueueHold: r["queue_held"] is Bool,
                 pending: snapshot.pending,
-                lastSequence: snapshot.lastSequence)
+                lastSequence: snapshot.lastSequence,
+                isLocalChat: Self.isLocalChatSnapshot(r))
             attached[storedSessionID] = session
             onPromptSnapshot?(storedSessionID, snapshot)
             return .attached(session)
@@ -1227,7 +1231,8 @@ final class GatewaySyncClient {
             queueHeld: snapshot.queueHeld,
             supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
-            lastSequence: snapshot.lastSequence)
+            lastSequence: snapshot.lastSequence,
+            isLocalChat: Self.isLocalChatSnapshot(r))
         attached[storedSessionID] = session
         onPromptSnapshot?(storedSessionID, snapshot)
         return session
@@ -1235,6 +1240,87 @@ final class GatewaySyncClient {
 
     func attachedSession(storedSessionID: String) -> AttachedSession? {
         attached[storedSessionID]
+    }
+
+    private static func isLocalChatSnapshot(_ result: [String: Any]) -> Bool {
+        guard let info = result["info"] as? [String: Any],
+              let source = info["source"] as? String else { return false }
+        // A mounted transcript has no launch policy. A local storage label by itself
+        // also covers CLI, ACP and other surfaces that are not this app's chat.
+        let launch = info["launch_request"] as? [String: Any]
+        return source == "gui" || (source == "local" && launch?["source"] as? String == "gui")
+    }
+
+    /// Inspect only an existing chat. Background work can attach other sessions, so
+    /// the no-argument form must never pick a winner from multiple subscriptions.
+    func hodieChatTools() async -> Set<String>? {
+        guard attached.count == 1, let id = attached.keys.first else { return nil }
+        let tools = await hodieChatTools(storedSessionID: id)
+        return attached.count == 1 && attached[id] != nil ? tools : nil
+    }
+
+    func hodieChatTools(storedSessionID: String?) async -> Set<String>? {
+        guard !Task.isCancelled, let id = storedSessionID,
+              let session = attached[id], session.isLocalChat,
+              !session.runtimeID.isEmpty else { return nil }
+        let owner = dialEpoch
+        let connection = socket
+        // tools.show resolves the session's effective toolsets in its owning process,
+        // before lazy tool search. It neither resumes a chat nor reads its messages.
+        guard case .result(let result) = await rpcOutcome(
+            method: "tools.show", params: ["session_id": session.runtimeID], timeout: 5),
+              !Task.isCancelled, owner == dialEpoch, socket === connection,
+              attached[id] == session,
+              let sections = result["sections"] as? [[String: Any]],
+              let total = Self.inventoryCount(result["total"]) else { return nil }
+        var count = 0
+        var names = Set<String>()
+        for section in sections {
+            guard let group = section["name"] as? String, !group.isEmpty,
+                  let rows = section["tools"] as? [[String: Any]] else { return nil }
+            for row in rows {
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+                count += 1
+                if group == "oneday", name.hasPrefix("oneday_") { names.insert(name) }
+            }
+        }
+        // Empty means confirmed absent. Nil means there was no trustworthy answer.
+        return total == count ? names : nil
+    }
+
+    /// Profile-level plugin evidence only. The gateway can be ready before the
+    /// first chat is opened, or while an older chat retains its frozen toolsets.
+    func hodieGatewayPluginReady(version: String) async -> Bool? {
+        guard !Task.isCancelled, !version.isEmpty else { return nil }
+        let owner = dialEpoch
+        let connection = socket
+        guard case .result(let result) = await rpcOutcome(
+            method: "plugins.list", params: [:], timeout: 5),
+              !Task.isCancelled, owner == dialEpoch, socket === connection,
+              let plugins = result["plugins"] as? [[String: Any]],
+              let toolsets = result["toolsets"] as? [[String: Any]] else { return nil }
+        guard plugins.allSatisfy({ $0["key"] is String && $0["name"] is String }),
+              toolsets.allSatisfy({ $0["key"] is String }) else { return nil }
+        let matches = plugins.filter { $0["key"] as? String == "oneday" || $0["name"] as? String == "oneday" }
+        guard matches.count == 1, let plugin = matches.first else { return false }
+        guard let key = plugin["key"] as? String, let name = plugin["name"] as? String,
+              let loadedVersion = plugin["version"] as? String,
+              let enabled = plugin["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID(),
+              let error = plugin["error"] as? String,
+              let count = Self.inventoryCount(plugin["tools"]) else { return nil }
+        guard key == "oneday", name == "oneday", loadedVersion == version,
+              enabled.boolValue, error.isEmpty, count > 0 else { return false }
+        let groups = toolsets.filter { $0["key"] as? String == "oneday" }
+        guard groups.count == 1, let group = groups.first else { return false }
+        guard let platforms = group["default_platforms"] as? [String] else { return nil }
+        // Local GUI sessions use the CLI profile selection in Hermes' session policy.
+        return platforms.isEmpty || platforms.contains("cli")
+    }
+
+    private static func inventoryCount(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let count = value as? Int, count >= 0 else { return nil }
+        return count
     }
 
     /// canonical 建会话（session.create，服务端铸 local- id
@@ -1271,7 +1357,8 @@ final class GatewaySyncClient {
             queueHeld: snapshot.queueHeld,
             supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
-            lastSequence: snapshot.lastSequence)
+            lastSequence: snapshot.lastSequence,
+            isLocalChat: Self.isLocalChatSnapshot(r))
         attached[storedID] = session
         return session
     }

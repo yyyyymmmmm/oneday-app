@@ -149,8 +149,8 @@ struct CardFenceView: View {
                 in: RoundedRectangle(
                     cornerRadius: OneDayMetrics.radiusCard)
             )
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(card.title ?? card.kind)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.hodieCard.\(card.kind)")
         }
     }
 }

@@ -314,7 +314,7 @@ struct AppLockSettingsView: View {
     var body: some View {
         List {
             Section {
-                Toggle(isOn: Binding(get: { store.isEnabled }, set: setEnabled)) {
+                Toggle(isOn: Binding(get: { store.isEnabled }, set: { enabled, _ in setEnabled(enabled) })) {
                     Label("应用锁", systemImage: "lock.shield")
                         .foregroundStyle(DesignTokens.primaryText)
                 }

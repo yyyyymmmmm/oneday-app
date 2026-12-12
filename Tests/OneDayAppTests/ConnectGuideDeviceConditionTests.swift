@@ -298,6 +298,19 @@ final class DeviceLeaseContractTests: XCTestCase {
         XCTAssertFalse(waiting.confirms(waiting, token: "abcdef"))
     }
 
+    func testSettingsExposeEachDeviceToolOnce() {
+        let sources = Set(DeviceSourceID.allCases.map(\.rawValue))
+        XCTAssertEqual(Set(DeviceGrant.tools), sources.union(["appearance"]))
+        XCTAssertEqual(DeviceGrant.tools.count, sources.count + 1)
+        XCTAssertEqual(Set(DeviceGrant.writes), ["calendar_write", "reminders_write", "appearance_write"])
+        XCTAssertEqual(DeviceGrant.writes.count, 3)
+        let states: [DeviceSourceID: DevicePermissionState] = [
+            .location: .restricted, .calendar: .writeOnly, .reminders: .notDetermined
+        ]
+        XCTAssertEqual(DeviceGrant.available(permissions: states, enabled: { _ in true }),
+                       ["appearance", "appearance_write"])
+    }
+
     func testSeparateWriteAndReadPermissions() {
         let allowed: [DeviceSourceID: DevicePermissionState] = [
             .calendar: .granted, .reminders: .denied, .location: .notDetermined

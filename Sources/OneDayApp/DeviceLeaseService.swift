@@ -1,7 +1,5 @@
 import Foundation
 import OneDayCore
-import OneDayDesign
-import SwiftUI
 import UIKit
 
 /// 只有本账号同意且系统权限依然有效的能力才能上报。
@@ -294,58 +292,5 @@ final class DeviceLeasePoller {
         }
         let current = UserDefaults.standard.string(forKey: key) ?? AppearanceMode.system.rawValue
         return ["ok": .bool(true), "result": .object(["mode": .string(current)])]
-    }
-}
-
-struct DeviceConnectCardView: View {
-    @Environment(AppState.self) private var appState
-    @State private var revision = 0
-
-    private func binding(_ name: String) -> Binding<Bool> {
-        Binding(get: {
-            _ = revision
-            if let source = DeviceSourceID(rawValue: name) {
-                return appState.deviceSession.agentCallEnabled[source] == true
-            }
-            return DevicePreferences.grantEnabled(name)
-        }, set: { on in
-            if let source = DeviceSourceID(rawValue: name) {
-                let controller = appState.deviceSession
-                controller.setAgentCallEnabled(source, on)
-                if on && controller.permissions[source] == .notDetermined {
-                    Task { await controller.requestAccess(for: source) }
-                }
-            } else {
-                DevicePreferences.setGrant(name, on)
-            }
-            revision += 1
-        })
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
-            Text("本机标识末尾 \(String(DevicePreferences.deviceID.suffix(8)))")
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(DesignTokens.secondaryText)
-            ForEach(DeviceGrant.tools, id: \.self) { tool in
-                let enabled = binding(tool)
-                Toggle(DeviceGrant.label(tool), isOn: enabled)
-                if enabled.wrappedValue {
-                    if let source = DeviceSourceID(rawValue: tool),
-                       appState.deviceSession.permissions[source]?.isUsable != true {
-                        Text("请先在上方的设备权限中允许访问。")
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    } else if DeviceGrant.writes.contains(tool + "_write") {
-                        Toggle(DeviceGrant.label(tool + "_write"), isOn: binding(tool + "_write"))
-                            .font(.footnote)
-                            .padding(.leading, OneDayMetrics.spacingSM)
-                    }
-                }
-            }
-            Text("仅对当前账号生效。开启后，天天可在聊天中读取对应数据。修改操作需单独开启，关闭读取会一并关闭修改。")
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-        }
     }
 }

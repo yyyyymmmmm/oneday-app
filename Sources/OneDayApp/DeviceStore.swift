@@ -8,8 +8,12 @@ enum DevicePreferences {
         "device.v2.\(ServerStorageScope.shared.activeHash)"
     }
 
+    static func grantKey(_ name: String) -> String {
+        "\(namespace).grant.\(name)"
+    }
+
     static func grantEnabled(_ name: String) -> Bool {
-        UserDefaults.standard.bool(forKey: "\(namespace).grant.\(name)")
+        UserDefaults.standard.bool(forKey: grantKey(name))
     }
 
     static func setGrant(_ name: String, _ on: Bool) {

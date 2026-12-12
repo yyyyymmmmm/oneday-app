@@ -1,28 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 连接器面门面（DESIGN §259，拼装普查收口第 69
-/// 条）：连接器目录页的唯一入口与连接状态单源。
-///
-/// 收口前（普查实证）：ConnectorsView 一 View 直持
-/// WriteGate/OneDayBridge/OverviewBridge/MemoryBridge
-/// 四个桥客户端，探活状态、MCP 名单、设备读数、云
-/// 电脑子店各存一处，「连没连上」散在 ≥5 个持有者。
-/// 本门面把四客户端与全部面内状态收为一处持有：
-/// - 客户端只在本类内实例化，View 不再直持；
-/// - MCP 名单/本机服务探活/设备读数/云电脑记录的
-///   状态只在本类记账，目录行与详情只读派生；
-/// - 已连接/可连接目录由 Core ConnectorDirectory
-///   自本类持有的名单单源派生，不在 View 二次拼。
-///
-/// 行为口径与收口前逐项一致：探活只读 GET、进页/
-/// 下拉整批重探、不缓存上次结果冒充实时；MCP 启停
-/// 乐观更新＋失败回滚、测试回执无显式成功信号不判
-/// 成功（均沿旧页语义原文搬运）。频道状态不在本面
-/// （ChannelStatusStore 于 §256 已改直连、归频道
-/// 面）；设备权限/同步状态读 AppState 既有单实例
-/// （deviceSession），本类只协调读数、
-/// 不另立第二份。
+/// 连接器目录、MCP 服务与云电脑状态。本机权限在设备权限页单独管理。
 @MainActor
 @Observable
 final class ConnectorsFacade {
@@ -140,12 +119,6 @@ final class ConnectorsFacade {
     @ObservationIgnored
     private var localProbing = false
 
-    // MARK: - 本机连接器读数（0.34.0 批一）
-
-    /// 目录行读数（本地现读的一句数：今天日程数/未
-    /// 完成提醒数；取不到不拼）
-    private(set) var deviceMetrics: [DeviceSourceID: String] = [:]
-
     // MARK: - 云电脑（0.37.0，规格 §6.1）
 
     /// 连接记录走伴生 connections 契约的子店由门面
@@ -179,7 +152,6 @@ final class ConnectorsFacade {
     func refresh(appState: AppState) async {
         await loadServers(appState: appState)
         await probeLocals(appState: appState)
-        await probeDevices(appState: appState)
         await connectionsStore.load(appState: appState)
     }
 
@@ -641,28 +613,5 @@ final class ConnectorsFacade {
                 (error as? HermesError)?.userMessage ?? "会话列表读不到"
             )
         }
-    }
-
-    // MARK: - 设备读数（本地现读，进页/下拉时算）
-
-    /// 日历＝今天日程数、提醒＝未完成数；定位无一行
-    /// 计数要整表枚举、不为一行读数付这个成本，取
-    /// 不到就不拼。权限/同步状态本体在 AppState 的
-    /// deviceSession 单实例，本处只触发
-    /// 刷新与读数、不记第二份账
-    func probeDevices(appState: AppState) async {
-        appState.deviceSession.refreshPermissions()
-        let controller = appState.deviceSession
-        var metrics: [DeviceSourceID: String] = [:]
-        if (controller.permissions[.calendar] ?? .notDetermined).isUsable {
-            let count = controller.dispatcher.events.todayEventCount()
-            metrics[.calendar] = "今天 \(count) 个日程"
-        }
-        if (controller.permissions[.reminders] ?? .notDetermined).isUsable {
-            let items = await controller.dispatcher.events.reminderItems()
-            let open = items.filter { !$0.isCompleted }.count
-            metrics[.reminders] = "\(open) 项未完成"
-        }
-        deviceMetrics = metrics
     }
 }

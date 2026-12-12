@@ -312,7 +312,7 @@ enum HodiePluginAvailability: Equatable {
         case .unknown: return "等待检查"
         case .absent: return "未安装"
         case .disabled: return "已安装，未启用"
-        case .installed(let v, let verified): return "v\(v) · " + (verified ? "已验证" : "工具待验证")
+        case .installed(_, let verified): return verified ? "已启用" : "工具待验证"
         case .unavailable: return "无法确认"
         }
     }
@@ -349,6 +349,8 @@ final class QuickDeployStore {
     private(set) var installedVersion: String?
     private(set) var pluginStatus = HodiePluginAvailability.unknown
     private(set) var pluginEndpointsReady = false
+    private(set) var gatewayReady: Bool?
+    private(set) var chatToolsReady: Bool?
     private static var cachedRelease: (digest: String, content: Data)?
     private var sourceVerified = false
     private(set) var terminalPlugin = false
@@ -497,10 +499,20 @@ final class QuickDeployStore {
         loadStatus = "正在读取发布清单…"
         defer { isLoading = false; downloadProgress = nil }
         do {
-            let url = try HodieKitManifest.source(source.trimmingCharacters(in: .whitespacesAndNewlines))
+            var url = try HodieKitManifest.source(source.trimmingCharacters(in: .whitespacesAndNewlines))
             let json = try await KitTransfer.load(url, maximum: 65_536) { _ in }
-            let manifest = try JSONDecoder().decode(HodieKitManifest.self, from: json)
-            let archive = try manifest.archiveURL(relativeTo: url)
+            var manifest = try JSONDecoder().decode(HodieKitManifest.self, from: json)
+            // A CDN can serve an older release than the minimum supported by this app.
+            // Fetch the complete official release at its immutable commit in that case.
+            if source == QuickDeployView.releaseSource,
+               OneDayPluginSetupStore.compareVersion(manifest.version, to: OneDayPluginSpec.targetVersion) < 0 {
+                url = try HodieKitManifest.source(QuickDeployView.minimumReleaseSource)
+                let pinned = try await KitTransfer.load(url, maximum: 65_536) { _ in }
+                manifest = try JSONDecoder().decode(HodieKitManifest.self, from: pinned)
+                guard manifest.version == OneDayPluginSpec.targetVersion else { throw HodieKitManifest.Problem.mismatch }
+            }
+            let release = manifest
+            let archive = try release.archiveURL(relativeTo: url)
             loadStatus = "正在下载有天 v\(manifest.version)…"
             downloadProgress = 0
             let data: Data
@@ -508,12 +520,12 @@ final class QuickDeployStore {
                 data = cached.content
             } else {
                 data = try await KitTransfer.load(archive, maximum: manifest.size) { [weak self] bytes in
-                    self?.downloadProgress = Double(bytes) / Double(manifest.size)
+                    self?.downloadProgress = Double(bytes) / Double(release.size)
                 }
             }
             loadStatus = "正在校验文件和插件版本…"
             downloadProgress = nil
-            let parsed = try await Task.detached(priority: .userInitiated) { try manifest.verifiedPackage(data) }.value
+            let parsed = try await Task.detached(priority: .userInitiated) { try release.verifiedPackage(data) }.value
             try Task.checkCancellation()
             Self.cachedRelease = (manifest.sha256, data)
             replacePackage(parsed, local: false)
@@ -551,6 +563,8 @@ final class QuickDeployStore {
     // list first. A stale route by itself is not evidence of an installed plugin.
     private func readPluginStatus(_ appState: AppState) async -> HodiePluginAvailability {
         pluginEndpointsReady = false
+        gatewayReady = nil
+        chatToolsReady = nil
         do {
             let report: (HodiePluginAvailability, Bool) = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                 guard let native = client as? HermesClient else { return (.unavailable, false) }
@@ -564,7 +578,10 @@ final class QuickDeployStore {
                         config: config, path: "/api/plugins/oneday/status", endpoint: "有天插件状态")
                     guard status.ok, status.id == "oneday", status.dashboard_ready,
                           !status.version.isEmpty, status.device_protocol >= 2,
-                          Set(status.tools).isSuperset(of: ["oneday_computers", "oneday_device_list", "oneday_idea_save"]) else {
+                          let version = item.version,
+                          OneDayPluginSetupStore.compareVersion(version, to: status.version) == 0,
+                          Set(status.tools).isSuperset(of: ["oneday_computers", "oneday_device_list", "oneday_idea_save",
+                                                           "oneday_post_card", "oneday_deliver_file"]) else {
                         return (.installed(item.version ?? "", false), false)
                     }
                     return (.installed(status.version, status.verified), true)
@@ -574,7 +591,17 @@ final class QuickDeployStore {
             }
             guard Self.targetConfig == appState.config else { return .unavailable }
             pluginEndpointsReady = report.1
-            return report.0
+            guard case .installed(let version, _) = report.0, report.1 else { return report.0 }
+            let currentID = appState.sessionLedger.mainServerSessionID
+            let gateway = await appState.gatewaySync.hodieGatewayPluginReady(version: version)
+            let tools = await appState.gatewaySync.hodieChatTools(storedSessionID: currentID)
+            guard Self.targetConfig == appState.config, !Task.isCancelled else { return .unavailable }
+            gatewayReady = gateway
+            if appState.sessionLedger.mainServerSessionID == currentID {
+                chatToolsReady = tools?.isSuperset(of: ["oneday_post_card", "oneday_deliver_file"])
+            }
+            let verified = gateway != false && (chatToolsReady ?? (gateway == true))
+            return .installed(version, verified)
         } catch { return .unavailable }
     }
 
@@ -618,7 +645,7 @@ final class QuickDeployStore {
            case .installed(let version, _) = pluginStatus, pluginEndpointsReady,
            let required = kit.pluginVersion, OneDayPluginSetupStore.compareVersion(version, to: required) >= 0 {
             terminalPlugin = false
-            stepStates[.plugin] = .succeeded(summary: "已验证 v\(version)")
+            stepStates[.plugin] = .succeeded(summary: "已验证")
         }
         let mode: QuickDeployInstallMode = terminalFull ? .full : .core
         if terminalSkills && snapshot.targetSkillCount(for: mode) > 0 &&
@@ -844,7 +871,7 @@ final class QuickDeployStore {
 
         // 回读部署指纹标记：模板与配置两步的三档覆盖都以它为准
         markerDirty = false
-        if includeTemplates || includeSkills {
+        if includeTemplates || includeSkills || includePlugin {
             guard await loadManagedMarker(workspaceRoot: workspaceRoot, appState: appState) else { return }
         }
 
@@ -974,8 +1001,8 @@ final class QuickDeployStore {
                     throw HodieReleaseInstall.Problem.versionMismatch
                 }
                 guard pluginEndpointsReady else { throw HodieReleaseInstall.Problem.needsRestart }
-                stepStates[.plugin] = .succeeded(summary: "已启用 v\(version)")
-                recordLog(category: "插件", name: "有天", status: .skipped("已安装并启用 v\(version)"))
+                stepStates[.plugin] = .succeeded(summary: "已启用")
+                recordLog(category: "插件", name: "有天", status: .skipped("已安装并启用"))
                 return
             }
             guard status == .absent || status == .disabled else { throw QuickDeployPluginIssue.unavailable }
@@ -985,7 +1012,7 @@ final class QuickDeployStore {
                 try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                     try await client.setAgentPluginEnabled(config: config, name: "oneday", enabled: true)
                 }
-            } else if sourceVerified, let revision = kit.pluginRevision ?? Self.originalRevision(for: kit) {
+            } else if sourceVerified, let revision = kit.pluginRevision {
                 do {
                     _ = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                         guard let native = client as? HermesClient else { throw QuickDeployPluginIssue.unavailable }
@@ -1014,8 +1041,8 @@ final class QuickDeployStore {
                 if case .installed(let version, _) = pluginStatus, pluginEndpointsReady,
                    OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
                     await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
-                    stepStates[.plugin] = .succeeded(summary: "已安装并启用 v\(version)")
-                    recordLog(category: "插件", name: "有天", status: .succeeded("已验证 v\(version)"))
+                    stepStates[.plugin] = .succeeded(summary: "已安装并启用")
+                    recordLog(category: "插件", name: "有天", status: .succeeded("已验证"))
                     return
                 }
             }
@@ -1026,13 +1053,6 @@ final class QuickDeployStore {
             stepStates[.plugin] = .failed(message: message)
             recordLog(category: "插件", name: "有天", status: .failed(message))
         }
-    }
-
-    /// First published 4.2 manifest may still be cached without its revision. Only accept
-    /// the exact archive whose nine packaged files were checked against this commit.
-    private static func originalRevision(for kit: QuickDeployKitPackage) -> String? {
-        guard kit.sha256 == "949129c0faec06d9b46e9fcaadf04147aa95d7e1eb45cb2ec7035024bce75687" else { return nil }
-        return "3a6f31d3a901ad35e6307ec4e8e73252a05c3bea"
     }
 
     private enum QuickDeployPluginIssue: LocalizedError {
@@ -1276,8 +1296,13 @@ final class QuickDeployStore {
         kit: QuickDeployKitPackage,
         appState: AppState
     ) async {
+        let canRecordVersion = (includeTemplates || includeSkills || includePlugin) && !hasAnyStepError && failedCount == 0 && !needsTerminalFallback &&
+            pendingChanges.isEmpty && (!includePlugin || pluginEndpointsReady)
+        if canRecordVersion && managedMarker.kitVersion != kit.versionLabel {
+            managedMarker.kitVersion = kit.versionLabel
+            markerDirty = true
+        }
         guard markerDirty else { return }
-        managedMarker.kitVersion = kit.versionLabel
         guard let data = try? managedMarker.encodedData() else { return }
         let path = Self.joinPath(workspaceRoot, QuickDeployManagedMarker.fileName)
         let dataURL = "data:application/json;base64," + data.base64EncodedString()
@@ -1950,6 +1975,7 @@ struct QuickDeployView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.settingsRowSurface) private var rowSurface
 
+    static let minimumReleaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/146c0a11e26b51e6f2e55b738beae293a5dd288a/Distribution/Hodie/hodie-kit.json"
     static let releaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json"
 
     @State private var store = QuickDeployStore()
@@ -2064,7 +2090,7 @@ struct QuickDeployView: View {
         guard store.runOutcome == .allSucceeded, !needsProbe, !store.needsTerminalFallback,
               store.pendingChanges.isEmpty, store.failedCount == 0 else { return false }
         if store.includePlugin {
-            guard hasCurrentPlugin, store.pluginEndpointsReady else { return false }
+            guard hasCurrentPlugin, store.pluginEndpointsReady, case .installed(_, true) = store.pluginStatus else { return false }
         }
         return store.alreadyDeployed
     }
@@ -2077,9 +2103,12 @@ struct QuickDeployView: View {
         if store.loadError != nil || store.probeError != nil { return ("待重试", .warning) }
         if store.failedCount > 0 { return ("有项目失败", .error) }
         if needsCommand || !store.pendingChanges.isEmpty { return ("待处理", .warning) }
+        if store.includePlugin, case .installed(_, false) = store.pluginStatus, hasCurrentPlugin {
+            return ("待确认", .warning)
+        }
         if store.targetProfile != nil && store.alreadyDeployed { return ("已安装", .healthy) }
         if let installed = store.installedVersion, !installed.isEmpty {
-            return installed == store.package?.versionLabel ? ("已安装", .neutral) : ("版本不同", .warning)
+            return installed == store.package?.versionLabel ? ("待完善", .warning) : ("有更新", .warning)
         }
         return store.targetProfile == nil ? ("待检查", .neutral) : ("待部署", .neutral)
     }
@@ -2091,10 +2120,12 @@ struct QuickDeployView: View {
         case .unknown: return "待检查"
         case .disabled: return "已安装，未启用"
         case .unavailable: return "暂时无法确认"
-        case .installed(let version, let verified):
-            let release = version.isEmpty ? "" : " v\(version)"
-            if !store.pluginEndpointsReady { return "已启用\(release) · 服务待确认" }
-            return "已启用\(release)" + (verified ? "" : " · 工具待验证")
+        case .installed(_, let verified):
+            if !store.pluginEndpointsReady { return "已启用 · 服务待确认" }
+            if !hasCurrentPlugin { return "有更新" }
+            if store.gatewayReady == false { return "已安装 · 网关未加载" }
+            if store.chatToolsReady == false { return "已启用 · 当前聊天工具未加载" }
+            return verified ? "已启用" : "已启用 · 工具待验证"
         }
     }
 
@@ -2148,6 +2179,10 @@ struct QuickDeployView: View {
                     .accessibilityLabel("有天插件")
                     .accessibilityValue(pluginSummary)
                     .accessibilityIdentifier("hodie.deployment.plugin.status")
+                if store.chatToolsReady == false && store.gatewayReady == true {
+                    Text("当前主聊没有加载发卡或文件工具。可以新建对话使用，已有消息会保留。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                }
             }
 
             if !store.isBusy {
@@ -2188,10 +2223,8 @@ struct QuickDeployView: View {
             expansion("自定义范围", symbol: "slider.horizontal.3",
                       value: recommended ? "推荐方案" : "已自定义", id: "scope", open: $showScope)
             if showScope {
-                if let version = store.package?.pluginVersion {
-                    Toggle(isOn: $store.includePlugin) {
-                        Text("有天插件 v\(version)")
-                    }
+                if store.package?.pluginVersion != nil {
+                    Toggle("有天插件", isOn: $store.includePlugin)
                     .accessibilityIdentifier("hodie.deployment.plugin")
                 }
                 if store.package?.skills.isEmpty == false {
@@ -2428,7 +2461,7 @@ struct QuickDeployView: View {
                 } else if !store.pendingChanges.isEmpty {
                     Text("你可以对照新版逐项决定。保留原有内容不会替换它们。")
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
-                } else if !verifiedRun && !needsCommand {
+                } else if !verifiedRun && !needsCommand && store.chatToolsReady != false {
                     Text("请重新检查安装状态。如果刚启用插件，可能需要重启 Hermes 后再检查。")
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                 }
