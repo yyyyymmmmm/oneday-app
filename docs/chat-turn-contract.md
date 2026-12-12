@@ -50,15 +50,30 @@ events, status polling and control endpoints are deleted from Sources.
   bubble, NAS 2026-12-12). Only `run.failed` (executed, terminal) or a
   pre-claim refusal lands on the failure surface. Stock duplicate
   failed/delivered twin entries are cleaned by `DuplicateSendCleanup`.
-- Sending label (2026-12-12 latency fix, HQ two-piece): the "发送中"
-  label only appears after a 2s grace (`SendingLabelPolicy`, 2.05s
-  wake re-check) and clears at the admission receipt on every path —
-  bound / accepted-unbound / unknown-status admission / admission
-  conflict / known-admission resubmit / steer delivered; the API-edge
-  first turn has no admission receipt, so its first stream frame
-  (delta/commentary/tool/completed) is the equivalent evidence and
-  clears it there. A generation signal (reasoning started / parts /
-  streaming text) always outranks the sending label. Paper-plane
+- Sending label (2026-12-12 latency fix + 362 recheck, HQ two-piece):
+  one shared presentation verdict (`SendingLabelPolicy.
+  presentationLabel`) feeds paper-plane receipt, header and activity
+  row — queued reads 排队中, uploading 上传中, linking/pending
+  等待连接, and only a truly-delivering (`.sending`) entry past the
+  2s grace (2.05s wake re-check) reads 发送中; accepted/delivered/
+  failed and an own-entry generation signal never read 发送中. Grace
+  runs from this delivery attempt entering `.sending` (other phases
+  from this launch), never from entry `createdAt`, so queued/parked/
+  resent old entries are not zero-grace. The label clears at the
+  admission receipt on every path — bound / accepted-unbound /
+  unknown-status admission / admission conflict / known-admission
+  resubmit / steer delivered; acceptance marking falls back to the
+  `submission_id` ledger lookup when the entry is absent from
+  `thread.entries` or has no send state. The API-edge first turn has
+  no admission receipt, so its first evidence frame — `run.started` /
+  `message.started` / reasoning frames included, not only
+  delta/commentary/tool/completed — is the equivalent evidence and
+  clears it there. Budget gate runs once at send entry (no second
+  submit-front check); gateway-key refresh/probe never serially
+  blocks the send chain when dashboard auth is present (background
+  single-flight; model-catalog/readiness probes unchanged). A
+  generation signal (reasoning started / parts / streaming text)
+  always outranks the sending label. Paper-plane
   receipt minimum dwell is 0.30s. Warm sends skip the forced
   `session.resume` snapshot when the attach cache hits (cache is
   cleared on disconnect, so a hit is subscribed on the current

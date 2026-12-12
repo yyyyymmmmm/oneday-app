@@ -219,4 +219,31 @@ final class BasicsFixBatchTests: XCTestCase {
         XCTAssertFalse(SendingLabelPolicy.showsSendingLabel(
             elapsed: 2, hasGenerationSignal: true))
     }
+
+    /// 共用呈现判定（2026-12-12 362 复查单口
+    /// 径）：排队/上传/等待连接各报各的，只有真
+    /// 投递超宽限报发送中；受理/生成/宽限内不报
+    func testPresentationLabelSingleCaliber() {
+        func label(
+            _ state: ChatSendState?, _ elapsed: TimeInterval,
+            _ generation: Bool = false
+        ) -> String? {
+            SendingLabelPolicy.presentationLabel(
+                state: state, elapsed: elapsed,
+                hasGenerationSignal: generation)
+        }
+        XCTAssertEqual(label(.queued, 3), "排队中")
+        XCTAssertEqual(label(.uploading, 3), "上传中")
+        XCTAssertEqual(label(.linking, 3), "等待连接")
+        XCTAssertEqual(label(.pending, 3), "等待连接")
+        XCTAssertEqual(label(.sending, 3), "发送中")
+        XCTAssertNil(label(.sending, 1))
+        XCTAssertNil(label(.queued, 1))
+        XCTAssertNil(label(.accepted, 30))
+        XCTAssertNil(label(.delivered, 30))
+        XCTAssertNil(label(.failed, 30))
+        XCTAssertNil(label(nil, 30))
+        XCTAssertNil(label(.sending, 30, true))
+        XCTAssertNil(label(.queued, 30, true))
+    }
 }

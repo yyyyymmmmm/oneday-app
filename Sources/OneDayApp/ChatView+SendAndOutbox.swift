@@ -865,6 +865,10 @@ extension ChatView {
         let tail = shape.messages.last
             ?? ChatMessage(role: "user", content: job.text)
         userEntry.markSendState(.sending, in: modelContext)
+        // 本次投递开始记账（2026-12-12 362 复
+        // 查）：宽限按此起算，排队等泵/停泊/重发
+        // 的旧条目 createdAt 再旧也不零宽限
+        sendDeliveryStartedAt[userEntry.id] = Date()
         armSendingLabelWake(entry: userEntry)
         return await performSubmit(
             thread: thread, tail: tail,
@@ -968,7 +972,8 @@ extension ChatView {
             runMachine.apply(.submitAccepted)
             markAcceptedEntryAccepted(
                 thread: thread,
-                userEntryID: userEntry.id.uuidString)
+                userEntryID: userEntry.id.uuidString,
+                submissionID: submissionID)
         }
         // 双份发送治本（2026-12-12）：首轮流断/终文
         // 未达恒同 submission_id 回插件对账（完成回
@@ -990,6 +995,16 @@ extension ChatView {
                         return .stopped
                     }
                     switch event {
+                    case .accepted(let reasoning):
+                        // 受理证据帧即清（2026-12-12
+                        // 362 复查）：run/message 已起
+                        // 或 reasoning 已到，不等首字；
+                        // reasoning 另置思考起点供活动
+                        // 行生成信号
+                        if reasoning, reasoningStartedAt == nil {
+                            reasoningStartedAt = Date()
+                        }
+                        markFirstEvidence()
                     case .delta(let delta):
                         markFirstEvidence()
                         liveTurnStore.appendTextDelta(
@@ -1116,13 +1131,12 @@ extension ChatView {
         }
         var sessionID = initialSessionID
         let owner = appState.accountGeneration
-        let protection = await TokenBudgetPolicy.check(appState)
-        guard !Task.isCancelled, owner == appState.accountGeneration else { return .stopped }
-        if let protection {
-            markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
-            if currentThreadID == thread.id { budgetNotice = protection }
-            return .prepareFailed
-        }
+        // 预算门单跑（2026-12-12 362 复查）：只
+        // 在 send 入口 withChatBudget 查一遍，旧
+        // 口径 submit 前再查一遍网络用量、串在
+        // .sending 内拉长发送中窗口，双跑整删。
+        // 重发/停泊续投不重查（入口已裁、用户明
+        // 示重试），与入口单口径一致
         guard await appState.ensureGatewayKeyReadyForSend() != nil else {
             markTurnFailed(
                 entry: userEntry, failureKind: .authRejected
@@ -1174,7 +1188,8 @@ extension ChatView {
         if prior?.runID != nil {
             markAcceptedEntryAccepted(
                 thread: thread,
-                userEntryID: userEntry.id.uuidString)
+                userEntryID: userEntry.id.uuidString,
+                submissionID: submissionID)
             clearPendingDeliveryMark(entry: userEntry)
             return .accepted
         }
@@ -1434,11 +1449,13 @@ extension ChatView {
                     }
                     markAcceptedEntryAccepted(
                         thread: thread,
-                        userEntryID: userEntry.id.uuidString)
+                        userEntryID: userEntry.id.uuidString,
+                        submissionID: submissionID)
                 case .acceptedUnbound:
                     markAcceptedEntryAccepted(
                         thread: thread,
-                        userEntryID: userEntry.id.uuidString)
+                        userEntryID: userEntry.id.uuidString,
+                        submissionID: submissionID)
                 case .unknownUnconfirmed:
                     // admission 回执已到手（admission_id
                     // 在账），只是 status 词未知——收到
@@ -1448,7 +1465,8 @@ extension ChatView {
                     // resolve_unknown 对账，不冒充落定
                     markAcceptedEntryAccepted(
                         thread: thread,
-                        userEntryID: userEntry.id.uuidString)
+                        userEntryID: userEntry.id.uuidString,
+                        submissionID: submissionID)
                 }
                 clearPendingDeliveryMark(entry: userEntry)
                 return .accepted
@@ -1485,7 +1503,8 @@ extension ChatView {
                     appState.runLedger.upsert(ledger)
                     markAcceptedEntryAccepted(
                         thread: thread,
-                        userEntryID: userEntry.id.uuidString)
+                        userEntryID: userEntry.id.uuidString,
+                        submissionID: submissionID)
                     clearPendingDeliveryMark(entry: userEntry)
                     return .accepted
                 }
@@ -1550,19 +1569,20 @@ extension ChatView {
     }
 
     /// 「发送中」标宽限复查武装（HQ 2.05s 定时
-    /// 复查同口径）：条目上屏满 wakeSeconds 时
-    /// epoch 自增强制呈现重算——仍未受理才亮标，
-    /// 已受理则重算无变化。已过复查点的条目
-    /// （停泊重发等）不武装，呈现当场判定
+    /// 复查同口径）：本次投递开始满 wakeSeconds
+    /// 时 epoch 自增强制呈现重算——仍未受理才
+    /// 亮标，已受理则重算无变化。2026-12-12
+    /// 362 复查：起算改本次投递开始（旧按
+    /// createdAt，旧条目零宽限且不武装）；多条
+    /// 在飞各武装各的，不再单槽互取消
     func armSendingLabelWake(entry: ChatEntry) {
-        let delay = entry.createdAt
+        let started = sendDeliveryStartedAt[entry.id] ?? Date()
+        let delay = started
             .addingTimeInterval(SendingLabelPolicy.wakeSeconds)
             .timeIntervalSinceNow
         guard delay > 0 else { return }
-        sendingLabelWakeTask?.cancel()
-        sendingLabelWakeTask = Task { @MainActor in
+        Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
             sendingLabelWakeEpoch += 1
         }
     }
@@ -1579,6 +1599,8 @@ extension ChatView {
            entry.sendState != .accepted,
            entry.sendState != .delivered {
             entry.sendStateRaw = ChatSendState.sending.rawValue
+            sendDeliveryStartedAt[entry.id] = Date()
+            armSendingLabelWake(entry: entry)
             try? modelContext.save()
         }
     }
@@ -1681,7 +1703,8 @@ extension ChatView {
             // 续挂未确认态
             markAcceptedEntryAccepted(
                 thread: thread,
-                userEntryID: entry.userEntryID
+                userEntryID: entry.userEntryID,
+                submissionID: entry.idempotencyKey
             )
             runMachine.apply(.streamLost)
         } else {
@@ -2854,7 +2877,8 @@ extension ChatView {
             entry = refreshed
             runMachine.apply(.submitAccepted)
             markAcceptedEntryAccepted(
-                thread: thread, userEntryID: entry.userEntryID)
+                thread: thread, userEntryID: entry.userEntryID,
+                submissionID: entry.idempotencyKey)
         }
         if entry.stopRequested {
             _ = await appState.gatewaySync.interrupt(
@@ -3165,13 +3189,47 @@ extension ChatView {
     /// 清失败标记（markSendState 的 accepted/
     /// delivered 同组语义自带）
     func markAcceptedEntryAccepted(
-        thread: ChatThread, userEntryID: String
+        thread: ChatThread, userEntryID: String,
+        submissionID: String? = nil
     ) {
-        guard let userEntry = thread.entries.first(
-                  where: { $0.id.uuidString == userEntryID }
-              ),
-              userEntry.sendState?.remainsInQueue == true
+        // 守卫落空兜底（2026-12-12 362 复查）：
+        // 条目不在 thread.entries（关系未挂/分页
+        // 外）或 sendState 为 nil（存量无状态）时
+        // 旧口径静默 no-op，状态停 .sending 到落
+        // 定、纸飞机挂满整轮。受理证据已到即按
+        // submission_id 账本反查：账本
+        // idempotencyKey/userEntryID → 全库按条
+        // 目 id/clientMessageID 定位，定位到用户
+        // 条目即清；已送达不动
+        let ledgerEntry = appState.runLedger.entries.first {
+            $0.userEntryID == userEntryID
+                || (submissionID != nil
+                    && $0.idempotencyKey == submissionID)
+        }
+        let resolvedSubmissionID = submissionID
+            ?? ledgerEntry?.idempotencyKey
+        let resolvedEntryID = ledgerEntry?.userEntryID
+            ?? userEntryID
+        var userEntry = thread.entries.first {
+            $0.id.uuidString == resolvedEntryID
+                || (resolvedSubmissionID != nil
+                    && $0.clientMessageID
+                        == resolvedSubmissionID)
+        }
+        if userEntry == nil {
+            let all = (try? modelContext.fetch(
+                FetchDescriptor<ChatEntry>())) ?? []
+            userEntry = all.first {
+                $0.id.uuidString == resolvedEntryID
+                    || (resolvedSubmissionID != nil
+                        && $0.clientMessageID
+                            == resolvedSubmissionID)
+            }
+        }
+        guard let userEntry, userEntry.role == "user",
+              userEntry.sendState != .delivered
         else { return }
+        sendDeliveryStartedAt[userEntry.id] = nil
         // 发送失败机制包（语义 1 双轴）：内部状态落
         // .accepted 而非 .delivered——呈现与 §426 不
         // 变（markSendState 的 accepted 组合同 deliv-

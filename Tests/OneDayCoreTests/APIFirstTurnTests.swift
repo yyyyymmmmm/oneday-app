@@ -27,9 +27,32 @@ final class APIFirstTurnTests: XCTestCase {
                 event: "error",
                 data: #"{"status":404,"upstream":"no session"}"#),
             .failed(message: "API 边首轮失败（HTTP 404）：no session"))
+        // 受理证据帧（2026-12-12 362 复查）：run/
+        // message 已起、reasoning 已到即受理，不
+        // 再 ignored 丢弃等首字
         XCTAssertEqual(
             APIFirstTurnSSE.parse(
                 event: "run.started", data: "{}"),
+            .accepted(reasoning: false))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "message.started", data: "{}"),
+            .accepted(reasoning: false))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "assistant.reasoning", data: "{}"),
+            .accepted(reasoning: true))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "reasoning.delta", data: "{}"),
+            .accepted(reasoning: true))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "tool.started", data: "{}"),
+            .accepted(reasoning: false))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "unknown.frame", data: "{}"),
             .ignored)
         XCTAssertEqual(
             APIFirstTurnSSE.parse(event: "done", data: "{}"),

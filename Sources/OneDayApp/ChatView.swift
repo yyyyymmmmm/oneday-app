@@ -176,7 +176,11 @@ struct ChatView: View {
     /// epoch 自增强制呈现重算，仍未受理才亮标；
     /// 呈现面读 epoch 订阅唤醒
     @State var sendingLabelWakeEpoch = 0
-    @State var sendingLabelWakeTask: Task<Void, Never>?
+    /// 本次投递开始时刻（进入 .sending 时记，条
+    /// 目 id 键）：「发送中」宽限恒按此起算，不
+    /// 按 createdAt——排队/停泊/重发旧条目不许
+    /// 零宽限（2026-12-12 362 复查）。受理即摘
+    @State var sendDeliveryStartedAt: [UUID: Date] = [:]
     /// §451 提交工单：send/重发登记时捕获的出站形
     /// 态（进程重启后无工单的条目由泵按重发口径现
     /// 组，见 rebuiltSubmitJob）
@@ -944,85 +948,6 @@ struct ChatView: View {
     }
 
     var isStreaming: Bool { streamingText != nil }
-
-    /// 助手当前活动状态短语（状态行用）：按优先级判定当前状态，
-    /// 返回人话短语；nil＝空闲或由其他机制（needsApproval）呈现
-    /// 只在本轮真在飞时出词——落定后相位偶发残留
-    /// `.generating` 不得继续顶着「正在回复」
-    var assistantActivityStatus: String? {
-        // 会话级忙碌：其他会话在飞不污染当前会话状态行
-        if let active = activeRunThreadID,
-           active != currentThread?.id {
-            return nil
-        }
-        let inFlight = isDrivingRun
-            || isStreaming
-            || activeRunThreadID == currentThread?.id
-        guard inFlight else { return nil }
-        // 1. 本机已进入生成（思考已起或正文已在流）时，
-        //    活动文案必须反映生成——同步类中间态
-        //    「排队中」这类中间态短语只在还没拿到本轮
-        //    流的那段窗口有效，不许盖住生成态
-        //    （2026-12-04 修：此前粘性短语优先级最高，
-        //    断流对账写进去后一直挂到下一个正文字段）
-        let hasGenerationSignal = reasoningStartedAt != nil
-            || streamingText?.isEmpty == false
-        let isTransientPhrase = {
-            switch appState.liveActivityPhrase {
-            case "排队中",
-                 "处理中", "正在努力工作中":
-                return true
-            default:
-                return false
-            }
-        }()
-        if let phrase = appState.liveActivityPhrase,
-           !(isTransientPhrase && hasGenerationSignal) {
-            return phrase
-        }
-        // 2. 思考中
-        if reasoningStartedAt != nil, case .generating(stopping: false) = runMachine.phase {
-            return "思考中"
-        }
-        // 3. 停止中
-        if case .generating(stopping: true) = runMachine.phase {
-            return "停止中"
-        }
-        // 4. 生成中
-        if case .generating(stopping: false) = runMachine.phase {
-            return streamingText?.isEmpty == false ? "回复中" : "处理中"
-        }
-        // 5. 提交中：生成信号在场恒压过发送中（首
-        // 字/思考已到＝服务端已受理在跑，文案报生
-        // 成不报发送）；无信号时 2 秒宽限内报思考
-        // （HQ awaitingResponse「Thinking…」同口
-        // 径），满宽限仍未受理才亮「发送中」
-        if case .submitting = runMachine.phase {
-            if hasGenerationSignal {
-                return streamingText?.isEmpty == false
-                    ? "回复中" : "思考中"
-            }
-            _ = sendingLabelWakeEpoch
-            let sentAt = activeRunUserEntryID.flatMap { token in
-                currentThread?.entries.first {
-                    $0.id.uuidString == token
-                }?.createdAt
-            } ?? preparingSend?.createdAt
-            if let sentAt,
-               SendingLabelPolicy.showsSendingLabel(
-                   elapsed: Date().timeIntervalSince(sentAt),
-                   hasGenerationSignal: false) {
-                return "发送中"
-            }
-            return "思考中"
-        }
-        // 6. 对账中
-        if case .reconciling = runMachine.phase {
-            return "思考中"
-        }
-        // 7. 空闲（finished或无活动）
-        return nil
-    }
 
     // MARK: - §158 隐藏服务商（§449 迁中枢选择面）
 
@@ -3507,6 +3432,10 @@ struct ChatView: View {
             + "|\(highlighted ? "1" : "0")|\(styleKey)"
             + "|F:\(findHL ?? "-")"
             + "|G:\(gapKind == .group ? "g" : "t")"
+            // 纸飞机回执呈现段（2026-12-12 362 复
+            // 查）：发送状态/宽限唤醒变即重建本行，
+            // 排队→发送中→已送达文案不许被备忘戳冻住
+            + "|P:\(flightMessage == nil ? "-" : "\(entry.sendState?.rawValue ?? "nil")/\(sendingLabelWakeEpoch)")"
         // §374 影子记账（开关开时）：本行验证基入
         // 追踪器账——快照取本趟已验证的 Products
         // （本行只验证一次的穿线纪律不变）、环境
@@ -4842,6 +4771,38 @@ struct ChatView: View {
             || state == .uploading || state == .linking
     }
 
+    /// 共用呈现判定接线（2026-12-12 362 复
+    /// 查）：纸飞机/顶栏/活动行同读 Core
+    /// SendingLabelPolicy.presentationLabel。
+    /// .sending 的 elapsed 按本次投递开始算（无
+    /// 记录＝上进程遗留真投递，按已满宽限报）；
+    /// 其余相位按调用方给的本次上屏/起飞秒数
+    /// 算。生成信号只认属于本条的（在飞轮 user
+    /// 条目＝本条且思考/部件/正文已到），前轮生
+    /// 成不压本条排队文案
+    func sendPresentationLabel(
+        for entry: ChatEntry, phaseElapsed: TimeInterval = 0
+    ) -> String? {
+        _ = sendingLabelWakeEpoch
+        let elapsed: TimeInterval
+        if entry.sendState == .sending {
+            elapsed = sendDeliveryStartedAt[entry.id].map {
+                Date().timeIntervalSince($0)
+            } ?? SendingLabelPolicy.graceSeconds
+        } else {
+            elapsed = phaseElapsed
+        }
+        let generation = activeRunUserEntryID
+            == entry.id.uuidString
+            && (reasoningStartedAt != nil
+                || !liveTurnStore.structureParts.isEmpty
+                || !liveTurnStore.currentText.isEmpty
+                || streamingText?.isEmpty == false)
+        return SendingLabelPolicy.presentationLabel(
+            state: entry.sendState, elapsed: elapsed,
+            hasGenerationSignal: generation)
+    }
+
     static func outboxWaitingStatusText(for state: ChatSendState?) -> String {
         switch state {
         case .uploading: return "正在上传附件"
@@ -5857,7 +5818,18 @@ struct ChatView: View {
             // 经本行构建，不受此摘除影响
             Group {
                 if let flightMessage {
-                    SendFlightBubble(message: flightMessage, confirmed: entry.sendState == .accepted || entry.sendState == .delivered) {
+                    SendFlightBubble(
+                        message: flightMessage,
+                        confirmed: entry.sendState == .accepted
+                            || entry.sendState == .delivered,
+                        presentationLabel: sendPresentationLabel(
+                            for: entry,
+                            phaseElapsed: flightMessage
+                                .launchElapsedSeconds),
+                        onPresentationWake: {
+                            sendingLabelWakeEpoch += 1
+                        }
+                    ) {
                         bubble(entry)
                     }
                 } else {
@@ -6041,12 +6013,8 @@ struct ChatView: View {
         // SendingLabelPolicy）：宽限内活动行不亮
         // 发送中，受理回执先到即全程看不见；满宽
         // 限仍未受理才亮（2.05s 唤醒重算）
-        _ = sendingLabelWakeEpoch
-        let sendingLabelVisible = SendingLabelPolicy
-            .showsSendingLabel(
-                elapsed: Date().timeIntervalSince(
-                    lastUser.createdAt),
-                hasGenerationSignal: false)
+        let sendingLabelVisible =
+            sendPresentationLabel(for: lastUser) == "发送中"
         if lastUser.sendState == .sending {
             return sendingLabelVisible ? .sending : nil
         }

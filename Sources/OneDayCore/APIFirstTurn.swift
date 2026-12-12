@@ -10,6 +10,13 @@ import Foundation
 /// / run.completed|failed / error / done），本文件只做
 /// 纯解析，呈现与账本在 App 层。
 public enum APIFirstTurnEvent: Sendable, Equatable {
+    /// 受理证据帧（2026-12-12 362 复查）：run/
+    /// message 已起或 reasoning 已到＝服务端已
+    /// 受理在跑，即清「发送中」，不等首字——旧
+    /// 口径解析为 .ignored 丢弃，模型思考多久
+    /// 发送中挂多久。reasoning 为真时调用方另
+    /// 置思考起点。
+    case accepted(reasoning: Bool)
     case delta(String)
     case commentary(String)
     case toolProgress(name: String)
@@ -31,6 +38,12 @@ public enum APIFirstTurnSSE {
         let payload = (try? JSONSerialization.jsonObject(
             with: Data(data.utf8))) as? [String: Any] ?? [:]
         switch event {
+        case "run.started", "message.started",
+             "assistant.started":
+            return .accepted(reasoning: false)
+        case "assistant.reasoning", "reasoning.delta",
+             "reasoning.available", "thinking.delta":
+            return .accepted(reasoning: true)
         case "assistant.delta":
             let delta = payload["delta"] as? String ?? ""
             return delta.isEmpty ? .ignored : .delta(delta)
@@ -40,7 +53,7 @@ public enum APIFirstTurnSSE {
         case "tool.started", "tool.completed", "tool.failed",
              "tool.progress":
             let name = payload["tool_name"] as? String ?? ""
-            return name.isEmpty ? .ignored : .toolProgress(name: name)
+            return name.isEmpty ? .accepted(reasoning: false) : .toolProgress(name: name)
         case "assistant.completed":
             return .completed(
                 content: payload["content"] as? String ?? "",

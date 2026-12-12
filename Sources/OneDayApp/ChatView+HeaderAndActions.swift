@@ -302,19 +302,18 @@ extension ChatView {
         // 另加 HQ 两件套宽限（发送慢专题）：上屏满
         // 2 秒仍未受理才亮「发送中」，正常发送回执
         // 先到全程看不见（2.05s 唤醒重算）
-        _ = sendingLabelWakeEpoch
+        // 顶栏与纸飞机同口径（2026-12-12 362 复
+        // 查收窄）：只认真在投递且超本次投递宽限
+        // 的「发送中」；排队/上传/等待连接由活动
+        // 行与纸飞机回执承载，顶栏不冒充发送中，
+        // 生成信号在场亦不报（共用判定内含）
         let submitting = currentThread.map { thread in
             thread.entries.contains { entry in
                 (submitJobs[entry.id] != nil
                     || pumpInFlightEntryIDs.contains(entry.id))
                     && !entry.sendFailed
-                    && entry.sendState != .delivered
-                    && entry.sendState != .accepted
-                    && entry.sendState != .failed
-                    && SendingLabelPolicy.showsSendingLabel(
-                        elapsed: Date().timeIntervalSince(
-                            entry.createdAt),
-                        hasGenerationSignal: false)
+                    && sendPresentationLabel(for: entry)
+                        == "发送中"
             }
         } ?? false
         // 2026-12-12 先生真机返工：活动状态只在思考

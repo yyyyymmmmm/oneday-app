@@ -95,15 +95,45 @@ public enum SendingLabelPolicy {
     /// 强制重算呈现，仍未受理才亮标。
     public static let wakeSeconds: TimeInterval = 2.05
 
-    /// 「发送中」标此刻是否可见。elapsed 为条目
-    /// 自上屏（createdAt）起的秒数；生成信号在
-    /// 场恒不可见（应报思考/回复），宽限未满
-    /// 不可见，满宽限且无生成信号才亮。
+    /// 「发送中」标此刻是否可见。elapsed 为本次
+    /// 投递开始（进入 .sending）起的秒数，恒不
+    /// 按条目 createdAt 起算——排队/停泊/重发的
+    /// 旧条目不许零宽限（2026-12-12 362 复查）；
+    /// 生成信号在场恒不可见（应报思考/回复），
+    /// 宽限未满不可见，满宽限且无生成信号才亮。
     public static func showsSendingLabel(
         elapsed: TimeInterval,
         hasGenerationSignal: Bool
     ) -> Bool {
         !hasGenerationSignal && elapsed >= graceSeconds
+    }
+
+    /// 共用呈现判定（2026-12-12 362 复查，单口
+    /// 径）：纸飞机回执/顶栏/活动行三面同读本函
+    /// 数，不许各写一份。queued 报排队中、
+    /// uploading 报上传中、linking/pending 报等
+    /// 待连接、只有真在投递（.sending）且超宽限
+    /// 才报发送中；已受理/已送达/失败/无状态与
+    /// 本条生成信号在场恒不报（生成归思考行、
+    /// 受理归已送达回执）。elapsed 为当前呈现相
+    /// 位已持续秒数（.sending 按本次投递开始、
+    /// 其余按本次上屏/起飞起算），宽限未满一律
+    /// 不亮，防正常发送闪字。
+    public static func presentationLabel(
+        state: ChatSendState?,
+        elapsed: TimeInterval,
+        hasGenerationSignal: Bool
+    ) -> String? {
+        guard !hasGenerationSignal,
+              elapsed >= graceSeconds else { return nil }
+        switch state {
+        case .queued: return "排队中"
+        case .uploading: return "上传中"
+        case .linking, .pending: return "等待连接"
+        case .sending: return "发送中"
+        case .accepted, .delivered, .failed, .none:
+            return nil
+        }
     }
 }
 

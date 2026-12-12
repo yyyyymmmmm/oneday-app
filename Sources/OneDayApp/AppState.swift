@@ -2016,7 +2016,17 @@ final class AppState {
     func ensureGatewayKeyReadyForSend() async -> String? {
         if let key = apiKey, !key.isEmpty { return key }
         if hasDashboardAuth {
-            _ = await refreshGatewayAPIKeySilentlyIfPossible()
+            // 发送链不串行等钥匙刷新/探钥（2026-12-12
+            // 362 复查）：Dashboard 鉴权本就是发送
+            // 前提（WS 票据/canonical/API 首轮皆不
+            // 认网关钥），旧口径每发 await 静默刷新
+            // （含 /v1/models 探钥网络往返）串在
+            // .sending 内。刷新改后台单飞，不挡投递；
+            // 模型目录/就绪探针面不动
+            Task { @MainActor [weak self] in
+                _ = await self?
+                    .refreshGatewayAPIKeySilentlyIfPossible()
+            }
             gatewayAuthIssueMessage = nil
             return apiKey ?? ""
         }

@@ -40,8 +40,8 @@ final class CapsuleStatus474Tests: XCTestCase {
         // 清扫改钉（2026-11-30 归因亲验）：聊天胶囊随 §434
         // 页头身份区改造迁 ChatView+HeaderAndActions 的
         // headerIdentityHero，入参改名 liveActivityPhrase、
-        // 值改在飞门控 activity（capsuleActivityPhrase ??
-        // assistantActivityStatus，仅本轮在飞时呈现）；胶
+        // 值改在飞门控 activity（仅发送中一词，活
+        // 动状态归思考折叠行）；胶
         // 囊属性同步改名 var liveActivityPhrase: String?；
         // 共同簇改传 appState.capsuleActivityPhrase。第二
         // 行只呈活动短语的 §474 实质不变，字面随之改钉
@@ -62,10 +62,12 @@ final class CapsuleStatus474Tests: XCTestCase {
             headerActions.contains("liveActivityPhrase: activity,"),
             "§474：聊天胶囊第二行应只传活动短语单源（§434 改钉：在飞门控 activity）"
         )
-        XCTAssertTrue(
-            headerActions.contains(
-                "appState.capsuleActivityPhrase ?? assistantActivityStatus"),
-            "§474：聊天胶囊活动短语应由 capsuleActivityPhrase 单读口派生"
+        // 死面整删零残留（2026-12-12 362 复查）：
+        // 旧活动状态计算属性全仓无调用点已删
+        XCTAssertFalse(
+            (mainChat + headerActions).contains(
+                "assistantActivityStatus"),
+            "死面应整删零残留"
         )
         XCTAssertTrue(
             capsule.contains("var liveActivityPhrase: String?"),
