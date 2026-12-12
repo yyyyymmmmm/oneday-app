@@ -367,6 +367,7 @@ final class ChatEngine {
                     // 旧口径在此整线程扫清非发件箱条目
                     // 的账，是死循环的清账入口之一
                     // 受理后消费环由引擎账本自订阅唤醒（互踢整删）
+                    break
                 case .offlineParked:
                     // 重连治本：发送已在调用内等 publish
                     // 至多 60 秒（waitReady），停泊只剩
