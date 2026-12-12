@@ -5,10 +5,38 @@ import hashlib, re
 import argparse, json, os, subprocess, sys, zipfile, zlib
 
 PLUGIN_DIR = "plugin/oneday"
-# The first public v4.2 revision is a merge commit. Path-limited git log
-# simplifies it away, so identify that release by its exact Git tree as well.
-INITIAL_REVISION = "3a6f31d3a901ad35e6307ec4e8e73252a05c3bea"
-INITIAL_TREE = "4af722349f6eea320c776b1575019f6ae361c9a3"
+VERSION_PATTERN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+
+
+def release_version(read_text):
+    """The plugin descriptor owns the release number. Never execute plugin code to inspect a build."""
+    descriptor = read_text(PLUGIN_DIR + "/plugin.yaml")
+    version_lines = [line for line in descriptor.splitlines() if line.startswith("version:")]
+    match = re.fullmatch(r'version: "(' + VERSION_PATTERN + r')"', version_lines[0]) if len(version_lines) == 1 else None
+    if not match or "name: oneday" not in descriptor.splitlines():
+        raise ValueError("plugin.yaml 必须包含唯一的三段式正式版本号与插件标识 oneday")
+    version = match.group(1)
+    expected = f"v{version}"
+    runtime = re.findall(r"(?m)^PLUGIN_VERSION\s*=\s*([^\n]+)$", read_text(PLUGIN_DIR + "/core.py"))
+    if runtime != [f'"{version}"']:
+        raise ValueError("插件运行时版本与 plugin.yaml 不一致")
+    dashboard = json.loads(read_text(PLUGIN_DIR + "/dashboard/manifest.json"))
+    if dashboard.get("name") != "oneday" or dashboard.get("version") != version:
+        raise ValueError("Dashboard 插件标识或版本与 plugin.yaml 不一致")
+    for name in ("README.md", PLUGIN_DIR + "/README.md"):
+        if not read_text(name).split("\n", 1)[0].rstrip().endswith(" " + expected):
+            raise ValueError(f"{name} 标题版本与 plugin.yaml 不一致")
+    latest = next((line for line in read_text("CHANGELOG.md").splitlines() if line.startswith("## ")), "")
+    if not latest.startswith("## " + expected + "（"):
+        raise ValueError("CHANGELOG.md 的最新版本与 plugin.yaml 不一致")
+    examples = re.findall(r"hodie-kit-cn-v[0-9.]+\.zip", read_text("QUICKSTART-新用户5分钟上手.md"))
+    if not examples or set(examples) != {archive_name(version)}:
+        raise ValueError("上手指南的部署包文件名与 plugin.yaml 不一致")
+    return version
+
+
+def archive_name(version):
+    return f"hodie-kit-cn-v{version}.zip"
 
 
 def release_path(rel: Path, plugin: bool) -> bool:
@@ -31,22 +59,15 @@ def checked_plugin(root, sources, manifest, build):
         raise ValueError("无法核对插件源提交，请检查 Git 仓库及本地历史记录")
 
     if build:
-        tree = git("rev-parse", "HEAD:" + PLUGIN_DIR).decode().strip()
-        if tree == INITIAL_TREE:
-            revision = INITIAL_REVISION
-        else:
-            revision = git("log", "-1", "--format=%H", "--", PLUGIN_DIR).decode().strip()
-            # A shallow boundary looks like a root commit even if it only
-            # changed the app. Never promote it to a new source pin by guess.
-            if git("rev-parse", "--is-shallow-repository").strip() == b"true":
-                parents = git("rev-list", "--parents", "-1", revision).split()
-                if len(parents) < 2:
-                    raise ValueError("浅仓未包含插件变更历史，构建前请补全该路径的提交记录")
+        revision = git("log", "-1", "--format=%H", "--", PLUGIN_DIR).decode().strip()
+        # A shallow boundary may only contain the app and release commit.
+        if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+            parents = git("rev-list", "--parents", "-1", revision).split()
+            if len(parents) < 2:
+                raise ValueError("浅仓未包含插件变更历史，构建前请补全该路径的提交记录")
     else:
         plugin = json.loads(manifest.read_text(encoding="utf-8"))["plugin"]
-        if "revision" not in plugin:
-            return None, {}  # Existing, unpinned v4.2 manifests remain readable.
-        revision = plugin["revision"]
+        revision = plugin.get("revision")
     if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision) or revision == "0" * 40:
         raise ValueError("插件 revision 必须是 40 位小写 Git 提交 SHA")
 
@@ -55,10 +76,7 @@ def checked_plugin(root, sources, manifest, build):
         shallow = git("rev-parse", "--is-shallow-repository").strip() == b"true"
         if not shallow:
             raise ValueError(f"找不到插件提交 {revision}")
-        if revision == INITIAL_REVISION:
-            if git("rev-parse", "HEAD:" + PLUGIN_DIR).decode().strip() != INITIAL_TREE:
-                raise ValueError("插件目录与发布基线不一致")
-        elif build:
+        if build:
             raise ValueError("无法核对插件提交，构建前请补全 Git 历史")
         else:
             # CI with fetch-depth: 1 may only know the committed release
@@ -93,7 +111,7 @@ def checked_plugin(root, sources, manifest, build):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--zip", default="Distribution/Hodie/hodie-kit-cn-v4.2.zip")
+    ap.add_argument("--zip", help="默认按 plugin.yaml 的版本推导 Distribution/Hodie 下的文件名")
     ap.add_argument("--src", default="hermes-native-skills-cn")
     ap.add_argument("--crc-only", action="store_true")
     ap.add_argument("--build", action="store_true", help="按源文件重新生成本地 ZIP，再逐项校验")
@@ -134,35 +152,33 @@ def main() -> int:
         raise ValueError("技能目录缺少入口，或仍包含嵌套的 SKILL.md")
     print(f"Skills {len(skills)} (core {len(core)}, library {len(skills) - len(core)})")
 
-    archive = Path(args.zip)
+    version = release_version(read_text)
+    filename = archive_name(version)
+    archive = Path(args.zip) if args.zip else base.parent / "Distribution" / "Hodie" / filename
     manifest = archive.with_name("hodie-kit.json")
-    version = re.search(r'\bv(\d+\.\d+(?:\.\d+)?)\b', read_text("README.md")).group(1)
-    plugin_version = re.search(r'(?m)^version:\s*["\x27]?(\d+\.\d+\.\d+)', read_text("plugin/oneday/plugin.yaml")).group(1)
-    if archive.name != f"hodie-kit-cn-v{version}.zip":
-        raise ValueError("Archive name must match the kit version")
+    if archive.name != filename:
+        raise ValueError(f"压缩包名称必须与 plugin.yaml 一致，应为 {filename}")
     for required in ("install-to-hermes.sh", "plugin/oneday/__init__.py", "standing-context/SYSTEM_PROMPT.md"):
         if not src_files[required].stat().st_size:
             raise ValueError(f"Missing {required}")
     plugin_revision, plugin_files = checked_plugin(base.parent, src_files, manifest, args.build)
     if args.build:
         archive.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(args.zip + ".tmp", "w", compression=zipfile.ZIP_STORED) as out:
+        with zipfile.ZipFile(archive.with_suffix(".zip.tmp"), "w", compression=zipfile.ZIP_STORED) as out:
             for arc, full in sorted(src_files.items()):
                 info = zipfile.ZipInfo(arc)
                 info.create_system = 3
                 info.external_attr = (0o100755 if arc.endswith(".sh") else 0o100644) << 16
                 out.writestr(info, plugin_files[arc] if arc in plugin_files else full.read_bytes())
-        os.replace(args.zip + ".tmp", args.zip)
+        os.replace(archive.with_suffix(".zip.tmp"), archive)
     data = archive.read_bytes()
     if len(data) > 16 * 1024 ** 2:
         raise ValueError("Package exceeds client limit")
     payload = dict(schema=1, product="Hodie", version=version, file=archive.name,
                    size=len(data), sha256=hashlib.sha256(data).hexdigest(),
-                   plugin=dict(id="oneday", version=plugin_version),
+                   plugin=dict(id="oneday", version=version, revision=plugin_revision),
                    skills=len(skills), coreSkills=len(core),
                    scheduledTasks=len(json.loads(read_text("config-templates/cron-presets.json"))["presets"]))
-    if plugin_revision is not None:
-        payload["plugin"]["revision"] = plugin_revision
     if args.build:
         tmp = manifest.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2) + "\n")
@@ -170,7 +186,7 @@ def main() -> int:
     if payload != json.loads(manifest.read_text()):
         raise ValueError("Manifest mismatch")
     print(f"Manifest OK {manifest} {payload['sha256']}")
-    with zipfile.ZipFile(args.zip) as z:
+    with zipfile.ZipFile(archive) as z:
         zip_infos = {i.filename: i for i in z.infolist() if not i.is_dir()}
         if len(zip_infos) != len(z.infolist()):
             raise ValueError("Unexpected or duplicate entries")
@@ -200,7 +216,7 @@ def main() -> int:
             print("  " + f)
         return 1
     mode = "CRC" if args.crc_only else "byte-cmp"
-    print(f"PASS: {total}/{total} files identical between {args.src}/ and {args.zip} ({mode})")
+    print(f"PASS: {total}/{total} files identical between {args.src}/ and {archive} ({mode})")
     return 0
 
 if __name__ == "__main__":

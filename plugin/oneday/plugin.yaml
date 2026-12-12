@@ -1,5 +1,5 @@
 name: oneday
-version: "0.3.0"
+version: "4.3.0"
 description: "有天 · Hodie. App memories, computer inventory, phone actions, files, feed, ideas and push receipts."
 provides_tools:
   - oneday_push_send

@@ -1,8 +1,10 @@
-# 有天 · Hodie 的 Hermes 插件
+# 有天 · Hodie 的 Hermes 插件 v4.3.0
 
-版本为 0.3.0，保留插件 ID `oneday`、路由前缀 `/api/plugins/oneday/`、工具名前缀和原有存储位置。请在有天的「设置 → 部署中心」安装或升级。部署包已包含插件，无需另下插件包。
+部署包和插件使用同一版本号。请在有天的「设置 → 部署中心」核对服务器和当前档案。推荐方案包含插件、常用技能、提示词与模板，定时任务默认不新增。插件 ID `oneday`、路由前缀 `/api/plugins/oneday/`、工具名和已有数据位置保持不变。
 
-在宿主机离线安装时，解压完整部署包，在包根目录执行 `bash install-to-hermes.sh --plugin-only`。可先加 `--dry-run`。安装器按当前 `HERMES_HOME` 备份旧文件、保留未打包的数据，并调用 `hermes plugins enable oneday`。安装后按需重启 Dashboard 和网关，再由部署中心检查。插件不会自行创建或启用定时任务。
+官方部署包包含插件文件及其对应的源码记录。首次在线安装时，Hermes 按发布清单指定的提交获取插件并执行原生安装检查。服务器需要能访问发布源。完成后，部署中心分别检查安装清单、插件服务和工具注册状态。工具待验证时，先在新会话核实需要的工具。
+
+离线安装或手动更新时，请解压完整部署包，在包根目录先执行 `bash install-to-hermes.sh --plugin-only --dry-run` 核对目标，再执行 `bash install-to-hermes.sh --plugin-only`。安装器按 `HERMES_HOME` 备份旧文件、保留额外数据，调用 `hermes plugins enable oneday`。若已有服务仍显示旧版本，请重启相应服务再检查。
 
 ## 核验范围
 

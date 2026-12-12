@@ -82,6 +82,29 @@ if [[ "$PLUGIN_ONLY" == true && ( "$SKILLS_ONLY" == true || "$PLUGIN_MODE" == --
   exit 2
 fi
 
+# Only the complete archive includes the plugin directory. A skills-only checkout
+# may omit it; its title still has to identify the same three-part release.
+KIT_VERSION_LABEL="$(python3 -I -B - "$SCRIPT_DIR" <<'PYEOF'
+from pathlib import Path
+import re, sys
+
+root = Path(sys.argv[1])
+readme, descriptor = root / "README.md", root / "plugin/oneday/plugin.yaml"
+if any(p.is_symlink() for p in (readme, descriptor, descriptor.parent, descriptor.parent.parent)):
+    sys.exit("部署包的版本文件不能使用链接。")
+title = readme.read_text(encoding="utf-8").split("\n", 1)[0]
+match = re.search(r" v([0-9]+\.[0-9]+\.[0-9]+)$", title)
+if not match:
+    sys.exit("无法确认部署包版本，请重新下载。")
+version = match.group(1)
+if descriptor.exists():
+    versions = re.findall(r"(?m)^version: (.*)$", descriptor.read_text(encoding="utf-8"))
+    if versions != [f'"{version}"']:
+        sys.exit("部署包与插件版本不一致，请重新下载。")
+print("v" + version)
+PYEOF
+)"
+
 install_hodie_plugin() {
   python3 -I -B - "$SCRIPT_DIR/plugin/oneday" "$DATA_DIR" "$DRY_RUN" <<'PYEOF'
 from pathlib import Path
@@ -428,7 +451,6 @@ copy_if_missing() {
 
 # ===== 部署指纹标记（与 App 一键部署同格式：.oneday-kit-managed.json）=====
 KIT_MARKER="$DATA_DIR/.oneday-kit-managed.json"
-KIT_VERSION_LABEL="$(grep -m1 -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' "$SCRIPT_DIR/CHANGELOG.md" 2>/dev/null || echo 'v4.1')"
 
 kit_sha256() {
   python3 -I -B -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"

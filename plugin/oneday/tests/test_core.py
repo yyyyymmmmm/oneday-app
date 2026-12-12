@@ -34,7 +34,7 @@ class CoreTest(unittest.TestCase):
     def test_context_operations_bound(self):
         ctx = core.context()
         self.assertEqual(ctx["notFoundSemantics"], "pluginRequired")
-        self.assertEqual(ctx["pluginVersion"], "0.3.0")
+        self.assertEqual(ctx["pluginVersion"], core.PLUGIN_VERSION)
         self.assertEqual(ctx["identifier"], "oneday")
         self.assertEqual(ctx["minAppVersion"], core.MIN_APP_VERSION)
         self.assertEqual(ctx["recommendedAppVersion"],
@@ -43,7 +43,8 @@ class CoreTest(unittest.TestCase):
         self.assertFalse(set(ctx["features"]) & set(ctx["unavailable"]))
         # plugin.yaml / dashboard manifest versions stay in sync with core.
         base = Path(__file__).resolve().parent.parent
-        self.assertIn('version: "0.3.0"', (base / "plugin.yaml").read_text())
+        self.assertRegex(core.PLUGIN_VERSION, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertIn(f'version: "{core.PLUGIN_VERSION}"', (base / "plugin.yaml").read_text().splitlines())
         import json as _json
         manifest = _json.loads((base / "dashboard/manifest.json").read_text())
         self.assertEqual(manifest["version"], core.PLUGIN_VERSION)

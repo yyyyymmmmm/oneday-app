@@ -71,6 +71,14 @@ class InstallerTests(unittest.TestCase):
         (self.src/"core.py").unlink()
         self.install("--plugin-only", fail=True)
 
+    def test_reject_mixed_release_before_writing(self):
+        readme = self.kit / "README.md"
+        readme.write_text("# 有天中文个人部署包 v9999.0.0\n")
+        self.install("--plugin-only", fail=True)
+        self.assertFalse(self.home.exists())
+        self.install("--skills-only", fail=True)
+        self.assertFalse(self.home.exists())
+
     def test_separate_and_combined_skills(self):
         self.install("--skills-only")
         self.assertFalse(self.target.exists())
