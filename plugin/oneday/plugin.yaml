@@ -21,6 +21,7 @@ provides_tools:
   - oneday_memory_delete
   - oneday_idea_save
   - oneday_ideas_list
+  - oneday_idea_manage
   - oneday_files_list
   - oneday_feed_brief_update
 provides_hooks:

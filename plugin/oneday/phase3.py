@@ -2,11 +2,12 @@
 targeted device leases. Stdlib only, documented context only.
 """
 from __future__ import annotations
+from urllib.parse import parse_qsl, urlsplit
 from datetime import datetime
 import json, re, time, uuid
 
 ALLOWED_CARD_KINDS = {"file", "list", "map", "schedule", "letter",
-                      "image_pick", "product", "hotel", "flight"}
+                      "image_pick", "product", "hotel", "flight", "connect", "html", "html_ref"}
 DEVICE_TOOLS = ("location", "calendar", "reminders", "appearance")
 MAX_CARD_BYTES = 64 * 1024
 
@@ -40,6 +41,43 @@ def _unsafe(value):
     return False
 
 
+def _connection_url(raw):
+    if not isinstance(raw, str) or len(raw) > 2048 or "\\" in raw or re.search(r"[\s\x00-\x1f\x7f]", raw):
+        return False
+    try:
+        u = urlsplit(raw)
+        host = u.hostname or ""
+        labels = host.split(".")
+        if (u.scheme != "https" or u.username is not None or u.password is not None
+                or u.port not in (None, 443) or len(host) > 253 or len(labels) < 2
+                or labels[-1] in ("internal", "localhost", "local") or not labels[-1].isalpha()
+                or any(label.startswith("xn--") or not re.fullmatch(
+                    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)):
+            return False
+        return not any(re.search(r"pass(word|wd)?|token|secret|credential|api[_-]?key", k, re.I)
+                       for k, _ in parse_qsl(u.query, keep_blank_values=True)
+                       + parse_qsl(u.fragment, keep_blank_values=True))
+    except ValueError:
+        return False
+
+
+def _validate_preview(kind, data):
+    fields = {"connect": {"service", "permission_summary", "auth_url"},
+              "html": {"html"}, "html_ref": {"delivery_id"}}[kind]
+    if set(data) - {"title"} != fields or not all(isinstance(data[k], str) and data[k].strip() for k in fields):
+        raise ValueError("invalid card fields")
+    if kind == "connect" and (len(data["service"]) > 80 or len(data["permission_summary"]) > 500
+                              or not _connection_url(data["auth_url"])):
+        raise ValueError("invalid service or authorization URL")
+    if kind == "html_ref" and not re.fullmatch("[0-9a-f]{64}", data["delivery_id"]):
+        raise ValueError("html_ref requires a registered HTML delivery sha256")
+    if kind == "html" and re.search(
+            r"<\s*(?:script|form|input|textarea|button|select|iframe|frame|object|embed|base|applet|link)\b"
+            r"|<\s*meta\b[^>]*http-equiv|\bon[a-z]+\s*=|javascript\s*:|\bcontenteditable\b",
+            data["html"], re.I):
+        raise ValueError("only static HTML previews are available")
+
+
 def validate_card(card):
     if not isinstance(card, dict):
         raise ValueError("card must be an object")
@@ -51,6 +89,8 @@ def validate_card(card):
             f"kind {kind!r} is not a static card; interactive choices use clarify")
     if not isinstance(data, dict) or _unsafe(data):
         raise ValueError("card data must be a safe object")
+    if kind in ("html", "connect", "html_ref"):
+        _validate_preview(kind, data)
     if kind == "file":
         # A file card without a resolvable delivery_id
         # renders as generic key/value lines, not a

@@ -329,6 +329,43 @@ def idea_delete(db, iid):
     ensure(db); db.execute("DELETE FROM ideas WHERE id=?", (iid,)); db.commit()
     return {"ok": True}
 
+IDEA_ACTIONS = ("get", "update", "archive", "restore", "done", "delete")
+
+
+def idea_manage(db, args):
+    action, iid = args.get("action"), args.get("id")
+    if action not in IDEA_ACTIONS or type(iid) is not int or not 0 < iid < 2**63:
+        raise ValueError("invalid idea action or id")
+    fields = {k: args[k] for k in ("title", "body", "category") if k in args}
+    if set(args) - {"id", "action", "confirm"} - set(fields) or bool(fields) != (action == "update"):
+        raise ValueError("invalid edit fields")
+    if action != "get" and args.get("confirm") is not True:
+        raise ValueError("explicit user confirmation required")
+    for k, v in fields.items():
+        if not isinstance(v, str) or not v.strip() or len(v) > (32000 if k == "body" else 256):
+            raise ValueError("invalid " + k)
+    ensure(db)
+    record = db.execute("SELECT * FROM ideas WHERE id=?", (iid,)).fetchone()
+    if not record:
+        raise ValueError("idea_not_found")
+    if action == "get":
+        return _idea(record)
+    if action == "delete":
+        with db:
+            deleted = db.execute("DELETE FROM ideas WHERE id=?", (iid,)).rowcount
+            if deleted != 1:
+                raise ValueError("idea_not_found")
+        return {"id": iid, "deleted": True}
+    if action == "restore" and record["expires_at"] is not None and record["expires_at"] < time.time():
+        raise ValueError("idea_expired")
+    if action != "update":
+        fields["status"] = {"archive": "dismissed", "restore": "active", "done": "done"}[action]
+    changed = idea_patch(db, iid, fields)
+    if not changed:
+        raise ValueError("idea_not_found")
+    return changed
+
+
 def idea_run(db, iid):
     ensure(db)
     r = db.execute("SELECT * FROM ideas WHERE id=?", (iid,)).fetchone()

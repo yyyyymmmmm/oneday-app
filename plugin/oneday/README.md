@@ -18,7 +18,7 @@
 | --- | --- |
 | 电脑 | `oneday_computers` 读取当前档案的电脑别名、类型、配置、能力和选择。选中或已配置不代表在线，也不会切换 SSH 或浏览器。操作前核对实际连接的目标。 |
 | 记忆 | `oneday_memory_list`、`oneday_memory_save`、`oneday_memory_delete` 仅管理有天插件条目。删除须指定条目 ID 并确认。原生记忆、工作区笔记各自保留。 |
-| 点子 | `oneday_idea_save` 记录用户明确要求保留的长期点子，`oneday_idea_propose` 生成保留 14 天的建议，`oneday_ideas_list` 查询。 |
+| 点子 | `oneday_idea_save` 记录用户明确要求保留的长期点子，`oneday_idea_propose` 生成保留 14 天的建议，`oneday_ideas_list` 查询。使用 `oneday_idea_manage` 按 id 读取、编辑、归档、恢复、完成或删除。修改和永久删除前要与用户确认。 |
 | 动态文章 | `oneday_feed_manage` 查看和管理当前档案已发布的动态。`oneday_feed_publish` 发布新文章。讨论和执行操作返回 `prompt.submit` 所需数据，另由客户端提交和核实受理结果。 |
 | 动态订阅 | `oneday_feed_brief` 读取选题偏好，`oneday_feed_brief_update` 在用户确认后替换订阅。保存不会触发生成。 |
 | 文件与卡片 | `oneday_files_list` 查询资料库，`oneday_deliver_file` 登记工作区或资料库中的普通交付文件。建议先放到 `workspace/deliverables/`。用返回的 sha256 和文件名调用 `oneday_post_card`，在回复中原样放置返回的 `oneday-card` 围栏。 |

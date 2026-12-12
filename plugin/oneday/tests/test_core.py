@@ -151,7 +151,7 @@ class PluginApiImportTest(unittest.TestCase):
         self.assertEqual(len(routes), 41)
         status = asyncio.run(mod.status())
         self.assertEqual(status["version"], core.PLUGIN_VERSION)
-        self.assertEqual(len(status["tools"]), 21)
+        self.assertEqual(len(status["tools"]), 22)
         self.assertIn("oneday_feed_manage", status["tools"])
         self.assertEqual(status["device_protocol"], 2)
         self.assertIn(("POST", "/computers/ssh-target"), routes)
@@ -256,6 +256,24 @@ class Phase3Test(unittest.TestCase):
         self.addCleanup(self.db.close)
         import phase3
         self.p3 = phase3
+    def test_connection_and_static_preview_contract(self):
+        import phase3
+        def emit(kind, **fields):
+            return phase3.card_fence({"kind": kind, "id": "test", "data": fields})
+        self.assertIn("connect", emit("connect", service="资料", permission_summary="查看",
+                                      auth_url="https://example.com/auth"))
+        self.assertIn("html_ref", emit("html_ref", delivery_id="a" * 64))
+        self.assertIn("<p>", emit("html", html="<p>日程</p>"))
+        for url in ["javascript:alert(1)", "https://example.com@host.cn", "http://example.com",
+                    "https://127.0.0.1", "https://example.org/?access_token=x"]:
+            with self.assertRaises(ValueError):
+                emit("connect", service="资料", permission_summary="查看", auth_url=url)
+        for html in ["<form></form>", "<script>x()</script>", "<p onclick='go()'>", "<iframe>"]:
+            with self.assertRaises(ValueError):
+                emit("html", html=html)
+        with self.assertRaises(ValueError):
+            emit("html_ref", delivery_id="../../test.html")
+
     def test_card_fence_validation(self):
         fence = self.p3.card_fence(
             {"id": "c1", "kind": "file",
@@ -585,7 +603,7 @@ class HodieContracts(unittest.TestCase):
         plugin.register(Ctx())
         declared = set(re.findall(r"- (oneday_\w+)", (base / "plugin.yaml").read_text()))
         self.assertEqual(set(tools), declared)
-        self.assertEqual(len(tools), 21)
+        self.assertEqual(len(tools), 22)
         for name, tool in tools.items():
             self.assertEqual(set(tool["default_platforms"]), {"cli", "desktop", "api_server", "cron"}, name)
         self.assertIn("oneday_post_card", tools)
@@ -602,6 +620,21 @@ class HodieContracts(unittest.TestCase):
         self.assertIsNotNone(call("idea_propose", title="做甜品")["expires_at"])
         self.assertFalse(call("idea_propose", title="做甜品", source="manual")["ok"])
         self.assertEqual(len(call("ideas_list")["ideas"]), 2)
+        def manage(action, **args):
+            return call("idea_manage", action=action, id=idea["id"], **args)
+        self.assertEqual(manage("get")["title"], "写书")
+        for action in ("delete", "archive", "restore", "done"):
+            self.assertFalse(manage(action)["ok"])
+        self.assertFalse(manage("update", title=" ", confirm=True)["ok"])
+        self.assertFalse(manage("get", title="误改")["ok"])
+        self.assertFalse(call("idea_manage", action="get", id=True)["ok"])
+        self.assertEqual(manage("update", body="第一章", confirm=True)["body"], "第一章")
+        self.assertEqual(manage("archive", confirm=True)["status"], "dismissed")
+        self.assertEqual(len(call("ideas_list")["ideas"]), 1)
+        self.assertEqual(manage("restore", confirm=True)["status"], "active")
+        self.assertEqual(manage("done", confirm=True)["status"], "done")
+        self.assertTrue(manage("delete", confirm=True)["deleted"])
+        self.assertFalse(manage("get")["ok"])
         entry = call("memory_save", content="喜欢喝茶")
         self.assertFalse(call("memory_delete", id=entry["id"], confirm=False)["ok"])
         self.assertTrue(call("memory_delete", id=entry["id"], confirm=True)["deleted"])

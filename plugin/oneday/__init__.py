@@ -123,14 +123,22 @@ def _tools():
     yield feed("oneday_feed_brief_update", {"text": STRING, "confirm": CONFIRM}, ["text", "confirm"],
                lambda db, a: feed_ideas.feed_brief_put(db, a["text"]))
     idea = {"title": STRING, "body": STRING, "request_id": STRING}
-    yield _tool("oneday_idea_propose", "Propose a generated idea that expires in 14 days.",
+    yield _tool("oneday_idea_propose", "推荐点子。Propose a generated idea that expires in 14 days.",
                 {**idea, "why": STRING, "category": STRING}, ["title"],
                 lambda db, a: feed_ideas.idea_create(db, {**a, "source": "generated"}))
-    yield _tool("oneday_idea_save", "Save the user's own idea on request, without expiration.",
+    yield _tool("oneday_idea_save", "保存用户自己的点子。Save the user's own idea on request, without expiration.",
                 idea, ["title"], lambda db, a: feed_ideas.idea_create(db, {**a, "source": "manual"}))
-    yield _tool("oneday_ideas_list", "Read saved and suggested ideas. Excludes archived items by default.",
+    yield _tool("oneday_ideas_list", "查看有天点子列表。Read saved and suggested ideas. Excludes archived items by default.",
                 {"include_done": BOOL, "include_archive": BOOL}, [],
                 lambda db, a: feed_ideas.ideas_list(db, **a))
+    yield _tool("oneday_idea_manage",
+                "管理有天点子。查看详情、编辑、归档、恢复、标记完成、删除。"
+                "Use oneday_ideas_list first. Get one id and verify explicit user intent before any change. "
+                "Use archive for a reversible dismissal. Delete permanently only with specific confirmation.",
+                {"id": {"type": "integer", "minimum": 1},
+                 "action": {"type": "string", "enum": list(feed_ideas.IDEA_ACTIONS)},
+                 "title": STRING, "body": STRING, "category": STRING, "confirm": CONFIRM},
+                ["action", "id"], feed_ideas.idea_manage)
     yield _tool("oneday_memory_list", "List Hodie app memories for this profile. Separate from Hermes native memory.",
                 {"target": TARGET}, [], lambda db, a: phase3.memory_list(db, a.get("target")))
     yield _tool("oneday_memory_save", "Save an app memory on request. Supply id only to edit that specific entry. "
@@ -150,7 +158,9 @@ def _tools():
                 lambda db, a: core.deliver_file(db, a["path"], a.get("title")))
     yield _tool("oneday_post_card", "Create a Hodie chat card (聊天卡片、地图导航、清单、商品购物车、酒店、航班、日程、信件、选图、文件). "
                 "Use list.rows for choices, map.places with verified lat/lng, product.items for products or "
-                "product with data.lines for a cart. Never ask for passwords in a card. Return the oneday-card fence "
+                "product with data.lines for a cart. Use connect only for known HTTPS service permissions. "
+                "Use html for static previews or html_ref for registered HTML by SHA256 delivery_id. "
+                "Never ask for passwords in a card. Return the oneday-card fence "
                 "verbatim in the reply. A file needs delivery_id from oneday_deliver_file or oneday_files_list.",
                 {"id": STRING, "kind": {"type": "string", "enum": sorted(phase3.ALLOWED_CARD_KINDS)},
                  "title": STRING, "data": {"type": "object"}},
