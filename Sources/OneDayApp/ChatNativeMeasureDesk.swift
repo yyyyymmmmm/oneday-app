@@ -2,20 +2,12 @@ import Foundation
 import Observation
 import UIKit
 
-/// 量测工单（§331）：主线程组装（facet＋条目快
-/// 照＋环境，全部值），后台队列执行 measure 得
-/// 行高、按 memoKey 回填整行备忘缓存。@unchecked
-/// Sendable 的依据：载荷是组装后不可变的值快照
-/// （与 §251 LayoutAttributedBox 同口径），
-/// measure 只读快照、只写线程安全缓存（NSCache/
-/// ParseMemoBox 家族）与 §251 量测池的每线栈；
-/// 执行者唯一由量测台认领盒保证（§430 包 3：
-/// 队列与 measureNow 任一时刻只一执行者持单），
-/// 闭包本体不被并发重入——背书自此完整
-struct ChatNativeRowMeasureJob: @unchecked Sendable {
+/// 在主线程提取快照，在测量队列只读取可跨线程传递的值。
+/// 闭包必须显式满足 Sendable，避免继承 SwiftUI 主线程隔离。
+struct ChatNativeRowMeasureJob: Sendable {
     let memoKey: String
     let rowKey: String
-    let measure: () -> CGFloat
+    let measure: @Sendable () -> CGFloat
 }
 
 /// 后台量测台（§331，0.50.70 热修题 3 根治）

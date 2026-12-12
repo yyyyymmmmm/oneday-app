@@ -2442,7 +2442,7 @@ final class ChatRootViewController: UIViewController,
         )
     }
 
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self)
         teardownRowHosts()
     }
@@ -4724,7 +4724,7 @@ final class ChatRootViewController: UIViewController,
     private func scheduleSettle(delay: TimeInterval = 0) {
         guard !settleScheduled else { return }
         settleScheduled = true
-        let work = { [weak self] in
+        let work: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             settleScheduled = false
             performSettleBeat()

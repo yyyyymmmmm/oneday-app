@@ -2,6 +2,18 @@ import XCTest
 @testable import OneDayCore
 
 final class CardFenceTests: XCTestCase {
+    func testNativeListReadsBothToolTitlePlacements() throws {
+        let nested = #"{"data":{"items":[{"title":"早餐"},{"title":"散步"}],"title":"有天卡片验收"},"id":"acceptance-checklist","kind":"list"}"#
+        let card = try XCTUnwrap(CardFence.parse(nested))
+        XCTAssertEqual(card.title, "有天卡片验收")
+        let top = try XCTUnwrap(CardFence.makeText(id: "list", kind: "list", title: "标题",
+                                                   data: ["title": "嵌套标题", "items": ["早餐"]]))
+        XCTAssertEqual(CardFence.extract(from: top).cards.first?.title, "标题")
+        let blank = try XCTUnwrap(CardFence.makeText(id: "list", kind: "list", title: "  ",
+                                                     data: ["title": "嵌套标题", "items": ["早餐"]]))
+        XCTAssertEqual(CardFence.extract(from: blank).cards.first?.title, "嵌套标题")
+    }
+
     func testExtractDedupeAndStrip() {
         let fence = """
         ```oneday-card

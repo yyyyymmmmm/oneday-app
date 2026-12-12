@@ -68,10 +68,13 @@ jobs:
 
       - name: Build (no codesign)
         run: |
+          # Xcode 26.6 crashes generating a SwiftUI Bool setter thunk in whole-module
+          # IRGen. Keep Release optimizations and compile files independently.
           xcodebuild build \
             -workspace OneDay.xcworkspace \
             -scheme OneDayApp \
             -configuration Release \
+            SWIFT_COMPILATION_MODE=singlefile \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \

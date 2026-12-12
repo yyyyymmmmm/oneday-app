@@ -145,9 +145,12 @@ public struct CardFence: Equatable, Sendable, Identifiable {
                   withJSONObject: payload,
                   options: [.sortedKeys])
         else { return nil }
+        // The tool also accepts a title in data. Prefer the envelope when both exist.
+        let title = [root["title"], payload["title"]]
+            .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
         return CardFence(
-            id: id, kind: kind,
-            title: root["title"] as? String,
+            id: id, kind: kind, title: title,
             dataJSON: String(decoding: encoded, as: UTF8.self))
     }
 }

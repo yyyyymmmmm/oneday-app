@@ -163,9 +163,9 @@ final class ChatNativeMeasureDeskTests: XCTestCase {
         var value: CGFloat = -1
     }
 
-    private final class LockedCounter {
+    private final class LockedCounter: @unchecked Sendable {
         private let lock = NSLock()
-        private(set) var value = 0
+        private var value = 0
         func increment() {
             lock.lock()
             value += 1
@@ -470,9 +470,9 @@ final class ChatNativeMeasureDeskTests: XCTestCase {
     }
     // MARK: - ④ 台账 190（方向感知／就地量测／积压账）
 
-    private final class LockedRecorder {
+    private final class LockedRecorder: @unchecked Sendable {
         private let lock = NSLock()
-        private(set) var values: [String] = []
+        private var values: [String] = []
         func append(_ value: String) {
             lock.lock()
             values.append(value)

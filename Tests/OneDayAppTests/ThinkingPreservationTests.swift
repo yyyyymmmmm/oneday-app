@@ -289,6 +289,35 @@ final class ThinkingPreservationTests: XCTestCase {
         XCTAssertEqual(SessionHistoryInserter.repairCachedSteers(in: thread, context: context), 0)
     }
 
+    func testBackfillRepairsPinnedProjectionAndDropsPreviouslyVisibleMachineRows() throws {
+        let context = try makeContext()
+        let thread = ChatThread(title: "测试")
+        context.insert(thread)
+        let stored = ChatEntry(role: "user", content: "较长的内部消息", thread: thread)
+        stored.serverRowID = 1
+        let hidden = ChatEntry(role: "user", content: "内部消息", thread: thread)
+        hidden.serverRowID = 2
+        context.insert(stored)
+        context.insert(hidden)
+        try context.save()
+        let data = Data("""
+        [{"id":1,"role":"user","content":"较长的内部消息","display_content":"提问"},
+         {"id":2,"role":"user","content":"内部消息","display_metadata":{"model_only":true}}]
+        """.utf8)
+        let rows = try JSONDecoder().decode([SessionMessage].self, from: data)
+        let visible = SessionHistoryImport.visibleTranscript(rows)
+        let hiddenIDs = SessionHistoryInserter.hiddenRowIDs(messages: rows, visible: visible)
+        var changed = false
+        SessionHistoryInserter.reconcileReactions(
+            items: SessionHistoryImport.richItems(from: visible), entries: thread.entries,
+            didRepairProjection: { changed = true })
+        XCTAssertTrue(changed)
+        XCTAssertEqual(stored.content, "提问")
+        XCTAssertEqual(SessionHistoryInserter.deleteHiddenEntries(hiddenIDs, entries: thread.entries, context: context), 1)
+        try context.save()
+        XCTAssertEqual(thread.entries.map(\.id), [stored.id])
+    }
+
     func testImportedSteerIsNotANewTurnAndPreservesItsWords() throws {
         let context = try makeContext()
         let thread = ChatThread(title: "测试")

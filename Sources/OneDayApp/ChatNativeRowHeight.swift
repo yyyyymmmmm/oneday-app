@@ -733,7 +733,7 @@ struct ChatNativeRowHeightComposer {
     private func makeEntryProductWork(
         snapshot: ChatEntryHeightSnapshot,
         facets: ChatNativeRowFacets
-    ) -> (() -> Void)? {
+    ) -> (@Sendable () -> Void)? {
         let renderedText: String
         let isUser: Bool
         if snapshot.role == "user" {
@@ -854,8 +854,8 @@ struct ChatNativeRowHeightComposer {
         memoKey: String, rowKey: String,
         facets: ChatNativeRowFacets =
             ChatNativeRowFacets(),
-        afterMeasure: (() -> Void)? = nil,
-        core: @escaping (
+        afterMeasure: (@Sendable () -> Void)? = nil,
+        core: @escaping @Sendable (
             ChatNativeRowHeightComposer
         ) -> CGFloat
     ) -> ChatNativeRowMeasureJob {

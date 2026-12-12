@@ -262,7 +262,9 @@ final class HodieConnectedPhoneChecks: XCTestCase {
     @MainActor
     private func tap(_ control: XCUIElement, in app: XCUIApplication) throws {
         try checkNoAlert(app)
-        guard control.waitForExistence(timeout: 10), control.isEnabled, control.isHittable else {
+        let actionable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"), object: control)
+        guard XCTWaiter.wait(for: [actionable], timeout: 10) == .completed else {
             throw PhoneCheckError.controlUnavailable
         }
         control.tap()
@@ -272,8 +274,9 @@ final class HodieConnectedPhoneChecks: XCTestCase {
     @MainActor
     func testDevicePermissionsAppearOnceOnPhone() throws {
         let app = try connectedApp()
-        try tap(app.buttons["drawer.open"].firstMatch, in: app)
-        try tap(app.buttons["设置"].firstMatch, in: app)
+        let settings = app.buttons["设置"].firstMatch
+        if !settings.exists || !settings.isHittable { try tap(app.buttons["drawer.open"].firstMatch, in: app) }
+        try tap(settings, in: app)
         guard app.buttons["关闭设置"].firstMatch.waitForExistence(timeout: 12) else {
             return XCTFail("设置首页未打开。")
         }

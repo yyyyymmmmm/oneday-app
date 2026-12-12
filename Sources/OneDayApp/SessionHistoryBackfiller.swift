@@ -309,7 +309,8 @@ enum SessionHistoryInserter {
     @discardableResult
     static func reconcileReactions(
         items: [SessionHistoryImport.RichItem],
-        entries: [ChatEntry]
+        entries: [ChatEntry],
+        didRepairProjection: () -> Void = {}
     ) -> [Int] {
         // 候选预筛（5b）：指纹含正文全文，旧口径每
         // 页对全表条目逐个算指纹（含正文哈希）。先
@@ -328,8 +329,21 @@ enum SessionHistoryInserter {
             )
         })
         guard !candidateKeys.isEmpty else { return [] }
+        var usersByRow: [Int: SessionHistoryImport.RichItem] = [:]
+        for item in items where item.role == "user" {
+            if let row = item.serverRowID { usersByRow[row] = item }
+        }
         var byFingerprint: [HistoryFingerprint: [ChatEntry]] = [:]
         for entry in entries {
+            // 旧气泡可能保留了更长的模型正文。同一行的展示投影先原位修正，再算指纹。
+            if entry.role == "user", let row = entry.serverRowID, let item = usersByRow[row],
+               (entry.clientMessageID == nil || item.isSteer), !entry.isSystemAnchored,
+               entry.quote == nil, entry.sourceQuote == nil, item.quote == nil, item.sourceQuote == nil,
+               !item.content.isEmpty, entry.content != item.content {
+                entry.content = item.content
+                if item.isSteer { entry.turnPartRole = "steer" }
+                didRepairProjection()
+            }
             let key = CandidateKey(
                 role: entry.role,
                 epochSeconds: Int(
@@ -879,10 +893,13 @@ final class SessionHistoryBackfiller {
             // 写）再落新项——新项落盘自带钉桩/镜像，
             // 不走对账口（防同页内自配）。对账新钉的
             // 行号并入行号集，后续页行号过滤认它
+            var repairedProjection = false
             let newlyPinned = SessionHistoryInserter
                 .reconcileReactions(
-                    items: items, entries: localEntries
+                    items: items, entries: localEntries,
+                    didRepairProjection: { repairedProjection = true }
                 )
+            if repairedProjection { rebuildIndex() }
             knownRowIDs.formUnion(newlyPinned)
             for item in items where item.role == "user" {
                 if let rowID = item.serverRowID,

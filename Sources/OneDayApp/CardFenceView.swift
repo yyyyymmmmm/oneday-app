@@ -66,6 +66,8 @@ nonisolated enum CardFenceLayout {
         return data.keys.sorted().compactMap { key in
             guard !skip.contains(key) else { return nil }
             let value = data[key]
+            if key == "title", let title = value as? String,
+               title.trimmingCharacters(in: .whitespacesAndNewlines) == card.title { return nil }
             if let text = value as? String, !text.isEmpty {
                 return "\(key)：\(text)"
             }
