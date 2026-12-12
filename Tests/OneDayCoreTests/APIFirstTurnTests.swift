@@ -280,4 +280,74 @@ extension APIFirstTurnTests {
             DuplicateSendCleanup.failedIDsToRemove(
                 entries: entries), ["f"])
     }
+
+    /// 先生亲审②：同文不同附件不判双份；同文同附
+    /// 件判；提交 ID 不同（已证两次提交）不判
+    func testDuplicateCleanupRespectsAttachmentsAndSubmission() {
+        func entry(
+            _ id: String, failed: Bool, delivered: Bool,
+            at: Double, sub: String? = nil, fp: String = ""
+        ) -> DuplicateSendCleanup.Entry {
+            .init(id: id, content: "看图", isFailed: failed,
+                  isDelivered: delivered, createdAt: at,
+                  submissionID: sub, attachmentFingerprint: fp)
+        }
+        // 同文、附件不同：失败份保留
+        XCTAssertEqual(
+            DuplicateSendCleanup.failedIDsToRemove(entries: [
+                entry("f", failed: true, delivered: false,
+                      at: 1, fp: "img:10:1:2"),
+                entry("d", failed: false, delivered: true,
+                      at: 2, fp: "img:99:3:4"),
+            ]), [])
+        // 同文同附件：判双份
+        XCTAssertEqual(
+            DuplicateSendCleanup.failedIDsToRemove(entries: [
+                entry("f", failed: true, delivered: false,
+                      at: 1, fp: "img:10:1:2"),
+                entry("d", failed: false, delivered: true,
+                      at: 2, fp: "img:10:1:2"),
+            ]), ["f"])
+        // 提交 ID 不同：不判
+        XCTAssertEqual(
+            DuplicateSendCleanup.failedIDsToRemove(entries: [
+                entry("f", failed: true, delivered: false,
+                      at: 1, sub: "sub-1"),
+                entry("d", failed: false, delivered: true,
+                      at: 2, sub: "sub-2"),
+            ]), [])
+        // 同提交 ID：判
+        XCTAssertEqual(
+            DuplicateSendCleanup.failedIDsToRemove(entries: [
+                entry("f", failed: true, delivered: false,
+                      at: 1, sub: "sub-1"),
+                entry("d", failed: false, delivered: true,
+                      at: 2, sub: "sub-1"),
+            ]), ["f"])
+    }
+
+    /// 先生亲审③：切 B 聊天清理只动 B 条目，
+    /// A 的工单/泵标记原样保留
+    func testHousekeepingScopeKeepsOtherThreadJobs() {
+        let a1 = UUID(), a2 = UUID(), bLive = UUID(), bDone = UUID()
+        let threadB: Set<UUID> = [bLive, bDone]
+        XCTAssertTrue(OutboxHousekeepingScope.keepsJob(
+            entryID: a1, threadEntryIDs: threadB,
+            liveEntryIDs: [bLive]))
+        XCTAssertTrue(OutboxHousekeepingScope.keepsJob(
+            entryID: bLive, threadEntryIDs: threadB,
+            liveEntryIDs: [bLive]))
+        XCTAssertFalse(OutboxHousekeepingScope.keepsJob(
+            entryID: bDone, threadEntryIDs: threadB,
+            liveEntryIDs: [bLive]))
+        XCTAssertEqual(
+            OutboxHousekeepingScope.stalePumpMarks(
+                threadEntryIDs: threadB,
+                pumpLiveIDs: [bLive]),
+            [bDone])
+        XCTAssertFalse(
+            OutboxHousekeepingScope.stalePumpMarks(
+                threadEntryIDs: threadB,
+                pumpLiveIDs: [bLive]).contains(a2))
+    }
 }

@@ -248,7 +248,10 @@ public enum APIFirstTurnReconcile {
 /// 失败用户条目与一条已送达用户条目同文、且送达
 /// 条目不早于失败条目——失败份是双投残留，删失败
 /// 份留送达份；无送达同文者不动（真失败保留重发
-/// 入口）。纯判定，删除落账在 App 层。
+/// 入口）。判重加围栏（先生亲审②）：附件指纹不同
+/// 不判双份（同文不同附件是两条真消息）；两边都
+/// 有提交 ID 且不同亦不判（已证两次提交）。纯判
+/// 定，删除落账在 App 层。
 public enum DuplicateSendCleanup {
     public struct Entry: Equatable, Sendable {
         public let id: String
@@ -256,15 +259,21 @@ public enum DuplicateSendCleanup {
         public let isFailed: Bool
         public let isDelivered: Bool
         public let createdAt: Double
+        public let submissionID: String?
+        public let attachmentFingerprint: String
         public init(
             id: String, content: String, isFailed: Bool,
-            isDelivered: Bool, createdAt: Double
+            isDelivered: Bool, createdAt: Double,
+            submissionID: String? = nil,
+            attachmentFingerprint: String = ""
         ) {
             self.id = id
             self.content = content
             self.isFailed = isFailed
             self.isDelivered = isDelivered
             self.createdAt = createdAt
+            self.submissionID = submissionID
+            self.attachmentFingerprint = attachmentFingerprint
         }
     }
 
@@ -273,12 +282,48 @@ public enum DuplicateSendCleanup {
     ) -> [String] {
         entries.compactMap { entry in
             guard entry.isFailed else { return nil }
-            let hasDeliveredTwin = entries.contains {
-                $0.id != entry.id && $0.isDelivered
-                    && $0.content == entry.content
-                    && $0.createdAt >= entry.createdAt
+            let hasDeliveredTwin = entries.contains { twin in
+                guard twin.id != entry.id, twin.isDelivered,
+                      twin.content == entry.content,
+                      twin.createdAt >= entry.createdAt,
+                      twin.attachmentFingerprint
+                          == entry.attachmentFingerprint
+                else { return false }
+                if let mine = entry.submissionID,
+                   let theirs = twin.submissionID,
+                   mine != theirs {
+                    return false
+                }
+                return true
             }
             return hasDeliveredTwin ? entry.id : nil
         }
+    }
+}
+
+/// 发件箱记账卫生清理范围（2026-12-12 先生亲审
+/// ③）：工单/泵标记是全局账，housekeeping 只许清
+/// 本会话条目——他会话条目不在本会话名单里≠已终
+/// 局，切聊天不许误标他会话上传停止。纯判定，
+/// 落账在 App 层。
+public enum OutboxHousekeepingScope {
+    /// 工单保留判定：他会话工单恒保留；本会话工单
+    /// 只留仍在飞（live）者
+    public static func keepsJob(
+        entryID: UUID,
+        threadEntryIDs: Set<UUID>,
+        liveEntryIDs: Set<UUID>
+    ) -> Bool {
+        !threadEntryIDs.contains(entryID)
+            || liveEntryIDs.contains(entryID)
+    }
+
+    /// 泵标记待摘集：本会话内已不在飞的标记；
+    /// 他会话标记不在此集
+    public static func stalePumpMarks(
+        threadEntryIDs: Set<UUID>,
+        pumpLiveIDs: Set<UUID>
+    ) -> Set<UUID> {
+        threadEntryIDs.subtracting(pumpLiveIDs)
     }
 }

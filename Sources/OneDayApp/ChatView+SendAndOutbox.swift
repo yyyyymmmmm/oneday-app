@@ -975,7 +975,6 @@ extension ChatView {
                 + "submission=\(submissionID)")
         liveTurnStore = ChatLiveTurnStore()
         resetStreamPresentation()
-        streamingText = ""
         activeRunUserEntryID = userEntry.id.uuidString
         activeRunThreadID = thread.id
         appState.markThreadRunning(thread.id)
@@ -1742,7 +1741,6 @@ extension ChatView {
                 drivingRunToken = nil
                 activeRunUserEntryID = nil
                 activeRunThreadID = nil
-                streamingText = nil
                 handoffActiveRunToBackground(previousThreadID: activeID)
                 // 切走时清掉旧会话审批/澄清，避免挡住新会话发送
                 activeRunClarify = nil
@@ -1891,10 +1889,8 @@ extension ChatView {
             }
             liveTurnStore.restore(restored, now: Self.liveNow)
             flushStreamPublish()
-            streamingText = ""
-        } else {
-            streamingText = ""
-        }
+            } else {
+            }
         // §385（总表 163）：续接在跑的一轮同起实时
         // 活动，落定即收。置位即挂 defer 统一复位：
         // 旧口径两条 early return（取消/线程不符、
@@ -2065,14 +2061,32 @@ extension ChatView {
     /// 位与死循环的一环；清账点全集只剩三处：落
     /// 定成功（applySettledTurn 按条）、用户撤
     /// 回、编辑重投
+    /// 附件指纹（先生亲审②判重）：远端文件/图片路
+    /// 径＋本地图片字节数与首尾字节——同文不同附
+    /// 件指纹必不同，不许判双份误删；无附件恒空串
+    static func attachmentFingerprint(
+        of entry: ChatEntry
+    ) -> String {
+        var parts = entry.remoteFilePaths.sorted()
+            + entry.remoteImagePaths.sorted()
+        for data in entry.allImageDatas {
+            parts.append(
+                "img:\(data.count):\(data.first ?? 0):\(data.last ?? 0)")
+        }
+        return parts.joined(separator: "|")
+    }
+
     func outboxHousekeeping(in thread: ChatThread) {
-        let validIDs = Set(
-            threads.flatMap {
-                $0.entries.map { $0.id.uuidString }
-            }
-        )
-        appState.outboxRetry.prune(validEntryIDs: validIDs)
-        FirstTurnOwedStore.prune(validEntryIDs: validIDs)
+        // 归属核对（先生亲审②）：validIDs 取本地库
+        // 全量条目，不拿最近 200 会话名单清全局账
+        // ——不在名单≠条目已删，旧会话/别账号残账
+        // 不许误删；fetch 失败整趟不清账
+        if let all = try? modelContext.fetch(
+            FetchDescriptor<ChatEntry>()) {
+            let validIDs = Set(all.map { $0.id.uuidString })
+            appState.outboxRetry.prune(validEntryIDs: validIDs)
+            FirstTurnOwedStore.prune(validEntryIDs: validIDs)
+        }
         // 旧工单/旧泵标记清理（发送中残留治本）：
         // 条目已送达/已失败/已不存在的工单与泵标记
         // 当场摘除，头部发送中只认真在飞
@@ -2085,8 +2099,17 @@ extension ChatView {
             else { return nil }
             return entry.id
         })
+        // 按会话清理（先生亲审③）：工单/泵标记是全
+        // 局账，只摘本会话已终局条目；他会话工单不
+        // 在本会话名单里≠已终局，切 B 聊天不许把 A
+        // 的上传工单标停。判定单源 Core
+        // OutboxHousekeepingScope
+        let threadEntryIDs = Set(thread.entries.map(\.id))
         submitJobs = submitJobs.filter {
-            liveEntryIDs.contains($0.key)
+            OutboxHousekeepingScope.keepsJob(
+                entryID: $0.key,
+                threadEntryIDs: threadEntryIDs,
+                liveEntryIDs: liveEntryIDs)
         }
         // 泵标记只摘已终局/已消失条目（accepted 在飞
         // 收尾不摘，防提交段守卫误判停止）
@@ -2098,7 +2121,10 @@ extension ChatView {
             else { return nil }
             return entry.id
         })
-        pumpInFlightEntryIDs.formIntersection(pumpLiveIDs)
+        pumpInFlightEntryIDs.subtract(
+            OutboxHousekeepingScope.stalePumpMarks(
+                threadEntryIDs: threadEntryIDs,
+                pumpLiveIDs: pumpLiveIDs))
         // 存量双份清理（2026-12-12）：失败份与已送
         // 达同文份并排＝双投残留，删失败份留送达
         // 份；判定单源 DuplicateSendCleanup
@@ -2111,7 +2137,10 @@ extension ChatView {
                     isFailed: $0.sendFailed,
                     isDelivered: $0.sendState == .delivered
                         || $0.serverRowID != nil,
-                    createdAt: $0.createdAt.timeIntervalSince1970)
+                    createdAt: $0.createdAt.timeIntervalSince1970,
+                    submissionID: $0.clientMessageID,
+                    attachmentFingerprint:
+                        Self.attachmentFingerprint(of: $0))
             }))
         if !removeIDs.isEmpty {
             for entry in userEntries
@@ -2440,7 +2469,6 @@ extension ChatView {
         else { return }
         // 演示流本地直演（无服务端）：逐字入直播部件后落定条目
         liveTurnStore = ChatLiveTurnStore()
-        streamingText = ""
         isDrivingRun = true
         defer { isDrivingRun = false }
         let ticker = startPublishTicker()
@@ -4041,7 +4069,6 @@ extension ChatView {
         // ——发布态同点整清，直播行随占位条件消
         // 失、落定条目同键接位
         resetStreamPresentation()
-        streamingText = nil
         reasoningStartedAt = nil
         sendTask = nil
         let finishedThreadID = activeRunThreadID
@@ -4080,8 +4107,13 @@ extension ChatView {
         else { return }
         Haptics.impact(.light)
         let targetThreadID = activeRunThreadID ?? currentThreadID
-        let partialContent = (streamingText ?? "")
+        // 半截取真直播数据（先生亲审④）：部件数组是
+        // 正文真值，停止当刻整段捕获＋轮身份（owner
+        // 用户条目），确认结束后原位落盘保留已见字
+        let partialContent = liveTurnStore.mergedFullText
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let partialOwnerID = activeRunUserEntryID
+            .flatMap(UUID.init(uuidString:))
         runMachine.apply(.stopRequested)
         var stopEntry: RunLedgerEntry?
         if let threadID = targetThreadID,
@@ -4162,25 +4194,52 @@ extension ChatView {
                 submitPumpThreads.remove(threadID)
                 submitPumpGenerations[threadID] = nil
                 submitPumpRecheckThreads.remove(threadID)
-                if !partialContent.isEmpty,
-                   let thread = currentThread,
-                   thread.id == threadID {
-                    let lastAssistant = thread.sortedEntries.last(
-                        where: { $0.role == "assistant"
-                            && $0.toolCard == nil })
-                    if lastAssistant?.content
-                        .trimmingCharacters(
-                            in: .whitespacesAndNewlines)
-                        != partialContent {
-                        modelContext.insert(ChatEntry(
-                            role: "assistant",
-                            content: partialContent,
-                            thread: thread))
-                        try? modelContext.save()
-                    }
-                }
                 finishRunPresentation(
                     failed: false, cancelled: true)
+            }
+            // 半截原位保留（不依赖账本还在不在、用户
+            // 切没切走）：本轮 partial 落盘行在场则晋
+            // 升为正式行（partialAnswer→answer、其余
+            // partialText→narration，轮身份不变）；无
+            // partial 行且同轮同文未落盘才补插捕获的
+            // 直播半截。消费环已落定同文时不重复插
+            if let threadID = targetThreadID,
+               let thread = threads.first(
+                   where: { $0.id == threadID })
+                   ?? (currentThread?.id == threadID
+                       ? currentThread : nil) {
+                let partials = thread.entries.filter {
+                    livePartialEntryIDs.contains($0.id)
+                        && (partialOwnerID == nil
+                            || $0.turnOwnerID == partialOwnerID)
+                }
+                if !partials.isEmpty {
+                    for row in partials {
+                        if row.turnPartRole == "partialAnswer" {
+                            row.turnPartRole = "answer"
+                        } else if row.turnPartRole == "partialText" {
+                            row.turnPartRole = "narration"
+                        }
+                    }
+                    livePartialEntryIDs = []
+                    try? modelContext.save()
+                } else if !partialContent.isEmpty,
+                          !thread.entries.contains(where: {
+                              $0.role == "assistant"
+                                  && $0.turnOwnerID == partialOwnerID
+                                  && $0.content.trimmingCharacters(
+                                      in: .whitespacesAndNewlines)
+                                      == partialContent
+                          }) {
+                    let stopped = ChatEntry(
+                        role: "assistant",
+                        content: partialContent,
+                        thread: thread)
+                    stopped.turnOwnerID = partialOwnerID
+                    stopped.turnPartRole = "answer"
+                    modelContext.insert(stopped)
+                    try? modelContext.save()
+                }
             }
             showNotice(L10n.string("已停止生成"), tier: .brief)
         }
@@ -4318,8 +4377,7 @@ extension ChatView {
             drivingRunToken = nil
             activeRunUserEntryID = nil
             activeRunThreadID = nil
-            streamingText = nil
-            handoffActiveRunToBackground(previousThreadID: activeID)
+                handoffActiveRunToBackground(previousThreadID: activeID)
             activeRunClarify = nil
             appState.liveActivityPhrase = nil
         }

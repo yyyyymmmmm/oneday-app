@@ -135,12 +135,6 @@ struct ChatView: View {
     /// 链接预览提供者（按 iMessage 通行做法）：检出输入文本
     /// 中第一个 URL、异步获取元数据、会话级缓存
     @State var linkPreviewProvider = LinkPreviewProvider()
-    /// 在飞旗（§409 步 A 语义收口）：非 nil＝本轮
-    /// 生成在飞、nil＝不在飞——只承载生命周期，
-    /// 不再承载正文快照（生成期呈现只有 §407 占位
-    /// 行；正文/思考全文只在部件数组与思考累积器里
-    /// 累积，落盘与落定兜底直读、不经视图状态）
-    @State var streamingText: String?
     /// 本轮首个思考增量的到达时刻（0.5.1）：落盘
     /// reasoningSeconds 的计时起点（直播思考块已
     /// 随 §409 步 A 退役，呈现侧无读者，计时口径
@@ -950,7 +944,14 @@ struct ChatView: View {
         return SideChatClassifier.zone(localThreadID: thread.id, mainThreadID: mainID) == .main
     }
 
-    var isStreaming: Bool { streamingText != nil }
+    /// 在飞判定单源（2026-12-12 先生亲审④）：
+    /// 旧在飞文本变量只赋空/nil 却被停止路径当半截
+    /// 正文读、已见字消失，整删；在飞只认轮身份
+    /// （activeRunThreadID）与驱动旗（isDrivingRun，
+    /// 演示流/消费环），正文真值在 liveTurnStore
+    var isStreaming: Bool {
+        activeRunThreadID != nil || isDrivingRun
+    }
 
     // MARK: - §158 隐藏服务商（§449 迁中枢选择面）
 
@@ -1096,12 +1097,17 @@ struct ChatView: View {
         }
         // §237 P1：待发暂存清扫——条目已删除的暂存目
         // 录随聊天页首启清掉，防只进不出积压；仍在
-        // 的条目（含失败/待发待重发）一律保留
+        // 的条目（含失败/待发待重发）一律保留。归属
+        // 核对（2026-12-12 先生亲审②）：validIDs 必须
+        // 是本地库全量条目——threads 是最近 200 会话
+        // 名单，拿它清共享暂存目录会误删旧会话/别账
+        // 号条目的暂存；不在名单≠可删。全量取不到
+        // （fetch 失败）整趟不清，保数据优先
         .task {
-            let validIDs = Set(
-                threads.flatMap { $0.entries }.map(\.id)
-            )
-            try? stagedSendStore.prune(keeping: validIDs)
+            guard let all = try? modelContext.fetch(
+                FetchDescriptor<ChatEntry>()) else { return }
+            try? stagedSendStore.prune(
+                keeping: Set(all.map(\.id)))
         }
         // 身份名全局解析（0.6.1）：聊天页是默认格、首
         // 先出现，在此触发一次（AppState 内幂等）；胶
@@ -4817,8 +4823,7 @@ struct ChatView: View {
             == entry.id.uuidString
             && (reasoningStartedAt != nil
                 || !liveTurnStore.structureParts.isEmpty
-                || !liveTurnStore.currentText.isEmpty
-                || streamingText?.isEmpty == false)
+                || !liveTurnStore.currentText.isEmpty)
         return SendingLabelPolicy.presentationLabel(
             state: entry.sendState, elapsed: elapsed,
             hasGenerationSignal: generation)
@@ -8153,11 +8158,12 @@ struct ChatView: View {
     /// 一律静默——用户无事可做就不占发送区上方。
     /// 状态机与后台重试逻辑不动；设置页「主线会话」
     /// 仍可查详细同步事实。
-    /// stagedSends 排队呈现（一期第 6 条，学 bighelp）：
-    /// WS 同步未就绪时发件箱排队条目在底部显示
-    /// Sending…；25 秒宽限内就绪由提交泵按序 drain，
-    /// 超时整批退回输入框（持久化用现发件箱，退回走
-    /// 既有撤回删条口，不丢字）。
+    /// stagedSends 排队呈现：WS 同步未就绪时发件箱
+    /// 排队/停泊条目在底部常驻呈现。断线只停泊不撤
+    /// 回（2026-12-12 先生亲审①）：整条＋附件原位
+    /// 保留、恢复后提交泵按序续投；旧「25 秒整批
+    /// 撤回拼回输入框」整删——撤回清附件载荷、拼回
+    /// 只剩正文，是误删面。
     @ViewBuilder
     var stagedSendsBar: some View {
         if let thread = currentThread,
@@ -8168,7 +8174,6 @@ struct ChatView: View {
             // 离线停泊（.pending，自动重试中）同样常驻
             // 呈现：只弹首投文案会让长期停泊看起来像
             // 无限转圈无报错（2026-12-12 真机故障）。
-            // 25 秒退回输入框仍只认 .queued（下方）。
             let parked = thread.sortedEntries.filter {
                 $0.sendState == .pending
             }
@@ -8193,42 +8198,6 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, OneDayMetrics.pageGutter)
                 .transition(.opacity)
-                .task(id: queued.map(\.id)) {
-                    let entries = queued.map {
-                        GatewayStagedPolicy.Entry(
-                            id: $0.id.uuidString,
-                            text: $0.content,
-                            stagedAt: $0.createdAt
-                        )
-                    }
-                    // 等到宽限到期再判定（就绪则条目先被
-                    // drain 摘走，本 task 随 id 集变化重跑）
-                    if let oldest = entries.map(\.stagedAt).min() {
-                        let wait = GatewayStagedPolicy.graceSeconds
-                            - Date().timeIntervalSince(oldest)
-                        if wait > 0 {
-                            try? await Task.sleep(for: .seconds(wait))
-                        }
-                    }
-                    guard !Task.isCancelled,
-                          !appState.gatewaySync.isReady,
-                          case .returnToComposer(let ids, let text) =
-                              GatewayStagedPolicy.evaluate(
-                                  entries: entries,
-                                  ready: false,
-                                  now: Date()
-                              )
-                    else { return }
-                    let idSet = Set(ids)
-                    for entry in thread.sortedEntries
-                    where idSet.contains(entry.id.uuidString)
-                        && entry.sendState == .queued {
-                        forceCancelOutboxEntry(entry, announce: false)
-                    }
-                    composerStore.text = composerStore.text.isEmpty
-                        ? text
-                        : text + "\n\n" + composerStore.text
-                }
             }
         }
     }

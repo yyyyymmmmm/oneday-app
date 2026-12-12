@@ -137,7 +137,7 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
     /// 占位行在飞判定与落定清旗同源：nativeRows 的
     /// 在飞判定读 sendTask/activeRunThreadID；落定
     /// 收尾（finishRunPresentation）清 activeRun-
-    /// ThreadID 与 streamingText——占位消失与落定
+    /// ThreadID——占位消失与落定
     /// 条目入列在同一收尾拍内、无帧共存
     func testA2PlaceholderPresenceAndSettleShareInFlightFlag() throws {
         // #37 模块化拆分后 ChatView 分布在多个文件，合并读取
@@ -162,9 +162,9 @@ final class ChatSimplifiedModelPinTests: XCTestCase {
             from: "func finishRunPresentation",
             to: "func requestRunStop"
         )
-        XCTAssertTrue(
-            finish.contains("streamingText = nil"),
-            "落定收尾未清在飞旗 streamingText"
+        XCTAssertFalse(
+            chatView.contains("streamingText"),
+            "旧 streamingText 变量复活（先生亲审④整删）"
         )
         XCTAssertTrue(
             finish.contains("activeRunThreadID = nil"),
