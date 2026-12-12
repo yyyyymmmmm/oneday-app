@@ -110,7 +110,7 @@ final class CanonicalChatCoreTests: XCTestCase {
         let delta = parse("message.delta", ["text": "hi"])
         XCTAssertEqual(delta?.admissionID, "a1")
         XCTAssertEqual(delta?.generation, 2)
-        XCTAssertEqual(delta?.segment, .messageDelta("hi"))
+        XCTAssertEqual(delta?.envelope?.event, .contentDelta("hi"))
         XCTAssertEqual(
             parse("message.delta", ["text": NSNull()])?
                 .envelope?.event,

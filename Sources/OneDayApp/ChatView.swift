@@ -4384,9 +4384,7 @@ struct ChatView: View {
                 }
                 guard texts.count == visibleIDs.count else { continue }
                 let text = texts.filter { !$0.isEmpty }
-                    .joined(separator: "
-
-")
+                    .joined(separator: "\n\n")
                 let isOpen = visibleIDs.contains {
                     partByID[$0]?.isOpen == true
                 }
