@@ -76,6 +76,17 @@ final class GatewaySyncClient {
         var queueHeld: Bool
         var pending: [CanonicalPendingAdmission] = []
         var lastSequence: Int?
+        func pendingAdmission(
+            admissionID: String?, submissionID: String?
+        ) -> CanonicalPendingAdmission? {
+            if let admissionID,
+               let hit = pending.first(
+                   where: { $0.admissionID == admissionID }) {
+                return hit
+            }
+            guard let submissionID else { return nil }
+            return pending.first { $0.submissionID == submissionID }
+        }
     }
     private var attached: [String: AttachedSession] = [:]
     private var eventBuffer: [CanonicalLiveEvent] = []
