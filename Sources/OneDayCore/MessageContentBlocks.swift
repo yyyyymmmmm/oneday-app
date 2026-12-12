@@ -13,10 +13,9 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
     /// 服务端文件部件（文件发送，2026-12-06）：与
     /// text/image 同级的引用块，不进消息正文
     case file(FilePart)
-    case vaultRequest(id: String, summary: String?)
 
     private enum CodingKeys: String, CodingKey {
-        case type, text, id, target, path, summary
+        case type, text, id, target, path
         case fileID = "file_id"
         case fileName = "file_name"
         case fileSize = "file_size"
@@ -46,11 +45,6 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
             let part = (try? FilePart(from: decoder))
                 ?? FilePart(fileID: "", fileName: "")
             self = .file(part)
-        case "vault_request", "vreq":
-            self = .vaultRequest(
-                id: try container.decode(String.self, forKey: .id),
-                summary: try container.decodeIfPresent(String.self, forKey: .summary)
-            )
         default:
             let fallback = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
             self = .text(fallback)
@@ -81,10 +75,6 @@ public enum MessageContentBlock: Codable, Equatable, Sendable {
             try container.encodeIfPresent(part.sha256, forKey: .sha256)
             try container.encodeIfPresent(part.downloadURL?.absoluteString, forKey: .downloadURL)
             if part.isCatalogFile { try container.encode(true, forKey: .catalogFile) }
-        case .vaultRequest(let id, let summary):
-            try container.encode("vault_request", forKey: .type)
-            try container.encode(id, forKey: .id)
-            try container.encodeIfPresent(summary, forKey: .summary)
         }
     }
 }
@@ -123,10 +113,6 @@ public struct MessageContentEnvelope: Codable, Equatable, Sendable {
 public enum MessageBlockCodec {
     private static let deliverRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"\[\[deliver:(dlv_[0-9a-f]{20})\]\]"#,
-        options: []
-    )
-    private static let vaultReqRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"\[\[vreq:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]"#,
         options: []
     )
 
@@ -170,7 +156,7 @@ public enum MessageBlockCodec {
             return envelope.contentBlocks
         }
 
-        // 2. 兼容解析器：剥离云电脑标记、文件交付标记、凭据请求标记与 MEDIA 行
+        // 2. 兼容解析器：剥离云电脑标记、文件交付标记与 MEDIA 行
         var working = raw
         var blocks: [MessageContentBlock] = []
 
@@ -184,22 +170,6 @@ public enum MessageBlockCodec {
             for match in matches.reversed() {
                 if match.numberOfRanges >= 2 {
                     deliveredIDs.append(ns.substring(with: match.range(at: 1)))
-                }
-                working = (working as NSString).replacingCharacters(in: match.range, with: "")
-            }
-        }
-
-        var vaultReqs: [(id: String, summary: String?)] = []
-        if let regex = vaultReqRegex {
-            let ns = working as NSString
-            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
-            for match in matches.reversed() {
-                if match.numberOfRanges >= 2 {
-                    let id = ns.substring(with: match.range(at: 1))
-                    let summary: String? = (match.numberOfRanges >= 3 && match.range(at: 2).location != NSNotFound)
-                        ? ns.substring(with: match.range(at: 2))
-                        : nil
-                    vaultReqs.append((id: id, summary: summary))
                 }
                 working = (working as NSString).replacingCharacters(in: match.range, with: "")
             }
@@ -234,9 +204,6 @@ public enum MessageBlockCodec {
         }
         for path in mediaPaths {
             blocks.append(.media(path: path))
-        }
-        for req in vaultReqs.reversed() {
-            blocks.append(.vaultRequest(id: req.id, summary: req.summary))
         }
         return blocks
     }

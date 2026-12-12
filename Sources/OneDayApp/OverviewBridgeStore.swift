@@ -1,6 +1,121 @@
 import Foundation
 import OneDayCore
 
+/// 版本状态属于当前账号，独立于服务器通知账本。只保留每类当前有效的一条，
+/// 删除后仍记住提示过的版本，不发送已读回执、系统推送或安装请求。
+struct ServerUpdateInbox: Codable, Equatable {
+    private enum Kind: String {
+        case hermes = "hermes_update_available"
+        case installed = "hermes_updated"
+        case deployment = "hodie_update_available"
+    }
+
+    private(set) var version: String?
+    private(set) var items: [OverviewNotification] = []
+    private var notified: [String: String] = [:]
+    private var lastCheck: Date?
+    private var lastPluginCheck: Date?
+    private var pluginTarget: String?
+
+    static func storageKey(_ account: String) -> String {
+        ScopedUserDefaults.scopePrefix(forHash: account) + "inbox.versions.v1"
+    }
+
+    static func load(_ account: String, defaults: UserDefaults = .standard) -> Self {
+        guard let bytes = defaults.data(forKey: storageKey(account)),
+              let value = try? JSONDecoder().decode(Self.self, from: bytes) else { return Self() }
+        return value
+    }
+
+    func save(_ account: String, defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.storageKey(account)) }
+    }
+
+    static func isLocal(_ id: String) -> Bool { id.hasPrefix("local.version.") }
+
+    func route(_ id: String) -> SettingsRoute? {
+        guard let item = items.first(where: { $0.id == id }) else { return nil }
+        return item.kind == Kind.deployment.rawValue ? .quickDeploy : .serverDetail
+    }
+
+    mutating func read(_ ids: Set<String>) {
+        for index in items.indices where ids.contains(items[index].id) { items[index].read = true }
+    }
+
+    mutating func remove(_ ids: Set<String>) { items.removeAll { ids.contains($0.id) } }
+
+    private mutating func record(_ kind: Kind, key: String, title: String, body: String, now: Date) {
+        let id = "local.version.\(kind.rawValue).\(key)"
+        guard notified[kind.rawValue] != id else { return }
+        notified[kind.rawValue] = id
+        items.removeAll { $0.kind == kind.rawValue }
+        items.append(OverviewNotification(id: id, kind: kind.rawValue, title: title, body: body,
+                                          createdAt: ISO8601DateFormatter().string(from: now), read: false))
+    }
+
+    private static func clean(_ value: String?) -> String? {
+        guard var text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.utf8.count <= 64 else { return nil }
+        if text.hasPrefix("v") || text.hasPrefix("V") { text.removeFirst() }
+        guard text.first?.isNumber == true,
+              text.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || [43, 45, 46].contains($0) }) else { return nil }
+        return text
+    }
+
+    /// /api/status 已经随探活返回版本，外部换镜像后无需等待下一次更新检查。
+    @MainActor
+    mutating func observe(_ observed: String?, now: Date) {
+        guard let next = Self.clean(observed), next != version else { return }
+        let previous = version
+        version = next
+        lastCheck = nil
+        items.removeAll { $0.kind == Kind.hermes.rawValue || $0.kind == Kind.installed.rawValue }
+        guard let previous, OneDayPluginSetupStore.compareVersion(next, to: previous) > 0 else { return }
+        record(.installed, key: next, title: L10n.string("Hermes 已更新"),
+               body: L10n.string("服务器版本") + " \(previous) → \(next)", now: now)
+    }
+
+    func needsCheck(at now: Date) -> Bool {
+        guard let lastCheck else { return true }
+        return now < lastCheck || now.timeIntervalSince(lastCheck) >= 6 * 3600
+    }
+
+    func needsPluginCheck(at now: Date, target: String) -> Bool {
+        guard let lastPluginCheck, pluginTarget == target else { return true }
+        let pending = items.contains { $0.kind == Kind.deployment.rawValue }
+        return now < lastPluginCheck || now.timeIntervalSince(lastPluginCheck) >= (pending ? 60 : 1800)
+    }
+
+    mutating func checked(_ result: UpdateCheckResponse?, now: Date) {
+        lastCheck = now
+        guard let result, let current = version, Self.clean(result.currentVersion) == current,
+              let available = result.upgradeAvailable else { return }
+        guard available else {
+            items.removeAll { $0.kind == Kind.hermes.rawValue }
+            return
+        }
+        let target = Self.clean(result.sourceVersion)
+        record(.hermes, key: current + "-" + (target ?? ""), title: L10n.string("Hermes 有可用更新"),
+               body: L10n.string("当前版本") + " " + current + " · " + L10n.string("查看服务器详情"), now: now)
+    }
+
+    mutating func checkedPlugin(_ state: OneDayPluginState, target: String, now: Date) {
+        lastPluginCheck = now
+        pluginTarget = target
+        switch state {
+        case .updateAvailable(let current, let latest):
+            guard let installed = Self.clean(current), let available = Self.clean(latest) else { return }
+            record(.deployment, key: available, title: L10n.string("有天部署包有更新"),
+                   body: L10n.string("有天插件") + " \(installed) → \(available) · " + L10n.string("查看部署中心"), now: now)
+        case .ready, .dashboardRestartRequired, .notInstalled, .installedDisabled:
+            items.removeAll { $0.kind == Kind.deployment.rawValue }
+        case .unknown, .unreachable:
+            break
+        }
+    }
+}
+
 /// 维护 Dashboard 在线状态和通知。业务请求成功或 /api/status 探活成功后更新可用状态。
 @MainActor
 @Observable
@@ -14,6 +129,8 @@ final class OverviewBridgeStore {
     private var liveness = ConnectionLiveness()
     private var isRefreshing = false
     private var isLoadingNotifications = false
+    private var updates = ServerUpdateInbox()
+    private var updateScope: String?
     // The OneDay inbox is optional. Local read/delete receipts survive until it is available.
     private var inboxUnavailable = false
 
@@ -34,7 +151,48 @@ final class OverviewBridgeStore {
     var historyNotifications: [OverviewNotification] {
         guard !demoMode else { return notifications }
         loadArchiveIfNeeded()
-        return ReportCardHistory.merge(live: notifications, archived: archive).filter { !hidden.contains($0.id) }
+        let local = updateScope == ServerStorageScope.shared.activeHash ? updates.items : []
+        return ReportCardHistory.merge(live: local + notifications, archived: archive).filter { !hidden.contains($0.id) }
+    }
+
+    func updateRoute(for item: OverviewNotification) -> SettingsRoute? {
+        guard !demoMode, updateScope == ServerStorageScope.shared.activeHash else { return nil }
+        return updates.route(item.id)
+    }
+
+    private func storeUpdates(_ next: ServerUpdateInbox) {
+        guard let scope = updateScope, scope == ServerStorageScope.shared.activeHash,
+              next != updates else { return }
+        let changed = next.items != updates.items
+        updates = next
+        next.save(scope)
+        if changed { syncUnreadSnapshot() }
+    }
+
+    private func checkUpdates(appState: AppState) async {
+        guard !Task.isCancelled, !appState.isDemo, appState.phase == .connected,
+              hermesChannelUp == true, let config = appState.config, let scope = updateScope else { return }
+        let owner = appState.accountGeneration
+        func current() -> Bool {
+            !Task.isCancelled && owner == appState.accountGeneration && config == appState.config
+                && scope == updateScope && scope == ServerStorageScope.shared.activeHash
+        }
+        let target = OneDayPluginSpec.targetVersion
+        if current(), updates.needsPluginCheck(at: Date(), target: target) {
+            let plugin = OneDayPluginSetupStore(client: appState.client)
+            await plugin.probe(config: config)
+            guard current() else { return }
+            var next = updates
+            next.checkedPlugin(plugin.state, target: target, now: Date())
+            storeUpdates(next)
+        }
+        if current(), updates.needsCheck(at: Date()) {
+            let result = try? await appState.client.updateCheck(config: config)
+            guard current() else { return }
+            var next = updates
+            next.checked(result, now: Date())
+            storeUpdates(next)
+        }
     }
 
     private static var archiveFileURL: URL {
@@ -53,6 +211,8 @@ final class OverviewBridgeStore {
         archive = []
         archiveLoaded = false
         inboxUnavailable = false
+        updateScope = nil
+        updates = ServerUpdateInbox()
         hidden = []; pendingRead = []; pendingRemoval = []; receiptsNeedSync = false
     }
 
@@ -125,6 +285,7 @@ final class OverviewBridgeStore {
             // 前台每 30 秒一轮，不再只靠聊天页快照变化
             // 间接触发（停在动态/目标格时失败通知也要到）
             await loadNotifications(appState: appState)
+            await checkUpdates(appState: appState)
             try? await Task.sleep(for: .seconds(30))
         }
     }
@@ -155,8 +316,17 @@ final class OverviewBridgeStore {
         }
         isRefreshing = true
         defer { isRefreshing = false }
+        let scope = ServerStorageScope.shared.activeHash
+        let owner = appState.accountGeneration
+        if updateScope != scope {
+            if updateScope != nil { resetForServerSwitch() }
+            updates = ServerUpdateInbox.load(scope)
+            updateScope = scope
+        }
         await probeChannel(appState: appState, config: config)
-        let unreadCount = notifications.filter { !$0.read }.count
+        guard !Task.isCancelled, appState.accountGeneration == owner, appState.config == config,
+              ServerStorageScope.shared.activeHash == scope else { return }
+        let unreadCount = historyNotifications.filter { !$0.read }.count
         snapshot = OverviewSnapshot(
             hermesUp: hermesChannelUp ?? true,
             activeSessions: appState.sessionLedger.visibleSessions.count,
@@ -169,6 +339,7 @@ final class OverviewBridgeStore {
     private func probeChannel(
         appState: AppState, config: ServerConfig
     ) async {
+        let owner = appState.accountGeneration
         var failuresThisRound = 0
         updateConnectionStatus(in: appState) {
             $0.beginProbe(at: Date())
@@ -176,9 +347,13 @@ final class OverviewBridgeStore {
         while true {
             do {
                 let health = try await appState.client.health(config: config)
+                guard !Task.isCancelled, owner == appState.accountGeneration, config == appState.config else { return }
                 guard ServiceHealth.from(health: health) == .up else {
                     throw HermesError.healthCheckFailed(status: 200)
                 }
+                var next = updates
+                next.observe(health.version, now: Date())
+                storeUpdates(next)
                 liveness.recordSuccess()
                 hermesChannelUp = true
                 updateConnectionStatus(in: appState) {
@@ -186,7 +361,7 @@ final class OverviewBridgeStore {
                 }
                 return
             } catch {
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, owner == appState.accountGeneration, config == appState.config else { return }
                 failuresThisRound += 1
                 let verdict = liveness.recordFailure()
                 updateConnectionStatus(in: appState) {
@@ -329,7 +504,7 @@ final class OverviewBridgeStore {
         var byID: [String: OverviewNotification] = [:]
         for item in feedback ?? [] { byID[item.id] = item }
         for item in briefings { byID[item.id] = item }
-        for item in ledger {
+        for item in ledger where !ServerUpdateInbox.isLocal(item.id) {
             var merged = item
             if readIDs.contains(item.id) { merged.read = true }
             byID[item.id] = merged
@@ -364,7 +539,10 @@ final class OverviewBridgeStore {
     /// 现行窗口；archive 为 ObservationIgnored，写完
     /// 必须碰一下被观察的 notifications 才会重绘。
     func markAllRead(appState: AppState) async -> Bool {
-        let pending = historyNotifications.filter { !$0.read }.map(\.id)
+        var next = updates
+        next.read(Set(next.items.map(\.id)))
+        storeUpdates(next)
+        let pending = historyNotifications.filter { !$0.read && !ServerUpdateInbox.isLocal($0.id) }.map(\.id)
         guard !pending.isEmpty else { return true }
         for id in pending {
             _ = applyLocalRead(id: id)
@@ -402,6 +580,11 @@ final class OverviewBridgeStore {
 
     func remove(appState: AppState, ids: [String]) async {
         guard !appState.isDemo else { return }
+        var next = updates
+        next.remove(Set(ids))
+        storeUpdates(next)
+        let ids = ids.filter { !ServerUpdateInbox.isLocal($0) }
+        guard !ids.isEmpty else { return }
         loadArchiveIfNeeded()
         hidden.formUnion(ids); pendingRemoval.formUnion(ids)
         persistReceipts()
@@ -430,6 +613,12 @@ final class OverviewBridgeStore {
     }
 
     func markRead(appState: AppState, id: String) async {
+        if ServerUpdateInbox.isLocal(id) {
+            var next = updates
+            next.read([id])
+            storeUpdates(next)
+            return
+        }
         let touchedLive = applyLocalRead(id: id)
         if !appState.isDemo {
             markArchiveRead(id: id)

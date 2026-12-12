@@ -6,7 +6,7 @@ import SwiftUI
 /// Native rendering for declarative card fences (phase 3
 /// item 1): the same view serves live (closed streaming
 /// part) and history (settled entry) because both feed it
-/// CardFence.extract output. No JS, no WebView; unknown
+/// CardFence.extract output. Documents open on request. Other unknown
 /// data shapes degrade to readable key/value lines, never
 /// raw JSON. A file card carrying delivery_id resolves
 /// through the registered-delivery catalog item.
@@ -16,6 +16,7 @@ struct CardFenceStack: View {
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
     var onPreviewFile: ((URL, String) -> Void)? = nil
+    var onChoose: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
@@ -25,7 +26,8 @@ struct CardFenceStack: View {
                     onOpenImage: onOpenImage,
                     onOpenFile: onOpenFile,
                     onOpenURL: onOpenURL,
-                    onPreviewFile: onPreviewFile
+                    onPreviewFile: onPreviewFile,
+                    onChoose: onChoose
                 )
             }
         }
@@ -39,11 +41,16 @@ nonisolated enum CardFenceLayout {
     /// live rows; delivery files use the catalog item
     /// height at the call site when known.
     static func estimatedHeight(for card: CardFence) -> CGFloat {
+        if CardFence.documentKinds.contains(card.kind) {
+            return card.kind == "connect" ? 164 : 72
+        }
+        if let payload = card.nativePayload { return payload.estimatedHeight }
         let lines = bodyLines(for: card).count
         return 56 + CGFloat(min(lines, 8)) * 20
     }
 
     static func bodyLines(for card: CardFence) -> [String] {
+        guard !CardFence.documentKinds.contains(card.kind) else { return [] }
         let data = (try? JSONSerialization.jsonObject(
             with: Data(card.dataJSON.utf8))) as? [String: Any] ?? [:]
         if let items = data["items"] as? [Any] {
@@ -85,6 +92,7 @@ struct CardFenceView: View {
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
     var onPreviewFile: ((URL, String) -> Void)? = nil
+    var onChoose: ((String) -> Void)? = nil
 
     private var data: [String: Any] {
         (try? JSONSerialization.jsonObject(
@@ -119,6 +127,23 @@ struct CardFenceView: View {
                 onOpenFile: onOpenFile,
                 onPreviewFile: onPreviewFile
             )
+        } else if CardFence.documentKinds.contains(card.kind) {
+            if let document = card.document {
+                CardFenceDocumentView(document: document, title: card.title)
+                    .id(card.dataJSON)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("chat.hodieCard.\(card.kind)")
+            } else {
+                Text("卡片暂时无法打开")
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+        } else if let payload = card.nativePayload {
+            HodieNativeCard(
+                payload: payload, fence: card,
+                onOpenURL: { url in onOpenURL?(url) }, onChoose: onChoose
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.hodieCard.\(card.kind)")
         } else {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
                 HStack(spacing: OneDayMetrics.spacingS) {
@@ -139,9 +164,7 @@ struct CardFenceView: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let urlText = data["url"] as? String,
-                   let url = URL(string: urlText),
-                   url.scheme == "https" || url.scheme == "http" {
+                if let url = CardFence.nativeURL(data["url"] as? String) {
                     Button(L10n.string("打开链接")) {
                         onOpenURL?(url)
                     }

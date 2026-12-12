@@ -1,6 +1,6 @@
-# OneDay 与 Hermes 接口清单
+# 有天与 Hermes 接口清单
 
-聊天依赖 Hermes Dashboard 的登录会话和 Session Authority。主聊、旁聊、新会话与重连恢复使用同一协议。OneDay 插件提供附加功能。部署方式见[后端说明](../backend/README.md)。
+聊天依赖 Hermes Dashboard 的登录会话和 Session Authority。主聊、旁聊、新会话与重连恢复使用同一协议。有天插件在服务器上的标识是 `oneday`。部署方式见[后端说明](../backend/README.md)。
 
 ## 连接与聊天
 
@@ -26,6 +26,20 @@
 
 [握手](spec/01-ws-connection-handshake.md) · [增量同步](spec/02-incremental-sync.md) · [提交与回执](chat-turn-contract.md) · [分段与思考](spec/03-segmentation.md)
 
+## 维护入口与兼容边界
+
+| 范围 | 维护位置 | 验证方式 |
+|---|---|---|
+| Hermes 原生 Dashboard | [客户端协议](../Sources/OneDayApp/HermesClient.swift) 及各功能扩展 | 使用登录档案的服务器 URL 与会话，连接能力由握手和实际响应决定 |
+| 实时聊天 | [会话方法和事件](../Sources/OneDayCore/CanonicalChatCore.swift)、[网关](../Sources/OneDayApp/GatewaySyncClient.swift) | 首次连接与重连都检查能力，明确区分运行时会话和持久会话 |
+| 有天插件 HTTP | [路径与方法](../Sources/OneDayCore/HodiePluginRoutes.swift)、[服务端声明](../plugin/oneday/dashboard/plugin_api.py) | 修改任一端后执行 `python3 -B Scripts/verify-hodie-routes.py`，对照 41 条路由的方法、路径和路径参数 |
+| 助手工具 | [工具注册](../plugin/oneday/__init__.py)、[工具声明](../plugin/oneday/plugin.yaml) | 检查 `/status`、实际会话的 `tools.show` 与工具回执。工具按需加载时通过 `tool_search` 查找 |
+| 版本与分发 | [发布清单](../Distribution/Hodie/hodie-kit.json) | `python3 -B Scripts/verify-kit-zip.py` 核对归档、技能、插件固定提交及统一版本。插件源码先提交，再构建清单 |
+
+推送和合并检查会自动比对插件路由并校验部署包。路由校验不覆盖查询参数、请求体或返回字段，修改这些内容时需同步更新模型和插件测试。
+
+有天 4.3.1 的插件声明支持 Hermes 1.0.2 起的服务端。较新版本仍需通过能力探测和真实回执确认。旧插件可能只能读取订阅、发布动态和列出点子。检测到缺少管理工具时，保留已有列表，并从部署中心检查更新。连接中断、鉴权过期与未安装分别处理。
+
 ## 产品功能
 
 以下路径以 `/api/plugins/oneday/` 为前缀。完整方法表见[插件说明](../plugin/oneday/README.md)，可用性判断见[插件能力](spec/04-plugin-capabilities.md)。
@@ -43,3 +57,22 @@
 | 远程推送 | `push/devices/{installation}` | 仅适用于具备 APNs 权限的签名，见[推送说明](../backend/PUSH.md) |
 
 技能、配置、模型、定时任务和看板使用各自的 Hermes 接口。工具集和房间成员管理等独立服务按需配置，不参与聊天握手。
+
+## 卡片与安全输入
+
+普通卡只认 `oneday_post_card` 生成的声明式围栏，见[类型校验](../Sources/OneDayCore/CardFence.swift)、[展示模型](../Sources/OneDayCore/CardFencePresentation.swift)和[文档预览](../Sources/OneDayCore/CardFenceDocuments.swift)。购物车复用商品协议的 `data.lines`。选项通过 `clarify` 发起。连接卡展示权限和目标站点，需用户核实后打开。HTML 仅做静态预览，禁止脚本和表单，文件引用使用登记的 SHA-256。
+
+密码库交互只接收 Hermes 专用请求 `vault.save_login`、`vault.unlock_prompt` 和 `vault.code`。提交时核对原会话、连接、请求编号和服务器快照，仅通过加密连接向目标 Hermes 发送。拒绝用空字符串。敏感值不写进消息、发件箱或应用日志。新请求、撤回、重连与超时由[安全输入队列](../Sources/OneDayApp/HermesVaultPrompts.swift)处理。打开登录站点或发出响应都不能作为登录成功的证明。
+
+## 内容刷新与更新提醒
+
+页面打开和回到前台只同步列表。下拉时先读取列表，再由当前账号的无标题隐藏会话提交一次查新。动态依赖 `oneday_feed_brief`、`oneday_feed_manage` 和 `oneday_feed_publish`。点子依赖 `oneday_ideas_list`、`oneday_feed_brief` 和 `oneday_idea_propose`。会话标识和提交回执按账号与页面保存，断线后优先核对上次提交。完成后重新读取列表，以新增记录数显示结果。明细编辑走 `oneday_feed_manage` 或 `oneday_idea_manage`。写操作由用户授权，`confirm` 是工具参数，不能当成独立的系统审批凭证。
+
+下拉不会建立计划。定时运行时间和时区以 Hermes 当前档案的计划为准。后台版本和插件版本分别核对，应用内更新提醒按服务器与账号去重。部署清单的版本号不替代服务器实际运行版本。
+
+
+## 部署中心的增量更新
+
+[部署流程](../Sources/OneDayApp/QuickDeployView.swift)使用[部署指纹和配置补丁](../Sources/OneDayCore/QuickDeployDeployConfig.swift)。发布清单校验完整压缩包，服务器写入按文件和配置键计算差异。技能按实际目标目录和相对路径比对。提示词的工作区副本、家目录副本和配置各自核对，保留自改内容。配置只提交待写入的嵌套字段，Hermes 在当前档案内合并，客户端回读验证。没有新增定时任务的默认动作。
+
+官方包、推荐范围、工作区已有记录、插件与网关已核验且版本符合时，可直接更新有变化的工作区项。确认后如果服务器档案、部署标记或插件状态改变，应停止本次更新。首次部署、替换插件代码、自定义范围和新增任务仍需确认。插件由 Hermes 按固定提交整体安装。已加载的 Dashboard 路由可能保留至下次重启，仅针对已核对的 4.3.0 路由与 4.3.1 插件允许过渡，此时还需核对运行中网关的目标版本，并单独提示 Dashboard 重载。

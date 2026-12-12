@@ -242,6 +242,39 @@ public struct QuickDeployManagedMarker: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - 增量部署
+
+public extension QuickDeployManagedMarker.Entry {
+    /// 只判断此版本是否已处理。用户保留的内容仅对当时的目标版本生效。
+    func includes(_ targetHash: String) -> Bool {
+        guard !targetHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if writtenHash == targetHash { return true }
+        guard keptAgainstHash == targetHash, let keptHash else { return false }
+        return !keptHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+public extension QuickDeployConfigAccess {
+    /// 从空对象组装本次选择的配置项，其余字段由 Hermes 在服务端合并时保留。
+    static func patch(_ items: [QuickDeployConfigItem]) -> [String: JSONValue] {
+        items.reduce(into: [:]) { changes, item in
+            setValue(.string(item.newValue), in: &changes, keyPath: item.keyPath)
+        }
+    }
+}
+
+public extension QuickDeploySkillBundle {
+    /// 同名技能可分别安装在常驻目录与技能库，按实际目标路径逐文件比对。
+    func filesToUpdate(root: String, marker: QuickDeployManagedMarker) -> [FileItem] {
+        let prefix = root.isEmpty || root.hasSuffix("/") ? root : root + "/"
+        let directory = prefix + folderName + "/"
+        return files.filter { file in
+            guard let entry = marker.files[directory + file.relativePath] else { return true }
+            return !entry.includes(QuickDeployTierPlanner.sha256Hex(data: file.data))
+        }
+    }
+}
+
 // MARK: - 三档覆盖决策（纯函数）
 
 /// 单个托管对象（配置键或模板文件）在本次部署的处置档位。

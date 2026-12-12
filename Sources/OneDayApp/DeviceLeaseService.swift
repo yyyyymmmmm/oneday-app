@@ -128,7 +128,7 @@ extension HermesClient {
         config: ServerConfig, device: String, grants: [String]
     ) async throws -> [DeviceLeaseRequest] {
         let raw: DeviceLeaseList = try await getJSON(
-            config: config, path: "/api/plugins/oneday/device/requests",
+            config: config, path: HodiePluginRoutes.deviceRequests.path,
             endpoint: L10n.string("设备工具"),
             query: [
                 URLQueryItem(name: "status", value: "waiting"),
@@ -146,11 +146,13 @@ extension HermesClient {
             "installation": .string(request.installation), "claim_id": .string(token)
         ]
         if let result { body["result"] = .object(result) }
-        let action = result == nil ? "claim" : "result"
+        let route = try result == nil
+            ? HodiePluginRoutes.claimDeviceRequest(request.requestID)
+            : HodiePluginRoutes.deviceResult(request.requestID)
         return try await sendJSONDecoding(
             config: config,
-            path: "/api/plugins/oneday/device/requests/\(request.requestID)/\(action)",
-            method: "POST", endpoint: L10n.string("设备工具"), body: body)
+            path: route.path,
+            method: route.method, endpoint: L10n.string("设备工具"), body: body)
     }
 }
 

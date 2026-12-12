@@ -308,9 +308,10 @@ extension HermesClient {
             delegateQueue: nil
         )
         if let pushInstallation {
+            let route = HodiePluginRoutes.removePush(pushInstallation)
             var removal = request
-            removal.url = config.endpoint("/api/plugins/oneday/push/devices/\(pushInstallation.uuidString)")
-            removal.httpMethod = "DELETE"
+            removal.url = config.endpoint(route.path)
+            removal.httpMethod = route.method
             _ = try? await logoutSession.data(for: removal)
         }
         _ = try? await logoutSession.data(for: request)

@@ -87,6 +87,33 @@ final class EntryScanMemoTests: XCTestCase {
         XCTAssertTrue(scans.text.contains("MEDIA:/opt/data"))
     }
 
+    func testLegacyCredentialRequestsStayInertAlongsideTextAndOptions() throws {
+        let marker = "示例 [[vreq:vreq_example|旧凭据标记]]"
+        XCTAssertEqual(MessageBlockCodec.decode(marker), [.text(marker)])
+        let envelope = """
+            {"version":1,"content_blocks":[
+                {"type":"text","text":"前文"},
+                {"type":"vault_request","id":"vreq_example","summary":"已停用"},
+                {"type":"vreq","id":"vreq_other"},
+                {"type":"text","text":"后文"}
+            ]}
+            """
+        XCTAssertEqual(MessageBlockCodec.decodeEnvelope(envelope), [
+            .text("前文"), .text(""), .text(""), .text("后文")
+        ])
+
+        let raw = """
+            {"id":3,"role":"assistant","content":"保留选项",
+             "options":{"options":[{"label":"继续"}]},
+             "vault_request":{"type":"vault_request","request_id":"vreq_example",
+                              "service":"Simular Box","fields":["api_key"],"status":"pending"}}
+            """
+        let message = try JSONDecoder().decode(SessionMessage.self, from: Data(raw.utf8))
+        let imported = try XCTUnwrap(SessionHistoryImport.richItems(from: [message]).first)
+        XCTAssertEqual(imported.content, "保留选项")
+        XCTAssertEqual(imported.options?.options.first?.label, "继续")
+    }
+
     func testSecondCallDoesNotRescan() {
         let entryID = UUID()
         _ = EntryScanMemo.scans(

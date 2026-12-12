@@ -182,6 +182,9 @@ struct ServerVersionSection: View {
             .frame(minHeight: OneDayMetrics.settingsRowHeight)
         } else {
             versionRow("当前版本", value: versionText)
+            if !store.checkFailed, !store.sessionExpired, store.check?.upgradeAvailable == true {
+                versionRow("Hermes 更新", value: L10n.string("有可用更新"))
+            }
             versionRow(
                 "发布日期",
                 value: store.statusFailed ? "—" : store.facts.releaseDateText

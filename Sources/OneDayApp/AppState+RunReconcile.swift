@@ -399,10 +399,9 @@ extension AppState {
                 errorText: status.error,
                 outputText: status.output
             )
-            deleteTurnPartialsAtAppLevel(
-                thread: thread, entry: entry,
-                context: context
-            )
+            // 后台失败时没有直播视图可供重建，原地保留同轮内容。
+            TurnProcessPreservation.promotePartials(in: thread, ownerID: entry.userEntryID)
+            try? context.save()
             if let uid = UUID(
                 uuidString: entry.userEntryID
             ) {
@@ -422,17 +421,7 @@ extension AppState {
             || status.status == .cancelled
             || (status.status == .failed
                 && entry.stopRequested) {
-            // These are the only remaining copies of an interrupted reply.
-            // Promote owned partials in place; never erase them on cancellation.
-            for row in thread.entries where row.turnOwnerID?.uuidString == entry.userEntryID {
-                switch row.turnPartRole {
-                case "partialText": row.turnPartRole = "narration"
-                case "partialAnswer": row.turnPartRole = "answer"
-                case "partialTool": row.turnPartRole = "tool"
-                case "partialFile": row.turnPartRole = "file"
-                default: break
-                }
-            }
+            TurnProcessPreservation.promotePartials(in: thread, ownerID: entry.userEntryID)
             try? context.save()
             if let uid = UUID(
                 uuidString: entry.userEntryID
@@ -509,6 +498,17 @@ extension AppState {
         presentation: SettledTurnPresentation? = nil
     ) -> SettledTurnOutcome {
         var settled = incoming
+        // 用户可以在聊天里修改动态。即使随后回复中断，已经成功的工具写入也要回读。
+        if settled.toolCards.contains(where: {
+            ["oneday_feed_publish", "oneday_feed_manage", "oneday_feed_brief_update"].contains($0.toolName)
+        }) {
+            sessionScope.feedStore.refreshAfterChat(appState: self)
+        }
+        if settled.toolCards.contains(where: {
+            ["oneday_idea_save", "oneday_idea_propose", "oneday_idea_manage"].contains($0.toolName)
+        }) {
+            sessionScope.ideasStore().refreshAfterChat(appState: self)
+        }
         let saved = TurnProcessPreservation.Checkpoint.saved(in: thread, ownerID: entry.userEntryID)
         let live = presentation?.checkpoints ?? []
         let checkpoints = live.contains(where: { $0.thought.text != nil || $0.thought.seconds != nil })
@@ -685,7 +685,7 @@ extension AppState {
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
             assistantEntry.turnPartRole = isLast ? "answer" : "narration"
             assistantEntry.serverRowID = settledRowID
-            // 选择框 / 凭据块挂末段（段末行落点）
+            // 选择框挂末段（段末行落点）
             if isLast {
                 if assistantEntry.serverRowID == nil,
                    let optionsRowID = settled.optionsRowID {
@@ -699,20 +699,6 @@ extension AppState {
                             serverRowID: optionsRowID,
                             options: options
                         )
-                    )
-                }
-                if assistantEntry.serverRowID == nil,
-                   let vaultRowID =
-                    settled.vaultRequestRowID {
-                    assistantEntry.serverRowID = vaultRowID
-                }
-                if let vaultRequest = settled.vaultRequest,
-                   let vaultRowID =
-                    settled.vaultRequestRowID {
-                    vaultRequestOverlay.seed(
-                        threadID: thread.id,
-                        serverRowID: vaultRowID,
-                        block: vaultRequest
                     )
                 }
             }

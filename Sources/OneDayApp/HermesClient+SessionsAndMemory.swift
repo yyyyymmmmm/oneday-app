@@ -73,8 +73,8 @@ extension HermesClient {
         ]
         if let id { body["id"] = .string(id) }
         try await sendJSON(
-            config: config, path: "/api/plugins/oneday/memory",
-            method: "POST",
+            config: config, path: HodiePluginRoutes.saveMemory.path,
+            method: HodiePluginRoutes.saveMemory.method,
             endpoint: L10n.string("新增记忆"), body: body
         )
     }
@@ -83,7 +83,7 @@ extension HermesClient {
         config: ServerConfig
     ) async throws -> [PluginMemoryEntry] {
         let raw: PluginMemoryList = try await getJSON(
-            config: config, path: "/api/plugins/oneday/memory",
+            config: config, path: HodiePluginRoutes.memories.path,
             endpoint: L10n.string("记忆接口"))
         return raw.entries
     }
@@ -91,10 +91,11 @@ extension HermesClient {
     func deletePluginMemory(
         config: ServerConfig, id: String
     ) async throws {
+        let route = try HodiePluginRoutes.deleteMemory(id)
         try await sendJSON(
             config: config,
-            path: "/api/plugins/oneday/memory/\(id)",
-            method: "DELETE",
+            path: route.path,
+            method: route.method,
             endpoint: L10n.string("记忆节点删除"), body: [:]
         )
     }

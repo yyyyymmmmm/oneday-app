@@ -111,7 +111,8 @@ struct IdeasView: View {
     private func ideasTopBar() -> some View {
         VStack(spacing: 0) {
             ideasTopHeader
-            ContentRefreshNotice(feedback: store.refreshFeedback, onRetry: { store.startPullRefresh(appState: appState) }, suppressInProgress: true)
+            HodieRefreshStatus(refresh: store.generationRefresh)
+            ContentRefreshNotice(feedback: store.refreshFeedback, onRetry: { store.pullLatest(appState: appState) }, suppressInProgress: true)
         }
     }
 
@@ -238,8 +239,9 @@ struct IdeasView: View {
     }
 
     private func refreshContent() async {
-        store.startPullRefresh(appState: appState)
-        await store.refreshFeedback.waitUntilSettled()
+        store.pullLatest(appState: appState)
+        // SwiftUI releases the list immediately, progress remains in the page header.
+        await Task.yield()
     }
 
     /// 顶部固定身份簇：只固定圆钮、头像与身份胶囊

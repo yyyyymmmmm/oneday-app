@@ -66,7 +66,6 @@ struct IdentityAvatarState: Codable, Sendable {
 final class IdentityBridgeClient: @unchecked Sendable {
     private let hermes: HermesClient
 
-    private static let avatarPath = "/api/plugins/oneday/identity/avatar"
     private static let stateRelativePath = "oneday/avatar_state.json"
     private static let avatarDirRelativePath = "oneday/avatars"
 
@@ -105,14 +104,14 @@ final class IdentityBridgeClient: @unchecked Sendable {
 
     private func managedState(config: ServerConfig) async throws -> IdentityAvatarState? {
         do {
-            return try await hermes.getJSON(config: config, path: Self.avatarPath, endpoint: "头像与历史")
+            return try await hermes.getJSON(config: config, path: HodiePluginRoutes.avatar.path, endpoint: "头像与历史")
         } catch HermesError.unexpectedStatus(_, 404) {
             return nil
         }
     }
 
     private func select(config: ServerConfig, body: [String: JSONValue]) async throws -> IdentityAvatarState {
-        try await hermes.sendJSONDecoding(config: config, path: Self.avatarPath, method: "PUT", endpoint: "选择头像", body: body)
+        try await hermes.sendJSONDecoding(config: config, path: HodiePluginRoutes.saveAvatar.path, method: HodiePluginRoutes.saveAvatar.method, endpoint: "选择头像", body: body)
     }
 
     private func legacyState(config: ServerConfig) async throws -> IdentityAvatarState {

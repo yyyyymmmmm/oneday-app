@@ -5,7 +5,7 @@ import OneDayCore
 /// 插件名用于匹配 Hermes 注册表。安装和升级统一使用部署包。
 enum OneDayPluginSpec {
     static let pluginName = "oneday"
-    static let targetVersion = "4.3.0"
+    static let targetVersion = "4.3.1"
 
     static func isBundled(_ identifier: String?) -> Bool {
         guard let identifier else { return false }
@@ -22,16 +22,20 @@ enum OneDayPluginSpec {
     }
 }
 
-/// 只接受远程部署清单中已核验的完整提交。已安装同名插件时不强制替换。
+/// 首装不覆盖已有文件。固定版本的升级要求用户确认、官方清单以及相同来源的安装记录。
 enum HodieReleaseInstall {
     enum Problem: LocalizedError, Equatable {
-        case invalidRevision, consent, blocked, permission, unsupported, alreadyInstalled
+        case invalidRevision, consent, blocked, caution, permission, unsupported, alreadyInstalled
+        case unknownSource, modifiedFiles
         case rejected, disabled, needsRestart, loadFailed, unconfirmed, versionMismatch, interrupted
 
         var errorDescription: String? {
             switch self {
             case .invalidRevision: return "部署清单缺少有效的插件提交版本，请重新下载。"
             case .consent: return "Hermes 要求确认插件权限，请前往 Dashboard 核对授权。"
+            case .unknownSource: return "无法确认插件的安装来源和版本，已停止更新。请在 Hermes 中检查安装记录。"
+            case .modifiedFiles: return "插件目录有自定义或无法核对的文件，已保留原版。请先备份并核对修改。"
+            case .caution: return "Hermes 扫描发现需要确认的风险，已停止安装。请在 Dashboard 查看详情。"
             case .blocked: return "Hermes 的安全检查未通过，请在 Dashboard 查看详情。"
             case .permission: return "当前登录无权安装插件，请确认 Dashboard 登录和管理权限。"
             case .unsupported: return "当前 Hermes 未提供插件安装接口。"
@@ -47,13 +51,101 @@ enum HodieReleaseInstall {
         }
     }
 
-    static func body(revision: String) throws -> [String: JSONValue] {
-        guard revision.utf8.count == 40,
+    struct Upgrade: Equatable, Sendable {
+        static let previousVersion = "4.3.0"
+        static let previousRevision = "6bf634e24def148cef1141a3a07447acfd81c480"
+        static let source = "https://github.com/yyyyymmmmm/oneday-app.git#plugin/oneday"
+        let home: String
+        let revision: String
+        let version: String
+
+        private struct Metadata: Decodable {
+            struct Entry: Decodable {
+                let source, revision: String
+                let pinned: Bool
+            }
+            let oneday: Entry
+        }
+
+        static func matches(_ data: Data, revision: String) -> Bool {
+            guard let entry = try? JSONDecoder().decode(Metadata.self, from: data).oneday else { return false }
+            return entry.pinned && entry.source == source && entry.revision == revision
+        }
+
+        // The pinned subdirectory has no .git. Hermes cannot distinguish local edits to
+        // tracked files in this layout. Compare the 4.3.0 tree before replacing any code.
+        static let previousFiles = [
+            "README.md", "__init__.py", "core.py", "dashboard/manifest.json", "dashboard/plugin_api.py",
+            "feed_ideas.py", "phase3.py", "plugin.yaml", "ssh_storage.py", "tests/test_core.py",
+            "tests/test_installer.py", "tests/test_release.py", "tests/test_ssh_storage.py"
+        ]
+
+        static func unchanged(_ hashes: [String: String]) -> Bool {
+            guard Set(hashes.keys) == Set(previousFiles) else { return false }
+            let manifest = previousFiles.sorted().compactMap { hashes[$0] }.joined()
+            return HodieKitManifest.digest(Data(manifest.utf8)) ==
+                "2d89ad492372fe86ebc57a889ce99d510cf0dde7494ddf853390ff381fdeecce"
+        }
+
+        func verifyFiles(client: HermesClient, config: ServerConfig) async throws {
+            let root = home + "/plugins/oneday"
+            var observed: Set<String> = []
+            for directory in ["", "dashboard/", "tests/"] {
+                let path = directory.isEmpty ? root : root + "/" + String(directory.dropLast())
+                let listing = try await client.files(config: config, path: path)
+                guard listing.path == path else { throw Problem.modifiedFiles }
+                for item in listing.entries {
+                    guard item.path == path + "/" + item.name else { throw Problem.modifiedFiles }
+                    if item.isDirectory {
+                        guard item.name == "__pycache__" ||
+                              (directory.isEmpty && ["dashboard", "tests"].contains(item.name))
+                        else { throw Problem.modifiedFiles }
+                        continue
+                    }
+                    guard let size = item.size, (0...65536).contains(size) else { throw Problem.modifiedFiles }
+                    observed.insert(directory + item.name)
+                }
+            }
+            guard observed == Set(Self.previousFiles) else { throw Problem.modifiedFiles }
+
+            // Read only the known release paths and retain only their hashes.
+            let hashes = try await withThrowingTaskGroup(of: (String, String).self) { group in
+                var values: [String: String] = [:]
+                for (index, name) in Self.previousFiles.enumerated() {
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let bytes = try await client.fileData(
+                            config: config, path: root + "/" + name, revalidate: true
+                        )
+                        return (name, HodieKitManifest.digest(bytes))
+                    }
+                    if index >= 3,
+                       let (key, hash) = try await group.next() { values[key] = hash }
+                }
+                for try await (key, hash) in group { values[key] = hash }
+                return values
+            }
+            guard Self.unchanged(hashes) else { throw Problem.modifiedFiles }
+        }
+
+        init?(home: String, installed: String, metadata: Data, kit: QuickDeployKitPackage, official: Bool) {
+            guard official, installed == Self.previousVersion, let version = kit.pluginVersion,
+                  version == OneDayPluginSpec.targetVersion, version != installed, kit.versionLabel == "v" + version,
+                  let revision = kit.pluginRevision, revision != Self.previousRevision,
+                  Self.matches(metadata, revision: Self.previousRevision) else { return nil }
+            self.home = home
+            self.revision = revision
+            self.version = version
+        }
+    }
+
+    static func body(revision: String, upgrade: Upgrade? = nil) throws -> [String: JSONValue] {
+        guard revision.utf8.count == 40, upgrade == nil || upgrade?.revision == revision,
               revision.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
         else { throw Problem.invalidRevision }
         return [
             "identifier": .string("yyyyymmmmm/oneday-app/plugin/oneday"),
-            "ref": .string(revision.lowercased()), "enable": .bool(true), "force": .bool(false)
+            "ref": .string(revision.lowercased()), "enable": .bool(true), "force": .bool(upgrade != nil)
         ]
     }
 
@@ -65,29 +157,40 @@ enum HodieReleaseInstall {
         }
         let ok, enabled, kept_disabled, gateway_reloaded, restart_required: Bool?
         let consent_required, scan_blocked: Bool?
+        let scan_verdict: String?
         let plugin_name, backend_error, error: String?
         let missing_env: [String]?
         let activation: Activation?
     }
 
     static func checkReceipt(_ data: Data, status: Int) throws {
+        let decoded = try? JSONDecoder().decode(Receipt.self, from: data)
+        // Some Dashboard versions return the same refusal object with HTTP 400.
+        if decoded?.scan_verdict == "caution" { throw Problem.caution }
+        if decoded?.scan_blocked == true || decoded?.scan_verdict == "dangerous" { throw Problem.blocked }
+        if decoded?.consent_required == true { throw Problem.consent }
         switch status {
         case 401, 403: throw Problem.permission
         case 404, 405, 501: throw Problem.unsupported
         case 200...299: break
         default:
             let message = HermesErrorCodeCatalog.extractMessage(from: data)?.lowercased() ?? ""
-            if message.contains("already exists") || message.contains("already installed") {
-                throw Problem.alreadyInstalled
+            // Hermes 拒绝安装时也可能只转发扫描报告的文本。报告内容中出现
+            // “already exists” 不能视作升级的许可。
+            if message.contains("security scan") || message.contains("scan_blocked") {
+                throw message.contains("caution") ? Problem.caution : Problem.blocked
             }
             if message.contains("consent") { throw Problem.consent }
-            if message.contains("security scan") || message.contains("scan_blocked") { throw Problem.blocked }
+            if status == 400,
+               let refusal = try? JSONDecoder().decode([String: String].self, from: data),
+               refusal.count == 1, refusal["detail"]?.lowercased() == message,
+               message.hasPrefix("plugin 'oneday' already exists.") || message == "plugin already exists." {
+                throw Problem.alreadyInstalled
+            }
             throw Problem.rejected
         }
 
-        guard let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else { throw Problem.unconfirmed }
-        if receipt.consent_required == true { throw Problem.consent }
-        if receipt.scan_blocked == true { throw Problem.blocked }
+        guard let receipt = decoded else { throw Problem.unconfirmed }
         guard receipt.ok == true, receipt.plugin_name == OneDayPluginSpec.pluginName,
               receipt.error?.isEmpty != false else { throw Problem.unconfirmed }
         guard receipt.enabled == true, receipt.kept_disabled != true else { throw Problem.disabled }
@@ -167,6 +270,8 @@ enum OneDayPluginState: Equatable, Sendable {
     case ready(version: String)
     /// 已装已启用，但版本低于目标，可更新。
     case updateAvailable(current: String, target: String)
+    /// 磁盘版本已达标，但 Dashboard 仍在运行旧代码。重启服务后重新探测。
+    case dashboardRestartRequired(installed: String, running: String)
     /// 未安装。
     case notInstalled
     /// 已安装但未启用（hub 列得出、context 404）。
@@ -189,7 +294,7 @@ private struct HermesPluginSetupClient: OneDayPluginSetupClient {
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
         if let native = client as? HermesClient {
             return try await native.freshHodieJSON(
-                config: config, path: "/api/plugins/oneday/context", endpoint: L10n.string("有天插件状态")
+                config: config, path: HodiePluginRoutes.context.path, endpoint: L10n.string("有天插件状态")
             )
         }
         return try await client.oneDayPluginContext(config: config)
@@ -235,7 +340,13 @@ final class OneDayPluginSetupStore: ObservableObject {
             guard context.plugin?.lowercased() == OneDayPluginSpec.pluginName else {
                 return (.unknown, [:])
             }
-            return (Self.state(forContextVersion: context.pluginVersion), context.unavailable ?? [:])
+            let running = Self.state(forContextVersion: context.pluginVersion)
+            let unavailable = context.unavailable ?? [:]
+            guard case .updateAvailable(let version, _) = running else { return (running, unavailable) }
+            // The Dashboard can keep its previously imported Python module after a
+            // successful upgrade. Check the on-disk manifest before suggesting another install.
+            let state = await checkInstalledVersion(config: config, running: version)
+            return (state, unavailable)
         } catch let error as HermesError where Self.isRouteMissing(error) {
             do {
                 let plugins = try await client.pluginsHub(config: config)
@@ -249,6 +360,24 @@ final class OneDayPluginSetupStore: ObservableObject {
             }
         } catch {
             return (.unreachable(message: Self.message(error)), [:])
+        }
+    }
+
+    private func checkInstalledVersion(config: ServerConfig, running: String) async -> OneDayPluginState {
+        do {
+            let plugins = try await client.pluginsHub(config: config)
+            let matches = plugins.filter { $0.name.lowercased() == OneDayPluginSpec.pluginName }
+            guard matches.count == 1, let plugin = matches.first else { return .unknown }
+            guard plugin.enabled else { return .installedDisabled }
+            let installed = Self.state(forContextVersion: plugin.version)
+            if case .ready(let version) = installed {
+                return .dashboardRestartRequired(installed: version, running: running)
+            }
+            return installed
+        } catch let error as HermesError where Self.isRouteMissing(error) || Self.httpStatus(of: error) == 501 {
+            return .unknown
+        } catch {
+            return .unreachable(message: Self.message(error))
         }
     }
 

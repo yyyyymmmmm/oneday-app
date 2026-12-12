@@ -7,8 +7,6 @@ final class ComputerConnectionsClient: @unchecked Sendable {
     private let hermes: HermesClient
 
     private let expected: QuickDeployLocation?
-    private static let keyAPI = "/api/plugins/oneday/computers/ssh-key"
-    private static let targetAPI = "/api/plugins/oneday/computers/ssh-target"
     private typealias Terminal = HubActiveComputer.Terminal
     private typealias Selection = HubActiveComputer.Selection
     private struct Inventory {
@@ -367,7 +365,7 @@ final class ComputerConnectionsClient: @unchecked Sendable {
         guard HubActiveComputer.isSSH(item) else { throw OneDayBridgeError.recordGone }
         do {
             let result: KeyStatus = try await hermes.getJSON(
-                config: config, path: Self.keyAPI + "/" + item.id, endpoint: "核对 SSH 密钥",
+                config: config, path: HodiePluginRoutes.sshKey(item.id).path, endpoint: "核对 SSH 密钥",
                 query: [URLQueryItem(name: "profile_home", value: scope.home)])
             return try result.checked(id: item.id, home: scope.home)
         } catch {
@@ -381,7 +379,7 @@ final class ComputerConnectionsClient: @unchecked Sendable {
         }
         do {
             let result: KeyStatus = try await hermes.sendJSONDecoding(
-                config: config, path: Self.keyAPI, method: "POST", endpoint: "保管 SSH 密钥",
+                config: config, path: HodiePluginRoutes.storeSSHKey.path, method: HodiePluginRoutes.storeSSHKey.method, endpoint: "保管 SSH 密钥",
                 body: ["id": .string(item.id), "private_key": .string(key), "profile_home": .string(scope.home)])
             guard result.configured else { throw OneDayBridgeError.recordGone }
             return try result.checked(id: item.id, home: scope.home)
@@ -453,7 +451,7 @@ final class ComputerConnectionsClient: @unchecked Sendable {
             return (false, "请先生成或粘贴 SSH 私钥。", nil, nil)
         }
         let target: KeyStatus = try await hermes.sendJSONDecoding(
-            config: config, path: Self.targetAPI, method: "POST", endpoint: "绑定 SSH 主机",
+            config: config, path: HodiePluginRoutes.saveSSHTarget.path, method: HodiePluginRoutes.saveSSHTarget.method, endpoint: "绑定 SSH 主机",
             body: ["id": .string(id), "profile_home": .string(registry.scope.home), "host": .string(host),
                    "port": .number(Double(port)), "username": .string(user), "public_key": .string(publicKey)])
         guard target.path == key.path, target.public_key == publicKey, target.host == host,
@@ -618,8 +616,9 @@ final class ComputerConnectionsClient: @unchecked Sendable {
                 guard !(try await terminal(config)).belongs(to: item, home: registry.scope.home) else {
                     throw OneDayBridgeError.failed("SSH 凭据仍在使用，请先切回宿主机。")
                 }
+                let route = try HodiePluginRoutes.deleteSSHKey(id)
                 try await hermes.sendJSON(
-                    config: config, path: Self.keyAPI + "/" + id, method: "DELETE", endpoint: "解除 SSH 绑定",
+                    config: config, path: route.path, method: route.method, endpoint: "解除 SSH 绑定",
                     query: [URLQueryItem(name: "profile_home", value: registry.scope.home)])
                 guard !(try await keyStatus(item, scope: registry.scope, config: config)).configured else {
                     throw OneDayBridgeError.failed("SSH 绑定尚未解除。")

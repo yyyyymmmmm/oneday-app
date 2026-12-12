@@ -20,6 +20,83 @@ final class ServerVersionStoreTests: XCTestCase {
         try decoder.decode(UpdateCheckResponse.self, from: Data(json.utf8))
     }
 
+    func testVersionInboxStartsQuietAndReplacesAvailableWithActualUpgrade() throws {
+        var inbox = ServerUpdateInbox()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        inbox.observe("v1.0.1", now: now)
+        XCTAssertTrue(inbox.items.isEmpty)
+        let available = try check(#"{"current_version":"1.0.1","update_available":true,"source_version":"1.0.2"}"#)
+        inbox.checked(available, now: now)
+        let notice = try XCTUnwrap(inbox.items.first)
+        XCTAssertEqual(inbox.route(notice.id), .serverDetail)
+        XCTAssertTrue(ServerUpdateInbox.isLocal(notice.id))
+        inbox.read([notice.id])
+        inbox.checked(available, now: now.addingTimeInterval(30))
+        XCTAssertEqual(inbox.items.count, 1)
+        XCTAssertTrue(inbox.items[0].read)
+        inbox.checked(try check(#"{"current_version":"1.0.1","update_available":false,"behind":null}"#), now: now)
+        XCTAssertEqual(inbox.items.first?.id, notice.id)
+        inbox.observe("1.0.2", now: now)
+        inbox.checked(available, now: now)
+        XCTAssertEqual(inbox.items.map(\.kind), ["hermes_updated"])
+        XCTAssertFalse(inbox.items[0].read)
+        XCTAssertTrue(inbox.items[0].body.contains("1.0.1 → 1.0.2"))
+        XCTAssertNil(inbox.route(notice.id))
+        inbox.observe("v1.0.2", now: now)
+        XCTAssertEqual(inbox.items.count, 1)
+        inbox.observe("1.0.1", now: now)
+        XCTAssertTrue(inbox.items.isEmpty)
+    }
+
+    func testUpdateInboxRejectsRollbacksUnknownAndStaleChecks() throws {
+        let now = Date()
+        var inbox = ServerUpdateInbox()
+        inbox.observe("1.0.3", now: now)
+        for json in [
+            #"{"current_version":"1.0.3","update_available":true,"rollback_to":"1.0.1"}"#,
+            #"{"current_version":"1.0.3","update_available":false,"behind":null}"#,
+            #"{"current_version":"1.0.2","update_available":true}"#,
+            #"{"current_version":"1.0.3","install_method":"managed-runtime","update_available":false}"#
+        ] {
+            inbox.checked(try check(json), now: now)
+        }
+        inbox.observe(nil, now: now)
+        inbox.observe("unknown", now: now)
+        XCTAssertEqual(inbox.version, "1.0.3")
+        XCTAssertTrue(inbox.items.isEmpty)
+        XCTAssertFalse(inbox.needsCheck(at: now.addingTimeInterval(60)))
+        XCTAssertTrue(inbox.needsCheck(at: now.addingTimeInterval(6 * 3600)))
+    }
+
+    func testDeploymentInboxIsAccountScopedAndDismissalsSurviveChecks() throws {
+        let suite = "test.hodie.updates." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let target = OneDayPluginSpec.targetVersion
+        let available = OneDayPluginSetupStore.state(forContextVersion: "0.3.0")
+        var inbox = ServerUpdateInbox()
+        inbox.checkedPlugin(.unknown, target: target, now: now)
+        XCTAssertTrue(inbox.items.isEmpty)
+        XCTAssertFalse(inbox.needsPluginCheck(at: now.addingTimeInterval(30), target: target))
+        XCTAssertTrue(inbox.needsPluginCheck(at: now, target: "next"))
+        inbox.checkedPlugin(available, target: target, now: now)
+        let item = try XCTUnwrap(inbox.items.first)
+        XCTAssertEqual(inbox.route(item.id), .quickDeploy)
+        XCTAssertTrue(inbox.needsPluginCheck(at: now.addingTimeInterval(60), target: target))
+        inbox.save("account-a", defaults: defaults)
+        XCTAssertTrue(ServerUpdateInbox.load("account-b", defaults: defaults).items.isEmpty)
+        var installed = ServerUpdateInbox.load("account-a", defaults: defaults)
+        installed.checkedPlugin(.ready(version: target), target: target, now: now)
+        XCTAssertTrue(installed.items.isEmpty)
+        inbox.remove([item.id])
+        inbox.save("account-a", defaults: defaults)
+        var restored = ServerUpdateInbox.load("account-a", defaults: defaults)
+        restored.checkedPlugin(available, target: target, now: now.addingTimeInterval(1800))
+        XCTAssertTrue(restored.items.isEmpty)
+        XCTAssertNil(restored.route(item.id))
+    }
+
     private func receipt(_ json: String) throws -> UpdateReceiptResponse {
         try decoder.decode(UpdateReceiptResponse.self, from: Data(json.utf8))
     }

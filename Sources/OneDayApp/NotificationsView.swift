@@ -3,10 +3,11 @@ import OneDayDesign
 import SwiftData
 import SwiftUI
 
-/// 中枢内的消息记录。已读只更新阅读状态，历史记录仍可回看。
+/// 消息记录。已读只更新阅读状态，历史记录仍可回看。
 /// 待处理事项由中枢展示，系统提醒偏好在设置中管理。
 struct NotificationsView: View {
     let store: OverviewBridgeStore
+    var onOpenUpdate: ((SettingsRoute) -> Void)? = nil
     let onOpen: (NotificationDestination) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,6 +27,7 @@ struct NotificationsView: View {
     /// 「全部已读」部分失败的提示开关（S10 三段式
     /// 文案在 alert 内一次说清，沿旧版）
     @State private var markAllFailed = false
+    @State private var updateDestination: SettingsRoute?
     @State private var editingNotifications = false
     @State private var stagedRemoval: [String] = []
     @State private var removalScope = ""
@@ -65,6 +67,14 @@ struct NotificationsView: View {
             }
             .background(DesignTokens.pageBackground)
             .navigationTitle("消息记录")
+            .navigationDestination(item: $updateDestination) { route in
+                switch route {
+                case .quickDeploy: QuickDeployView()
+                case .serverDetail: ServerDetailView()
+                default: EmptyView()
+                }
+            }
+            .onChange(of: appState.accountGeneration) { _, _ in updateDestination = nil }
             .task(id: stagedRemoval) {
                 guard !stagedRemoval.isEmpty else { return }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -73,9 +83,7 @@ struct NotificationsView: View {
             .onDisappear { commitRemoval() }
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                if store.notificationsLoaded,
-                   !store.notificationsFailed,
-                   unreadCount > 0 {
+                if unreadCount > 0 {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("全部已读") {
                             Haptics.success()
@@ -191,7 +199,7 @@ struct NotificationsView: View {
             ContentUnavailableView(
                 "暂无消息",
                 systemImage: "tray",
-                description: Text("主动消息和反馈回复会保留在这里。")
+                description: Text("服务更新、主动消息和反馈回复会保留在这里。")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleItems.isEmpty {
@@ -296,12 +304,46 @@ struct NotificationsView: View {
 
     // MARK: - 列表行
 
-    /// 行形态（原型 §行）：36pt 图标砖（Core 按 kind
-    /// 取符号与着色）＋标题＋人话摘要两行截断＋元信
-    /// 息行（未读蓝点＋相对时间＋类别词）。点行＝标
-    /// 已读（未读时）＋推入详情（恒可达——已读不褪
-    /// 色、详情是变更与技术记录的家）；落点跳转不在
-    /// 行上发生、归详情页落点按钮（原型分工）
+    /// 版本提醒直达对应设置。其他消息依旧先查看详情，再由用户决定是否跳转。
+    @ViewBuilder
+    private func notificationLink<Label: View>(
+        _ row: NotificationIntakePolicy.Row, @ViewBuilder label: () -> Label
+    ) -> some View {
+        let item = row.lead
+        if let route = store.updateRoute(for: item) {
+            Button {
+                let owner = appState.accountGeneration
+                Task { @MainActor in
+                    guard appState.accountGeneration == owner, store.updateRoute(for: item) == route else { return }
+                    await store.markRead(appState: appState, id: item.id)
+                    guard appState.accountGeneration == owner else { return }
+                    if let onOpenUpdate { onOpenUpdate(route) }
+                    else { updateDestination = route }
+                }
+            } label: {
+                HStack {
+                    label()
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("notification." + item.kind)
+        } else {
+            NavigationLink {
+                if row.isAggregate {
+                    List(row.items) { entry in
+                        NavigationLink(entry.title) {
+                            NotificationDetailView(store: store, item: entry, destination: destination(for: entry), onOpen: onOpen)
+                        }
+                    }.navigationTitle("消息记录")
+                } else {
+                    NotificationDetailView(store: store, item: item, destination: destination(for: item), onOpen: onOpen)
+                }
+            } label: { label() }
+        }
+    }
 
     private func notificationRow(
         _ row: NotificationIntakePolicy.Row
@@ -310,17 +352,7 @@ struct NotificationsView: View {
         let presentation = NotificationSummary.presentation(
             kind: item.kind, title: item.title, body: item.body
         )
-        return NavigationLink {
-            if row.isAggregate {
-                List(row.items) { entry in
-                    NavigationLink(entry.title) {
-                        NotificationDetailView(store: store, item: entry, destination: destination(for: entry), onOpen: onOpen)
-                    }
-                }.navigationTitle("消息记录")
-            } else {
-                NotificationDetailView(store: store, item: item, destination: destination(for: item), onOpen: onOpen)
-            }
-        } label: {
+        return notificationLink(row) {
             HStack(
                 alignment: .top,
                 spacing: OneDayMetrics.spacingSM

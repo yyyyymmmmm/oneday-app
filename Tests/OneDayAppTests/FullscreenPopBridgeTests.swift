@@ -323,7 +323,6 @@ final class FullscreenPopBridgeTests: XCTestCase {
             "GitWorktreeWorkbenchView.swift",
             "MarkdownText.swift",
             "ChatApprovalCards.swift",
-            "VaultRequestCardView.swift",
             "AsyncDelegationResultCardView.swift",
             "CustomEndpointsAndPoolView.swift",
         ]

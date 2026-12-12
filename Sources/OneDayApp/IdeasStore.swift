@@ -258,6 +258,17 @@ final class IdeasStore: TenantResettable {
     /// 直接用已载数据、零请求；首载/过期/换服务器才
     /// 走 load 全量。下拉刷新与错误态重试不经此门、
     /// 恒走 load 强制
+    func refreshAfterChat(appState: AppState) {
+        guard let config = appState.config, !appState.isDemo else { return }
+        let owner = appState.accountGeneration
+        loadRequest = nil
+        Task { @MainActor [weak self, weak appState] in
+            guard let self, let appState, owner == appState.accountGeneration,
+                  appState.config == config else { return }
+            await self.load(appState: appState)
+        }
+    }
+
     func loadIfNeeded(appState: AppState) async {
         await loadIfNeeded(appState: appState, now: Date())
     }
@@ -268,6 +279,20 @@ final class IdeasStore: TenantResettable {
             configKey: appState.config?.baseString, now: now
         ) else { return }
         await load(appState: appState, now: now)
+    }
+
+    let generationRefresh = HodieContentRefresh()
+
+    func pullLatest(appState: AppState) {
+        generationRefresh.start(.ideas, appState: appState, feedback: refreshFeedback,
+            ids: { [weak self] in Set(self?.ideas.map(\.id) ?? []) },
+            read: { [weak self, weak appState] in
+                guard let self, let appState else { return false }
+                let readAt = Date()
+                self.loadRequest = nil
+                await self.load(appState: appState, now: readAt)
+                return self.contentUpdatedAt == readAt
+            })
     }
 
     let refreshFeedback = ContentRefreshFeedback()
@@ -312,31 +337,25 @@ final class IdeasStore: TenantResettable {
                 config: config
             )
             guard current() else { return }
-            if fetched.isEmpty, !ideas.isEmpty {
-                // 路径甲兜底：已持有内容时空结果不整
-                // 表覆写（撕裂读／假空防线，与动态同
-                // 式）；保旧内容＋标新鲜度
-                lastRefreshFailed = true
-            } else {
-                installLoadedIdeas(fetched)
-                contentConfigKey = config.baseString
-                contentUpdatedAt = now
-                lastRefreshFailed = false
-                freshness.stamp(
-                    configKey: config.baseString, now: now
-                )
-                // §219：名单到手即扫 §219 前的旧点子预填
-                // 存量（逐字再生须拿原点子，这是最早能严
-                // 格核验的时点；判定从严、亲笔零误伤，
-                // 与 FeedStore 的动态清扫同式）
-                appState.sideChats.purgeLegacyIdeaDrafts(
-                    ideas: ideas,
-                    links: appState.sessionLedger.ideaThreadIDs
-                )
-                // 待核账对账：本轮是权威新值，挂账的
-                // 回写标记在此自愈销账（或落最终提示）
-                reconcilePendingMarkers(appState: appState)
-            }
+            // 接口已返回完整点子列表。空列表也应覆盖最后一条已删除的缓存。
+            installLoadedIdeas(fetched)
+            contentConfigKey = config.baseString
+            contentUpdatedAt = now
+            lastRefreshFailed = false
+            freshness.stamp(
+                configKey: config.baseString, now: now
+            )
+            // §219：名单到手即扫 §219 前的旧点子预填
+            // 存量（逐字再生须拿原点子，这是最早能严
+            // 格核验的时点；判定从严、亲笔零误伤，
+            // 与 FeedStore 的动态清扫同式）
+            appState.sideChats.purgeLegacyIdeaDrafts(
+                ideas: ideas,
+                links: appState.sessionLedger.ideaThreadIDs
+            )
+            // 待核账对账：本轮是权威新值，挂账的
+            // 回写标记在此自愈销账（或落最终提示）
+            reconcilePendingMarkers(appState: appState)
             loadState = .ready
         } catch let error as OneDayBridgeError {
             guard current() else { return }
@@ -909,6 +928,7 @@ final class IdeasStore: TenantResettable {
     private struct IdeaAdoptionUnconfirmed: Error {}
 
     func resetForServerSwitch() {
+        generationRefresh.reset()
         refreshFeedback.clear()
         loadRequest = nil
         ideas = []

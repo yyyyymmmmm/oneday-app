@@ -666,49 +666,93 @@ public struct SettledRunTurn: Sendable, Equatable {
         toolCardDates = toolCards.map { cardDates[$0.id] ?? nextDate() }
     }
     public var textOrigins: [TextOrigin] = []
-    /// Some terminal snapshots begin at the last model step. Preserve proven
-    /// earlier segments without assigning them the server ID of that step.
+    /// Only already visible text segments owned by this turn may be supplied.
+    /// A transcript can still be missing the beginning, middle or end. Match
+    /// complete segments in order, never a short prefix of an earlier step.
     public mutating func retainObservedPrefix(_ observed: [String], fallbackDate: Date, finalStepOnly: Bool = false) {
-        guard !failed, !observed.isEmpty else { return }
-        // 段无可见正文（只有思考/工具/空行）而直播已
-        // 上屏正文：整段采纳直播段作落定正文。否则落
-        // 定删半截、清直播却不插条目，回复当场消失
-        // （2026-12-12 真机报）。行 id 不冒认，尾对账
-        // 后补钉/收敛。
-        if displayTexts.isEmpty {
-            let adopted = observed.filter {
-                !$0.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                ).isEmpty
-            }
-            guard !adopted.isEmpty else { return }
-            finalTexts = adopted
-            finalText = adopted.joined(separator: "\n\n")
-            let base = assistantRowDate ?? fallbackDate
-            textOrigins = adopted.indices.map {
-                .init(
-                    rowID: nil,
-                    date: base.addingTimeInterval(
-                        Double($0) * 0.001
-                    )
-                )
-            }
-            assistantRowID = nil
+        guard found, !failed, !observed.isEmpty else { return }
+        func key(_ text: String) -> String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // A stored in-flight segment can end halfway through a card. Only
+        // the prose and complete cards above that boundary were visible.
+        let live = observed.map { CardFence.withoutPendingFence(in: $0) }.filter { !key($0).isEmpty }
+        guard !live.isEmpty else { return }
+        let keys = live.map(key)
+        let original = displayTexts
+        let server = original.map(key)
+        if server == keys || server.joined(separator: "\n\n").hasPrefix(keys.joined(separator: "\n\n")) {
             return
         }
-        guard let first = displayTexts.first else { return }
-        let match = observed.firstIndex { !$0.isEmpty && first.hasPrefix($0) }
-        let count = match ?? (finalStepOnly ? max(0, observed.count - 1) : 0)
-        guard count > 0 else { return }
-        let prefix = Array(observed.prefix(count))
-        let original = displayTexts
-        let base = textOrigins.first?.date ?? assistantRowDate ?? fallbackDate
-        if textOrigins.isEmpty, original.count == 1 {
-            textOrigins = [.init(rowID: assistantRowID, date: base)]
+        // Keep server row IDs attached to the server text alone. Missing
+        // client segments occupy gaps, including the gap after the last row.
+        var gaps = Array(repeating: [String](), count: original.count + 1)
+        var cursor = 0
+        for i in server.indices where cursor < live.count {
+            if let match = keys[cursor...].firstIndex(of: server[i]) {
+                gaps[i].append(contentsOf: live[cursor..<match])
+                cursor = match + 1
+                continue
+            }
+            // A single transcript row may cover multiple sealed paragraphs.
+            var remaining = server[i][...]
+            while cursor < keys.count, remaining.hasPrefix(keys[cursor] + "\n\n") {
+                remaining = remaining.dropFirst(keys[cursor].count + 2)
+                cursor += 1
+            }
+            if cursor < keys.count, remaining == keys[cursor] {
+                cursor += 1
+                continue
+            }
+            guard i == server.count - 1, cursor < live.count else { continue }
+            let last = live.count - 1
+            // A divergent final snapshot can correct the open tail. It
+            // cannot replace earlier, separately sealed public narration.
+            if finalStepOnly || server.count == 1 || cursor > 0 || remaining.hasPrefix(keys[last]) {
+                gaps[i].append(contentsOf: live[cursor..<last])
+            }
+            if let body = CardFence.missingBody(before: String(remaining), observed: live[last]),
+               gaps[i].last.map(key) != key(body), i == 0 || server[i - 1] != key(body) {
+                gaps[i].append(body)
+            }
+            cursor = live.count
         }
-        finalTexts = prefix + original
+        if cursor < live.count {
+            gaps[server.count].append(contentsOf: live[cursor...])
+        }
+        guard gaps.contains(where: { !$0.isEmpty }) else { return }
+        let base = assistantRowDate ?? fallbackDate
+        let toolDates = toolCardDates.compactMap { $0 }
+        var texts: [String] = []
+        var origins: [TextOrigin] = []
+        for i in gaps.indices {
+            let originalOrigin = textOrigins.indices.contains(i) ? textOrigins[i] : nil
+            // If the transcript stops at a pre-tool narration the missing
+            // tail belongs after the tool, and conversely for a missing intro.
+            var upper = originalOrigin?.date ?? (i < server.count ? base : nil)
+            var lower = origins.last?.date ?? userRowDate
+            if i == 0, let next = upper, let first = toolDates.min(), first < next {
+                upper = first
+            } else if i == server.count, let last = toolDates.max(), last > (lower ?? .distantPast) {
+                lower = last
+            }
+            let count = gaps[i].count
+            let space = upper?.timeIntervalSince(lower ?? .distantPast) ?? 1
+            let stride = min(0.001, max(0, space / Double(count + 1)))
+            for (offset, text) in gaps[i].enumerated() {
+                let date = upper?.addingTimeInterval(-Double(count - offset) * stride)
+                    ?? (lower ?? base).addingTimeInterval(Double(offset + 1) * 0.001)
+                texts.append(text)
+                origins.append(.init(rowID: nil, date: date))
+            }
+            if i < original.count {
+                texts.append(original[i])
+                origins.append(originalOrigin ?? .init(rowID: original.count == 1 ? assistantRowID : nil, date: base))
+            }
+        }
+        finalTexts = texts
         finalText = finalTexts.joined(separator: "\n\n")
-        textOrigins = prefix.indices.map { .init(rowID: nil, date: base.addingTimeInterval(Double($0 - count) * 0.001)) } + textOrigins
+        textOrigins = origins
         assistantRowID = nil
     }
     /// 落定后用户能看见的内容（正文/工具卡/附件任一）。
@@ -763,15 +807,6 @@ public struct SettledRunTurn: Sendable, Equatable {
     public var userRowDate: Date?
     public var assistantRowDate: Date?
     public var toolCardDates: [Date?]
-    /// 0.51.2 修复（真机三报之二·密码卡不显示）：
-    /// 凭据请求结构化块（服务端 2.17.2 起随消息顶
-    /// 层 vault_request 下发）与挂载行 id——提取口
-    /// 在段内取带块的最后一条 assistant 行（终态
-    /// attach 每轮至多挂一行，与 options 同口
-    /// 径）；落定点据此播种本机覆盖层，端上凭块
-    /// 同步渲染、不再二次拉取
-    public var vaultRequest: MessageVaultRequest?
-    public var vaultRequestRowID: Int?
 
     public init(
         found: Bool, toolCards: [ToolCard], reasoning: String?,
@@ -781,8 +816,6 @@ public struct SettledRunTurn: Sendable, Equatable {
         attachments: [BridgeDelivery] = [],
         userRowDate: Date? = nil, assistantRowDate: Date? = nil,
         toolCardDates: [Date?] = [],
-        vaultRequest: MessageVaultRequest? = nil,
-        vaultRequestRowID: Int? = nil,
         finalTexts: [String]? = nil
     ) {
         self.found = found
@@ -806,8 +839,6 @@ public struct SettledRunTurn: Sendable, Equatable {
         self.userRowDate = userRowDate
         self.assistantRowDate = assistantRowDate
         self.toolCardDates = toolCardDates
-        self.vaultRequest = vaultRequest
-        self.vaultRequestRowID = vaultRequestRowID
     }
 
     public static let notFound = SettledRunTurn(
@@ -976,12 +1007,6 @@ public enum RunTranscriptSettle {
             // 保留末段时刻供缺少来源的合成条目回落。
             assistantRowDate: origins.last?.date,
             toolCardDates: cardDates,
-            vaultRequest: segment.last(where: {
-                $0.role == "assistant" && $0.vaultRequest != nil
-            })?.vaultRequest,
-            vaultRequestRowID: segment.last(where: {
-                $0.role == "assistant" && $0.vaultRequest != nil
-            }).flatMap { Self.rowID($0) },
             finalTexts: textParts
         )
         result.textOrigins = origins

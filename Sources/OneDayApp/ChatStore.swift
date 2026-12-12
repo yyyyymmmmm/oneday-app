@@ -275,16 +275,7 @@ final class ChatEntry {
     /// 目与历史存量条目恒 nil（可选＋默认 nil、
     /// SwiftData 轻量迁移，随 ChatSchemaV3 升版）
     var clientMessageID: String? = nil
-    /// 凭据回执标记（ChatSchemaV4 升版）：非 nil 即
-    /// 本条是密码卡提交成功后由 App 合成、经普通发
-    /// 送通道投递的回执消息，值＝凭据请求的服务标
-    /// 识（只作呈现判别与诊断，绝不含凭据明文）。
-    /// 与回响族（echoKey 等）纪律相反：本条 role 恒
-    /// "user"、照常发往服务端、照常进发送上下文
-    /// （模型必须收到「凭据已写入」回执才能续行）——
-    /// 标记只管呈现：渲染计划不为本条成行，用户可
-    /// 见回执只有密码卡自身的状态卡（可选＋默认
-    /// nil、SwiftData 轻量迁移，同 clientMessageID 先例）
+    /// 仅保留旧版回执标记以兼容既有数据库，不再创建此类条目。
     var vaultReceiptService: String? = nil
     var turnOwnerID: UUID? = nil
     var turnPartRole: String? = nil
@@ -302,7 +293,7 @@ final class ChatEntry {
     var createdAt: Date
     var thread: ChatThread?
 
-    init(role: String, content: String, thread: ChatThread? = nil, imageData: Data? = nil, imageDatas: [Data] = [], quote: MessageQuote? = nil, sourceQuote: SourceQuote? = nil, reasoning: String? = nil, reasoningSeconds: Double? = nil, toolCard: ToolCard? = nil, remoteImagePaths: [String] = [], remoteFilePaths: [String] = [], echoKey: String? = nil, approvalKey: String? = nil, traceKey: String? = nil, traceSnapshot: TraceEchoSnapshot? = nil, vaultReceiptService: String? = nil) {
+    init(role: String, content: String, thread: ChatThread? = nil, imageData: Data? = nil, imageDatas: [Data] = [], quote: MessageQuote? = nil, sourceQuote: SourceQuote? = nil, reasoning: String? = nil, reasoningSeconds: Double? = nil, toolCard: ToolCard? = nil, remoteImagePaths: [String] = [], remoteFilePaths: [String] = [], echoKey: String? = nil, approvalKey: String? = nil, traceKey: String? = nil, traceSnapshot: TraceEchoSnapshot? = nil) {
         id = UUID()
         self.role = role
         self.content = content
@@ -351,7 +342,6 @@ final class ChatEntry {
         self.echoKey = echoKey
         self.approvalKey = approvalKey
         self.traceKey = traceKey
-        self.vaultReceiptService = vaultReceiptService
         traceEchoData = traceSnapshot.flatMap {
             try? JSONEncoder().encode($0)
         }
@@ -370,10 +360,7 @@ final class ChatEntry {
         echoKey != nil || approvalKey != nil || traceKey != nil
     }
 
-    /// 凭据回执谓词：与 isSystemAnchored 分工——回
-    /// 执条目是真 user 轮（服务端记录与发送上下文
-    /// 都照常），只是不上屏成气泡；呈现层（渲染计
-    /// 划）单点引本谓词，不许各处另写判别
+    /// 旧版自动回执继续隐藏，避免被当作用户输入。
     var isVaultReceipt: Bool {
         vaultReceiptService != nil
     }

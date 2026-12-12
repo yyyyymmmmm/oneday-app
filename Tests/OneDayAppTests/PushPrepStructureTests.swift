@@ -1,4 +1,5 @@
 import Foundation
+import OneDayCore
 import XCTest
 
 /// §397 结构钉测：推送准备面的接线形态在源码层把守——
@@ -69,7 +70,14 @@ final class PushPrepStructureTests: XCTestCase {
         let mainClient = try source("Sources/OneDayApp/HermesClient.swift")
         let adminOpsClient = try source("Sources/OneDayApp/HermesClient+AdminAndOps.swift")
         let client = mainClient + "\n" + adminOpsClient
-        XCTAssertTrue(client.contains("/api/plugins/oneday/push/devices/"))
+        XCTAssertTrue(client.contains("HodiePluginRoutes.registerPush("))
+        XCTAssertTrue(client.contains("HodiePluginRoutes.removePush("))
+        let installation = UUID()
+        let path = "/api/plugins/oneday/push/devices/" + installation.uuidString
+        XCTAssertEqual(HodiePluginRoutes.registerPush(installation).path, path)
+        XCTAssertEqual(HodiePluginRoutes.registerPush(installation).method, "PUT")
+        XCTAssertEqual(HodiePluginRoutes.removePush(installation).path, path)
+        XCTAssertEqual(HodiePluginRoutes.removePush(installation).method, "DELETE")
         XCTAssertTrue(client.contains("pushEndpointNotReady"))
         let appState = try source(
             "Sources/OneDayApp/AppState.swift"

@@ -298,6 +298,10 @@ final class HodieConnectedPhoneChecks: XCTestCase {
             let matches = app.buttons.matching(identifier: id)
             guard matches.count == 1 else { return XCTFail("设备入口缺失或重复 \(tool)") }
             let row = matches.firstMatch
+            if !row.isHittable {
+                try checkNoAlert(app)
+                app.swipeUp()
+            }
             let status = row.label
             try tap(row, in: app)
             let read = app.switches[id + ".read"].firstMatch
@@ -386,13 +390,26 @@ final class HodieConnectedPhoneChecks: XCTestCase {
         let field = app.textViews["composerField"].firstMatch
         try tap(field, in: app)
         try requireIdleChat(app)
-        let prompt = "请调用 oneday_post_card 工具发一张示例清单卡，标题为「有天卡片验收」，列出早餐和散步。不设置任务、不访问设备或外部服务。"
+        let verifyInventory = ProcessInfo.processInfo.environment["HODIE_VERIFY_READ_TOOLS"] == "1"
+        let prompt = verifyInventory
+            ? "只读核查。请调用 oneday_feed_manage，action=list、limit=1，再调用 oneday_ideas_list 只读现有点子。工具按需加载请用 tool_search。不要输出任何标题、内容或个人信息，不要发布、写入、修改、删除或执行定时任务。不调用终端或外部服务。两者均返回列表只回复 READ-CHECK-OK，其他情况只回复 READ-CHECK-FAILED。"
+            : "请调用 oneday_post_card 工具发一张示例清单卡，标题为「有天卡片验收」，列出早餐和散步。不设置任务、不访问设备或外部服务。"
         field.typeText(prompt)
         let send = app.buttons["发送"].firstMatch
         guard send.waitForExistence(timeout: 6) else { throw PhoneCheckError.composerNotIdle }
         try requireIdleChat(app, draft: prompt)
         try tap(send, in: app)
 
+        if verifyInventory {
+            let result = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ OR label == %@", "READ-CHECK-OK", "READ-CHECK-FAILED")).firstMatch
+            if result.waitForExistence(timeout: 75) {
+                XCTAssertEqual(result.label, "READ-CHECK-OK")
+            } else {
+                XCTFail("Read checks require a matching response and independent server receipts.")
+            }
+            return
+        }
         // 只认渲染组件内部的标题和两行，不接受回显、普通文字、工具回执或代码块。
         assertRenderedListCard(card, in: app)
     }
@@ -403,10 +420,11 @@ final class HodieConnectedPhoneChecks: XCTestCase {
               let thread = UUID(uuidString: raw) else { throw XCTSkip("Requires a local test thread.") }
         let app = try connectedApp()
         let card = app.descendants(matching: .any)["chat.hodieCard.list"].firstMatch
-        if !card.waitForExistence(timeout: 5) {
+        let row = app.buttons["drawer.row.side.local." + thread.uuidString].firstMatch
+        if !row.exists || !row.isHittable {
             try tap(app.buttons["drawer.open"].firstMatch, in: app)
-            try tap(app.buttons["drawer.row.side.local." + thread.uuidString].firstMatch, in: app)
         }
+        try tap(row, in: app)
         assertRenderedListCard(card, in: app)
     }
 
@@ -414,7 +432,9 @@ final class HodieConnectedPhoneChecks: XCTestCase {
     private func assertRenderedListCard(_ card: XCUIElement, in app: XCUIApplication) {
         guard card.waitForExistence(timeout: 120) else { return XCTFail("未收到原生清单卡。") }
         XCTAssertTrue(app.buttons["停止生成"].firstMatch.waitForNonExistence(timeout: 45))
-        XCTAssertTrue(card.staticTexts["有天卡片验收"].firstMatch.waitForExistence(timeout: 10))
+        let heading = card.staticTexts["chat.hodieCard.list.title"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertEqual(heading.label, "有天卡片验收")
         for (item, other) in [("早餐", "散步"), ("散步", "早餐")] {
             let line = card.staticTexts.matching(NSPredicate(
                 format: "label CONTAINS %@ AND NOT (label CONTAINS %@)", item, other

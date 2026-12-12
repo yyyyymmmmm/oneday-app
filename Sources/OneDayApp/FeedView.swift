@@ -243,7 +243,8 @@ struct FeedView: View {
     private func feedTopBar() -> some View {
         VStack(spacing: 0) {
             feedTopHeader
-            ContentRefreshNotice(feedback: store.refreshFeedback, onRetry: { store.startPullRefresh(appState: appState) }, suppressInProgress: true)
+            HodieRefreshStatus(refresh: store.generationRefresh)
+            ContentRefreshNotice(feedback: store.refreshFeedback, onRetry: { store.pullLatest(appState: appState) }, suppressInProgress: true)
         }
     }
 
@@ -342,8 +343,9 @@ struct FeedView: View {
     }
 
     private func refreshContent() async {
-        store.startPullRefresh(appState: appState)
-        await store.refreshFeedback.waitUntilSettled()
+        store.pullLatest(appState: appState)
+        // SwiftUI releases the list immediately, progress remains in the page header.
+        await Task.yield()
     }
 
     /// 读触发入口（.task）：过新鲜度门，TTL 内零请求

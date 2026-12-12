@@ -1,5 +1,63 @@
 import Foundation
 
+extension CardFence {
+    /// Hold only the unfinished suffix of a card. In particular a line that
+    /// merely starts with the card language is an ordinary code block.
+    public static func withoutPendingFence(in text: String) -> String {
+        let marker = "```oneday-card"
+        guard text.contains("`") else { return text }
+        if !text.contains(marker) {
+            let tail = text.suffix(marker.count).split(separator: "\n", omittingEmptySubsequences: false)
+                .last?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !tail.isEmpty, marker.hasPrefix(tail) else { return text }
+        }
+        var pending: String.Index?
+        var inCode = false
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text[start...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[start..<end].trimmingCharacters(in: .whitespaces)
+            if pending != nil {
+                if line == "```" { pending = nil }
+            } else if inCode {
+                if line == "```" { inCode = false }
+            } else if line == marker || (end == text.endIndex && !line.isEmpty && marker.hasPrefix(line)) {
+                pending = start
+            } else if line.hasPrefix("```") {
+                inCode = true
+            }
+            if end == text.endIndex { break }
+            start = text.index(after: end)
+        }
+        guard let pending else { return text }
+        return String(text[..<pending])
+    }
+
+    /// A card-only reply can finish a step that already published prose.
+    /// Preserve that prose, but never expose partially received JSON or
+    /// duplicate the same card when the terminal payload revises its data.
+    static func missingBody(before incoming: String, observed: String) -> String? {
+        guard incoming.contains("```oneday-card") else { return nil }
+        let final = extract(from: incoming)
+        guard !final.cards.isEmpty, final.strippedText.isEmpty else { return nil }
+        let visible = withoutPendingFence(in: observed)
+        let previous = extract(from: visible)
+        if previous.cards.isEmpty { return previous.strippedText.isEmpty ? nil : previous.strippedText }
+        let ids = Set(final.cards.map(\.id))
+        let missing = previous.cards.filter { !ids.contains($0.id) }
+        if missing.count == previous.cards.count { return visible }
+        var content = [previous.strippedText]
+        for card in missing {
+            if let data = try? JSONSerialization.jsonObject(with: Data(card.dataJSON.utf8)) as? [String: Any],
+               let fence = makeText(id: card.id, kind: card.kind, title: card.title, data: data) {
+                content.append(fence)
+            }
+        }
+        let body = content.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return body.isEmpty ? nil : body
+    }
+}
+
 /// 一轮助手回复的有序部件（2026-12-05 架构重构）。
 ///
 /// 照 ChatBox `contentParts` / LibreChat parts / Open WebUI
@@ -460,10 +518,35 @@ public struct OrderedTurnParts: Equatable, Sendable {
     public mutating func applyFinalOutput(
         _ output: String, now: TimeInterval
     ) {
-        let visible = Self.trimLeadingNewlines(output)
+        var visible = Self.trimLeadingNewlines(output)
         guard !visible.trimmingCharacters(
             in: .whitespacesAndNewlines
         ).isEmpty else { return }
+        // Most completions are the final step. Only remove a repeated
+        // transcript at an actual segment boundary, never a shared word.
+        let sealed = sealedTextSegments
+        if !sealed.isEmpty {
+            let prefix = sealed.joined(separator: "\n\n")
+            if visible == prefix || (currentText.isEmpty && visible == sealed.last) { return }
+            if visible.hasPrefix(prefix + "\n\n") {
+                visible.removeFirst(prefix.count + 2)
+                guard !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            }
+        }
+        // A boundary may seal the last card before message.complete arrives.
+        // A replay of the very same IDs updates that card in place.
+        if currentText.isEmpty, visible.contains("```oneday-card"),
+           let last = parts.lastIndex(where: { $0.kind.isText }),
+           parts[last].text.contains("```oneday-card") {
+            let incoming = CardFence.extract(from: visible)
+            let previous = CardFence.extract(from: parts[last].text)
+            if !incoming.cards.isEmpty, incoming.strippedText.isEmpty,
+               incoming.cards.map(\.id) == previous.cards.map(\.id) {
+                let body = previous.strippedText
+                parts[last].text = body.isEmpty ? visible : body + "\n\n" + visible
+                return
+            }
+        }
         replaceStepText(with: visible, now: now)
     }
 
@@ -486,7 +569,15 @@ public struct OrderedTurnParts: Equatable, Sendable {
             )
             return
         }
-        parts[keep].text = text
+        let observed = parts[keep].text
+        if let body = CardFence.missingBody(before: text, observed: observed) {
+            parts[keep].text = body + "\n\n" + text
+        } else {
+            // A delayed snapshot may contain fewer characters than the
+            // actual deltas. A real correction still replaces this one step.
+            let prior = CardFence.withoutPendingFence(in: observed)
+            parts[keep].text = prior.hasPrefix(text) ? prior : text
+        }
         if parts[keep].status == .running {
             parts[keep].endedAt = nil
         }

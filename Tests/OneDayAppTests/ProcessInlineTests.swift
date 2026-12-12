@@ -546,8 +546,46 @@ final class ProcessInlineViewportTests: XCTestCase {
 /// 测试不点按、不访问服务器。卡片出现和卡片字段齐全是两项独立的检查。
 @MainActor
 final class CardSurfaceCoverageTests: XCTestCase {
+    func testProcessSizingKeepsAccessibilitySymbolsAndAnEmptyLineAligned() {
+        XCTAssertEqual(ProcessInlineMetrics.symbolWidth(for: .large), 12, accuracy: 0.1)
+        XCTAssertGreaterThan(ProcessInlineMetrics.symbolWidth(for: .accessibilityExtraExtraExtraLarge), 12)
+        XCTAssertGreaterThanOrEqual(ProcessInlineMetrics.limit(viewport: 400, lineHeight: 48),
+                                    ProcessInlineMetrics.limit(viewport: 400, lineHeight: 20))
+    }
+
+    func testVaultPromptsOnlyComeFromTheOwningSessionAndSocket() throws {
+        let vault = HermesVaultPrompts()
+        let metadata = ["session_id": "runtime", "site": "example.org", "origin": "https://example.org"]
+        func parse(_ fields: [String: String]) -> HermesVaultRequest? {
+            HermesVaultRequest(frame: ["method": "vault.save_login", "id": "srq-v", "params": fields])
+        }
+        let request = try XCTUnwrap(parse(metadata))
+        XCTAssertNil(parse(metadata.merging(["origin": "http://example.org"]) { _, new in new }))
+        XCTAssertNil(parse(metadata.merging(["origin": "https://example.org@other.org"]) { _, new in new }))
+        XCTAssertNil(parse(metadata.merging(["site": "other.org"]) { _, new in new }))
+        XCTAssertNil(HermesVaultRequest(frame: ["type": "vault_request", "params": metadata]))
+        vault.offer(request, storedID: "main")
+        let token = try XCTUnwrap(vault.token(storedID: "main"))
+        vault.offer(request, storedID: "main")
+        XCTAssertNil(vault.current("side"))
+        XCTAssertFalse(vault.take(request, storedID: "side"))
+        vault.withdraw(id: request.id, method: request.method, sessionID: "side")
+        XCTAssertEqual(vault.current("main"), request)
+        vault.reset()
+        vault.offer(request, storedID: "main")
+        XCTAssertFalse(vault.isCurrent(token: token, request: request, storedID: "main"))
+        vault.reconcile(prior: [token], with: [], storedID: "main")
+        XCTAssertEqual(vault.current("main"), request)
+        vault.reconcile(prior: vault.tokens(storedID: "main"), with: [], storedID: "main")
+        XCTAssertNil(vault.current("main"))
+        vault.reset()
+        vault.offer(request, storedID: "main")
+        XCTAssertTrue(vault.take(request, storedID: "main"))
+        XCTAssertFalse(vault.take(request, storedID: "main"))
+    }
+
     func testAllCardKindsCanBeMeasuredOnTheBackgroundQueue() async throws {
-        let cards = try CardFence.allowedKinds.sorted().map { kind in
+        let cards = try CardFence.allowedKinds.subtracting(CardFence.documentKinds).sorted().map { kind in
             try checkedFence(kind: kind, title: "示例", data: ["items": ["早餐", ["title": "散步"]]])
         }
         let measures = await Task.detached {
@@ -555,9 +593,15 @@ final class CardSurfaceCoverageTests: XCTestCase {
                 (CardFenceLayout.estimatedHeight(for: card), CardFenceLayout.bodyLines(for: card))
             }
         }.value
-        XCTAssertEqual(measures.count, CardFence.allowedKinds.count)
-        for (height, lines) in measures {
-            XCTAssertEqual(height, 96)
+        XCTAssertEqual(measures.count, CardFence.allowedKinds.subtracting(CardFence.documentKinds).count)
+        for (card, measure) in zip(cards, measures) {
+            let (height, lines) = measure
+            XCTAssertGreaterThan(height, 0)
+            if card.kind == "file" {
+                XCTAssertEqual(height, 96)
+            } else {
+                XCTAssertEqual(height, try XCTUnwrap(card.nativePayload, card.kind).estimatedHeight)
+            }
             XCTAssertEqual(lines, ["早餐", "散步"])
         }
     }
@@ -593,7 +637,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
             ]]),
             ("file", ["delivery_id": fileID, "name": "示例.pdf"])
         ]
-        XCTAssertEqual(Set(examples.map { $0.0 }), CardFence.allowedKinds)
+        XCTAssertEqual(Set(examples.map { $0.0 }), CardFence.allowedKinds.subtracting(CardFence.documentKinds))
         let state = AppState()
         let part = FilePart(fileID: fileID, fileName: "示例.pdf", fileSize: 131072, isCatalogFile: true)
         DeliveryStore.shared.ingest([BridgeDelivery(catalogPart: part)])
@@ -603,6 +647,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
             if kind == "file" {
                 XCTAssertEqual(card.deliveryID, fileID)
             } else {
+                XCTAssertNotNil(card.nativePayload, kind)
                 let lines = CardFenceLayout.bodyLines(for: card).prefix(8)
                 evidence.append("\(kind) \(card.dataJSON)\n→ \(lines.joined(separator: " / "))")
             }
@@ -643,30 +688,37 @@ final class CardSurfaceCoverageTests: XCTestCase {
         let schema = try XCTUnwrap(cards.files.first { $0.relativePath == "references/schemas.md" })
         let markdown = String(decoding: schema.data, as: UTF8.self)
         var kinds: Set<String> = []
+        var layouts: Set<String> = []
         for block in markdown.components(separatedBy: "```json\n").dropFirst() {
             let json = try XCTUnwrap(block.components(separatedBy: "\n```").first)
             let example = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
             let kind = try XCTUnwrap(example["kind"] as? String)
             let title = try XCTUnwrap(example["title"] as? String)
             let data = try XCTUnwrap(example["data"] as? [String: Any])
-            let items = try XCTUnwrap(data["items"] as? [Any])
             let card = try checkedFence(kind: kind, title: title, data: data)
             XCTAssertEqual(card.title, title)
-            let visible = Array(CardFenceLayout.bodyLines(for: card).prefix(8))
-            XCTAssertFalse(visible.isEmpty, kind)
-            XCTAssertEqual(visible.count, items.count, kind)
-            for (line, item) in zip(visible, items) {
-                if let string = item as? String {
-                    XCTAssertEqual(line, string)
-                } else {
-                    let fields = try XCTUnwrap(item as? [String: String])
-                    for text in fields.values { XCTAssertTrue(line.contains(text), "\(kind): \(text)") }
-                }
+            let typed = try XCTUnwrap(card.nativePayload, kind)
+            let layout: String
+            switch typed {
+            case .list: layout = "list"
+            case .imagePick: layout = "image_pick"
+            case .letter: layout = "letter"
+            case .map(let map):
+                XCTAssertFalse(map.places.isEmpty)
+                layout = "map"
+            case .schedule: layout = "schedule"
+            case .product: layout = "product"
+            case .cart: layout = "cart"
+            case .hotel: layout = "hotel"
+            case .flight: layout = "flight"
             }
-            XCTAssertTrue(kinds.insert(kind).inserted)
-            try snapshot("kit-\(kind)", stack(card))
+            XCTAssertEqual(kind, layout == "cart" ? "product" : layout)
+            XCTAssertTrue(layouts.insert(layout).inserted)
+            kinds.insert(kind)
+            try snapshot("kit-\(layout)", stack(card))
         }
-        XCTAssertEqual(kinds, CardFence.allowedKinds.subtracting(["file"]))
+        XCTAssertEqual(kinds, CardFence.allowedKinds.subtracting(CardFence.documentKinds).subtracting(["file"]))
+        XCTAssertEqual(layouts, kinds.union(["cart"]))
     }
 
     func testStaticItemsIncludeTitleAndDetail() throws {
@@ -680,7 +732,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
             ("hotel", "示例酒店", "大床房", "2 晚总价 ¥1280"),
             ("flight", "上海 → 北京", "东航 MU5137", "08:00–10:25 · 直飞 · ¥680")
         ]
-        XCTAssertEqual(Set(rows.map { $0.0 }), CardFence.allowedKinds.subtracting(["file"]))
+        XCTAssertEqual(Set(rows.map { $0.0 }), CardFence.allowedKinds.subtracting(CardFence.documentKinds).subtracting(["file"]))
         for (kind, title, name, detail) in rows {
             let card = try checkedFence(
                 kind: kind, title: title, data: ["items": [["title": name, "detail": detail]]]

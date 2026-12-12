@@ -128,7 +128,9 @@ struct ChatView: View {
         let tier = ChatTextSizeTier(
             rawValue: chatTextSizeRaw
         ) ?? .system
-        return tier.fixedDynamicTypeSize ?? systemDynamicTypeSize
+        // 系统辅助字号需要足够的可读空间，显示与行高测量使用相同的字阶。
+        return systemDynamicTypeSize.isAccessibilitySize
+            ? systemDynamicTypeSize : (tier.fixedDynamicTypeSize ?? systemDynamicTypeSize)
     }
     /// 0.20.0 恢复链：本页自此观察前后台（此前全页无
     /// scenePhase 观察——切后台杀流后回前台无人对账，
@@ -154,6 +156,16 @@ struct ChatView: View {
         get { composerStore.text }
         nonmutating set { composerStore.text = newValue }
     }
+
+    /// 指令只能填入来源会话的草稿。保留已输入的内容，等用户确认后发送。
+    private func insertCardChoice(_ text: String, in threadID: UUID?) {
+        guard let threadID, currentThread?.id == threadID,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let draft = input
+        input = draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + text
+        composerFocusHandle.focusAtEnd()
+    }
+
     /// 语音输入控制器（0.36.6，§71）：端上识别、录音
     /// 条占住发送舱；文本经 onTextChange 回写 input
     @State var dictation = DictationController()
@@ -1150,6 +1162,8 @@ struct ChatView: View {
         .task {
             await appState.resolveIdentityNameIfNeeded()
         }
+        .modifier(HermesVaultPresenter(gateway: appState.gatewaySync, storedID:
+            currentThread?.serverSessionID ?? (isCurrentMainThread ? appState.sessionLedger.mainServerSessionID : nil)))
         .sheet(isPresented: $showPendingApprovalSheet, onDismiss: { SheetCoordinator.shared.dismiss(.pendingApproval) }) {
             PendingApprovalSheetView(store: appState.sharedHubStore())
                 .presentationDetents([.medium, .large])
@@ -3102,9 +3116,6 @@ struct ChatView: View {
                         optionsCard: optionsCardHeightInput(
                             for: entry, in: thread
                         ),
-                        vaultCards: vaultCardHeightInputs(
-                            for: entry, in: thread
-                        ),
                         composer: composer,
                         styleKey: styleKey,
                         gapKind: gapKind, joinsBelow: joinsBelow,
@@ -3251,7 +3262,6 @@ struct ChatView: View {
         _ entry: ChatEntry, dividerText: String?,
         sources: [MessageSource],
         optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = [],
         composer: ChatNativeRowHeightComposer,
         styleKey: String,
         gapKind: ChatRowGapKind = .turn, joinsBelow: Bool = false,
@@ -3338,7 +3348,7 @@ struct ChatView: View {
                 // lists and code blocks keep their live height too. A real
                 // attachment, citation or control needs its own measurement.
                 plainHandoff = !showsUnread && dividerText == nil && sources.isEmpty
-                    && optionsCard == nil && vaultCards.isEmpty && entry.reactions.isEmpty
+                    && optionsCard == nil && entry.reactions.isEmpty
                     && reactionBarSession?.entryID != entry.id && entry.remoteImagePaths.isEmpty
                     && entry.remoteFilePaths.isEmpty && entry.imageData == nil && entry.imageDatasData == nil
                     && entry.toolCardData == nil && !entry.isSystemAnchored && !entry.content.isEmpty
@@ -3370,8 +3380,7 @@ struct ChatView: View {
         let memoKey = composer.entryMemoKey(
             baseRevision: baseRevision, entry: entry,
             buildProducts: buildProducts,
-            optionsCard: optionsCard,
-            vaultCards: vaultCards
+            optionsCard: optionsCard
         )
         let resolved = rowMeasureDesk.resolve(
             memoKey: memoKey, rowKey: key,
@@ -3386,7 +3395,6 @@ struct ChatView: View {
                     showsUnreadDivider: showsUnread,
                     sources: sources,
                     optionsCard: optionsCard,
-                    vaultCards: vaultCards,
                     pendingFileNames: pendingFiles.map(\.name),
                     memoKey: memoKey, rowKey: key
                 )
@@ -3429,7 +3437,6 @@ struct ChatView: View {
                 showsUnreadDivider: showsUnread,
                 sources: sources,
                 optionsCard: optionsCard,
-                vaultCards: vaultCards,
                 product: product
             ) {
             feedHeight = precomputed
@@ -3520,7 +3527,6 @@ struct ChatView: View {
                         showsUnreadDivider: showsUnread,
                         sources: sources,
                         optionsCard: optionsCard,
-                        vaultCards: vaultCards,
                         highlighted: highlighted,
                         findHL: findHL
                     )
@@ -3551,14 +3557,12 @@ struct ChatView: View {
         showsUnreadDivider: Bool,
         sources: [MessageSource],
         optionsCard: OptionsCardHeightInput?,
-        vaultCards: [VaultCardHeightInput],
         highlighted: Bool,
         findHL: String?
     ) -> ChatNativeProsePayload? {
         guard !showsUnreadDivider,
               sources.isEmpty,
               optionsCard == nil,
-              vaultCards.isEmpty,
               reactionBarSession?.entryID != entry.id,
               entry.reactions.isEmpty,
               entry.toolCard == nil,
@@ -4093,7 +4097,7 @@ struct ChatView: View {
             }
             let seedSnapshot = thread.sortedEntries
                 .filter {
-                    !$0.isPendingSend && $0.id != newEntry.id
+                    !$0.isPendingSend && !$0.isVaultReceipt && $0.id != newEntry.id
                 }
                 .map {
                     SeedEntry(
@@ -4567,6 +4571,9 @@ struct ChatView: View {
                                     onPreviewFile: { url, name in
                                         chatQuickLookItem = ChatQuickLookItem(
                                             url: url, name: name)
+                                    },
+                                    onChoose: { [threadID = currentThread?.id] text in
+                                        insertCardChoice(text, in: threadID)
                                     }
                                 )
                             }
@@ -4732,7 +4739,6 @@ struct ChatView: View {
                 || entry.id == unreadAnchorEntryID || entry.id == anchorHighlightEntryID
                 || entry.id == findController.highlightEntryID || findHighlightQuery(for: entry.id) != nil
                 || optionsCardHeightInput(for: entry, in: thread) != nil
-                || !vaultCardHeightInputs(for: entry, in: thread).isEmpty
         }
     }
 
@@ -7032,20 +7038,11 @@ struct ChatView: View {
                         onPreviewFile: { url, name in
                             chatQuickLookItem = ChatQuickLookItem(
                                 url: url, name: name)
+                        },
+                        onChoose: { [threadID = currentThread?.id] text in
+                            insertCardChoice(text, in: threadID)
                         }
                     )
-                    .modifier(messageMenu(for: entry))
-                }
-                // 安全密码卡——仅结构化块（旧
-                // [[vreq:]] 标记降级纯文本）
-                if let threadID = currentThread?.id,
-                   let rowID = entry.serverRowID,
-                   let vaultBlock = appState.vaultRequestOverlay.block(
-                       threadID: threadID, serverRowID: rowID
-                   ) {
-                    VaultRequestCardView(block: vaultBlock) { service, envKeys in
-                        sendVaultReceipt(service: service, envKeys: envKeys, threadID: threadID)
-                    }
                     .modifier(messageMenu(for: entry))
                 }
                 // §441：选择框挂气泡下方随行滚动（与
@@ -7115,27 +7112,6 @@ struct ChatView: View {
             state: state,
             optionCount: card.options.options.count
         )
-    }
-
-    /// 凭据卡行高输入：与 bubble 呈现同账——
-    /// 结构化块在场出一张块卡（旧凭据标记
-    /// 已降级纯文本、不占卡高）
-    func vaultCardHeightInputs(
-        for entry: ChatEntry, in thread: ChatThread
-    ) -> [VaultCardHeightInput] {
-        var inputs: [VaultCardHeightInput] = []
-        if let rowID = entry.serverRowID,
-           let block = appState.vaultRequestOverlay.block(
-            threadID: thread.id, serverRowID: rowID
-           ) {
-            inputs.append(
-                VaultCardHeightInput(
-                    fieldCount: block.fields.count,
-                    status: block.status
-                )
-            )
-        }
-        return inputs
     }
 
     /// 选择框呈现（§441）：状态 hidden 恒不出行

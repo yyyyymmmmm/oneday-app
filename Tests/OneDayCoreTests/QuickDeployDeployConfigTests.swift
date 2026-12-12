@@ -177,6 +177,68 @@ final class QuickDeployDeployConfigTests: XCTestCase {
         )
     }
 
+    // MARK: - 增量部署
+
+    func testIncludesWrittenOrExplicitlyKeptVersionOnly() {
+        let old = hash("old"), target = hash("target"), custom = hash("custom")
+        let written = QuickDeployManagedMarker.Entry(writtenHash: old)
+        XCTAssertTrue(written.includes(old))
+        XCTAssertFalse(written.includes(target))
+        let kept = QuickDeployManagedMarker.Entry(
+            writtenHash: old, keptHash: custom, keptAgainstHash: target)
+        XCTAssertTrue(kept.includes(target))
+        XCTAssertFalse(kept.includes(custom))
+        XCTAssertFalse(kept.includes(hash("later")))
+    }
+
+    func testIncludesRejectsEmptyAndIncompleteHashes() {
+        typealias Entry = QuickDeployManagedMarker.Entry
+        let target = hash("target")
+        XCTAssertFalse(Entry().includes(target))
+        XCTAssertFalse(Entry(keptHash: hash("mine")).includes(target))
+        XCTAssertFalse(Entry(keptAgainstHash: target).includes(target))
+        for empty in ["", " \n"] {
+            XCTAssertFalse(Entry(writtenHash: empty).includes(empty))
+            XCTAssertFalse(Entry(keptHash: hash("mine"), keptAgainstHash: empty).includes(empty))
+            XCTAssertFalse(Entry(keptHash: empty, keptAgainstHash: target).includes(target))
+        }
+    }
+
+    func testPatchOnlyContainsSelectedNestedValues() {
+        let prompt = QuickDeployConfigItem(keyPath: "agent.system_prompt", label: "提示词", newValue: "正文")
+        let coding = QuickDeployConfigItem(keyPath: "agent.coding_context", label: "编程段", newValue: "off")
+        let extra = QuickDeployConfigItem(keyPath: "a.b.c", label: "三级", newValue: "")
+        XCTAssertEqual(QuickDeployConfigAccess.patch([]), [:])
+        XCTAssertEqual(QuickDeployConfigAccess.patch([coding]), [
+            "agent": .object(["coding_context": .string("off")])
+        ])
+        XCTAssertEqual(QuickDeployConfigAccess.patch([prompt, coding, extra]), [
+            "agent": .object(["system_prompt": .string("正文"), "coding_context": .string("off")]),
+            "a": .object(["b": .object(["c": .string("")])])
+        ])
+    }
+
+    func testFilesToUpdateMatchesEachDestinationAndPreservesOrder() {
+        let bundle = QuickDeploySkillBundle(folderName: "maps", displayName: "地图", isCore: true, files: [
+            .init(relativePath: "SKILL.md", data: Data("main".utf8)),
+            .init(relativePath: "references/map.md", data: Data("changed".utf8)),
+            .init(relativePath: "references/tips.md", data: Data("tips".utf8)),
+            .init(relativePath: "assets/icon.png", data: Data([0, 255, 128]))
+        ])
+        let marker = QuickDeployManagedMarker(files: [
+            "/skills/maps/SKILL.md": .init(writtenHash: hash("main")),
+            "/skills/maps/references/map.md": .init(writtenHash: hash("previous")),
+            "/skills/maps/references/tips.md": .init(keptHash: hash("mine"), keptAgainstHash: hash("tips")),
+            "/library/maps/assets/icon.png": .init(writtenHash: QuickDeployTierPlanner.sha256Hex(data: Data([0, 255, 128]))),
+            "/skills/other/references/map.md": .init(writtenHash: hash("changed"))
+        ])
+        let expected = [bundle.files[1], bundle.files[3]]
+        XCTAssertEqual(bundle.filesToUpdate(root: "/skills", marker: marker), expected)
+        XCTAssertEqual(bundle.filesToUpdate(root: "/skills/", marker: marker), expected)
+        XCTAssertEqual(bundle.filesToUpdate(root: "/library", marker: marker), Array(bundle.files.prefix(3)))
+        XCTAssertEqual(bundle.filesToUpdate(root: "/skills", marker: .init()), bundle.files)
+    }
+
     // MARK: - 指纹标记编解码
 
     func testMarkerRoundTrip() throws {

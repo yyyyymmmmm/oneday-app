@@ -631,22 +631,48 @@ final class ConnectedAccountChecks: XCTestCase {
         throw XCTSkip("Requires a connected iPhone.")
         #else
         try XCTSkipUnless(ProcessInfo.processInfo.environment["ONEDAY_CHECK_CONNECTED_HUB"] == "1")
-        inspectHodieDeployment(install: false)
+        inspectHodieDeployment(.inspect)
         #endif
     }
 
-    /// Explicitly enabled for the approved v4.3.0 deployment only. No settings, scheduled
+    /// Explicitly enabled for the approved v4.3.1 deployment only. No settings, scheduled
     /// jobs, or decisions about already edited files are selected by the test.
     func testApplyHodieOnDevice() throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Requires the configured iPhone.")
         #else
         try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_CONFIRM_PRODUCTION"] == "1")
-        inspectHodieDeployment(install: true)
+        inspectHodieDeployment(.install)
         #endif
     }
 
-    private func inspectHodieDeployment(install: Bool) {
+    /// Only upgrade the verified 4.3.0 installation. Never change a switch or resolve
+    /// an outstanding overwrite decision on the user's behalf.
+    func testUpgradeHodieOnDevice() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires the configured iPhone.")
+        #else
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["HODIE_CONFIRM_PRODUCTION"] == "1" && environment["HODIE_UPGRADE_431"] == "1")
+        inspectHodieDeployment(.upgrade)
+        #endif
+    }
+
+    /// Resume only the remaining workspace steps when the phone already applied
+    /// the pinned plugin but the workspace is still on the preceding release.
+    func testResumeHodieWorkspaceOnDevice() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires the configured iPhone.")
+        #else
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["HODIE_CONFIRM_PRODUCTION"] == "1" && environment["HODIE_RESUME_431"] == "1")
+        inspectHodieDeployment(.resume)
+        #endif
+    }
+
+    private enum HodieDeviceAction { case inspect, install, upgrade, resume }
+
+    private func inspectHodieDeployment(_ mode: HodieDeviceAction) {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-appLanguage", "zh-Hans"]
@@ -699,12 +725,23 @@ final class ConnectedAccountChecks: XCTestCase {
             app.descendants(matching: .any)["hodie.deployment." + id].firstMatch
         }
         func value(_ element: XCUIElement) -> String { element.value as? String ?? "" }
+        func upgradeOffered() -> Bool {
+            let offer = element("plugin.upgrade")
+            let marker = element("installed")
+            return offer.exists
+                && (offer.label == "可从 v4.3.0 更新至 v4.3.1" || value(offer) == "可从 v4.3.0 更新至 v4.3.1")
+                && (!marker.exists || marker.label == "已安装 v4.3.0")
+                && element("plugin.status").exists && value(element("plugin.status")) == "有更新"
+        }
         func verifiedPlugin() -> Bool {
             let item = element("plugin.status")
             guard item.waitForExistence(timeout: 20) else { return false }
             let state = value(item)
-            print("HODIE_PLUGIN status=\(state)")
-            return state == "已启用"
+            print("HODIE_PLUGIN status=\(state) pendingDashboardReload=\(element("dashboard.pendingRestart").exists)")
+            let version = element("plugin.version")
+            return state == "已启用" && version.waitForExistence(timeout: 5)
+                && version.label == "有天插件版本" && value(version) == "4.3.1"
+                && !element("plugin.upgrade").exists
         }
         let profile = element("profile")
         let action = app.buttons["hodie.deployment.primary"].firstMatch
@@ -719,9 +756,20 @@ final class ConnectedAccountChecks: XCTestCase {
         guard !expectedTarget.hasPrefix(" ·"), !text("请先连接 Hermes").exists else {
             return XCTFail("Missing connected server.")
         }
-        if !install {
-            XCTAssertTrue(verifiedPlugin(), "Verify plugin and gateway after reopening.")
-        } else {
+        switch mode {
+        case .inspect:
+            XCTAssertTrue(verifiedPlugin(), "Verify plugin v4.3.1 and gateway after reopening.")
+        case .upgrade:
+            guard upgradeOffered() else {
+                return XCTFail("Expected a verified upgrade from v4.3.0 to v4.3.1. Nothing submitted.")
+            }
+            print("HODIE_START plugin=4.3.0 target=4.3.1")
+        case .resume:
+            guard verifiedPlugin(), element("installed").exists, element("installed").label == "已安装 v4.3.0" else {
+                return XCTFail("Resume requires verified 4.3.1 tools and the previous workspace marker.")
+            }
+            print("HODIE_START plugin=4.3.1 workspace=4.3.0")
+        case .install:
             let before = element("plugin.status")
             guard before.exists, value(before) == "未安装", !element("installed").exists else {
                 return XCTFail("Clean deployment requires an absent plugin and no prior deployment marker.")
@@ -744,7 +792,7 @@ final class ConnectedAccountChecks: XCTestCase {
         scope.tap()
         let jobs = element("jobs")
         guard reveal(jobs), value(jobs) == "不新增" else { return XCTFail("Scheduled tasks must be off.") }
-        if !install {
+        if mode == .inspect {
             jobs.tap()
             XCTAssertTrue(text("工作日早报").waitForExistence(timeout: 6))
             guard jobs.exists && jobs.isHittable else { return XCTFail("Task disclosure unavailable.") }
@@ -755,44 +803,79 @@ final class ConnectedAccountChecks: XCTestCase {
         guard reveal(more) else { return XCTFail("Missing package details.") }
         more.tap()
         let release = element("release")
-        guard release.waitForExistence(timeout: 5), release.label == "GitHub · v4.3.0" else {
-            return XCTFail("Requires official Hodie v4.3.0.")
+        guard release.waitForExistence(timeout: 5), release.label == "GitHub · v4.3.1" else {
+            return XCTFail("Requires official Hodie v4.3.1.")
         }
         let details = element("checksum")
         guard reveal(details, attempts: 2) else { return XCTFail("Release disclosure unavailable.") }
         details.tap()
         let digest = element("digest")
-        guard text("已核对清单、大小与 SHA-256").waitForExistence(timeout: 6),
+        guard reveal(digest, attempts: 3), text("已核对清单、大小与 SHA-256").waitForExistence(timeout: 6),
               digest.waitForExistence(timeout: 6),
-              digest.label.lowercased() == "63d55976e5c3477ac5c7e29f83f7d4903249170926dabaf5e5d5d2c5fd705fdf" else {
+              digest.label.lowercased() == "4070129ebdbe3c9e825c223764435d4fdb3ac0a3c5ebf8843d3e2bddd71c917e" else {
             return XCTFail("The official package did not pass manifest verification.")
         }
-        if install {
+        if mode != .inspect {
             // Collapse the details before checking the target again. A small phone may
             // have recycled the first list row while presenting the SHA-256 digest.
             if more.exists && more.isHittable { more.tap() }
-            if !profile.exists {
+            for _ in 0..<6 where !profile.exists || !profile.isHittable || (mode == .upgrade && !element("plugin.upgrade").exists) {
                 let window = app.windows.firstMatch
                 window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.45))
                     .press(forDuration: 0.08, thenDragTo:
                         window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.77)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
             }
-            guard ProcessInfo.processInfo.environment["HODIE_CONFIRM_PRODUCTION"] == "1",
+            let environment = ProcessInfo.processInfo.environment
+            guard environment["HODIE_CONFIRM_PRODUCTION"] == "1",
                   profile.exists, value(profile) == expectedTarget,
-                  value(scope) == "推荐方案", value(jobs) == "不新增",
-                  ["部署到当前档案", "检查并更新"].contains(action.label),
+                  scope.exists, value(scope) == "推荐方案", jobs.exists, value(jobs) == "不新增",
+                  ["部署到当前档案", "检查并更新", "更新变更项"].contains(action.label),
                   action.isEnabled, action.isHittable, !element("result").exists else {
                 return XCTFail("Deployment preconditions changed. Nothing submitted.")
             }
-            action.tap()
-            let confirm = app.buttons["开始部署"].firstMatch
-            guard confirm.waitForExistence(timeout: 6), confirm.isHittable,
-                  app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "不会新增定时任务")).firstMatch.exists else {
-                return XCTFail("Confirmation must explicitly exclude scheduled tasks.")
+            if mode == .upgrade {
+                guard environment["HODIE_UPGRADE_431"] == "1", upgradeOffered() else {
+                    return XCTFail("The previously verified upgrade is no longer available.")
+                }
+            } else if mode == .resume {
+                guard environment["HODIE_RESUME_431"] == "1", verifiedPlugin(),
+                      element("installed").exists, element("installed").label == "已安装 v4.3.0",
+                      action.label == "更新变更项",
+                      element("changes").exists,
+                      element("changes").label == "只更新3 个技能、1 份提示词或模板、1 项设置，保留你改过的内容。" else {
+                    return XCTFail("Resume preconditions changed. Nothing submitted.")
+                }
+            } else {
+                guard element("plugin.status").exists, value(element("plugin.status")) == "未安装",
+                      !element("installed").exists, !element("plugin.upgrade").exists else {
+                    return XCTFail("A clean installation was requested but the installation state changed.")
+                }
             }
             let started = Date()
-            confirm.tap()
+            action.tap()
+            if mode != .resume {
+                let confirm = mode == .upgrade
+                    ? app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                        "hodie.deployment.plugin.confirmUpgrade", "确认更新并部署")).firstMatch
+                    : app.buttons["开始部署"].firstMatch
+                guard confirm.waitForExistence(timeout: 6), confirm.isHittable, confirm.isEnabled,
+                      app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "不会新增定时任务")).firstMatch.exists else {
+                    return XCTFail("Confirmation must explicitly exclude scheduled tasks.")
+                }
+                if mode == .upgrade {
+                    let labels = app.staticTexts.allElementsBoundByIndex.map { $0.label }
+                    let required = [expectedTarget, "有天插件、常用技能、提示词与模板",
+                                    "将从 v4.3.0 更新至 v4.3.1", "检测到文件修改或扫描警告时将停止更新",
+                                    "保留你改过的模板和设置"]
+                    guard required.allSatisfy({ part in labels.contains { $0.contains(part) } }),
+                          !labels.contains(where: { $0.contains("本地文件未经官方校验") }),
+                          !app.buttons["开始部署"].firstMatch.exists else {
+                        return XCTFail("Upgrade confirmation does not guarantee the approved scope and preservation rules.")
+                    }
+                }
+                confirm.tap()
+            }
             let result = element("result")
             let deadline = Date().addingTimeInterval(720)
             var last = ""
@@ -811,8 +894,19 @@ final class ConnectedAccountChecks: XCTestCase {
             let counts = value(result)
             print("HODIE_APPLY elapsed=\(Int(Date().timeIntervalSince(started)))s summary=\(counts)")
             XCTAssertTrue(counts.contains("失败 0 项"), "Deployment reported failures.")
-            XCTAssertTrue(verifiedPlugin(), "Plugin or gateway is not ready.")
-            XCTAssertTrue(element("installed").exists && element("installed").label == "已安装 v4.3.0")
+            XCTAssertTrue(verifiedPlugin(), "Plugin v4.3.1 or gateway is not ready.")
+            if (mode == .upgrade || mode == .resume) && result.label == "已保留你修改过的内容" {
+                // The package marker stays on the previous release while customizations await
+                // a decision. Verify the running plugin independently and leave changes untouched.
+                XCTAssertTrue(counts.contains("待处理"))
+                print("HODIE_UPGRADE plugin=4.3.1 customizations=preserved marker=pending")
+            } else {
+                XCTAssertTrue(element("installed").exists && element("installed").label == "已安装 v4.3.1")
+                if mode == .upgrade || mode == .resume {
+                    XCTAssertFalse(counts.contains("待处理"))
+                    print("HODIE_UPGRADE plugin=4.3.1 marker=4.3.1")
+                }
+            }
             XCTAssertTrue(profile.exists && value(profile) == expectedTarget)
             XCTAssertFalse(text("未安装").exists || value(element("plugin.status")).contains("未安装"))
             // Leave the receipt and any pending decisions on screen. Never accept overwrites.

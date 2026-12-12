@@ -400,8 +400,8 @@ struct ChatNativeRowHeightComposer {
         func progressHeight(
             _ step: ProcessInlineStep
         ) -> CGFloat {
-            let innerWidth = textWidth - 12
-                - OneDayMetrics.spacingS
+            let icon = step.symbol == nil ? 0 : ProcessInlineMetrics.symbolWidth(for: sizeCategory)
+            let innerWidth = max(1, textWidth - (icon == 0 ? 0 : icon + OneDayMetrics.spacingS))
             var height = swiftTextHeight(
                 measured: plainHeight(
                     step.text, .subheadline, width: innerWidth
@@ -423,11 +423,11 @@ struct ChatNativeRowHeightComposer {
                     firstLineFont: plainFont(.footnote)
                 ) + CGFloat(lines - 1) * 2
             }
-            return max(height, 12)
+            return max(height, icon)
         }
         var blocks: [CGFloat] = []
         if steps.isEmpty {
-            blocks.append(swiftLineHeight(plainFont(.footnote)))
+            blocks.append(swiftLineHeight(plainFont(.subheadline)))
         } else {
             for step in steps {
                 switch step.kind {
@@ -679,7 +679,6 @@ struct ChatNativeRowHeightComposer {
         showsUnreadDivider: Bool = false,
         sources: [MessageSource] = [],
         optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = [],
         pendingFileNames: [String] = [],
         memoKey: String, rowKey: String
     ) -> ChatNativeRowMeasureJob {
@@ -690,15 +689,10 @@ struct ChatNativeRowHeightComposer {
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
                     turnState: turnState,
-                    optionsCard: optionsCard,
-                    vaultCards: vaultCards
+                    optionsCard: optionsCard
                 )
         } else {
-            var empty = ChatNativeRowFacets()
-            if !vaultCards.isEmpty {
-                empty.vaultCards[entry.id] = vaultCards
-            }
-            facets = empty
+            facets = ChatNativeRowFacets()
         }
         let snapshot = ChatEntryHeightSnapshot(
             entry, sources: sources, pendingFileNames: pendingFileNames
@@ -1219,8 +1213,7 @@ struct ChatNativeRowHeightComposer {
     private func entryFacetDigest(
         _ entry: ChatEntry,
         buildProducts: ChatEntryRowBuildMemo.Products? = nil,
-        optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = []
+        optionsCard: OptionsCardHeightInput? = nil
     ) -> String {
         var parts: [String] = []
         parts.append(
@@ -1236,17 +1229,6 @@ struct ChatNativeRowHeightComposer {
             // sources 同为呈现层派生入参），合成器
             // 核心读 facets 同值（快照器注入）
             parts.append("oc\(oc.kind == .live ? "l" : oc.kind == .selected ? "s" : "e")\(oc.optionCount)")
-        }
-        if !vaultCards.isEmpty {
-            // 凭据卡（0.51.2）：与选择框同理——块
-            // 到达/状态推进/字段数变都改行高，摘
-            // 要必须同变；入参由行构建点派生、核
-            // 心读 facets 同值（快照器注入）
-            parts.append(
-                "vc" + vaultCards.map {
-                    "\($0.status):\($0.fieldCount)"
-                }.joined(separator: ",")
-            )
         }
         if entry.traceKey != nil {
             // 回响时刻文案随日界变宽（今天只时刻、
@@ -3231,15 +3213,14 @@ struct ChatNativeRowHeightComposer {
         baseRevision: ChatNativeRowRevision,
         entry: ChatEntry,
         buildProducts: ChatEntryRowBuildMemo.Products? = nil,
-        optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = []
+        optionsCard: OptionsCardHeightInput? = nil
     ) -> String {
         var revision = baseRevision
         revision.addFlag(false)
         revision.addText("")
         return "e|\(entry.id.uuidString)"
             + "|\(Self.revisionDigest(revision))"
-            + "|\(entryFacetDigest(entry, buildProducts: buildProducts, optionsCard: optionsCard, vaultCards: vaultCards))"
+            + "|\(entryFacetDigest(entry, buildProducts: buildProducts, optionsCard: optionsCard))"
             + "|\(environmentFingerprint)"
     }
 
@@ -3252,8 +3233,7 @@ struct ChatNativeRowHeightComposer {
         _ entry: ChatEntry, dividerText: String?,
         showsUnreadDivider: Bool = false,
         sources: [MessageSource] = [],
-        optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = []
+        optionsCard: OptionsCardHeightInput? = nil
     ) -> CGFloat {
         var core = self
         if let ledger, let hubStore {
@@ -3262,15 +3242,11 @@ struct ChatNativeRowHeightComposer {
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
                     turnState: turnState,
-                    optionsCard: optionsCard,
-                    vaultCards: vaultCards
+                    optionsCard: optionsCard
                 )
         } else {
             if let optionsCard {
                 core.facets.optionsCards[entry.id] = optionsCard
-            }
-            if !vaultCards.isEmpty {
-                core.facets.vaultCards[entry.id] = vaultCards
             }
         }
         return core.entryHeightCore(
@@ -3302,7 +3278,6 @@ struct ChatNativeRowHeightComposer {
         showsUnreadDivider: Bool = false,
         sources: [MessageSource] = [],
         optionsCard: OptionsCardHeightInput? = nil,
-        vaultCards: [VaultCardHeightInput] = [],
         product: LayoutProduct
     ) -> CGFloat? {
         guard entry.role == "assistant",
@@ -3326,15 +3301,11 @@ struct ChatNativeRowHeightComposer {
                     for: entry, ledger: ledger,
                     hubStore: hubStore,
                     turnState: turnState,
-                    optionsCard: optionsCard,
-                    vaultCards: vaultCards
+                    optionsCard: optionsCard
                 )
         } else {
             if let optionsCard {
                 core.facets.optionsCards[entry.id] = optionsCard
-            }
-            if !vaultCards.isEmpty {
-                core.facets.vaultCards[entry.id] = vaultCards
             }
         }
         core.productSegmentHeights = segmentHeights
@@ -3787,12 +3758,6 @@ struct ChatNativeRowHeightComposer {
                     CardFenceLayout.estimatedHeight(for: card)
                 )
             }
-        }
-        // 凭据卡槽：与 bubble 呈现同位
-        // ——结构化块卡按 facet 计高；
-        // 无卡恒零增量（见 ChatView.vaultCardHeightInputs）
-        for input in facets.vaultCards[entry.id] ?? [] {
-            slots.append(CGFloat(input.estimatedHeight))
         }
         for _ in scans.cloudComputer.targets {
             slots.append(collapsedCloudCardHeight)

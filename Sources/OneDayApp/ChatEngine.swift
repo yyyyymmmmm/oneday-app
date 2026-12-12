@@ -314,8 +314,8 @@ final class ChatEngine {
             // 醒钟（语义 4——闸与钟同源，B3 关账）
             var earliestBackoff: Date?
             for entry in thread.sortedEntries
-            where host.isOutboxEntry(entry)
-                || ledgerIDs.contains(entry.id.uuidString) {
+            where !entry.isVaultReceipt
+                && (host.isOutboxEntry(entry) || ledgerIDs.contains(entry.id.uuidString)) {
                 // 等待本机上下文的条目阻挡后续消息，不能按半成品重建。
                 if preparingContext.contains(entry.id) { break }
                 byID[entry.id] = entry

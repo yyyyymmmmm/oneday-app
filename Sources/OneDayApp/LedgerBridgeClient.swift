@@ -92,18 +92,12 @@ extension HermesClient {
     func activityRuns(config: ServerConfig, cursor: String?) async throws -> ActivityRunPage {
         var query = [URLQueryItem(name: "limit", value: "100")]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await getJSON(config: config, path: "/api/plugins/oneday/activity/runs", endpoint: L10n.string("活动记录"), query: query)
+        return try await getJSON(config: config, path: HodiePluginRoutes.activityRuns.path, endpoint: L10n.string("活动记录"), query: query)
     }
 
     func activityRunDetail(config: ServerConfig, runID: String) async throws -> ActivityRunDetail {
-        guard !runID.isEmpty, runID != ".", runID != "..", !runID.contains("/") else {
-            throw HermesError.decodingFailed(endpoint: L10n.string("活动记录"))
-        }
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/?#")
-        let encoded = runID.addingPercentEncoding(withAllowedCharacters: allowed) ?? runID
         return try await getJSON(
-            config: config, path: "/api/plugins/oneday/activity/runs/\(encoded)",
+            config: config, path: HodiePluginRoutes.activityRun(runID).path,
             endpoint: L10n.string("活动记录"))
     }
 }

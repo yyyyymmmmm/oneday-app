@@ -77,14 +77,14 @@ extension HermesClient {
         config: ServerConfig
     ) async throws -> ServerNotificationListResponse {
         try await getJSON(
-            config: config, path: "/api/plugins/oneday/notifications",
+            config: config, path: HodiePluginRoutes.notifications.path,
             endpoint: L10n.string("通知账本"),
             query: [URLQueryItem(name: "limit", value: "50")]
         )
     }
 
     func inboxReceipts(config: ServerConfig, lookup: [String], read: [String], removed: [String]) async throws -> InboxReceipts {
-        try await sendJSONDecoding(config: config, path: "/api/plugins/oneday/notifications/receipts", method: "POST", endpoint: "通知同步", body: [
+        try await sendJSONDecoding(config: config, path: HodiePluginRoutes.notificationReceipts.path, method: HodiePluginRoutes.notificationReceipts.method, endpoint: "通知同步", body: [
             "lookup": .array(lookup.map(JSONValue.string)), "read": .array(read.map(JSONValue.string)),
             "removed": .array(removed.map(JSONValue.string))
         ])
@@ -807,31 +807,23 @@ extension HermesClientProtocol {
 
 extension HermesClient {
     func fileCatalog(config: ServerConfig, before: Int64?) async throws -> FileCatalogPage {
-        let endpoint = config.endpoint("/api/plugins/oneday/files/catalog")
+        let endpoint = config.endpoint(HodiePluginRoutes.fileCatalog.path)
         var url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
         if let before { url?.queryItems = [URLQueryItem(name: "before", value: String(before))] }
-        return try await fileCatalogJSON(url: url?.url ?? endpoint, method: "GET")
+        return try await fileCatalogJSON(url: url?.url ?? endpoint, method: HodiePluginRoutes.fileCatalog.method)
     }
 
     func fileCatalogTicket(config: ServerConfig, fileID: String) async throws -> FilePart {
-        let path = try Self.fileCatalogPath(fileID)
-        return try await fileCatalogJSON(
-            url: config.endpoint(path + "/ticket"), method: "POST"
-        )
+        let route = try HodiePluginRoutes.fileTicket(fileID)
+        return try await fileCatalogJSON(url: config.endpoint(route.path), method: route.method)
     }
 
     func hideCatalogFile(config: ServerConfig, fileID: String) async throws {
+        let route = try HodiePluginRoutes.hideFile(fileID)
         try await sendJSON(
-            config: config, path: Self.fileCatalogPath(fileID), method: "DELETE",
+            config: config, path: route.path, method: route.method,
             endpoint: L10n.string("资源库")
         )
-    }
-
-    private static func fileCatalogPath(_ fileID: String) throws -> String {
-        guard fileID.utf8.count == 64,
-              fileID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-        else { throw HermesError.unexpectedStatus(endpoint: L10n.string("资源库"), status: 404) }
-        return "/api/plugins/oneday/files/catalog/" + fileID
     }
 
     private func fileCatalogJSON<T: Decodable>(url: URL, method: String) async throws -> T {

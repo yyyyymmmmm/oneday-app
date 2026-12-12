@@ -5,6 +5,26 @@ import OneDayCore
 /// 内核2期钉测：引擎单驱槽、忙碌单源、旧泵/认领集零残留
 @MainActor
 final class ChatEngineKernel2Tests: XCTestCase {
+    func testHistoricalCredentialReceiptsAreNeverResentOrSeeded() {
+        let chat = ChatView()
+        let receipt = ChatEntry(role: "user", content: "旧版自动回执")
+        receipt.vaultReceiptService = "legacy"
+        let visible = ChatEntry(role: "user", content: "用户原话")
+        for state in ChatSendState.allCases {
+            receipt.sendStateRaw = state.rawValue
+            XCTAssertFalse(chat.isOutboxEntry(receipt))
+            XCTAssertFalse(chat.canManuallyRetryOutboxEntry(receipt))
+            XCTAssertEqual(ChatView.seedEntries(sorted: [receipt, visible]).map(\.content), ["用户原话"])
+        }
+        let context = chat.outgoingContext(
+            history: [receipt, visible], text: "继续", quote: nil, sourceQuote: nil)
+        XCTAssertEqual(context.map(\.content), ["用户原话", "继续"])
+        XCTAssertEqual(receipt.vaultReceiptService, "legacy")
+        XCTAssertEqual(receipt.content, "旧版自动回执")
+        visible.sendStateRaw = ChatSendState.pending.rawValue
+        XCTAssertTrue(chat.isOutboxEntry(visible))
+    }
+
     func testDriveSlotSerialisesSameTurn() {
         let engine = ChatEngine()
         XCTAssertTrue(engine.beginDrive(entryID: "a"))

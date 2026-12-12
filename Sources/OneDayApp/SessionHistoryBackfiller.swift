@@ -8,6 +8,11 @@ extension ChatEntry {
             || (steerTargetRunID != nil && turnPartRole != "requeuedSteer"))
     }
 
+    fileprivate var needsSteerBinding: Bool {
+        role == "user" && turnPartRole == "steer" && serverRowID == nil
+            && turnOwnerID != nil && clientMessageID?.isEmpty == false && sendState == .delivered
+    }
+
     /// 旧版本可能把模型输入写回已经送达的气泡。待发原文、普通消息和助手引用均不处理。
     var historyDisplayContent: String {
         guard role == "user", serverRowID != nil else { return content }
@@ -25,6 +30,123 @@ extension ChatEntry {
 /// 具卡 role="tool" 不进发送上下文（send 组装只
 /// 取 user/assistant 正文）。
 enum SessionHistoryInserter {
+    /// Hermes 中断并继续时可能保存「隐藏的助手行 + 普通 user」，省略 steer 和 submission_id。
+    /// 只在原始页仍能证明中断、且本机存在该轮唯一一条已确认补充时认领。普通同文消息仍独立。
+    @discardableResult
+    static func bindInterruptedSteers(
+        _ page: [SessionMessage], in thread: ChatThread, context: ModelContext
+    ) -> Int {
+        guard page.contains(where: { $0.role == "assistant" && $0.displayKind == "hidden" }),
+              thread.entries.contains(where: \.needsSteerBinding) else { return 0 }
+        let entries = thread.entries.filter { !$0.isDeleted && $0.thread?.id == thread.id }
+        let users = entries.filter { $0.role == "user" }
+        let ordered = SessionHistoryPagePlanner.chronological(page)
+        let interruptedRows = ordered.indices.filter { index in
+            index > 0 && ordered[index].role == "user" && ordered[index].displayKind == nil
+                && ordered[index - 1].role == "assistant" && ordered[index - 1].displayKind == "hidden"
+                && ordered[index - 1].toolCalls.isEmpty
+        }
+        guard !interruptedRows.isEmpty else { return 0 }
+        func plain(_ row: ChatEntry) -> Bool {
+            !row.isSystemAnchored && row.vaultReceiptService == nil && row.quote == nil
+                && row.sourceQuote == nil && row.remoteImagePaths.isEmpty && row.remoteFilePaths.isEmpty
+                && row.imageData == nil && row.imageDatasData == nil
+        }
+        var changed = 0
+        var previousPrompt: Int?
+        for (offset, row) in ordered.enumerated() where row.role == "user" && !SessionHistoryImport.isSteerRow(row) {
+            guard let rowID = Int(exactly: row.id), rowID > 0 else { continue }
+            defer { previousPrompt = rowID }
+            guard interruptedRows.contains(offset), row.attachments.isEmpty, !row.content.isEmpty,
+                  ordered.filter({ $0.id == row.id }).count == 1,
+                  ordered.filter({ $0.id == ordered[offset - 1].id }).count == 1 else { continue }
+            let promptRow = users.lazy.filter { !$0.isDeleted && $0.startsChatTurn }.compactMap(\.serverRowID)
+                .filter { $0 < rowID }.max()
+            guard let promptRow, promptRow > 0,
+                  previousPrompt.map({ $0 == promptRow }) ?? (ordered[offset - 1].id == Double(promptRow) + 1),
+                  ordered[offset - 1].id > Double(promptRow), ordered[offset - 1].id < row.id else { continue }
+            let prompts = users.filter { $0.startsChatTurn && $0.serverRowID == promptRow }
+            guard prompts.count == 1, let owner = prompts.first else { continue }
+            let candidates = users.filter {
+                $0.turnOwnerID == owner.id && $0.isHistorySteer && $0.content == row.content
+            }
+            guard candidates.count == 1, let original = candidates.first,
+                  original.needsSteerBinding, plain(original),
+                  row.submissionID == nil || row.submissionID == original.clientMessageID,
+                  !entries.contains(where: {
+                      $0.turnOwnerID == owner.id && $0.turnPartRole == "answer"
+                          && ($0.serverRowID.map { $0 < rowID } ?? false)
+                  }),
+                  !interruptedRows.contains(where: {
+                      $0 > offset && ordered[$0].content == row.content && ordered[$0].submissionID == row.submissionID
+                  }),
+                  !users.contains(where: {
+                      $0.startsChatTurn && $0.serverRowID == nil && $0.createdAt >= owner.createdAt
+                          && ($0.content == row.content || $0.createdAt <= original.createdAt)
+                  }),
+                  !ordered.contains(where: {
+                      $0.id > Double(promptRow) && $0.id < row.id && $0.role == "user" && $0.content == row.content
+                  }) else { continue }
+            let cached = entries.filter { !$0.isDeleted && $0.serverRowID == rowID }
+            guard cached.count <= 1 else { continue }
+            if let copy = cached.first {
+                guard copy.role == "user", copy.clientMessageID == nil, copy.turnOwnerID == nil,
+                      copy.turnPartRole == nil, copy.steerTargetRunID == nil, copy.sendState == nil,
+                      copy.content == original.content, plain(copy),
+                      mergeInterruptedTools(entries, from: copy.id, into: owner.id, context: context)
+                else { continue }
+                context.delete(copy)
+            }
+            original.serverRowID = rowID
+            original.applyReactions(row.reactions)
+            changed += 1
+        }
+        return changed
+    }
+
+    /// 旧副本可能已成为工具的错误轮边界。只处理直接引用该副本的历史工具，
+    /// 同轮同一调用保留原对象、补回结果和思考。遇到其他引用或身份冲突则整组保留。
+    private static func mergeInterruptedTools(
+        _ entries: [ChatEntry], from copyID: UUID, into ownerID: UUID, context: ModelContext
+    ) -> Bool {
+        let linked = entries.filter { !$0.isDeleted && $0.turnOwnerID == copyID }
+        guard !linked.isEmpty else { return true }
+        let tools = entries.filter {
+            !$0.isDeleted && $0.turnOwnerID == ownerID && $0.role == "tool" && $0.turnPartRole == "tool"
+        }
+        var matched: [(ChatEntry, ChatEntry)] = []
+        var moved: [ChatEntry] = []
+        var seen = Set<String>()
+        for source in linked {
+            guard source.role == "tool", source.turnPartRole == "tool", source.serverRowID == nil,
+                  !source.isSystemAnchored, let card = source.toolCard, !card.id.isEmpty,
+                  seen.insert(card.id).inserted else { return false }
+            let hits = tools.filter { $0.toolCard?.id == card.id }
+            guard hits.count <= 1 else { return false }
+            guard let target = hits.first else { moved.append(source); continue }
+            guard target.toolCard?.toolName == card.toolName,
+                  !entries.contains(where: { $0.turnOwnerID == source.id }) else { return false }
+            matched.append((source, target))
+        }
+        for source in moved { source.turnOwnerID = ownerID }
+        for (source, target) in matched {
+            if target.reasoning?.isEmpty != false { target.reasoning = source.reasoning }
+            if target.reasoningSeconds == nil { target.reasoningSeconds = source.reasoningSeconds }
+            if let original = target.toolCard, let incoming = source.toolCard,
+               (original.result == nil && incoming.result != nil)
+                    || (original.arguments == nil && incoming.arguments != nil) {
+                let combined = ToolCard(
+                    id: original.id, toolName: original.toolName, category: original.category,
+                    title: original.title, summary: original.summary, result: original.result ?? incoming.result,
+                    resultFailed: original.result == nil ? incoming.resultFailed : original.resultFailed,
+                    arguments: original.arguments ?? incoming.arguments)
+                if let data = try? JSONEncoder().encode(combined) { target.toolCardData = data }
+            }
+            context.delete(source)
+        }
+        return true
+    }
+
     /// 旧记录可能同时保留本机补充气泡和带包装的服务端副本。仅凭同轮唯一配对修复。
     @discardableResult
     static func repairCachedSteers(in thread: ChatThread, context: ModelContext) -> Int {
@@ -79,9 +201,12 @@ enum SessionHistoryInserter {
         private var ownerless: [String: Set<Date>] = [:]
 
         init(_ entries: [ChatEntry]) {
-            for entry in entries {
+            for entry in entries where !entry.isDeleted {
                 if entry.startsChatTurn {
                     registerUser(entry)
+                } else if entry.isHistorySteer, let row = entry.serverRowID, let owner = entry.turnOwnerID {
+                    // 工具页可能始于中断后补充的行号，仍归原轮所有。
+                    userByRow[row] = owner
                 } else if entry.role == "tool", let id = entry.toolCard?.id,
                           entry.turnPartRole?.hasPrefix("partial") != true {
                     if let owner = entry.turnOwnerID {
@@ -166,9 +291,10 @@ enum SessionHistoryInserter {
         // searches and reconnects. Do not enqueue an unowned cross-account task.
         DeliveryStore.shared.ingest(visible.flatMap(\.attachments))
         let hidden = hiddenRowIDs(messages: messages, visible: visible)
+        let bound = bindInterruptedSteers(messages, in: thread, context: context)
         if deleteHiddenEntries(
             hidden, entries: thread.entries, context: context
-        ) > 0 {
+        ) > 0 || bound > 0 {
             thread.historyLoadedCount = thread.entries.count
             try? context.save()
         }
@@ -760,28 +886,6 @@ final class SessionHistoryBackfiller {
         )
     }
 
-    /// 凭据卡播种（0.51.2）：与选择框的尾位规则不
-    /// 同——凭据卡是行内历史构件，拉到的全部块按
-    /// 行落位（过期/已处理态照样呈现）；块的呈现
-    /// 以本地条目在位为前提，行未落地的块播了也
-    /// 无行可挂、无副作用
-    private func seedVaultBlocks(
-        thread: ChatThread,
-        items: [SessionHistoryImport.RichItem]
-    ) {
-        let entries: [(serverRowID: Int, block: MessageVaultRequest)] =
-            items.compactMap { item in
-                guard let block = item.vaultRequest,
-                      let rowID = item.serverRowID
-                else { return nil }
-                return (serverRowID: rowID, block: block)
-            }
-        guard !entries.isEmpty else { return }
-        appState.vaultRequestOverlay.seedAll(
-            threadID: thread.id, entries: entries
-        )
-    }
-
     @discardableResult
     func backfill(
         thread: ChatThread, context: ModelContext
@@ -882,13 +986,13 @@ final class SessionHistoryBackfiller {
             let items = prep.items
             // hidden 删除是稀有路：删了就重建索引
             // （计数/行号/快照与删除后实况对齐）
+            let bound = SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context)
             if SessionHistoryInserter.deleteHiddenEntries(
                 prep.hidden, entries: localEntries,
                 context: context
-            ) > 0 {
+            ) > 0 || bound > 0 {
                 rebuildIndex()
             }
-            seedVaultBlocks(thread: thread, items: items)
             // 台账 187：先对账（既有条目补钉＋镜像覆
             // 写）再落新项——新项落盘自带钉桩/镜像，
             // 不走对账口（防同页内自配）。对账新钉的
@@ -1127,7 +1231,7 @@ final class SessionHistoryBackfiller {
 
         let unverifiedStore = UnverifiedEntryStore.shared
         let hasPendingRepair = thread.entries.contains { entry in
-            entry.role == "assistant"
+            entry.needsSteerBinding || entry.role == "assistant"
                 && entry.toolCard == nil
                 && !entry.isSystemAnchored
                 && (unverifiedStore.contains(entry.id) || entry.serverRowID == nil)
@@ -1170,7 +1274,6 @@ final class SessionHistoryBackfiller {
         let ordered = SessionHistoryPagePlanner.chronological(SessionHistoryInserter.visiblePage(page, thread: thread, context: context))
         let seedCandidate = OptionsCardLogic.seedCandidate(in: ordered)
         let items = SessionHistoryImport.richItems(from: ordered)
-        seedVaultBlocks(thread: thread, items: items)
 
         // 历史按 ID 合并唯一口（HQ graft，1.0.36/371）：
         // 行号 upsert → submission_id 认领 → 顺序文本

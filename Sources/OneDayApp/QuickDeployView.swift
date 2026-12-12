@@ -299,6 +299,26 @@ struct HodiePluginStatus: Decodable, Sendable {
     let device_protocol: Int
     let tools, registered_tools: [String]
 
+    @MainActor static func requiredChatTools(version: String) -> Set<String> {
+        var required: Set<String> = ["oneday_post_card", "oneday_deliver_file"]
+        if OneDayPluginSetupStore.compareVersion(version, to: "4.3.1") >= 0 {
+            required.formUnion(["oneday_feed_manage", "oneday_idea_manage"])
+        }
+        return required
+    }
+
+    /// Hermes 1.0.2 keeps an already mounted Dashboard router alive. These two
+    /// releases share the HTTP API. The newer chat tools must be checked on the
+    /// running gateway, never inferred from a file on disk or this older router.
+    @MainActor func serves(installed: String) -> Bool {
+        guard ok, id == "oneday", dashboard_ready, device_protocol >= 2,
+              !installed.isEmpty, !version.isEmpty,
+              version == installed || (version == "4.3.0" && installed == "4.3.1"),
+              Set(tools).isSuperset(of: Self.requiredChatTools(version: version)
+                  .union(["oneday_computers", "oneday_device_list", "oneday_idea_save"])) else { return false }
+        return true
+    }
+
     var verified: Bool {
         ok && id == "oneday" && dashboard_ready && device_protocol >= 2 &&
         tool_registry_verified && !tools.isEmpty && Set(tools) == Set(registered_tools)
@@ -347,12 +367,76 @@ final class QuickDeployStore {
     private(set) var loadStatus = ""
     private(set) var downloadProgress: Double?
     private(set) var installedVersion: String?
+    private var inspectedMarker: QuickDeployManagedMarker?
+
+    // The same manifest comparison drives the preview and the work list. A marker
+    // only excludes unchanged package entries. Before writing changed entries we
+    // always re-read the actual file and verify ownership.
+    private func configItems(_ kit: QuickDeployKitPackage) -> [QuickDeployConfigItem] {
+        var items: [QuickDeployConfigItem] = []
+        if let manifest = kit.deployConfig {
+            let prompt = kit.templateFiles.first { $0.relativePath == manifest.systemPromptTemplatePath }
+                .flatMap { String(data: $0.data, encoding: .utf8) }
+            items = manifest.resolvedItems(systemPromptContent: prompt)
+        }
+        if let value = QuickDeployConfigAccess.normalizedPublicURL(publicDomain) {
+            items.append(.init(keyPath: "dashboard.public_url", label: "公网地址", newValue: value))
+        }
+        return items
+    }
+
+    private func templateChanges(_ kit: QuickDeployKitPackage, marker: QuickDeployManagedMarker) -> [QuickDeployTemplateFile] {
+        kit.templateFiles.filter { template in
+            marker.files[template.relativePath]?.includes(QuickDeployTierPlanner.sha256Hex(data: template.data)) != true
+                || probeSnapshot?.existingTemplatePaths.contains(template.relativePath) == false
+        }
+    }
+
+    private func configChanges(_ kit: QuickDeployKitPackage, marker: QuickDeployManagedMarker) -> [QuickDeployConfigItem] {
+        configItems(kit).filter {
+            $0.keyPath == "dashboard.public_url" ||
+                marker.config[$0.keyPath]?.includes(QuickDeployTierPlanner.sha256Hex(string: $0.newValue)) != true
+        }
+    }
+
+    var updateSummary: String? {
+        guard !isBusy, let marker = inspectedMarker, let kit = package, !marker.kitVersion.isEmpty,
+              case .fullDirectWrite(let root, let workspace) = capability else { return nil }
+        var parts: [String] = []
+        if includePlugin {
+            if case .installed(let version, _) = pluginStatus, let target = kit.pluginVersion,
+               OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
+                // Already installed. No plugin installation request will be sent.
+            } else { parts.append("有天插件") }
+        }
+        if includeSkills {
+            let library = Self.joinPath(workspace, "skills-library")
+            let changed = kit.skills.filter {
+                !$0.filesToUpdate(root: installMode == .full || $0.isCore ? root : library, marker: marker).isEmpty
+            }
+            if !changed.isEmpty { parts.append("\(changed.count) 个技能") }
+        }
+        if includeTemplates {
+            let templates = templateChanges(kit, marker: marker).count
+            let settings = configChanges(kit, marker: marker).count
+            if templates > 0 { parts.append("\(templates) 份提示词或模板") }
+            if settings > 0 { parts.append("\(settings) 项设置") }
+        }
+        if includeCron {
+            let count = selectedJobs.subtracting(probeSnapshot?.existingCronNames ?? []).count
+            if count > 0 { parts.append("\(count) 个定时任务") }
+        }
+        return parts.isEmpty ? "" : parts.joined(separator: "、")
+    }
     private(set) var pluginStatus = HodiePluginAvailability.unknown
     private(set) var pluginEndpointsReady = false
+    private(set) var dashboardVersion: String?
     private(set) var gatewayReady: Bool?
     private(set) var chatToolsReady: Bool?
     private static var cachedRelease: (digest: String, content: Data)?
     private var sourceVerified = false
+    private(set) var availableUpgrade: HodieReleaseInstall.Upgrade?
+    var selectedUpgrade: HodieReleaseInstall.Upgrade? { includePlugin ? availableUpgrade : nil }
     private(set) var terminalPlugin = false
     private(set) var terminalSkills = false
     private var terminalFull = false
@@ -376,6 +460,7 @@ final class QuickDeployStore {
     var alreadyDeployed: Bool {
         guard let kit = package, let snapshot = probeSnapshot, let installedVersion,
               !installedVersion.isEmpty, installedVersion == kit.versionLabel else { return false }
+        if let summary = updateSummary, !summary.isEmpty { return false }
         if includeSkills && snapshot.installedSkillCount(for: installMode) < snapshot.targetSkillCount(for: installMode) { return false }
         if includeTemplates && snapshot.missingTemplateCount != 0 { return false }
         if includeCron && !selectedJobs.isSubset(of: snapshot.existingCronNames) { return false }
@@ -465,6 +550,7 @@ final class QuickDeployStore {
 
     private func replacePackage(_ parsed: QuickDeployKitPackage, local: Bool) {
         package = parsed
+        availableUpgrade = nil
         isCustomPackage = local
         sourceVerified = !local
         includePlugin = parsed.pluginVersion != nil
@@ -529,6 +615,7 @@ final class QuickDeployStore {
             try Task.checkCancellation()
             Self.cachedRelease = (manifest.sha256, data)
             replacePackage(parsed, local: false)
+            sourceVerified = source == QuickDeployView.releaseSource || source == QuickDeployView.minimumReleaseSource
         } catch {
             loadError = error.localizedDescription
         }
@@ -561,46 +648,52 @@ final class QuickDeployStore {
 
     // The server can retain loaded routes after an uninstall. Always check the installation
     // list first. A stale route by itself is not evidence of an installed plugin.
+    private func releaseMetadata(home: String, appState: AppState) async throws -> Data {
+        try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+            guard let native = client as? HermesClient else { throw HodieReleaseInstall.Problem.unknownSource }
+            return try await native.fileData(config: config, path: home + "/plugins/.install-metadata.json",
+                                             revalidate: true)
+        }
+    }
+
     private func readPluginStatus(_ appState: AppState) async -> HodiePluginAvailability {
         pluginEndpointsReady = false
+        dashboardVersion = nil
         gatewayReady = nil
         chatToolsReady = nil
         do {
-            let report: (HodiePluginAvailability, Bool) = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                guard let native = client as? HermesClient else { return (.unavailable, false) }
+            let report: (HodiePluginAvailability, String?) = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                guard let native = client as? HermesClient else { return (.unavailable, nil) }
                 let plugins = try await client.pluginsHub(config: config)
                 let matches = plugins.filter { $0.name.lowercased() == "oneday" }
-                guard let item = matches.first else { return (.absent, false) }
-                guard matches.count == 1 else { return (.unavailable, false) }
-                guard item.enabled else { return (.disabled, false) }
+                guard let item = matches.first else { return (.absent, nil) }
+                guard matches.count == 1 else { return (.unavailable, nil) }
+                guard item.enabled else { return (.disabled, nil) }
                 do {
                     let status: HodiePluginStatus = try await native.freshHodieJSON(
-                        config: config, path: "/api/plugins/oneday/status", endpoint: "有天插件状态")
-                    guard status.ok, status.id == "oneday", status.dashboard_ready,
-                          !status.version.isEmpty, status.device_protocol >= 2,
-                          let version = item.version,
-                          OneDayPluginSetupStore.compareVersion(version, to: status.version) == 0,
-                          Set(status.tools).isSuperset(of: ["oneday_computers", "oneday_device_list", "oneday_idea_save",
-                                                           "oneday_post_card", "oneday_deliver_file"]) else {
-                        return (.installed(item.version ?? "", false), false)
+                        config: config, path: HodiePluginRoutes.status.path, endpoint: "有天插件状态")
+                    guard let version = item.version, status.serves(installed: version) else {
+                        return (.installed(item.version ?? "", false), nil)
                     }
-                    return (.installed(status.version, status.verified), true)
+                    return (.installed(version, status.verified && status.version == version), status.version)
                 } catch let error as HermesError where OneDayPluginSetupStore.isRouteMissing(error) {
-                    return (.installed(item.version ?? "", false), false)
+                    return (.installed(item.version ?? "", false), nil)
                 }
             }
             guard Self.targetConfig == appState.config else { return .unavailable }
-            pluginEndpointsReady = report.1
-            guard case .installed(let version, _) = report.0, report.1 else { return report.0 }
+            guard case .installed(let version, _) = report.0, let mounted = report.1 else { return report.0 }
+            dashboardVersion = mounted
             let currentID = appState.sessionLedger.mainServerSessionID
             let gateway = await appState.gatewaySync.hodieGatewayPluginReady(version: version)
             let tools = await appState.gatewaySync.hodieChatTools(storedSessionID: currentID)
             guard Self.targetConfig == appState.config, !Task.isCancelled else { return .unavailable }
             gatewayReady = gateway
             if appState.sessionLedger.mainServerSessionID == currentID {
-                chatToolsReady = tools?.isSuperset(of: ["oneday_post_card", "oneday_deliver_file"])
+                chatToolsReady = tools?.isSuperset(of: HodiePluginStatus.requiredChatTools(version: version))
             }
-            let verified = gateway != false && (chatToolsReady ?? (gateway == true))
+            // During a rolling upgrade the old HTTP router cannot attest the gateway.
+            pluginEndpointsReady = mounted == version || gateway == true
+            let verified = pluginEndpointsReady && gateway != false && (chatToolsReady ?? (gateway == true))
             return .installed(version, verified)
         } catch { return .unavailable }
     }
@@ -687,7 +780,9 @@ final class QuickDeployStore {
         probedConfig = Self.targetConfig
         probeSnapshot = nil
         installedVersion = nil
+        inspectedMarker = nil
         pluginStatus = .unknown
+        availableUpgrade = nil
         if deploymentConfig != nil, deploymentConfig != Self.targetConfig, !isDeploying { resetReport() }
         guard appState.phase == .connected, !appState.isDemo else {
             capability = .disconnected
@@ -702,10 +797,18 @@ final class QuickDeployStore {
             guard Self.targetConfig == appState.config,
                   let resolvedWorkspace = location.capability.workspaceRoot else { return }
             let plugin = await readPluginStatus(appState)
+            if case .installed(let version, _) = plugin, pluginEndpointsReady,
+               version == HodieReleaseInstall.Upgrade.previousVersion, sourceVerified, let kit = package,
+               case .fullDirectWrite = location.capability,
+               let metadata = try? await releaseMetadata(home: location.home, appState: appState) {
+                availableUpgrade = HodieReleaseInstall.Upgrade(home: location.home, installed: version,
+                    metadata: metadata, kit: kit, official: !isCustomPackage)
+            }
             let markerPath = Self.joinPath(resolvedWorkspace, QuickDeployManagedMarker.fileName)
             let marker = try? await existingFile(at: markerPath, appState: appState)
             guard Self.targetConfig == appState.config, !Task.isCancelled else { return }
-            installedVersion = marker.flatMap { QuickDeployManagedMarker.decoded(from: $0)?.kitVersion }
+            inspectedMarker = marker.flatMap { QuickDeployManagedMarker.decoded(from: $0) }
+            installedVersion = inspectedMarker?.kitVersion
             pluginStatus = plugin
             probedLocation = location
             capability = location.capability
@@ -770,12 +873,17 @@ final class QuickDeployStore {
 
     // MARK: - 一键部署流水线（逐项实时滚动日志 + 诚实三态校验）
 
-    func deploy(appState: AppState) async {
-        await Self.$targetConfig.withValue(appState.config) { await deployTarget(appState: appState) }
+    func deploy(appState: AppState, confirmedUpgrade: HodieReleaseInstall.Upgrade? = nil,
+                workspaceOnlyUpdate: Bool = false) async {
+        await Self.$targetConfig.withValue(appState.config) {
+            await deployTarget(appState: appState, confirmedUpgrade: confirmedUpgrade,
+                               workspaceOnlyUpdate: workspaceOnlyUpdate)
+        }
     }
 
-    private func deployTarget(appState: AppState) async {
-        guard let kit = package, canDeploy else { return }
+    private func deployTarget(appState: AppState, confirmedUpgrade: HodieReleaseInstall.Upgrade?,
+                              workspaceOnlyUpdate: Bool) async {
+        guard let kit = package, canDeploy, confirmedUpgrade == selectedUpgrade else { return }
         if appState.isDemo {
             notice = "演示模式下无法写入真实服务器，请连接你的 Hermes 服务器后再部署。"
             return
@@ -797,7 +905,7 @@ final class QuickDeployStore {
         terminalPlugin = false
         terminalFull = installMode == .full
         plan = [.prepare]
-        if includePlugin { plan.append(.plugin) }
+        if includePlugin && !workspaceOnlyUpdate { plan.append(.plugin) }
         if includeSkills { plan.append(.skills) }
         if includeTemplates { plan.append(.templates) }
         if includeCron { plan.append(.cron) }
@@ -840,16 +948,30 @@ final class QuickDeployStore {
         }
         guard let workspaceRoot = deploymentLocation?.capability.workspaceRoot else { return }
 
+        // 回读部署指纹标记：模板与配置两步的三档覆盖都以它为准
+        markerDirty = false
+        if includeTemplates || includeSkills || includePlugin {
+            guard await loadManagedMarker(workspaceRoot: workspaceRoot, appState: appState) else { return }
+        }
+
+        let incremental = !managedMarker.kitVersion.isEmpty
+        if let inspectedMarker, inspectedMarker != managedMarker {
+            let message = "部署记录已变化，请重新检查后再更新。"
+            stepStates[.prepare] = .failed(message: message)
+            recordLog(category: "配置", name: "部署记录", status: .failed(message))
+            notice = message
+            return
+        }
         // Step 1: 准备目录结构
         stepStates[.prepare] = .running(detail: "正在校验工作区目录…")
         var baseDirs: [String] = []
-        if includeTemplates {
+        if includeTemplates && !incremental {
             baseDirs = ["memory", "memory/people", "memory/scenes", "goals", "ideas", "briefings", "deliverables"]
         }
-        if includeSkills, installMode == .core, case .fullDirectWrite = capability {
+        if !incremental, includeSkills, installMode == .core, case .fullDirectWrite = capability {
             baseDirs.append("skills-library")
         }
-        if baseDirs.isEmpty, includeSkills {
+        if !incremental, baseDirs.isEmpty, includeSkills {
             baseDirs.append("")
         }
         for dir in baseDirs {
@@ -867,16 +989,29 @@ final class QuickDeployStore {
             }
         }
         stepStates[.prepare] = .succeeded(summary: "工作区目录已就绪")
-        recordLog(category: "目录", name: "工作区基础目录", status: .succeeded("就绪"))
+        if !incremental { recordLog(category: "目录", name: "工作区基础目录", status: .succeeded("就绪")) }
 
-        // 回读部署指纹标记：模板与配置两步的三档覆盖都以它为准
-        markerDirty = false
-        if includeTemplates || includeSkills || includePlugin {
-            guard await loadManagedMarker(workspaceRoot: workspaceRoot, appState: appState) else { return }
-        }
-
-        if includePlugin {
-            await stagePlugin(kit, root: workspaceRoot, appState: appState)
+        if workspaceOnlyUpdate {
+            // A one-tap workspace update must never fall through to installing,
+            // enabling or replacing a plugin if another client changes its state.
+            let status = await readPluginStatus(appState)
+            guard incremental, !includeCron, confirmedUpgrade == nil,
+                  case .installed(let version, true) = status, version == kit.pluginVersion,
+                  pluginEndpointsReady else {
+                let message = "插件状态已变化，请重新检查后再更新。"
+                stepStates[.prepare] = .failed(message: message)
+                recordLog(category: "插件", name: "核对版本", status: .failed(message))
+                notice = message
+                return
+            }
+            pluginStatus = status
+            recordLog(category: "插件", name: "有天", status: .skipped("已是最新"))
+        } else if includePlugin {
+            await stagePlugin(kit, root: workspaceRoot, appState: appState, upgrade: confirmedUpgrade)
+            if confirmedUpgrade != nil, case .failed(let message) = stepStates[.plugin] {
+                notice = message
+                return
+            }
         }
         // Step 2: 部署中文技能包
         if includeSkills {
@@ -989,30 +1124,86 @@ final class QuickDeployStore {
         uploadedFallbackZipPath = path
     }
 
-    private func stagePlugin(_ kit: QuickDeployKitPackage, root: String, appState: AppState) async {
+    private func upgradePlugin(_ upgrade: HodieReleaseInstall.Upgrade, appState: AppState) async throws {
+        typealias Problem = HodieReleaseInstall.Problem
+        guard let location = deploymentLocation, upgrade.home == location.home, sourceVerified,
+              !isCustomPackage, upgrade == selectedUpgrade, pluginEndpointsReady,
+              case .installed(HodieReleaseInstall.Upgrade.previousVersion, _) = pluginStatus,
+              let kit = package, kit.pluginRevision == upgrade.revision else { throw Problem.unknownSource }
+        currentProgressLabel = "正在核对插件来源与安装检查结果…"
+        stepStates[.plugin] = .running(detail: currentProgressLabel)
+        let before = try await releaseMetadata(home: location.home, appState: appState)
+        guard HodieReleaseInstall.Upgrade.matches(before, revision: HodieReleaseInstall.Upgrade.previousRevision)
+        else { throw Problem.unknownSource }
+
+        // Hermes checks the incoming tree before reporting a name collision. A force
+        // install alone would implicitly accept a caution verdict. Never escalate a
+        // scan warning, a permission failure, an ambiguous response or a timeout.
+        do {
+            _ = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                guard let native = client as? HermesClient else { throw Problem.unknownSource }
+                return try await native.installHodieRelease(config: config, revision: upgrade.revision)
+            }
+            return
+        } catch Problem.alreadyInstalled {
+            currentProgressLabel = "正在检查原插件有无自定义文件…"
+            stepStates[.plugin] = .running(detail: currentProgressLabel)
+        }
+        try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+            guard let native = client as? HermesClient else { throw Problem.unknownSource }
+            try await upgrade.verifyFiles(client: native, config: config)
+        }
+        guard try await verifiedLocation(for: appState) == location,
+              case .installed(HodieReleaseInstall.Upgrade.previousVersion, _) = await readPluginStatus(appState),
+              pluginEndpointsReady, upgrade == selectedUpgrade else { throw Problem.unknownSource }
+        let metadata = try await releaseMetadata(home: location.home, appState: appState)
+        guard HodieReleaseInstall.Upgrade.matches(metadata, revision: HodieReleaseInstall.Upgrade.previousRevision)
+        else { throw Problem.unknownSource }
+        currentProgressLabel = "正在更新有天插件并重新加载…"
+        stepStates[.plugin] = .running(detail: currentProgressLabel)
+        _ = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+            guard let native = client as? HermesClient else { throw Problem.unknownSource }
+            return try await native.installHodieRelease(config: config, revision: upgrade.revision, upgrade: upgrade)
+        }
+    }
+
+    private func stagePlugin(_ kit: QuickDeployKitPackage, root: String, appState: AppState,
+                             upgrade: HodieReleaseInstall.Upgrade?) async {
         currentProgressLabel = "正在核对有天插件…"
         stepStates[.plugin] = .running(detail: currentProgressLabel)
         do {
             guard let target = kit.pluginVersion else { throw QuickDeployKitError.invalidKitStructure }
             let status = await readPluginStatus(appState)
             pluginStatus = status
-            if case .installed(let version, _) = status {
-                guard OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 else {
-                    throw HodieReleaseInstall.Problem.versionMismatch
-                }
+            if case .installed(let version, _) = status,
+               OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
                 guard pluginEndpointsReady else { throw HodieReleaseInstall.Problem.needsRestart }
                 stepStates[.plugin] = .succeeded(summary: "已启用")
                 recordLog(category: "插件", name: "有天", status: .skipped("已安装并启用"))
                 return
             }
-            guard status == .absent || status == .disabled else { throw QuickDeployPluginIssue.unavailable }
-            currentProgressLabel = status == .disabled ? "正在启用有天插件…" : "正在安装有天插件…"
-            stepStates[.plugin] = .running(detail: currentProgressLabel)
-            if status == .disabled {
+            if let upgrade {
+                do {
+                    try await upgradePlugin(upgrade, appState: appState)
+                } catch let issue as HodieReleaseInstall.Problem {
+                    switch issue {
+                    case .needsRestart, .unconfirmed, .interrupted, .versionMismatch: break
+                    default: throw issue
+                    }
+                }
+            } else if case .installed = status {
+                throw HodieReleaseInstall.Problem.unknownSource
+            } else if status == .disabled {
+                currentProgressLabel = "正在启用有天插件…"
+                stepStates[.plugin] = .running(detail: currentProgressLabel)
                 try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                     try await client.setAgentPluginEnabled(config: config, name: "oneday", enabled: true)
                 }
+            } else if status != .absent {
+                throw QuickDeployPluginIssue.unavailable
             } else if sourceVerified, let revision = kit.pluginRevision {
+                currentProgressLabel = "正在安装有天插件…"
+                stepStates[.plugin] = .running(detail: currentProgressLabel)
                 do {
                     _ = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                         guard let native = client as? HermesClient else { throw QuickDeployPluginIssue.unavailable }
@@ -1040,13 +1231,24 @@ final class QuickDeployStore {
                 pluginStatus = await readPluginStatus(appState)
                 if case .installed(let version, _) = pluginStatus, pluginEndpointsReady,
                    OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
+                    if let upgrade {
+                        let metadata = try await releaseMetadata(home: upgrade.home, appState: appState)
+                        guard version == upgrade.version,
+                              HodieReleaseInstall.Upgrade.matches(metadata, revision: upgrade.revision)
+                        else { throw HodieReleaseInstall.Problem.unconfirmed }
+                    }
                     await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
-                    stepStates[.plugin] = .succeeded(summary: "已安装并启用")
+                    stepStates[.plugin] = .succeeded(summary: upgrade == nil ? "已安装并启用" : "已更新并启用")
                     recordLog(category: "插件", name: "有天", status: .succeeded("已验证"))
                     return
                 }
             }
-            if case .installed = pluginStatus { throw HodieReleaseInstall.Problem.needsRestart }
+            if case .installed(let version, _) = pluginStatus {
+                if upgrade != nil && version == HodieReleaseInstall.Upgrade.previousVersion {
+                    throw HodieReleaseInstall.Problem.unconfirmed
+                }
+                throw HodieReleaseInstall.Problem.needsRestart
+            }
             throw HodieReleaseInstall.Problem.unconfirmed
         } catch {
             let message = (error as? HermesError)?.userMessage ?? error.localizedDescription
@@ -1067,6 +1269,7 @@ final class QuickDeployStore {
     }
 
     private func syncSkill(_ skill: QuickDeploySkillBundle, root: String, appState: AppState) async -> SkillResult {
+        let files = skill.filesToUpdate(root: root, marker: managedMarker)
         let skillDir = Self.joinPath(root, skill.folderName)
         var firstError: String?
         var changed = false
@@ -1088,11 +1291,15 @@ final class QuickDeployStore {
             }
             // 同名目录不能证明来自部署包。先检查全部现有文件，避免覆盖用户版本。
             var writes: [(QuickDeploySkillBundle.FileItem, Bool)] = []
-            for file in skill.files {
+            for file in files {
                 let path = Self.joinPath(skillDir, file.relativePath)
                 let current = found == nil ? nil : try await existingFile(at: path, appState: appState)
                 if let current {
-                    if current == file.data { continue }
+                    if current == file.data {
+                        managedMarker.files[path] = .init(writtenHash: QuickDeployTierPlanner.sha256Hex(data: file.data))
+                        markerDirty = true
+                        continue
+                    }
                     guard managedMarker.files[path]?.writtenHash == QuickDeployTierPlanner.sha256Hex(data: current) else {
                         firstError = "保留已有内容，未覆盖 \(file.relativePath)"
                         break
@@ -1144,9 +1351,20 @@ final class QuickDeployStore {
 
         switch capability {
         case .fullDirectWrite(let skillsRoot, _):
+            let libRoot = Self.joinPath(workspaceRoot, "skills-library")
+            let activeChanges = activeSkills.filter { !$0.filesToUpdate(root: skillsRoot, marker: managedMarker).isEmpty }
+            let libraryChanges = librarySkills.filter { !$0.filesToUpdate(root: libRoot, marker: managedMarker).isEmpty }
+            let totalSkills = activeChanges.count + libraryChanges.count
+            skippedCount += activeSkills.count + librarySkills.count - totalSkills
+            guard totalSkills > 0 else {
+                stepStates[.skills] = .skipped(reason: "技能没有变化")
+                return
+            }
             do {
-                try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                    try await client.makeDirectory(config: config, path: skillsRoot)
+                if managedMarker.kitVersion.isEmpty || !managedMarker.files.keys.contains(where: { $0.hasPrefix(skillsRoot + "/") }) {
+                    try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                        try await client.makeDirectory(config: config, path: skillsRoot)
+                    }
                 }
             } catch {
                 let detail = (error as? HermesError)?.userMessage ?? error.localizedDescription
@@ -1155,14 +1373,12 @@ final class QuickDeployStore {
                 return
             }
 
-            let totalSkills = activeSkills.count + librarySkills.count
             var processedSkills = 0
             var succeededSkills = 0
             var failedSkills = 0
             var retainedActive = 0
-            let libRoot = Self.joinPath(workspaceRoot, "skills-library")
             var activeDirectories: Set<String> = []
-            if !librarySkills.isEmpty {
+            if !libraryChanges.isEmpty {
                 do {
                     let current = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                         try await client.files(config: config, path: skillsRoot)
@@ -1217,9 +1433,9 @@ final class QuickDeployStore {
                 }
             }
 
-            await uploadSkillGroup(activeSkills, destinationRoot: skillsRoot, tag: "常驻技能")
-            if !librarySkills.isEmpty {
-                await uploadSkillGroup(librarySkills, destinationRoot: libRoot, tag: "技能库")
+            await uploadSkillGroup(activeChanges, destinationRoot: skillsRoot, tag: "常驻技能")
+            if !libraryChanges.isEmpty {
+                await uploadSkillGroup(libraryChanges, destinationRoot: libRoot, tag: "技能库")
             }
 
             guard let verifiedSkills = try? await appState.performDeploymentOperation(target: Self.targetConfig, { client, config in
@@ -1345,7 +1561,7 @@ final class QuickDeployStore {
             return nil
         }()
         let stockFormatter = DateFormatter()
-        stockFormatter.dateFormat = "yyyyMMdd"
+        stockFormatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
         let stockSuffix = ".stock-\(stockFormatter.string(from: Date()))"
 
         do {
@@ -1375,7 +1591,13 @@ final class QuickDeployStore {
                 let homeTarget = Self.joinPath(homeRoot, tpl.relativePath)
                 if homeTarget != targetPath {
                     let homeOld = try await existingFile(at: homeTarget, appState: appState)
-                    if let homeOld, homeOld != tpl.data {
+                    let previousHash = managedMarker.files[tpl.relativePath]?.writtenHash
+                    let customHome = homeOld.map {
+                        $0 != tpl.data && QuickDeployTierPlanner.sha256Hex(data: $0) != previousHash
+                    } ?? false
+                    if customHome {
+                        recordLog(category: "提示词", name: tpl.relativePath, status: .skipped("已保留家目录中的自定义版本"))
+                    } else if let homeOld, homeOld != tpl.data {
                         let homeBackup = Self.makeDataURL(data: homeOld, path: tpl.relativePath)
                         try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                             try await client.uploadFile(
@@ -1386,7 +1608,7 @@ final class QuickDeployStore {
                             )
                         }
                     }
-                    if homeOld != tpl.data {
+                    if !customHome && homeOld != tpl.data {
                         try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                             try await client.uploadFile(
                                 config: config,
@@ -1415,7 +1637,10 @@ final class QuickDeployStore {
     private func existingFile(at path: String, appState: AppState) async throws -> Data? {
         do {
             return try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
-                try await client.fileData(config: config, path: path)
+                if let native = client as? HermesClient {
+                    return try await native.fileData(config: config, path: path, revalidate: true)
+                }
+                return try await client.fileData(config: config, path: path)
             }
         } catch HermesError.unexpectedStatus(_, 404) {
             return nil
@@ -1432,9 +1657,14 @@ final class QuickDeployStore {
         var alreadyCurrent = 0
         var pending = 0
         var failed = 0
-        let total = kit.templateFiles.count
-
-        for (idx, tpl) in kit.templateFiles.enumerated() {
+        let changes = templateChanges(kit, marker: managedMarker)
+        let total = changes.count
+        skippedCount += kit.templateFiles.count - total
+        guard total > 0 else {
+            stepStates[.templates] = .skipped(reason: "提示词与模板没有变化")
+            return
+        }
+        for (idx, tpl) in changes.enumerated() {
             let isPrompt = Self.promptRelativePaths.contains(tpl.relativePath)
             let categoryTag = isPrompt ? "提示词" : "模板"
             currentProgressLabel = "写入\(categoryTag) \(tpl.relativePath)（\(idx + 1)/\(total)）"
@@ -1465,11 +1695,10 @@ final class QuickDeployStore {
 
             switch decision {
             case .alreadyCurrent:
-                // 收编指纹：现值已是新版但标记没记，补记以便下次能静默升级
-                managedMarker.files[tpl.relativePath] = QuickDeployManagedMarker.Entry(
-                    writtenHash: newHash
-                )
-                markerDirty = true
+                if currentHash == newHash && managedMarker.files[tpl.relativePath]?.writtenHash != newHash {
+                    managedMarker.files[tpl.relativePath] = .init(writtenHash: newHash)
+                    markerDirty = true
+                }
                 alreadyCurrent += 1
                 recordLog(category: categoryTag, name: tpl.relativePath, status: .skipped("已是最新"))
 
@@ -1603,31 +1832,19 @@ final class QuickDeployStore {
     ) async {
         stepStates[.config] = .running(detail: "正在读取服务器配置…")
 
-        var items: [QuickDeployConfigItem] = []
-        if let manifest = kit.deployConfig {
-            let systemPrompt = kit.templateFiles
-                .first { $0.relativePath == manifest.systemPromptTemplatePath }
-                .flatMap { String(data: $0.data, encoding: .utf8) }
-            items = manifest.resolvedItems(systemPromptContent: systemPrompt)
-        }
         let domain = QuickDeployConfigAccess.normalizedPublicURL(publicDomain)
-        if let domain {
-            items.append(QuickDeployConfigItem(
-                keyPath: "dashboard.public_url",
-                label: "公网地址",
-                newValue: domain
-            ))
-        }
+        let items = configChanges(kit, marker: managedMarker)
+        skippedCount += configItems(kit).count - items.count
         lastConfigItems = items
 
         guard !items.isEmpty else {
             stepStates[.config] = .skipped(
-                reason: kit.deployConfig == nil ? "包内无写配置清单" : "无可写配置项"
+                reason: kit.deployConfig == nil ? "包内无写配置清单" : "设置没有变化"
             )
             return
         }
 
-        var raw: [String: JSONValue]
+        let raw: [String: JSONValue]
         do {
             raw = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                 try await client.rawConfig(config: config)
@@ -1650,6 +1867,18 @@ final class QuickDeployStore {
         for item in items {
             currentProgressLabel = "写入配置 \(item.label)"
             stepStates[.config] = .running(detail: currentProgressLabel)
+            let components = item.keyPath.split(separator: ".")
+            let incompatibleParent = (1..<max(1, components.count)).contains { depth in
+                let key = components.prefix(depth).joined(separator: ".")
+                guard let value = QuickDeployConfigAccess.value(in: raw, keyPath: key) else { return false }
+                if case .object = value { return false }
+                return true
+            }
+            guard !incompatibleParent else {
+                failedItems += 1
+                recordLog(category: "配置", name: item.label, status: .failed("现有配置结构不同，已保留原值"))
+                continue
+            }
             let value = QuickDeployConfigAccess.value(in: raw, keyPath: item.keyPath)
             if let value, value != .null, value.stringValue == nil {
                 failedItems += 1
@@ -1665,14 +1894,13 @@ final class QuickDeployStore {
             )
             switch decision {
             case .fillMissing, .silentUpgrade:
-                QuickDeployConfigAccess.setValue(.string(item.newValue), in: &raw, keyPath: item.keyPath)
                 staged.append(item)
             case .alreadyCurrent:
                 already += 1
-                managedMarker.config[item.keyPath] = QuickDeployManagedMarker.Entry(
-                    writtenHash: newHash
-                )
-                markerDirty = true
+                if current == item.newValue && managedMarker.config[item.keyPath]?.writtenHash != newHash {
+                    managedMarker.config[item.keyPath] = .init(writtenHash: newHash)
+                    markerDirty = true
+                }
                 recordLog(category: "配置", name: item.label, status: .skipped("已是最新"))
             case .needsUserDecision:
                 pending += 1
@@ -1693,7 +1921,7 @@ final class QuickDeployStore {
 
         if !staged.isEmpty {
             do {
-                let toWrite = raw
+                let toWrite = QuickDeployConfigAccess.patch(staged)
                 try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                     try await client.updateConfig(config: config, newConfig: toWrite)
                 }
@@ -1726,7 +1954,7 @@ final class QuickDeployStore {
             }
         }
 
-        if domain == nil {
+        if domain == nil && managedMarker.kitVersion.isEmpty {
             recordLog(
                 category: "配置",
                 name: "公网地址",
@@ -1786,7 +2014,7 @@ final class QuickDeployStore {
         }
         if !configChanges.isEmpty {
             do {
-                var raw = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
+                let raw = try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                     try await client.rawConfig(config: config)
                 }
                 var stagedItems: [QuickDeployConfigItem] = []
@@ -1800,14 +2028,11 @@ final class QuickDeployStore {
                             recordLog(category: "配置", name: change.label, status: .failed("确认期间内容已变化，请重新部署以查看最新差异"))
                             continue
                         }
-                        QuickDeployConfigAccess.setValue(
-                            .string(item.newValue), in: &raw, keyPath: keyPath
-                        )
                         stagedItems.append(item)
                     }
                 }
                 if !stagedItems.isEmpty {
-                    let toWrite = raw
+                    let toWrite = QuickDeployConfigAccess.patch(stagedItems)
                     try await appState.performDeploymentOperation(target: Self.targetConfig) { client, config in
                         try await client.updateConfig(config: config, newConfig: toWrite)
                     }
@@ -1975,7 +2200,7 @@ struct QuickDeployView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.settingsRowSurface) private var rowSurface
 
-    static let minimumReleaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/146c0a11e26b51e6f2e55b738beae293a5dd288a/Distribution/Hodie/hodie-kit.json"
+    static let minimumReleaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/973236c702d6e7b1607b2ed93f7b4ca93e10ef34/Distribution/Hodie/hodie-kit.json"
     static let releaseSource = "https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json"
 
     @State private var store = QuickDeployStore()
@@ -1986,6 +2211,7 @@ struct QuickDeployView: View {
     @State private var pendingChoices: [String: Bool] = [:]
     @State private var toast: AppToast?
     @State private var confirmDeploy = false
+    @State private var pendingUpgrade: HodieReleaseInstall.Upgrade?
     @State private var showScope = false
     @State private var showJobs = false
     @State private var showMore = false
@@ -2010,16 +2236,15 @@ struct QuickDeployView: View {
         .modifier(SettingsDetailTitle())
         .navigationBarBackButtonHidden(store.isDeploying)
         .interactiveDismissDisabled(store.isDeploying)
-        .confirmationDialog("确认部署到当前档案？", isPresented: $confirmDeploy, titleVisibility: .visible) {
-            Button("开始部署") {
-                guard store.canDeploy, !needsProbe else { return }
-                showScope = false
-                showMore = false
-                showJobs = false
-                showSteps = false
-                Task { await store.deploy(appState: appState) }
+        .confirmationDialog(pendingUpgrade == nil ? "确认部署到当前档案？" : "确认更新有天插件？",
+                            isPresented: $confirmDeploy, titleVisibility: .visible) {
+            if let upgrade = pendingUpgrade {
+                Button("确认更新并部署") { startDeployment(upgrade: upgrade) }
+                    .accessibilityIdentifier("hodie.deployment.plugin.confirmUpgrade")
+            } else {
+                Button("开始部署") { startDeployment(upgrade: nil) }
             }
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) { pendingUpgrade = nil }
         } message: {
             Text(confirmationMessage)
         }
@@ -2028,6 +2253,7 @@ struct QuickDeployView: View {
         .appToast($toast)
         .task(id: appState.accountGeneration) {
             confirmDeploy = false
+            pendingUpgrade = nil
             if store.package == nil && !store.isLoading {
                 await store.download(source: Self.releaseSource)
             }
@@ -2062,10 +2288,33 @@ struct QuickDeployView: View {
         return names.joined(separator: "、")
     }
 
+    private var directWorkspaceUpdate: Bool {
+        guard recommended, !store.includeCron, !store.isCustomPackage, store.selectedUpgrade == nil,
+              store.publicDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              case .installed(let version, true) = store.pluginStatus,
+              version == store.package?.pluginVersion, store.pluginEndpointsReady,
+              let changes = store.updateSummary, !changes.isEmpty else { return false }
+        return true
+    }
+
+    private func startDeployment(upgrade: HodieReleaseInstall.Upgrade?, workspaceOnly: Bool = false) {
+        guard store.canDeploy, !needsProbe, upgrade == store.selectedUpgrade else { return }
+        showScope = false
+        showMore = false
+        showJobs = false
+        showSteps = false
+        Task { await store.deploy(appState: appState, confirmedUpgrade: upgrade, workspaceOnlyUpdate: workspaceOnly) }
+    }
+
     private var confirmationMessage: String {
         var lines = [target, selectedItems]
+        if let summary = store.updateSummary, !summary.isEmpty { lines.append("只更新" + summary + "。") }
         if !store.includeCron { lines.append("不会新增定时任务。") }
-        if store.includeTemplates { lines.append("你改过的内容会保留，替换前会单独询问。") }
+        if let upgrade = pendingUpgrade {
+            lines.append("将从 v\(HodieReleaseInstall.Upgrade.previousVersion) 更新至 v\(upgrade.version)，替换插件代码。Hermes 可能重新加载，聊天可能短暂中断。")
+            lines.append("插件目录内的自定义文件有被覆盖的风险。检测到文件修改或扫描警告时将停止更新。")
+        }
+        if store.includeTemplates { lines.append("保留你改过的模板和设置，替换前会单独询问。") }
         if store.includePlugin { lines.append("有天插件可访问当前档案，并使用已授权的设备功能。") }
         if store.isCustomPackage { lines.append("本地文件未经官方校验，请确认来源可信。") }
         return lines.joined(separator: "\n")
@@ -2121,7 +2370,9 @@ struct QuickDeployView: View {
         case .disabled: return "已安装，未启用"
         case .unavailable: return "暂时无法确认"
         case .installed(_, let verified):
-            if !store.pluginEndpointsReady { return "已启用 · 服务待确认" }
+            if !store.pluginEndpointsReady {
+                return store.gatewayReady == false ? "已安装 · 网关未加载" : "已启用 · 服务待确认"
+            }
             if !hasCurrentPlugin { return "有更新" }
             if store.gatewayReady == false { return "已安装 · 网关未加载" }
             if store.chatToolsReady == false { return "已启用 · 当前聊天工具未加载" }
@@ -2179,8 +2430,35 @@ struct QuickDeployView: View {
                     .accessibilityLabel("有天插件")
                     .accessibilityValue(pluginSummary)
                     .accessibilityIdentifier("hodie.deployment.plugin.status")
+                if let upgrade = store.availableUpgrade {
+                    Text("可从 v\(HodieReleaseInstall.Upgrade.previousVersion) 更新至 v\(upgrade.version)")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                        .accessibilityIdentifier("hodie.deployment.plugin.upgrade")
+                } else if case .installed(let version, _) = store.pluginStatus, store.pluginEndpointsReady {
+                    if hasCurrentPlugin {
+                        LabeledContent("有天插件版本", value: version)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("有天插件版本")
+                            .accessibilityValue(version)
+                            .accessibilityIdentifier("hodie.deployment.plugin.version")
+                    } else if store.includePlugin {
+                        Text("无法核对原插件的来源或版本，已暂停更新。可在自定义范围内取消勾选插件。")
+                            .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                    }
+                }
+                if let summary = store.updateSummary, !summary.isEmpty, !store.hasCompletedRun {
+                    Text("只更新" + summary + "，保留你改过的内容。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                        .accessibilityIdentifier("hodie.deployment.changes")
+                }
+                if case .installed(let version, _) = store.pluginStatus,
+                   let mounted = store.dashboardVersion, mounted != version {
+                    Text("管理服务仍在运行 v\(mounted)，重启 Dashboard 后会加载 v\(version)。无需重新安装插件。")
+                        .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
+                        .accessibilityIdentifier("hodie.deployment.dashboard.pendingRestart")
+                }
                 if store.chatToolsReady == false && store.gatewayReady == true {
-                    Text("当前主聊没有加载发卡或文件工具。可以新建对话使用，已有消息会保留。")
+                    Text("当前主聊没有加载全部有天工具。可以新建对话使用，已有消息会保留。")
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                 }
             }
@@ -2506,7 +2784,7 @@ struct QuickDeployView: View {
     }
 
     private var shouldRecheck: Bool {
-        needsProbe || needsCommand ||
+        needsProbe || needsCommand || (store.alreadyDeployed && store.updateSummary == "") ||
             (store.hasCompletedRun && !verifiedRun && store.failedCount == 0 && store.pendingChanges.isEmpty)
     }
 
@@ -2520,6 +2798,7 @@ struct QuickDeployView: View {
         if !store.pendingChanges.isEmpty { return "查看待确认的内容" }
         if shouldRecheck { return "重新检查安装状态" }
         if store.failedCount > 0 { return "重试部署" }
+        if directWorkspaceUpdate { return "更新变更项" }
         return store.installedVersion == nil ? "部署到当前档案" : "检查并更新"
     }
 
@@ -2547,7 +2826,10 @@ struct QuickDeployView: View {
                 await store.refresh(appState: appState)
                 await OneDayPluginSetupSession.shared.probeIfNeeded(config: appState.config, force: true)
             }
+        } else if directWorkspaceUpdate {
+            startDeployment(upgrade: nil, workspaceOnly: true)
         } else {
+            pendingUpgrade = store.selectedUpgrade
             confirmDeploy = true
         }
     }

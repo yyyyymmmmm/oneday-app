@@ -135,7 +135,7 @@ struct ProcessInlineContentView: View {
         let line = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith:
             UITraitCollection(preferredContentSizeCategory: typeSize.contentSizeCategory)).lineHeight
         ProcessInlineViewport(
-            document: ProcessInlineDocument(steps: steps, emptyText: emptyText, typeSize: typeSize, scheme: scheme,
+            document: ProcessInlineDocument(steps: steps, emptyText: emptyText, typeSize: typeSize, scheme: scheme, contrast: contrast,
                                              pulsingToolID: reduceMotion ? nil : pulsingToolID),
             reader: storedReader ?? localReader, live: followLive,
             reduceMotion: reduceMotion, voiceOver: voiceOver, softenEdges: contrast != .increased && !voiceOver,
@@ -150,6 +150,11 @@ enum ProcessInlineMetrics {
     /// A small landscape or keyboard-constrained list needs room for chat.
     /// Larger type gets a larger share, still leaving the outer list usable.
     nonisolated static let latestGutter: CGFloat = 50
+    nonisolated static let baseSymbolWidth: CGFloat = 12
+    nonisolated static func symbolWidth(for category: UIContentSizeCategory) -> CGFloat {
+        UIFontMetrics(forTextStyle: .caption2).scaledValue(for: baseSymbolWidth,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+    }
     nonisolated static func limit(viewport: CGFloat, lineHeight: CGFloat) -> CGFloat {
         let line = max(12, ceil(lineHeight))
         guard viewport.isFinite, viewport > 0 else { return line * 10 }
@@ -211,10 +216,11 @@ private struct ProcessInlineDocument: Equatable {
     let emptyText: String
     let typeSize: DynamicTypeSize
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
     let pulsingToolID: String?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.typeSize == rhs.typeSize && lhs.scheme == rhs.scheme && lhs.emptyText == rhs.emptyText
+        lhs.typeSize == rhs.typeSize && lhs.scheme == rhs.scheme && lhs.contrast == rhs.contrast && lhs.emptyText == rhs.emptyText
             && lhs.pulsingToolID == rhs.pulsingToolID
             && lhs.steps.elementsEqual(rhs.steps) { a, b in
                 a.id == b.id && a.kind == b.kind && a.text == b.text && a.detail == b.detail
@@ -232,7 +238,7 @@ private struct ProcessInlineDocument: Equatable {
     @MainActor func content(onOrigins: @escaping ([String: CGFloat]) -> Void) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
             if steps.isEmpty {
-                Text(emptyText).font(.subheadline).foregroundStyle(DesignTokens.pageHint)
+                Text(emptyText).font(.subheadline).foregroundStyle(processText(contrast))
             }
             ForEach(steps) { step in
                 ProcessInlineStepBlock(step: step, thoughtAsPlaceholder: step.kind == .thought && step.text.isEmpty)
@@ -664,7 +670,7 @@ struct ProcessInlineStepBlock: View {
     var thoughtAsPlaceholder: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.pulsingProcessToolID) private var pulsingToolID
-    @ScaledMetric(relativeTo: .caption2) private var symbolWidth: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var symbolWidth = ProcessInlineMetrics.baseSymbolWidth
 
     nonisolated static let bulletWidth: CGFloat = 6
     nonisolated static let bulletSpacing: CGFloat = 6
@@ -843,8 +849,8 @@ struct ProcessDisclosureHeader: View {
         Text(verbatim: value)
             .font(.footnote)
             .monospacedDigit()
-            .foregroundStyle(failed ? DesignTokens.dangerText
-                : processText(contrast))
+            .fontWeight(failed ? .semibold : .regular)
+            .foregroundStyle(failed ? DesignTokens.pageText : processText(contrast))
             .contentTransition(.identity)
     }
 }
@@ -963,7 +969,8 @@ struct ChatLiveActivityFooter: View {
             hasSteps: steps.contains { $0.kind == .progress }, elapsed: elapsed
         ) : phaseLabel
         let timer = phase.running ? ReasoningPresentation.waitingTimer(elapsed: elapsed) : nil
-        let band = phase.toolID == nil ? DesignTokens.pageText : DesignTokens.accent
+        // 工具强调色可能与自定义背景同色。光带和底字使用同侧、达到文字对比度的颜色。
+        let band = DesignTokens.pageText
         return ProcessDisclosureHeader(
             title: title,
             meta: timer.map { $0.hasPrefix("· ") ? String($0.dropFirst(2)) : $0 },

@@ -1,17 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 动态/点子原生客户端（治本一期第 7 条）：只走
-/// 服务端原生面（/api/plugins/oneday/feed/*、/api/plugins/oneday/ideas*），工作区
-/// 文件回落路整删——服务端未开通时如实报
-/// bridgeMissing，不拿旧文件冒充现值。探活以
-/// /api/plugins/oneday/feed/status 为准（404=插件未装，隐藏入口不崩）并按服务器缓存。目标只认
-/// kanban 板（GoalsStore），不在本客户端范围内。
-/// 鉴权：纯 cookie（与 ws-ticket 同口径）。不带
-/// Authorization: Bearer——服务端见 bearer 只验
-/// bearer 不回落 cookie，钥匙串旧 AT / 网关 apiKey
-/// 冒充 bearer 会让刚登录的新鲜 cookie 也被判
-/// invalid_or_expired_session（2026-12-12 实锤）。
+/// 动态与点子使用有天插件 API。按服务器缓存可用状态，使用 Dashboard 登录会话。
 final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendable {
     private let hermes: HermesClient
     private let lock = NSLock()
@@ -30,7 +20,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         let api: ContentAPI
         do {
             let status: NativeFeedStatus = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/status",
+                config: config, path: HodiePluginRoutes.feedStatus.path,
                 endpoint: L10n.string("动态状态")
             )
             api = status.manualIdeaCapture ? .structuredIdeas : .feed
@@ -91,13 +81,21 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
 
     // MARK: - 动态
 
+    private struct ConfirmedFeedCount: Decodable { let post_count: Int }
+
     func feedPosts(config: ServerConfig) async throws -> [BridgeFeedPost] {
         try await native(config) {
             let response: NativeFeedUnitsResponse = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/units",
+                config: config, path: HodiePluginRoutes.feedUnits.path,
                 endpoint: L10n.string("动态列表"),
                 query: [URLQueryItem(name: "limit", value: "50")],
             )
+            if response.units.isEmpty {
+                // 列表为空时额外核对总数。避免只收到空页就清掉本机缓存。
+                let status: ConfirmedFeedCount = try await hermes.getJSON(
+                    config: config, path: HodiePluginRoutes.feedStatus.path, endpoint: L10n.string("动态状态"))
+                guard status.post_count == 0 else { throw URLError(.cannotParseResponse) }
+            }
             return response.units.map(\.bridgePost)
         }
     }
@@ -107,7 +105,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     ) async throws -> BridgeFeedGeneration {
         try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/status",
+                config: config, path: HodiePluginRoutes.feedStatus.path,
                 endpoint: L10n.string("动态状态")
             )
             return status.bridgeFeedGeneration
@@ -117,7 +115,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     func feedBrief(config: ServerConfig) async throws -> BridgeBriefDoc {
         try await native(config) {
             let brief: NativeFeedBrief = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/brief",
+                config: config, path: HodiePluginRoutes.feedBrief.path,
                 endpoint: L10n.string("动态提示词")
             )
             return brief.bridgeDoc()
@@ -130,8 +128,8 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         try await native(config) {
             let receipt: NativeFeedBriefSaveResponse =
                 try await hermes.sendJSONDecoding(
-                    config: config, path: "/api/plugins/oneday/feed/brief",
-                    method: "PUT", endpoint: L10n.string("保存动态提示词"),
+                    config: config, path: HodiePluginRoutes.saveFeedBrief.path,
+                    method: HodiePluginRoutes.saveFeedBrief.method, endpoint: L10n.string("保存动态提示词"),
                     body: ["text": .string(text)]
                 )
             return receipt.brief?.bridgeDoc()
@@ -146,9 +144,10 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             throw OneDayBridgeError.recordGone
         }
         return try await native(config) {
+            let route = HodiePluginRoutes.markFeedSeen(unitID)
             try await hermes.sendJSON(
-                config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/seen",
-                method: "POST", endpoint: L10n.string("动态已读"),
+                config: config, path: route.path,
+                method: route.method, endpoint: L10n.string("动态已读"),
             )
             return try await fetchUnit(config: config, unitID: unitID)
         }
@@ -161,9 +160,10 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             throw OneDayBridgeError.recordGone
         }
         return try await native(config) {
+            let route = HodiePluginRoutes.loveFeedUnit(unitID)
             try await hermes.sendJSON(
-                config: config, path: "/api/plugins/oneday/feed/units/\(unitID)/love",
-                method: "POST", endpoint: L10n.string("动态喜欢"),
+                config: config, path: route.path,
+                method: route.method, endpoint: L10n.string("动态喜欢"),
                 body: ["loved": .bool(liked)]
             )
             return try await fetchUnit(config: config, unitID: unitID)
@@ -174,7 +174,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         config: ServerConfig, unitID: Int
     ) async throws -> BridgeFeedPost {
         let unit: NativeFeedUnit = try await hermes.getJSON(
-            config: config, path: "/api/plugins/oneday/feed/units/\(unitID)",
+            config: config, path: HodiePluginRoutes.feedUnit(unitID).path,
             endpoint: L10n.string("动态详情")
         )
         return unit.bridgePost
@@ -186,11 +186,12 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         guard let unitID = NativeFeedIdeasID.feedID(id) else { return nil }
         _ = try await contentAPI(config: config)
         do {
+            let route = HodiePluginRoutes.discussFeedUnit(unitID)
             let receipt: NativeDispatchReceipt =
                 try await hermes.sendJSONDecoding(
                     config: config,
-                    path: "/api/plugins/oneday/feed/units/\(unitID)/discuss",
-                    method: "POST", endpoint: L10n.string("讨论动态"),
+                    path: route.path,
+                    method: route.method, endpoint: L10n.string("讨论动态"),
                     body: [:]
                 )
             return receipt
@@ -207,9 +208,10 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         }
         _ = try await contentAPI(config: config)
         do {
+            let route = HodiePluginRoutes.deleteFeedUnit(unitID)
             try await hermes.sendJSON(
-                config: config, path: "/api/plugins/oneday/feed/units/\(unitID)",
-                method: "DELETE", endpoint: L10n.string("删除动态"),
+                config: config, path: route.path,
+                method: route.method, endpoint: L10n.string("删除动态"),
             )
         } catch {
             throw mapError(error)
@@ -246,7 +248,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
 
     private func fetchIdeas(config: ServerConfig, includeArchive: Bool) async throws -> [NativeIdea] {
         let response: NativeIdeasResponse = try await hermes.getJSON(
-            config: config, path: "/api/plugins/oneday/ideas", endpoint: L10n.string("点子列表"),
+            config: config, path: HodiePluginRoutes.ideas.path, endpoint: L10n.string("点子列表"),
             query: [URLQueryItem(name: "include_done", value: "true"),
                     URLQueryItem(name: "include_archive", value: includeArchive ? "true" : "false")],
         )
@@ -278,7 +280,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         if let goal = body.goalId { fields["goal_id"] = .string(goal) }
         do {
             let record: NativeIdea = try await hermes.sendJSONDecoding(
-                config: config, path: "/api/plugins/oneday/ideas", method: "POST", endpoint: L10n.string("新建点子"),
+                config: config, path: HodiePluginRoutes.createIdea.path, method: HodiePluginRoutes.createIdea.method, endpoint: L10n.string("新建点子"),
                 body: fields
             )
             return record.bridgeIdea
@@ -294,8 +296,9 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             guard api == .structuredIdeas else {
                 throw OneDayBridgeError.failed(L10n.string("请更新服务器后删除这条点子。"))
             }
-            try await hermes.sendJSON(config: config, path: "/api/plugins/oneday/ideas/\(number)",
-                                      method: "DELETE", endpoint: L10n.string("删除点子"))
+            let route = HodiePluginRoutes.deleteIdea(number)
+            try await hermes.sendJSON(config: config, path: route.path,
+                                      method: route.method, endpoint: L10n.string("删除点子"))
         } catch { throw mapError(error) }
     }
 
@@ -322,8 +325,9 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
             if let goal = body.resultGoalID { fields["result_goal_id"] = .string(goal) }
             if let board = body.resultBoard { fields["result_board"] = .string(board) }
             if let reason = body.dismissReason { fields["dismiss_reason"] = .string(reason) }
+            let route = HodiePluginRoutes.editIdea(number)
             let result: NativeIdea = try await hermes.sendJSONDecoding(
-                config: config, path: "/api/plugins/oneday/ideas/\(number)", method: "PATCH",
+                config: config, path: route.path, method: route.method,
                 endpoint: L10n.string("更新点子"), body: fields
             )
             return result.bridgeIdea
@@ -335,7 +339,7 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
     ) async throws -> BridgeGenerationInfo {
         try await native(config) {
             let status: NativeFeedStatus = try await hermes.getJSON(
-                config: config, path: "/api/plugins/oneday/feed/status",
+                config: config, path: HodiePluginRoutes.feedStatus.path,
                 endpoint: L10n.string("动态状态")
             )
             return status.generationInfo
@@ -348,10 +352,11 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
         let api = try await contentAPI(config: config)
         do {
             guard let ideaID = try await ideaID(id, api: api, config: config) else { return nil }
+            let route = HodiePluginRoutes.runIdea(ideaID)
             let receipt: NativeDispatchReceipt =
                 try await hermes.sendJSONDecoding(
-                    config: config, path: "/api/plugins/oneday/ideas/\(ideaID)/run",
-                    method: "POST", endpoint: L10n.string("运行点子"),
+                    config: config, path: route.path,
+                    method: route.method, endpoint: L10n.string("运行点子"),
                     body: [:]
                 )
             return receipt

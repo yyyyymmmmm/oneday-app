@@ -66,6 +66,7 @@ final class GatewaySyncClient {
         var lastSequence: Int?
         // Keep only the surface classification. The rest of info can include a private system prompt.
         var isLocalChat = false
+        var hasActivitySnapshot = false
         func redirectTarget(_ id: String?, run: RunLedgerEntry?) -> RunLedgerEntry? {
             BusySendPolicy.redirectTarget(
                 target: id, session: storedID, generation: generation, running: running,
@@ -84,6 +85,10 @@ final class GatewaySyncClient {
         }
     }
     private var attached: [String: AttachedSession] = [:]
+    private static func hasActivitySnapshot(_ response: [String: Any], _ snapshot: CanonicalSessionSnapshot) -> Bool {
+        response["running"] is Bool && response["queue_held"] is Bool &&
+            (response["pending"] as? [Any])?.count == snapshot.pending.count
+    }
     private var eventBuffer: [CanonicalLiveEvent] = []
     private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
     /// 事件流收口口：socket 断开/stop 时 finish 全部
@@ -92,7 +97,47 @@ final class GatewaySyncClient {
     private var streamFinishers: [UUID: () -> Void] = [:]
 
     private var loopTask: Task<Void, Never>?
-    private var socket: URLSessionWebSocketTask?
+    let vaultPrompts = HermesVaultPrompts()
+    private var socket: URLSessionWebSocketTask? {
+        didSet {
+            if oldValue !== socket { vaultPrompts.reset() }
+        }
+    }
+
+    /// A response belongs exclusively to the issuing socket. No RPC retry, logs or outbox.
+    var canSubmitVaultSecret: Bool {
+        guard let socket, isReady, sessionAuthority else { return false }
+        return (socket.currentRequest ?? socket.originalRequest)?.url?.scheme?.lowercased() == "wss"
+    }
+
+    func answerVault(_ prompt: HermesVaultRequest, storedID: String, token: UUID, value: String) async -> Bool {
+        guard let socket, isReady, sessionAuthority, value.isEmpty || canSubmitVaultSecret,
+              vaultPrompts.isCurrent(token: token, request: prompt, storedID: storedID),
+              let session = await refreshSnapshot(storedSessionID: storedID), self.socket === socket,
+              prompt.sessionID == session.runtimeID || prompt.sessionID == storedID,
+              vaultPrompts.isCurrent(token: token, request: prompt, storedID: storedID),
+              vaultPrompts.take(prompt, storedID: storedID),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "jsonrpc": "2.0", "id": prompt.id, "result": ["value": value]
+              ]) else { return false }
+        do {
+            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            return self.socket === socket
+        } catch { return false }
+    }
+
+    private func restoreVaultPrompts(_ result: [String: Any], session: AttachedSession, prior: Set<UUID> = []) {
+        guard let frames = result["open_requests"] as? [[String: Any]] else { return }
+        let open = frames.compactMap(HermesVaultRequest.init(frame:)).filter {
+            $0.sessionID == session.storedID || $0.sessionID == session.runtimeID
+        }
+        vaultPrompts.reconcile(prior: prior, with: open, storedID: session.storedID)
+        for frame in frames {
+            guard let request = HermesVaultRequest(frame: frame),
+                  request.sessionID == session.runtimeID || request.sessionID == session.storedID else { continue }
+            vaultPrompts.offer(request, storedID: session.storedID)
+        }
+    }
     private var book = GatewayWatermarkBook()
     func replayEpoch(for sessionID: String) -> String { book.marks[sessionID]?.epoch ?? "" }
     private var gate = GatewaySessionsChangedGate()
@@ -712,6 +757,14 @@ final class GatewaySyncClient {
             if socket === task, isConnected { lastError = "会话握手未完成，正在重连" }
             throw URLError(.networkConnectionLost)
         }
+        // Hermes 把可重放请求放在 hello 顶层。这里仅恢复成功会话的元数据，
+        // 答复前重新读取权威快照，绝不将历史气泡当成一张新请求。
+        let liveIDs = Set(hello.windows.filter { $0.error == nil }.map(\.sessionID))
+        if let frames = result["open_requests"] as? [[String: Any]] {
+            for request in frames.compactMap(HermesVaultRequest.init(frame:)) where liveIDs.contains(request.sessionID) {
+                vaultPrompts.offer(request, storedID: request.sessionID)
+            }
+        }
         publishReady()
         helloTask = Task { [weak self] in
             await self?.applyHello(hello, task: task)
@@ -832,6 +885,22 @@ final class GatewaySyncClient {
                 onSessionsChanged?(verdict)
             }
         }
+        if let method = root["method"] as? String, HermesVaultRequest.methods.contains(method) {
+            guard root["jsonrpc"] as? String == "2.0", let prompt = HermesVaultRequest(frame: root),
+                  socket != nil else { return }
+            let session = attached.values.first {
+                $0.runtimeID == prompt.sessionID || $0.storedID == prompt.sessionID
+            }
+            vaultPrompts.offer(prompt, storedID: session?.storedID ?? prompt.sessionID)
+            return
+        }
+        if root["method"] as? String == "event", let params = root["params"] as? [String: Any],
+           params["type"] as? String == "request.cancel", let sid = params["session_id"] as? String,
+           let payload = params["payload"] as? [String: Any],
+           let method = payload["method"] as? String, HermesVaultRequest.methods.contains(method),
+           let id = payload["id"] as? String {
+            vaultPrompts.withdraw(id: id, method: method, sessionID: sid)
+        }
         if var event = CanonicalEventParser.parse(root) {
             // runtime id -> stored id for consumers keyed by ledger
             let hit = attached.values.first { $0.runtimeID == event.sessionID }
@@ -841,6 +910,7 @@ final class GatewaySyncClient {
                 // socket remains healthy, so waiting for a reconnect will
                 // never wake the affected admission. Force the next receipt
                 // to resume this session and request a durable history read.
+                vaultPrompts.invalidate(storedID: event.sessionID)
                 attached[event.sessionID] = nil
                 for handler in eventSubscribers.values { handler(event) }
                 requestSnapshot(event.sessionID)
@@ -1069,6 +1139,9 @@ final class GatewaySyncClient {
             return .keepCursor(reason: "events-since-no-reply")
         }
         if let requests = result["open_requests"] as? [[String: Any]] {
+            if let session = attached[sessionID] ?? attached.values.first(where: { $0.runtimeID == sessionID }) {
+                restoreVaultPrompts(result, session: session)
+            }
             restoreOpenRequests(requests.compactMap(GatewayOpenRequest.parse), for: sessionID,
                                 through: (result["latest_seq"] as? NSNumber)?.intValue)
         }
@@ -1185,8 +1258,10 @@ final class GatewaySyncClient {
                 supportsQueueHold: r["queue_held"] is Bool,
                 pending: snapshot.pending,
                 lastSequence: snapshot.lastSequence,
-                isLocalChat: Self.isLocalChatSnapshot(r))
+                isLocalChat: Self.isLocalChatSnapshot(r),
+                hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
             attached[storedSessionID] = session
+            restoreVaultPrompts(r, session: session)
             onPromptSnapshot?(storedSessionID, snapshot)
             return .attached(session)
         case .refused(let refusal):
@@ -1213,15 +1288,27 @@ final class GatewaySyncClient {
     func refreshSnapshot(
         storedSessionID: String
     ) async -> AttachedSession? {
-        guard isReady || rpcResponderOverride != nil else { return nil }
+        if case .attached(let session) = await refreshSnapshotOutcome(storedSessionID: storedSessionID) {
+            return session
+        }
+        return nil
+    }
+
+    /// Preserve an explicit not_found separately from transport failure. A cached
+    /// attachment can still report running after the admission has settled.
+    func refreshSnapshotOutcome(storedSessionID: String) async -> AttachOutcome {
+        guard isReady || rpcResponderOverride != nil else { return .unknown }
         let owner = dialEpoch
         let connection = socket
+        let prior = vaultPrompts.tokens(storedID: storedSessionID)
         let outcome = await rpcOutcome(
             method: "session.resume",
             params: ["session_id": storedSessionID,
                      "omit_messages": true])
-        guard owner == dialEpoch, socket === connection, case .result(let r) = outcome,
-              matchesSession(r, storedID: storedSessionID) else { return nil }
+        guard owner == dialEpoch, socket === connection else { return .unknown }
+        if case .refused(let refusal) = outcome { return .refused(refusal) }
+        guard case .result(let r) = outcome,
+              matchesSession(r, storedID: storedSessionID) else { return .unknown }
         let snapshot = CanonicalSessionSnapshot.parse(r)
         let session = AttachedSession(
             storedID: storedSessionID,
@@ -1232,10 +1319,12 @@ final class GatewaySyncClient {
             supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence,
-            isLocalChat: Self.isLocalChatSnapshot(r))
+            isLocalChat: Self.isLocalChatSnapshot(r),
+            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
         attached[storedSessionID] = session
+        restoreVaultPrompts(r, session: session, prior: prior)
         onPromptSnapshot?(storedSessionID, snapshot)
-        return session
+        return .attached(session)
     }
 
     func attachedSession(storedSessionID: String) -> AttachedSession? {
@@ -1329,12 +1418,15 @@ final class GatewaySyncClient {
     /// session_read_only（2026-12-12 真机+探针实锤）——
     /// 可写会话只能由此口新建，不许再 import 落行冒充。
     func createCanonicalSession(
-        title: String?, model: String?, provider: String?, requestID: String
+        title: String?, model: String?, provider: String?, requestID: String, hidden: Bool = false
     ) async -> AttachedSession? {
         guard isReady || rpcResponderOverride != nil else { return nil }
         guard !requestID.isEmpty else { return nil }
         var params: [String: Any] = ["source": "gui", "request_id": requestID]
-        if let title, !title.isEmpty { params["title"] = title }
+        // Hermes resolves a title to an existing conversation before creating one.
+        // A hidden worker must never acquire a user's chat by its display title.
+        if hidden { params["hidden"] = true }
+        else if let title, !title.isEmpty { params["title"] = title }
         if let model, !model.isEmpty { params["model"] = model }
         if let provider, !provider.isEmpty {
             params["provider"] = provider
@@ -1358,8 +1450,10 @@ final class GatewaySyncClient {
             supportsQueueHold: r["queue_held"] is Bool,
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence,
-            isLocalChat: Self.isLocalChatSnapshot(r))
+            isLocalChat: Self.isLocalChatSnapshot(r),
+            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
         attached[storedID] = session
+        restoreVaultPrompts(r, session: session)
         return session
     }
 
@@ -1411,6 +1505,7 @@ final class GatewaySyncClient {
         case .refused(let refusal):
             // 会话已被回收：摘订阅缓存，调用方同键重投时重挂
             if refusal.code == "4007" || refusal.code == "4001" {
+                vaultPrompts.invalidate(storedID: storedSessionID)
                 attached[storedSessionID] = nil
             }
             return .refused(refusal)
@@ -1421,17 +1516,27 @@ final class GatewaySyncClient {
 
     func receipt(storedSessionID: String, admissionID: String, timeout: Double = 15)
         async -> CanonicalAdmission? {
+        if case .admission(let receipt) = await receiptOutcome(
+            storedSessionID: storedSessionID, admissionID: admissionID, timeout: timeout
+        ) { return receipt }
+        return nil
+    }
+
+    func receiptOutcome(storedSessionID: String, admissionID: String, timeout: Double)
+        async -> SubmitOutcome {
         guard let session = await attach(storedSessionID: storedSessionID)
-        else { return nil }
+        else { return .unknown }
         var params = CanonicalWire.params(
             .receipt, sessionID: session.runtimeID,
             admissionID: admissionID)
         params["include_result"] = true
-        guard let r = await rpcResult(.receipt, params: params, timeout: timeout),
+        let reply = await rpcOutcome(method: CanonicalVerb.receipt.rawValue, params: params, timeout: timeout)
+        if case .refused(let refusal) = reply { return .refused(refusal) }
+        guard case .result(let r) = reply,
               let receipt = admission(r, for: session),
               receipt.admissionID == admissionID
-        else { return nil }
-        return receipt
+        else { return .unknown }
+        return .admission(receipt)
     }
 
     func resolveUnknown(storedSessionID: String, admissionID: String,

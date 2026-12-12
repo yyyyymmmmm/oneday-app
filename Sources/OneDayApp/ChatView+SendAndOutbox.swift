@@ -27,7 +27,7 @@ extension ChatView {
     /// （重发/编辑/撤回）与提交泵共用本判定，不许
     /// 各写一份
     func isOutboxEntry(_ entry: ChatEntry) -> Bool {
-        guard entry.role == "user", !entry.isSystemAnchored,
+        guard entry.role == "user", !entry.isSystemAnchored, !entry.isVaultReceipt,
               entry.toolCardData == nil else { return false }
         if entry.sendFailed || entry.isPendingSend {
             return true
@@ -88,6 +88,7 @@ extension ChatView {
 
     /// 用户点「重试」：清阻塞 → 必要时换钥 → 立刻入泵。
     func forceRetryOutboxEntry(_ entry: ChatEntry) {
+        guard !entry.isVaultReceipt else { return }
         Haptics.selection()
         let entryID = entry.id
         guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
@@ -1421,7 +1422,7 @@ extension ChatView {
     func surfaceSendingOrphans(in thread: ChatThread) {
         for entry in thread.sortedEntries
         where entry.sendState == .sending
-            && !entry.sendFailed && !entry.isPendingSend {
+            && !entry.isVaultReceipt && !entry.sendFailed && !entry.isPendingSend {
             // §451：逐条核账——本条有账本＝对账链管
             // 辖（多轮并存后「整线程账本为空＋无流在
             // 跑」的旧守卫作废：别的轮次在飞不该把本
@@ -2505,46 +2506,9 @@ extension ChatView {
     ) {
         guard ownsDrive(drivingRunToken, entry: entry) else { return }
         let userStopped = runMachine.stopRequested || entry.stopRequested
-        if runMachine.terminalKind == .failed && !userStopped {
-            if !appState.isDemo, let config = appState.config {
-                let failed = SettledRunTurn(found: true, toolCards: liveTurnStore.toolCards, reasoning: nil,
-                    finalText: nil, failed: true, failureText: terminalStatusHint?.error)
-                appState.sharedLedgerStore().archive(entry, settled: failed, status: .failed, config: config)
-            }
-            deleteTurnPartialEntries(
-                thread: thread, entry: entry
-            )
-            if !appState.isDemo,
-               let uid = UUID(uuidString: entry.userEntryID) {
-                // §451：清账只清本轮这条
-                appState.runLedger.remove(userEntryID: uid)
-            }
-            // 基础止血包（P5/P2）：服务端原文只作分型
-            // 输入与诊断留痕，界面只呈现 HermesError
-            // 人话档（RunFailureClassifier）；本轮用户
-            // 条目挂失败标记、点标记重发
-            let failure = RunFailureClassifier.classify(
-                errorText: terminalStatusHint?.error,
-                outputText: terminalStatusHint?.output
-                    ?? terminalOutputHint
-            )
-            ChatDiagTrace.record(
-                "run 失败分型（状态合成落定）kind=\(failure)"
-                    + " run=\(entry.runID ?? "-")"
-            )
-            if !appState.isDemo {
-                markRunFailure(
-                    entry: entry, in: thread, failure: failure
-                )
-            }
-            presentSendFailure(
-                kind: SendFailureKind.classify(run: failure),
-                detail: failure.diagnosticDetail
-            )
-            runMachine.apply(.transcriptSettled)
-            finishRunPresentation(failed: true)
-            return
-        }
+        // 失败是终态，不等于没有正文。沿用同轮的落定入口，先保存已经展示的内容，
+        // 再记录失败并结束直播。错误回执本身不能替代用户看过的文字。
+        let failed = runMachine.terminalKind == .failed && !userStopped
         let output = terminalStatusHint?.output
             ?? terminalOutputHint
         // 第 93 条：兜底全文走部件合并口径（各段
@@ -2552,7 +2516,7 @@ extension ChatView {
         // 制）——旧单闸全文是跨段直接拼接，与落库
         // 形态不一致
         var recovered = liveTurnStore.turnParts
-        if !recovered.isSettled, let output, !userStopped, runMachine.terminalKind != .interrupted, runMachine.terminalKind != .cancelled {
+        if !failed, !recovered.isSettled, let output, !userStopped, runMachine.terminalKind != .interrupted, runMachine.terminalKind != .cancelled {
             recovered.applyTerminalOutput(
                 output, now: Self.liveNow
             )
@@ -2561,13 +2525,14 @@ extension ChatView {
         var settled = SettledRunTurn(
             found: true, toolCards: liveTurnStore.toolCards, reasoning: recovered.reasoningPreview,
             finalText: segments.isEmpty ? nil : segments.joined(separator: "\n\n"),
-            failed: false, failureText: nil, finalTexts: segments
+            failed: failed, failureText: failed ? terminalStatusHint?.error : nil, finalTexts: segments
         )
         settled.applyOrderedParts(recovered, at: Date())
         applySettledTurn(
             thread: thread, entry: entry, settled: settled,
             unverified: true
         )
+        guard !failed else { return }
         // 回复完成通知：落定即判——失败轮不推；在看这轮
         // 不推（viewingThreadID 由 ChatView 维护）。
         Task {
@@ -2717,7 +2682,7 @@ extension ChatView {
                 unverified: unverified,
                 // 直播段已在 settleRunFromTranscript 保留
                 // 前缀，不重复 retain
-                retainObserved: false,
+                retainObserved: settled.failed,
                 userStopped: userStopped,
                 beforeDeletePartials: { [self] in
                     deleteLivePartialEntries(in: thread)

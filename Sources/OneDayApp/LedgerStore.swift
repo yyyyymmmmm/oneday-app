@@ -450,8 +450,7 @@ final class LedgerStore {
         let previous = receipts[id]
         receipt.latestActionID = previous?.latestActionID
         receipt.lastProgressSequence = previous?.lastProgressSequence
-        receipt.interaction = settled.options != nil ? "提供了选项" :
-            (settled.vaultRequest != nil ? "请求凭据确认" : previous?.interaction)
+        receipt.interaction = settled.options != nil ? "提供了选项" : previous?.interaction
         if let saved = previous?.savedSteps {
             let transcript = receipt.savedSteps ?? []
             let byID = Dictionary(transcript.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

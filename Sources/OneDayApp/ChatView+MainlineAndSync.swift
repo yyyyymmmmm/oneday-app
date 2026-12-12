@@ -133,6 +133,7 @@ extension ChatView {
         // 混进种子会绕过投递状态、在服务端落一份本
         // 地却仍标待发的双账
         entries.prefix { $0.id != entryID }.filter { entry in
+            guard !entry.isVaultReceipt else { return false }
             switch entry.sendState {
             case .pending, .queued, .uploading, .linking, .sending, .failed: return false
             case .none, .delivered, .accepted: return true
@@ -1630,12 +1631,12 @@ extension ChatView {
                   appState.router.goalTaskHandoffRequest?.id == request.id else { return }
             consumedGoalTaskHandoffs.insert(request.id)
             appState.router.goalTaskHandoffRequest = nil
-            sendAfterBudgetCheck(vaultReceiptService: nil, targetRunID: nil, serviceText: request.prompt)
+            sendAfterBudgetCheck(targetRunID: nil, serviceText: request.prompt)
         }
     }
 
     private func sendServiceMessage(
-        _ text: String, threadID: UUID, vaultReceiptService: String? = nil
+        _ text: String, threadID: UUID
     ) {
         guard currentThreadID == threadID else { return }
         if checkingBudget {
@@ -1644,8 +1645,7 @@ extension ChatView {
         }
         withChatBudget {
             guard currentThread?.id == threadID else { return }
-            sendAfterBudgetCheck(vaultReceiptService: vaultReceiptService,
-                                 targetRunID: nil, serviceText: text)
+            sendAfterBudgetCheck(targetRunID: nil, serviceText: text)
         }
     }
 
@@ -1673,24 +1673,12 @@ extension ChatView {
             guard sendThread == currentThreadID, account == appState.accountGeneration,
                   pendingAttachmentLoads == 0, draft == input, files == attachments.map(\.id), quote == pendingQuote,
                   feed == pendingFeedQuote, source == pendingSourceQuote else { return }
-            sendAfterBudgetCheck(vaultReceiptService: nil, targetRunID: target)
+            sendAfterBudgetCheck(targetRunID: target)
         }
     }
 
-    /// 凭据回执发送（密码卡提交成功回调专用）：回
-    /// 执文本照常经普通发送通道投递——服务端收到
-    /// 的内容与模型上下文一字不变；仅落盘条目多带
-    /// vaultReceiptService 标记，呈现层据此不渲染
-    /// 为用户气泡（回执的用户可见形态只有密码卡自
-    /// 身的状态卡，见 ChatEntry.vaultReceiptService）
-    func sendVaultReceipt(service: String, envKeys: [String], threadID: UUID) {
-        let keysText = envKeys.joined(separator: ", ")
-        let message = "已将 \(service) 的安全凭据写入环境变量（\(keysText)），请执行 /reload 或直接读取对应环境变量继续刚才的任务。"
-        sendServiceMessage(message, threadID: threadID, vaultReceiptService: service)
-    }
-
     private func sendAfterBudgetCheck(
-        vaultReceiptService: String?, targetRunID: String?, serviceText: String? = nil
+        targetRunID: String?, serviceText: String? = nil
     ) {
         #if DEBUG
         let tapTime = ContinuousClock.now
@@ -1864,8 +1852,7 @@ extension ChatView {
         let newEntry = ChatEntry(
             role: "user", content: text, thread: thread,
             imageData: imageDatas.first, imageDatas: imageDatas,
-            quote: quote, sourceQuote: combinedSourceQuote,
-            vaultReceiptService: vaultReceiptService
+            quote: quote, sourceQuote: combinedSourceQuote
         )
         #if DEBUG
         ChatLagProbe.trackSend(id: newEntry.id, start: tapTime)
@@ -2064,7 +2051,7 @@ extension ChatView {
         sourceQuote: SourceQuote?
     ) -> [ChatMessage] {
         let history = entries.reversed().lazy
-            .filter { ($0.role == "user" || $0.role == "assistant") && !$0.isSystemAnchored }
+            .filter { ($0.role == "user" || $0.role == "assistant") && !$0.isSystemAnchored && !$0.isVaultReceipt }
             .prefix(19)
         var context: [ChatMessage] = history.reversed().map { entry in
             ChatMessage(role: entry.role, content: MessageQuote.outgoingContent(
@@ -2136,9 +2123,6 @@ extension ChatView {
         // §237：失败标记走统一状态写口（sendStateRaw
         // 与 sendFailed 同步落盘，不许再散写）
         entry.markSendState(.failed, in: modelContext)
-        if entry.isVaultReceipt, entry.thread?.id == currentThreadID, !failureKind.presentsGlobally {
-            showNotice("凭据变更通知未送达，请在本对话中提醒助手重新加载。", tier: .extended)
-        }
         appState.turnState.setFailureKind(
             entryID: entry.id, kind: failureKind
         )
@@ -2189,7 +2173,7 @@ extension ChatView {
     /// 飞守卫防叠发（与 send() 同一道闸），成功落
     /// 定自动清标记、再失败由各失败分支重新挂上
     func resendFailedEntry(_ entry: ChatEntry) {
-        guard entry.sendFailed,
+        guard !entry.isVaultReceipt, entry.sendFailed,
               let thread = entry.thread else { return }
         // §451：在飞闸退役——重发只登记工单入泵，
         // 同线程有未落定轮次不再挡（服务端 FIFO 排
@@ -2235,7 +2219,7 @@ extension ChatView {
     /// 轮次不再挡重发（服务端 FIFO 排班），本条按
     /// 线程内序位提交
     func resendPending(_ entry: ChatEntry) {
-        guard entry.isPendingSend,
+        guard !entry.isVaultReceipt, entry.isPendingSend,
               let thread = entry.thread
         else { return }
         errorMessage = nil

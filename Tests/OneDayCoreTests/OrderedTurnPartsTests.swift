@@ -5,6 +5,119 @@ import XCTest
 /// 活动纯派生、终条下无活动行。未接线渲染投影与历史
 /// 映射已删，组装语义由 ChatRowBuilderTests 钉。
 final class OrderedTurnPartsTests: XCTestCase {
+    func testCardOnlyTerminalPreservesVisibleBodyAndUpdatesCardOnce() throws {
+        let first = try XCTUnwrap(CardFence.makeText(id: "items", kind: "list", title: nil, data: ["items": ["甲"]]))
+        let last = try XCTUnwrap(CardFence.makeText(id: "items", kind: "list", title: nil, data: ["items": ["乙"]]))
+        for source in ["正文", "正文\n" + String(first.dropLast(5)), "正文\n" + first] {
+            var turn = OrderedTurnParts()
+            let id = turn.appendTextDelta(source, now: 1)
+            turn.applyTerminalOutput(last, now: 2)
+            turn.applyTerminalOutput(last, now: 3)
+            turn.settle(now: 4)
+            XCTAssertEqual(turn.parts.map(\.id), [try XCTUnwrap(id)])
+            let result = CardFence.extract(from: turn.mergedFullText)
+            XCTAssertEqual(result.strippedText, "正文")
+            XCTAssertEqual(result.cards, CardFence.extract(from: last).cards)
+            XCTAssertFalse(turn.mergedFullText.contains("甲"))
+        }
+    }
+
+    func testTerminalReplaysMatchWholeSegmentsAndAllowRealCorrections() {
+        var turn = OrderedTurnParts()
+        turn.appendTextDelta("先查", now: 1)
+        turn.sealCurrentText(now: 2)
+        turn.applyTerminalOutput("先查", now: 3)
+        XCTAssertEqual(turn.fullTextSegments, ["先查"])
+        turn.appendTextDelta("结果", now: 4)
+        turn.applyTerminalOutput("先查\n\n结果有两项", now: 5)
+        XCTAssertEqual(turn.fullTextSegments, ["先查", "结果有两项"])
+        turn.applyTerminalOutput("结果", now: 6)
+        XCTAssertEqual(turn.fullTextSegments, ["先查", "结果有两项"])
+        turn.applyTerminalOutput("先查的结果有三项", now: 7)
+        XCTAssertEqual(turn.fullTextSegments, ["先查", "先查的结果有三项"])
+    }
+
+    func testSealedCardRevisionKeepsProseWithoutAppendingAnotherCard() throws {
+        let first = try XCTUnwrap(CardFence.makeText(id: "row", kind: "list", title: nil, data: ["items": ["旧"]]))
+        let last = try XCTUnwrap(CardFence.makeText(id: "row", kind: "list", title: nil, data: ["items": ["新"]]))
+        var turn = OrderedTurnParts()
+        turn.appendTextDelta("列表如下\n" + first, now: 1)
+        turn.sealCurrentText(now: 2)
+        turn.applyTerminalOutput(last, now: 3)
+        XCTAssertEqual(turn.fullTextSegments, ["列表如下\n\n" + last])
+    }
+
+    func testToolBoundarySurvivesEitherEndOfTranscriptMissing() {
+        let date = Date(timeIntervalSince1970: 100)
+        let live = ["先说明原因", "结论"]
+        for index in live.indices {
+            var turn = SettledRunTurn(
+                found: true, toolCards: [card("t", result: "工具原始结果")], reasoning: "摘要", finalText: live[index],
+                failed: false, failureText: nil, assistantRowID: 12,
+                assistantRowDate: date.addingTimeInterval(index == 0 ? -1 : 1), toolCardDates: [date])
+            turn.retainObservedPrefix(live, fallbackDate: date)
+            XCTAssertEqual(turn.displayTexts, live)
+            XCTAssertEqual(turn.textOrigins[index].rowID, 12)
+            XCTAssertLessThan(turn.textOrigins[0].date, date)
+            XCTAssertGreaterThan(turn.textOrigins[1].date, date)
+        }
+        var interrupted = SettledRunTurn(found: true, toolCards: [], reasoning: "摘要", finalText: nil,
+                                         failed: false, failureText: nil)
+        interrupted.retainObservedPrefix(["已有正文\n```oneday-card\n{未完"], fallbackDate: date)
+        XCTAssertEqual(interrupted.displayTexts, ["已有正文\n"])
+    }
+
+    func testIncompleteTranscriptKeepsMiddleAndTailWithoutStealingServerIDs() {
+        let date = Date(timeIntervalSince1970: 10)
+        var turn = SettledRunTurn(found: true, toolCards: [], reasoning: "公开摘要",
+                                  finalText: "首段\n\n第三段", failed: false, failureText: nil,
+                                  finalTexts: ["首段", "第三段"])
+        turn.textOrigins = [.init(rowID: 11, date: date), .init(rowID: 13, date: date.addingTimeInterval(2))]
+        let live = ["首段", "第二段", "第三段", "实际结论"]
+        turn.retainObservedPrefix(live, fallbackDate: date)
+        turn.retainObservedPrefix(live, fallbackDate: date)
+        XCTAssertEqual(turn.displayTexts, live)
+        XCTAssertEqual(turn.textOrigins.map(\.rowID), [11, nil, 13, nil])
+        XCTAssertEqual(turn.textOrigins.map(\.date), turn.textOrigins.map(\.date).sorted())
+        XCTAssertEqual(turn.reasoning, "公开摘要")
+        XCTAssertFalse(turn.finalText?.contains("公开摘要") == true)
+    }
+
+    func testTranscriptShortCommonPrefixCannotHidePreviousSteps() {
+        var turn = SettledRunTurn(found: true, toolCards: [], reasoning: nil,
+                                  finalText: "我已确认两项。", failed: false, failureText: nil, assistantRowID: 23)
+        let live = ["我", "发现证据", "我已确认"]
+        turn.retainObservedPrefix(live, fallbackDate: Date())
+        turn.retainObservedPrefix(live, fallbackDate: Date())
+        XCTAssertEqual(turn.displayTexts, ["我", "发现证据", "我已确认两项。"])
+        XCTAssertEqual(turn.textOrigins.map(\.rowID), [nil, nil, 23])
+    }
+
+    func testTranscriptCardAndCumulativeOutputDoNotDuplicateVisibleText() throws {
+        let card = try XCTUnwrap(CardFence.makeText(id: "place", kind: "map", title: nil, data: ["items": ["东门"]]))
+        var turn = SettledRunTurn(found: true, toolCards: [], reasoning: nil, finalText: card,
+                                  failed: false, failureText: nil, assistantRowID: 42)
+        let live = ["到达方式", "向东走。\n\n" + card]
+        turn.retainObservedPrefix(live, fallbackDate: Date())
+        turn.retainObservedPrefix(live, fallbackDate: Date())
+        XCTAssertEqual(turn.displayTexts, ["到达方式", "向东走。", card])
+        XCTAssertEqual(turn.textOrigins.map(\.rowID), [nil, nil, 42])
+        var combined = SettledRunTurn(found: true, toolCards: [], reasoning: nil,
+                                      finalText: "说明\n\n完整结论", failed: false, failureText: nil)
+        combined.retainObservedPrefix(["说明", "完整"], fallbackDate: Date())
+        XCTAssertEqual(combined.displayTexts, ["说明\n\n完整结论"])
+    }
+
+    func testAbsentOrFailedTurnCannotAdoptAnotherReply() {
+        var missing = SettledRunTurn.notFound
+        missing.retainObservedPrefix(["旧消息"], fallbackDate: Date())
+        XCTAssertTrue(missing.displayTexts.isEmpty)
+        var failed = SettledRunTurn(found: true, toolCards: [], reasoning: "摘要", finalText: nil,
+                                    failed: true, failureText: "错误细节")
+        failed.retainObservedPrefix(["旧消息"], fallbackDate: Date())
+        XCTAssertTrue(failed.displayTexts.isEmpty)
+    }
+
     private func card(
         _ id: String, result: String? = nil, failed: Bool = false
     ) -> ToolCard {

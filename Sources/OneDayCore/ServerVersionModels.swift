@@ -12,6 +12,8 @@ import Foundation
 public struct UpdateCheckResponse: Decodable, Sendable, Equatable {
     public let installMethod: String?
     public let currentVersion: String?
+    public let sourceVersion: String?
+    public let rollbackTo: String?
     public let behind: Int?
     public let updateAvailable: Bool?
     public let canApply: Bool?
@@ -21,6 +23,8 @@ public struct UpdateCheckResponse: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case installMethod = "install_method"
         case currentVersion = "current_version"
+        case sourceVersion = "source_version"
+        case rollbackTo = "rollback_to"
         case behind
         case updateAvailable = "update_available"
         case canApply = "can_apply"
@@ -32,6 +36,8 @@ public struct UpdateCheckResponse: Decodable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         installMethod = try container.decodeIfPresent(String.self, forKey: .installMethod)
         currentVersion = try container.decodeIfPresent(String.self, forKey: .currentVersion)
+        sourceVersion = try? container.decode(String.self, forKey: .sourceVersion)
+        rollbackTo = try? container.decode(String.self, forKey: .rollbackTo)
         behind = try container.decodeIfPresent(Int.self, forKey: .behind)
         updateAvailable = try container.decodeIfPresent(Bool.self, forKey: .updateAvailable)
         canApply = try container.decodeIfPresent(Bool.self, forKey: .canApply)
@@ -42,6 +48,15 @@ public struct UpdateCheckResponse: Decodable, Sendable, Equatable {
     /// 托管运行时形态：升级由部署外流程（换镜像）完成，
     /// 应用内永不执行更新（案 A 口径，DESIGN §360）
     public var isManagedRuntime: Bool { installMethod == "managed-runtime" }
+
+    /// Hermes 也用 update_available 表示回退到较旧的稳定版。无法联系更新源时
+    /// 返回 false + behind=null，不能据此宣称已是最新，或清除已核实的提醒。
+    public var upgradeAvailable: Bool? {
+        if rollbackTo != nil || isManagedRuntime { return false }
+        if updateAvailable == true { return true }
+        if behind == 0 { return false }
+        return nil
+    }
 }
 
 // MARK: - GET /api/hermes/update/receipt（Dashboard 会话，DESIGN §360）

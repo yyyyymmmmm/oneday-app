@@ -289,6 +289,119 @@ final class ThinkingPreservationTests: XCTestCase {
         XCTAssertEqual(SessionHistoryInserter.repairCachedSteers(in: thread, context: context), 0)
     }
 
+    func testInterruptedSteerKeepsLocalIdentityAndOneSetOfToolsOnReplay() throws {
+        let context = try makeContext()
+        let text = "继续核对"
+        let calls = (0..<5).map { SessionToolCall(id: "call-\($0)", name: "terminal", arguments: "{}") }
+        let page = [
+            SessionMessage(id: 204, role: "user", content: text, timestamp: 100),
+            SessionMessage(id: 205, role: "assistant", content: "", timestamp: 106, displayKind: "hidden"),
+            SessionMessage(id: 206, role: "user", content: text, timestamp: 108),
+            SessionMessage(id: 207, role: "assistant", content: "", timestamp: 109, toolCalls: calls),
+            SessionMessage(id: 216, role: "assistant", content: "核对完成", timestamp: 120)
+        ]
+        let items = SessionHistoryImport.richItems(from: page)
+        XCTAssertEqual(items.compactMap(\.toolTurnRowID), Array(repeating: 206, count: 5))
+        for alreadyCached in [false, true] {
+            let thread = ChatThread(title: "中断后继续")
+            context.insert(thread)
+            let owner = ChatEntry(role: "user", content: text, thread: thread)
+            owner.serverRowID = 204
+            owner.createdAt = Date(timeIntervalSince1970: 100)
+            owner.turnOwnerID = owner.id
+            owner.sendStateRaw = ChatSendState.delivered.rawValue
+            let sent = ChatEntry(role: "user", content: text, thread: thread)
+            sent.createdAt = Date(timeIntervalSince1970: 107)
+            sent.turnPartRole = "steer"
+            sent.turnOwnerID = owner.id
+            sent.clientMessageID = "delivery-31"
+            sent.sendStateRaw = ChatSendState.delivered.rawValue
+            let answer = ChatEntry(role: "assistant", content: "核对完成", thread: thread)
+            answer.serverRowID = 216
+            answer.createdAt = Date(timeIntervalSince1970: 120)
+            answer.turnPartRole = "answer"
+            answer.turnOwnerID = owner.id
+            context.insert(owner)
+            context.insert(sent)
+            context.insert(answer)
+            let originalTools = calls.map { call in
+                let tool = ChatEntry(role: "tool", content: "", thread: thread, toolCard: card(call.id))
+                tool.turnPartRole = "tool"
+                tool.turnOwnerID = owner.id
+                context.insert(tool)
+                return tool.id
+            }
+            try context.save()
+            if alreadyCached {
+                let cached = SessionHistoryInserter.insertReturningEntries(items: items, into: thread, context: context)
+                XCTAssertEqual(cached.count, 6)
+                cached.first(where: { $0.role == "tool" })?.reasoning = "核对历史"
+                try context.save()
+            }
+            // 尾页可能恰好不含 204，重复回补还会拿到完整页。
+            let newest = alreadyCached ? page : Array(page.dropFirst())
+            XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(newest, in: thread, context: context), 1)
+            try context.save()
+            XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context), 0)
+            XCTAssertEqual(SessionHistoryInserter.insert(items: items, into: thread, context: context), 0)
+            let entries = thread.sortedEntries
+            XCTAssertEqual(entries.filter(\.startsChatTurn).map(\.id), [owner.id])
+            XCTAssertEqual(entries.filter { $0.role == "user" }.map(\.id), [owner.id, sent.id])
+            XCTAssertEqual(sent.serverRowID, 206)
+            XCTAssertEqual(sent.turnOwnerID, owner.id)
+            XCTAssertEqual(sent.createdAt, Date(timeIntervalSince1970: 107))
+            XCTAssertEqual(sent.clientMessageID, "delivery-31")
+            XCTAssertEqual(sent.sendState, .delivered)
+            XCTAssertEqual(answer.turnOwnerID, owner.id)
+            let tools = entries.filter { $0.role == "tool" }
+            XCTAssertEqual(Set(tools.map(\.id)), Set(originalTools))
+            XCTAssertEqual(tools.compactMap(\.turnOwnerID), Array(repeating: owner.id, count: 5))
+            if alreadyCached { XCTAssertEqual(tools.compactMap(\.reasoning), ["核对历史"]) }
+        }
+    }
+
+    func testInterruptedSteerRequiresUniqueDeliveredMessageAndItsOwnTurn() throws {
+        let context = try makeContext()
+        let thread = ChatThread(title: "主聊")
+        let side = ChatThread(title: "旁聊")
+        context.insert(thread)
+        context.insert(side)
+        let owner = ChatEntry(role: "user", content: "原问题", thread: thread)
+        owner.serverRowID = 204
+        context.insert(owner)
+        func steer() -> ChatEntry {
+            let entry = ChatEntry(role: "user", content: "继续", thread: thread)
+            entry.turnPartRole = "steer"
+            entry.turnOwnerID = owner.id
+            entry.clientMessageID = entry.id.uuidString
+            entry.sendStateRaw = ChatSendState.delivered.rawValue
+            context.insert(entry)
+            return entry
+        }
+        let first = steer()
+        let hidden = SessionMessage(id: 205, role: "assistant", content: "", displayKind: "hidden")
+        let plain = SessionMessage(id: 206, role: "user", content: "继续")
+        let wrongID = SessionMessage(id: 206, role: "user", content: "继续", submissionID: "other")
+        let later = SessionMessage(id: 210, role: "user", content: "另一轮")
+        let other = SessionMessage(id: 211, role: "assistant", content: "", displayKind: "hidden")
+        let repeated = SessionMessage(id: 212, role: "user", content: "继续")
+        try context.save()
+        for page in [[plain], [hidden, wrongID], [later, other, repeated], [hidden, plain, other, repeated]] {
+            XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context), 0)
+        }
+        let page = [hidden, plain]
+        XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(page, in: side, context: context), 0)
+        first.sendStateRaw = ChatSendState.pending.rawValue
+        XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context), 0)
+        first.sendStateRaw = ChatSendState.delivered.rawValue
+        let second = steer()
+        try context.save()
+        XCTAssertEqual(SessionHistoryInserter.bindInterruptedSteers(page, in: thread, context: context), 0)
+        XCTAssertNil(first.serverRowID)
+        XCTAssertNil(second.serverRowID)
+        XCTAssertEqual(thread.entries.count, 3)
+    }
+
     func testBackfillRepairsPinnedProjectionAndDropsPreviouslyVisibleMachineRows() throws {
         let context = try makeContext()
         let thread = ChatThread(title: "测试")

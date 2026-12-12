@@ -99,12 +99,11 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
         fileSize.map(FileSizeText.compact)
     }
 
-    /// 原生下载、媒体流或 OneDay 插件下载地址须带 ticket 查询项。
+    /// 原生下载、媒体流或有天插件下载地址须带 ticket 查询项。
     /// 主机与部署根路径由下载时的服务器配置决定。
     public var isFirstPartyTicketURL: Bool {
         guard let url = downloadURL else { return false }
         // 服务端 catalog 票据现行形态是相对地址
-        // （/api/plugins/oneday/files/download?...），
         // 无 scheme 即相对本服地址；带 scheme 时只认
         // http/https，防其它 scheme 冒充票据
         if let scheme = url.scheme?.lowercased(),
@@ -114,7 +113,7 @@ public struct FilePart: Codable, Equatable, Sendable, Hashable {
         let path = url.path
         guard path == "/api/files/download"
                 || path == "/api/files/stream"
-                || path == "/api/plugins/oneday/files/download"
+                || path == HodiePluginRoutes.fileDownload.path
         else { return false }
         return URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.contains { $0.name == "ticket" } == true

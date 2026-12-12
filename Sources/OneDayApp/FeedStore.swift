@@ -177,6 +177,7 @@ final class FeedStore {
 
     /// 内存投影丢掉，下一轮 load 按服务端重拉
     func discardLocalProjection() {
+        generationRefresh.reset()
         refreshFeedback.clear()
         loadRequest = nil
         posts = []
@@ -274,6 +275,17 @@ final class FeedStore {
         await load(appState: appState, now: now)
     }
 
+    func refreshAfterChat(appState: AppState) {
+        guard let config = appState.config, !appState.isDemo else { return }
+        let owner = appState.accountGeneration
+        loadRequest = nil
+        Task { @MainActor [weak self, weak appState] in
+            guard let self, let appState, owner == appState.accountGeneration,
+                  appState.config == config else { return }
+            await self.load(appState: appState)
+        }
+    }
+
     func load(appState: AppState, now: Date = Date()) async {
         #if DEBUG
         if appState.isDemo, ProcessInfo.processInfo.arguments.contains("-odFeedNavigationFixture") {
@@ -307,31 +319,22 @@ final class FeedStore {
                 config: config
             )
             guard current() else { return }
-            if fetched.isEmpty, !posts.isEmpty {
-                // 路径甲兜底（Store 侧第二道防线）：
-                // 已持有内容时空结果不整表覆写——工
-                // 作区文件并发写回的撕裂读、客户端假
-                // 空都可能给出空表；保旧内容＋标新鲜
-                // 度，服务端真删的帖随下轮非空结果或
-                // 写后回读收敛
-                lastRefreshFailed = true
-            } else {
-                installLoadedPosts(fetched)
-                contentConfigKey = config.baseString
-                contentUpdatedAt = now
-                lastRefreshFailed = false
-                freshness.stamp(
-                    configKey: config.baseString, now: now
-                )
-                // §208 包 3：名单到手即扫存量旧预填草稿
-                // ——逐字再生核验须拿原帖，本点是最早能
-                // 严格核验的时点；清扫幂等、逐字不符一
-                // 字不动（判定与留痕在 SideChatStore）
-                appState.sideChats.purgeLegacyFeedDiscussDrafts(
-                    posts: posts,
-                    links: appState.sessionLedger.feedDiscussPostIDs
-                )
-            }
+            // 原生客户端只在列表与状态同时确认空时返回空数组。
+            installLoadedPosts(fetched)
+            contentConfigKey = config.baseString
+            contentUpdatedAt = now
+            lastRefreshFailed = false
+            freshness.stamp(
+                configKey: config.baseString, now: now
+            )
+            // §208 包 3：名单到手即扫存量旧预填草稿
+            // ——逐字再生核验须拿原帖，本点是最早能
+            // 严格核验的时点；清扫幂等、逐字不符一
+            // 字不动（判定与留痕在 SideChatStore）
+            appState.sideChats.purgeLegacyFeedDiscussDrafts(
+                posts: posts,
+                links: appState.sessionLedger.feedDiscussPostIDs
+            )
             loadState = .ready
         } catch let error as OneDayBridgeError {
             guard current() else { return }
@@ -426,6 +429,20 @@ final class FeedStore {
             briefError = L10n.string("保存失败，请稍后再试。")
             return false
         }
+    }
+
+    let generationRefresh = HodieContentRefresh()
+
+    func pullLatest(appState: AppState) {
+        generationRefresh.start(.feed, appState: appState, feedback: refreshFeedback,
+            ids: { [weak self] in Set(self?.posts.map(\.id) ?? []) },
+            read: { [weak self, weak appState] in
+                guard let self, let appState else { return false }
+                let readAt = Date()
+                self.loadRequest = nil
+                await self.load(appState: appState, now: readAt)
+                return self.contentUpdatedAt == readAt
+            })
     }
 
     let refreshFeedback = ContentRefreshFeedback()

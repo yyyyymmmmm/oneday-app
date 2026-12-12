@@ -193,7 +193,7 @@ final class ChatLiveTurnStore {
             sealedPresentation = [:]
             sealedCards = [:]
             for part in turnParts.parts where part.kind.isText && !part.isOpen {
-                let fence = CardFence.extract(from: CitationMarker.strip(in: part.text))
+                let fence = Self.presentation(of: part.text, streaming: !turnParts.isSettled)
                 if !fence.strippedText.isEmpty { sealedPresentation[part.id] = fence.strippedText }
                 if !fence.cards.isEmpty { sealedCards[part.id] = fence.cards }
             }
@@ -212,8 +212,10 @@ final class ChatLiveTurnStore {
         if queue.hasUnpublished { publishTicker?.requestFrame() }
         guard structureChanged || snapshot != nil else { return }
         lastFrameTime = now
+        // A UI flush (tool boundary, backgrounding, loss of connection)
+        // is not evidence that the server finished writing the fence.
         let openFence = Self.presentation(of: open == nil ? "" : queue.publishedText,
-                                          streaming: !flush)
+                                          streaming: !turnParts.isSettled)
         let openText = openFence.strippedText
         var segments = sealedPresentation
         if let open, !openText.isEmpty { segments[open.id] = openText }
@@ -237,18 +239,10 @@ final class ChatLiveTurnStore {
     /// Never flash the JSON of a partially received OneDay card. An invalid
     /// *finished* fence still degrades to the same plain text as history.
     static func presentation(of source: String, streaming: Bool) -> (cards: [CardFence], strippedText: String) {
-        let text = CitationMarker.strip(in: source)
+        let stripped = CitationMarker.strip(in: source)
+        let text = streaming ? CardFence.withoutPendingFence(in: stripped) : stripped
         guard text.contains("```oneday-card") else {
             return ([], text.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        if streaming, let marker = text.range(of: "```oneday-card", options: .backwards) {
-            let start = text[..<marker.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
-            if text[start..<marker.lowerBound].allSatisfy({ $0.isWhitespace }),
-               !text[marker.upperBound...].split(separator: "\n").contains(where: {
-                   $0.trimmingCharacters(in: .whitespaces) == "```"
-               }) {
-                return CardFence.extract(from: String(text[..<start]))
-            }
         }
         return CardFence.extract(from: text)
     }
@@ -260,12 +254,7 @@ final class ChatLiveTurnStore {
         guard !Task.isCancelled, whileCurrent(), !UIAccessibility.isReduceMotionEnabled,
               completionPart == nil else { return }
         var preview = turnParts
-        if var finalText, !finalText.isEmpty {
-            let prefix = preview.sealedTextSegments.joined(separator: "\n\n")
-            if !prefix.isEmpty {
-                if finalText == prefix { return }
-                if finalText.hasPrefix(prefix + "\n\n") { finalText.removeFirst(prefix.count + 2) }
-            }
+        if let finalText, !finalText.isEmpty {
             preview.applyTerminalOutput(finalText, now: Date().timeIntervalSinceReferenceDate)
         }
         guard let part = preview.parts.last(where: { $0.kind.isText && $0.isOpen }) else { return }

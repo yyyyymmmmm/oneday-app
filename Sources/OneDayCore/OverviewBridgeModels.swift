@@ -168,7 +168,7 @@ public struct ServerNotificationRecord: Decodable, Sendable, Equatable, Identifi
     }
 }
 
-/// GET /api/plugins/oneday/notifications 回执。
+/// 有天插件通知列表回执。
 public struct ServerNotificationListResponse: Decodable, Sendable, Equatable {
     public let notifications: [ServerNotificationRecord]
     public let unread: Int

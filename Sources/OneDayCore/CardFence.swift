@@ -4,10 +4,8 @@ import Foundation
 /// A card travels inside the reply text as a fenced block so it
 /// persists with history and renders identically live and on
 /// read-back; the plugin validates before emission and the
-/// client re-validates here before native rendering. No JS, no
-/// WebView. Interactive kinds are not cards: options go through
-/// clarify, connect through connection.request, and new kinds
-/// must be added to the allowlist, never as text markers.
+/// client re-validates here before rendering. Documents require
+/// an explicit user action. Options still go through clarify.
 public struct CardFence: Equatable, Sendable, Identifiable {
     public var id: String
     public var kind: String
@@ -24,10 +22,11 @@ public struct CardFence: Equatable, Sendable, Identifiable {
         return root["delivery_id"] as? String
     }
 
-    public static let allowedKinds: Set<String> = [
+    public static let documentKinds: Set<String> = ["connect", "html", "html_ref"]
+    public static let allowedKinds: Set<String> = Set([
         "file", "list", "map", "schedule", "letter", "image_pick",
         "product", "hotel", "flight",
-    ]
+    ]).union(documentKinds)
     public static let maxBytes = 64 * 1024
 
     public static func validate(
@@ -37,9 +36,12 @@ public struct CardFence: Equatable, Sendable, Identifiable {
               allowedKinds.contains(kind),
               JSONSerialization.isValidJSONObject(data),
               let encoded = try? JSONSerialization.data(
-                  withJSONObject: data),
+                  withJSONObject: data, options: [.withoutEscapingSlashes]),
               encoded.count <= maxBytes
         else { return false }
+        if documentKinds.contains(kind) {
+            return CardFenceDocument(kind: kind, data: data) != nil
+        }
         return !containsUnsafeURL(data)
     }
 
@@ -103,7 +105,8 @@ public struct CardFence: Equatable, Sendable, Identifiable {
         id: String, kind: String, title: String?,
         data: [String: Any]
     ) -> String? {
-        guard validate(id: id, kind: kind, data: data) else {
+        guard validate(id: id, kind: kind, data: data),
+              !documentKinds.contains(kind) || CardFenceDocument.acceptsTitle(title) else {
             return nil
         }
         var root: [String: Any] = [
@@ -111,7 +114,8 @@ public struct CardFence: Equatable, Sendable, Identifiable {
         ]
         if let title { root["title"] = title }
         guard let encoded = try? JSONSerialization.data(
-            withJSONObject: root, options: [.sortedKeys])
+            withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]),
+              encoded.count <= maxBytes
         else { return nil }
         return "```oneday-card\n"
             + String(decoding: encoded, as: UTF8.self)
@@ -140,10 +144,11 @@ public struct CardFence: Equatable, Sendable, Identifiable {
               let id = root["id"] as? String,
               let kind = root["kind"] as? String,
               let payload = root["data"] as? [String: Any],
+              !documentKinds.contains(kind) || CardFenceDocument.acceptsTitle(root["title"]),
               validate(id: id, kind: kind, data: payload),
               let encoded = try? JSONSerialization.data(
                   withJSONObject: payload,
-                  options: [.sortedKeys])
+                  options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }
         // The tool also accepts a title in data. Prefer the envelope when both exist.
         let title = [root["title"], payload["title"]]

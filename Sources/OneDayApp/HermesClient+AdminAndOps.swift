@@ -169,10 +169,11 @@ extension HermesClient {
         return items
     }
 
-    /// 首装随部署清单发布的固定提交。POST 只投递一次，回执与安装后查询分别核对。
-    func installHodieRelease(config: ServerConfig, revision: String) async throws -> String {
+    /// 只提交明确指定的固定版本。每个请求单独核对回执，网络中断不重试。
+    func installHodieRelease(config: ServerConfig, revision: String,
+                             upgrade: HodieReleaseInstall.Upgrade? = nil) async throws -> String {
         typealias Problem = HodieReleaseInstall.Problem
-        let body = try HodieReleaseInstall.body(revision: revision)
+        let body = try HodieReleaseInstall.body(revision: revision, upgrade: upgrade)
         var request = URLRequest(url: config.endpoint("/api/dashboard/agent-plugins/install"))
         request.httpMethod = "POST"
         request.timeoutInterval = 325
@@ -194,7 +195,7 @@ extension HermesClient {
         do {
             let plugins = try await pluginsHub(config: config)
             let context: OneDayPluginContext = try await freshHodieJSON(
-                config: config, path: "/api/plugins/oneday/context", endpoint: L10n.string("有天插件状态")
+                config: config, path: HodiePluginRoutes.context.path, endpoint: L10n.string("有天插件状态")
             )
             try Task.checkCancellation()
             return try await HodieReleaseInstall.confirmedMessage(plugins: plugins, context: context)
@@ -881,14 +882,14 @@ extension HermesClient {
             query.append(URLQueryItem(name: "calendar_tz", value: TimeZone.current.identifier))
         }
         return try await getJSON(
-            config: config, path: "/api/plugins/oneday/analytics/usage", endpoint: L10n.string("用量接口"),
+            config: config, path: HodiePluginRoutes.analyticsUsage.path, endpoint: L10n.string("用量接口"),
             query: query
         )
     }
 
     func modelAnalytics(config: ServerConfig, days: Int) async throws -> ModelAnalytics {
         try await getJSON(
-            config: config, path: "/api/plugins/oneday/analytics/models", endpoint: L10n.string("模型用量接口"),
+            config: config, path: HodiePluginRoutes.analyticsModels.path, endpoint: L10n.string("模型用量接口"),
             query: [URLQueryItem(name: "days", value: String(days))]
         )
     }
@@ -1211,9 +1212,10 @@ extension HermesClient {
         config: ServerConfig, body: PushTokenRegistrationBody
     ) async throws -> PushTokenRegisteredResponse {
         do {
+            let route = HodiePluginRoutes.registerPush(body.installationID)
             return try await sendJSONDecoding(
-                config: config, path: "/api/plugins/oneday/push/devices/\(body.installationID.uuidString)",
-                method: "PUT", endpoint: "推送登记", body: [
+                config: config, path: route.path,
+                method: route.method, endpoint: "推送登记", body: [
                     "device_token": .string(body.deviceToken),
                     "environment": .string(body.environment.rawValue),
                     "bundle_id": .string(body.bundleID),
@@ -1231,9 +1233,10 @@ extension HermesClient {
     }
 
     func removePushDevice(config: ServerConfig, installation: UUID) async throws {
+        let route = HodiePluginRoutes.removePush(installation)
         try await sendJSON(
-            config: config, path: "/api/plugins/oneday/push/devices/\(installation.uuidString)",
-            method: "DELETE", endpoint: "取消推送登记"
+            config: config, path: route.path,
+            method: route.method, endpoint: "取消推送登记"
         )
     }
 

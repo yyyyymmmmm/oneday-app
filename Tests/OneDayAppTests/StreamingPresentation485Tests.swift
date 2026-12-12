@@ -12,6 +12,37 @@ import OneDayCore
 /// ProductTests／StreamingSmoothQueueTests）
 final class StreamingPresentation485Tests: XCTestCase {
 
+    @MainActor
+    func testPartialCardLanguageAndJSONStayHiddenAcrossLiveFlush() throws {
+        let fence = try XCTUnwrap(CardFence.makeText(id: "row", kind: "list", title: nil, data: ["items": ["甲"]]))
+        let prefix = "先保留这句话。\n"
+        for end in fence.indices {
+            let result = ChatLiveTurnStore.presentation(of: prefix + fence[..<end], streaming: true)
+            XCTAssertEqual(result.strippedText, "先保留这句话。")
+            XCTAssertTrue(result.cards.isEmpty)
+        }
+        let store = ChatLiveTurnStore()
+        store.appendTextDelta(prefix + fence.dropLast(), now: 0)
+        store.publish(now: 1, flush: true)
+        XCTAssertEqual(store.publishedText, "先保留这句话。")
+        store.appendTextDelta("`", now: 2)
+        store.publish(now: 3, flush: true)
+        XCTAssertEqual(store.publishedText, "先保留这句话。")
+        XCTAssertEqual(store.publishedCardsSnapshot.values.first?.first?.id, "row")
+    }
+
+    @MainActor
+    func testOnlyExactCardLanguageMayWithholdSubsequentText() {
+        for code in ["```oneday-card-example\n不要隐藏", "```oneday-card extra\n正文",
+                     "提到 ```oneday-card\n正文", "```swift\n正文\n```", "```swift\n```oneday-card\n只是示例"] {
+            let result = ChatLiveTurnStore.presentation(of: code, streaming: true)
+            XCTAssertEqual(result.strippedText, code)
+            XCTAssertTrue(result.cards.isEmpty)
+        }
+        let invalid = "```oneday-card\n不完整"
+        XCTAssertEqual(ChatLiveTurnStore.presentation(of: invalid, streaming: false).strippedText, invalid)
+    }
+
     // MARK: - 源码读取（与 ChatSimplifiedModelPinTests 同路）
 
     private func repoRoot() -> URL {

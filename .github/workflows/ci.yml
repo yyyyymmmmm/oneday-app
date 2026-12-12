@@ -32,5 +32,10 @@ jobs:
           python3 Scripts/ci/check_symbol_motion.py --selftest
           python3 Scripts/ci/check_symbol_motion.py
 
+      - name: Verify Hodie client routes and deployment bundle
+        run: |
+          python3 -B Scripts/verify-hodie-routes.py
+          python3 -B Scripts/verify-kit-zip.py
+
       # Server-side selftests live with the plugin/relay code
       # (plugin/oneday/tests, relay/tests), not in this iOS CI job.

@@ -102,7 +102,7 @@ protocol HermesClientProtocol: Sendable {
     /// POST /api/memory/reset {target}
     func resetMemory(config: ServerConfig, target: String) async throws
 
-    /// 插件记忆 CRUD（/api/plugins/oneday/memory）：
+    /// 有天插件记忆的增删改查
     /// 新增/改写（id 在场 upsert）/列表/删除
     /// GET /api/learning/graph（台账 164）：学到的
     /// 技能＋记忆块图谱（原生读面）
@@ -406,7 +406,7 @@ protocol HermesClientProtocol: Sendable {
     func deleteAgentPlugin(config: ServerConfig, name: String) async throws
     func pluginsAutoUpdate(config: ServerConfig) async throws -> PluginAutoUpdateState
     func setPluginsAutoUpdate(config: ServerConfig, enabled: Bool) async throws -> PluginAutoUpdateState
-    /// GET /api/plugins/oneday/context（纯 cookie，勿带
+    /// 有天插件上下文（纯 cookie，勿带
     /// 旧 Bearer）：OneDay 插件能力探测，404=未装/未
     /// 启用。状态判定归 OneDayPluginSetupStore。
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext
@@ -765,7 +765,7 @@ protocol HermesClientProtocol: Sendable {
     /// GET /api/files?path=（path 为 nil 时服务端回默认根，
     /// 2026-11-08 实查根被 locked_root 锁在 /opt/data）
     func files(config: ServerConfig, path: String?) async throws -> FilesListing
-    /// GET /api/plugins/oneday/notifications?limit=50，按当前服务器读取消息记录。
+    /// 按当前服务器读取最近 50 条通知记录。
     func serverNotifications(
         config: ServerConfig
     ) async throws -> ServerNotificationListResponse
@@ -1310,7 +1310,7 @@ extension HermesClient {
     /// 404 由调用方按未装/未启用分流，不在此吞。
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {
         try await getJSON(
-            config: config, path: "/api/plugins/oneday/context",
+            config: config, path: HodiePluginRoutes.context.path,
             endpoint: L10n.string("有天插件状态")
         )
     }
