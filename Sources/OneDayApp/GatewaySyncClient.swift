@@ -28,6 +28,13 @@ final class GatewaySyncClient {
     /// 60 秒再无钟 stranded（363 卡死形态之一）。
     /// 新拨号/断线清理时复位，下一 socket 重新判
     private var authorityRefused = false
+    /// 网关无 session_authority（普通 sidecar）：
+    /// 本客户端只走 canonical 发送，明确不支持
+    /// 发送——界面须明示，不许假装排队等待
+    /// （先生核验②；sidecar 参数/事件规则不同，
+    /// 不删检查硬投）。目标网关为官方 v1.0.2
+    /// authority 形态，sidecar 兼容不做。
+    private(set) var sendUnsupported = false
     /// 最近一次断线/降级原因（界面常驻呈现用，
     /// 不许只写不读）。
     private(set) var lastError: String?
@@ -168,6 +175,7 @@ final class GatewaySyncClient {
         isReady = false
         sessionAuthority = false
         authorityRefused = false
+        sendUnsupported = false
         attempt = 0
         everReady = false
         socketOpenedAt = nil
@@ -243,6 +251,7 @@ final class GatewaySyncClient {
         if socketOpenedAt == nil { socketOpenedAt = Date() }
         everReady = true
         authorityRefused = false
+        sendUnsupported = false
         isReady = true
         lastError = nil
         wakeReadyWaiters(true)
@@ -496,6 +505,7 @@ final class GatewaySyncClient {
             isReady = false
             sessionAuthority = false
             authorityRefused = false
+            sendUnsupported = false
             socket = nil
             attached = [:]
             helloTask?.cancel()
@@ -646,7 +656,8 @@ final class GatewaySyncClient {
         } else {
             isReady = false
             authorityRefused = true
-            lastError = "服务器不支持新版发送协议，消息将排队等待"
+            sendUnsupported = true
+            lastError = "当前服务器不支持发送（旧版网关），消息已保留待发"
             // 已知必死即唤醒等待者交泵停泊带钟，
             // 不许 waitReady 在永假门上等满 60 秒
             wakeReadyWaiters(false)
@@ -765,7 +776,7 @@ final class GatewaySyncClient {
         for finish in finishers.values { finish() }
     }
 
-    private func handleFrame(_ data: Data) {
+    private func handleFrame(_ data: Data, recordWatermark: Bool = true) {
         lastInboundAt = Date()
         guard let root = try? JSONSerialization.jsonObject(with: data)
             as? [String: Any] else { return }
@@ -787,7 +798,8 @@ final class GatewaySyncClient {
             }
             for handler in eventSubscribers.values { handler(event) }
             onCanonicalEvent?(root)
-            if let live = GatewaySessionEvent.parseLiveFrame(data) {
+            if recordWatermark,
+               let live = GatewaySessionEvent.parseLiveFrame(data) {
                 book.record(
                     sessionID: live.sessionID,
                     seq: live.seq,
@@ -973,7 +985,23 @@ final class GatewaySyncClient {
         task: URLSessionWebSocketTask
     ) async {
         var decision = firstDecision
+        var appliedSeqs = Set<Int>()
         while true {
+            // 补帧与实时同入口：正文/任务 ID 交聊天页
+            // 应用成功后才记序号（先生核验①）。旧形态
+            // 只推进水位丢正文，靠历史重读时好时坏。
+            if case .applied(let events, _) = decision {
+                for event in events
+                where !appliedSeqs.contains(event.seq) {
+                    if let frame = event.frameData {
+                        handleFrame(frame, recordWatermark: false)
+                    }
+                    book.record(sessionID: event.sessionID,
+                                seq: event.seq, epoch: event.epoch)
+                    appliedSeqs.insert(event.seq)
+                }
+                saveBook()
+            }
             switch plan.stage {
             case .replaySince:
                 // 整轮重走：从当前水位再补一帧
@@ -1027,18 +1055,7 @@ final class GatewaySyncClient {
             return .keepCursor(reason: "events-since-no-reply")
         }
         let events = (result["events"] as? [[String: Any]] ?? [])
-            .compactMap { raw -> GatewaySessionEvent? in
-                guard let type = raw["type"] as? String,
-                      let sid = raw["session_id"] as? String,
-                      let seq = (raw["seq"] as? NSNumber)?.intValue
-                else { return nil }
-                return GatewaySessionEvent(
-                    type: type,
-                    sessionID: sid,
-                    seq: seq,
-                    epoch: raw["replay_epoch"] as? String ?? ""
-                )
-            }
+            .compactMap(GatewaySessionEvent.parse)
         let window = GatewayReplayWindow(
             sessionID: sessionID,
             events: events,

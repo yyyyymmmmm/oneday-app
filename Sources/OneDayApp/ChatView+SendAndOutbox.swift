@@ -1247,6 +1247,11 @@ extension ChatView {
         guard await appState.gatewaySync.waitReady() else {
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
+            if appState.gatewaySync.sendUnsupported {
+                showNotice(L10n.string(
+                    "当前服务器不支持发送（旧版网关），消息已保留待发"),
+                    tier: .brief)
+            }
             return .offlineParked
         }
         guard !Task.isCancelled, owner == appState.accountGeneration else {
@@ -4029,9 +4034,12 @@ extension ChatView {
         // 一轮驱动起点归零，视图侧无镜像可清
     }
 
-    /// 停止：本地终局优先呈现，服务端 session.interrupt
-    /// hold_queue:true——排队条目 park 住等 Resume/下一次
-    /// 发送放行，partial 只许 extend 已显示内容。
+    /// 停止（先生核验③）：先显示「正在停止」，
+    /// 向服务器发 session.interrupt hold_queue:true，
+    /// 回执≠结束——确认同一轮确实结束（终局帧
+    /// 消费环收口，或快照 running=false）后才清
+    /// 跟踪记录并显示「已停止生成」。旧形态先删
+    /// 账本假终局、后台还可能在跑，整删。
     func requestRunStop() {
         let hasLedger = currentThreadID
             .flatMap { appState.runLedger.entry(forThreadID: $0) } != nil
@@ -4047,89 +4055,104 @@ extension ChatView {
         runMachine.apply(.stopRequested)
         var stopEntry: RunLedgerEntry?
         if let threadID = targetThreadID,
-           let entry = appState.runLedger.entry(forThreadID: threadID) {
+           var entry = appState.runLedger.entry(forThreadID: threadID) {
+            entry.stopRequested = true
+            appState.runLedger.upsert(entry)
             stopEntry = entry
-            if let config = appState.config {
-                appState.sharedLedgerStore().archiveTermination(
-                    entry, status: .other("interrupted"), config: config)
-            }
-            if let uid = UUID(uuidString: entry.userEntryID) {
-                appState.runLedger.remove(userEntryID: uid)
-            } else {
-                appState.runLedger.remove(threadID: threadID)
-            }
-            // 其余排队条目 park：不许消费环驱动，等 Resume
             for var queued in appState.runLedger.entries(
-                forThreadID: threadID) {
+                forThreadID: threadID)
+            where queued.userEntryID != entry.userEntryID {
                 queued.queueHeld = true
                 appState.runLedger.upsert(queued)
             }
         }
-        sendTask?.cancel()
-        sendTask = nil
-        consumeTask?.cancel()
-        consumeTask = nil
-        isDrivingRun = false
-        drivingRunToken = nil
-        if let threadID = targetThreadID {
-            submitPumpTasks[threadID]?.cancel()
-            submitPumpTasks[threadID] = nil
-            // 同步清线程位：旧口径只 cancel 任务不清位，
-            // 不可取消等待中线程位仍被占、后续 kick 全
-            // 被挡；代次一并作废防旧泵收尾清新泵的位
-            submitPumpThreads.remove(threadID)
-            submitPumpGenerations[threadID] = nil
-            submitPumpRecheckThreads.remove(threadID)
+        showNotice(L10n.string("正在停止"), tier: .brief)
+        guard let stopEntry else {
+            finishRunPresentation(failed: false, cancelled: true)
+            showNotice(L10n.string("已停止生成"), tier: .brief)
+            return
         }
-        if !partialContent.isEmpty,
-           let thread = currentThread, thread.id == targetThreadID {
-            let lastAssistant = thread.sortedEntries.last(
-                where: { $0.role == "assistant" && $0.toolCard == nil })
-            if lastAssistant?.content
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                != partialContent {
-                let stoppedEntry = ChatEntry(
-                    role: "assistant", content: partialContent,
-                    thread: thread)
-                modelContext.insert(stoppedEntry)
-                try? modelContext.save()
-            }
-        }
-        finishRunPresentation(failed: false, cancelled: true)
-        showNotice(L10n.string("已停止生成"), tier: .brief)
-        if let stopEntry {
-            Task {
-                appState.startGatewaySyncIfNeeded()
-                _ = await appState.gatewaySync.waitReady(seconds: 5)
-                let ok = await appState.gatewaySync.interrupt(
-                    storedSessionID: stopEntry.sessionID,
-                    generation: stopEntry.executionGeneration,
-                    holdQueue: true)
-                if !ok {
-                    ChatDiagTrace.record(
-                        "canonical_stop_unconfirmed: \(stopEntry.sessionID)")
-                    // 没停成不许假终局：账本回席
-                    // （stopRequested 在席，消费环/
-                    // 对账会再 interrupt 并收口），
-                    // park 的排队条目一并放行本地标记
-                    var restored = stopEntry
-                    restored.stopRequested = true
-                    restored.queueHeld = false
-                    appState.runLedger.upsert(restored)
-                    if let threadID = UUID(
-                        uuidString: stopEntry.threadID) {
-                        for var queued in appState.runLedger
-                            .entries(forThreadID: threadID)
-                        where queued.queueHeld {
-                            queued.queueHeld = false
-                            appState.runLedger.upsert(queued)
-                        }
-                    }
-                    showNotice(
-                        L10n.string("未能停止，任务仍在生成"), tier: .brief)
-                    kickConsumer()
+        Task {
+            appState.startGatewaySyncIfNeeded()
+            _ = await appState.gatewaySync.waitReady(seconds: 5)
+            let ok = await appState.gatewaySync.interrupt(
+                storedSessionID: stopEntry.sessionID,
+                generation: stopEntry.executionGeneration,
+                holdQueue: true)
+            // 确认同轮结束：消费环收到终局帧会自行
+            // 收口删账；此处轮询快照 running=false
+            // 为第二证据，15 秒未确认不假终局。
+            var confirmed = false
+            for _ in 0..<30 {
+                if appState.runLedger.entry(
+                    forThreadID: targetThreadID ?? UUID()) == nil {
+                    confirmed = true; break
                 }
+                if let snap = await appState.gatewaySync
+                    .refreshSnapshot(
+                        storedSessionID: stopEntry.sessionID),
+                   !snap.running {
+                    confirmed = true; break
+                }
+                try? await Task.sleep(for: .milliseconds(500))
             }
+            guard confirmed else {
+                ChatDiagTrace.record(
+                    "canonical_stop_unconfirmed: \(stopEntry.sessionID)")
+                showNotice(L10n.string(
+                    ok ? "停止未确认，任务可能仍在生成"
+                       : "未能停止，任务仍在生成"), tier: .brief)
+                kickConsumer()
+                return
+            }
+            // 已确认结束才清记录与呈现（消费环已
+            // 收口时此处幂等跳过）
+            if let threadID = targetThreadID,
+               let entry = appState.runLedger.entry(
+                   forThreadID: threadID),
+               entry.userEntryID == stopEntry.userEntryID {
+                if let config = appState.config {
+                    appState.sharedLedgerStore()
+                        .archiveTermination(
+                            entry,
+                            status: .other("interrupted"),
+                            config: config)
+                }
+                if let uid = UUID(uuidString: entry.userEntryID) {
+                    appState.runLedger.remove(userEntryID: uid)
+                } else {
+                    appState.runLedger.remove(threadID: threadID)
+                }
+                sendTask?.cancel(); sendTask = nil
+                consumeTask?.cancel(); consumeTask = nil
+                isDrivingRun = false
+                drivingRunToken = nil
+                submitPumpTasks[threadID]?.cancel()
+                submitPumpTasks[threadID] = nil
+                submitPumpThreads.remove(threadID)
+                submitPumpGenerations[threadID] = nil
+                submitPumpRecheckThreads.remove(threadID)
+                if !partialContent.isEmpty,
+                   let thread = currentThread,
+                   thread.id == threadID {
+                    let lastAssistant = thread.sortedEntries.last(
+                        where: { $0.role == "assistant"
+                            && $0.toolCard == nil })
+                    if lastAssistant?.content
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        != partialContent {
+                        modelContext.insert(ChatEntry(
+                            role: "assistant",
+                            content: partialContent,
+                            thread: thread))
+                        try? modelContext.save()
+                    }
+                }
+                finishRunPresentation(
+                    failed: false, cancelled: true)
+            }
+            showNotice(L10n.string("已停止生成"), tier: .brief)
         }
     }
 

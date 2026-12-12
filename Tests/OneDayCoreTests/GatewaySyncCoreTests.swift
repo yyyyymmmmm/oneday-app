@@ -394,4 +394,24 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertEqual(GatewayBackgroundPolicy.graceSeconds, 25)
         XCTAssertEqual(GatewayStagedPolicy.graceSeconds, 25)
     }
+
+    /// 先生核验①：补帧条目须带正文与任务 ID，
+    /// 重组帧经直播解析器可得完整回复。
+    func testReplayEventCarriesPayloadAndAdmission() throws {
+        let raw: [String: Any] = [
+            "type": "message.complete", "session_id": "s1",
+            "seq": 7, "replay_epoch": "e1",
+            "admission_id": "adm-1",
+            "payload": ["text": "补回的正文", "status": "complete"],
+        ]
+        let event = try XCTUnwrap(GatewaySessionEvent.parse(raw))
+        let frame = try XCTUnwrap(event.frameData)
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: frame)
+                as? [String: Any])
+        let live = try XCTUnwrap(CanonicalEventParser.parse(root))
+        XCTAssertEqual(live.completeText, "补回的正文")
+        XCTAssertEqual(live.admissionID, "adm-1")
+        XCTAssertEqual(live.seq, 7)
+    }
 }

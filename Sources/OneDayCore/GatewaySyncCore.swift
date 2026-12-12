@@ -188,12 +188,19 @@ public struct GatewaySessionEvent: Equatable, Sendable {
     public var sessionID: String
     public var seq: Int
     public var epoch: String
+    /// 原始事件帧（{method:event,params:…} JSON）：
+    /// 补帧与直播同入口应用正文/任务 ID，应用成功
+    /// 后才记水位。旧形态只留信封丢 payload，
+    /// 断线补回的回复进不了聊天页（先生核验①）。
+    public var frameData: Data?
 
-    public init(type: String, sessionID: String, seq: Int, epoch: String) {
+    public init(type: String, sessionID: String, seq: Int, epoch: String,
+                frameData: Data? = nil) {
         self.type = type
         self.sessionID = sessionID
         self.seq = seq
         self.epoch = epoch
+        self.frameData = frameData
     }
 
     /// 直播帧：method=event，params 带 type/session_id/seq
@@ -212,20 +219,26 @@ public struct GatewaySessionEvent: Equatable, Sendable {
             type: type,
             sessionID: sessionID,
             seq: seq,
-            epoch: params["replay_epoch"] as? String ?? ""
+            epoch: params["replay_epoch"] as? String ?? "",
+            frameData: data
         )
     }
 
-    static func parse(_ dict: [String: Any]) -> GatewaySessionEvent? {
+    public static func parse(_ dict: [String: Any]) -> GatewaySessionEvent? {
         guard let type = dict["type"] as? String,
               let sessionID = dict["session_id"] as? String,
               let seq = (dict["seq"] as? NSNumber)?.intValue
         else { return nil }
+        // 回放条目即直播 params 本体：重组同形帧，
+        // payload/admission_id 原样带回同入口。
+        let frame: [String: Any] = ["method": "event", "params": dict]
         return GatewaySessionEvent(
             type: type,
             sessionID: sessionID,
             seq: seq,
-            epoch: dict["replay_epoch"] as? String ?? ""
+            epoch: dict["replay_epoch"] as? String ?? "",
+            frameData: try? JSONSerialization.data(
+                withJSONObject: frame)
         )
     }
 }
