@@ -72,7 +72,7 @@ final class StreamingPresentation485Tests: XCTestCase {
             from: "func followRunEvents(",
             to: "func sealStreamSegment()"
         )
-        XCTAssertTrue(follow.contains("liveTurnStore.appendTextDelta("))
+        XCTAssertTrue(follow.contains("liveTurnStore.applyEvent("), "增量须经事件归约同入口（内核1期）")
         XCTAssertTrue(
             follow.contains("offerStreamPublish()"),
             "delta 分支须同点喂队列")
@@ -133,11 +133,8 @@ final class StreamingPresentation485Tests: XCTestCase {
             flushCount, 2,
             "终态拍与断流拍须各有一次全量发布")
         XCTAssertTrue(
-            follow.contains("liveTurnStore.applyInterim("),
-            "interim 须走替换语义")
-        XCTAssertTrue(
-            follow.contains("liveTurnStore.applyStepReasoning("),
-            "思考须走本步快照语义")
+            follow.contains("liveTurnStore.applyEvent("),
+            "interim/思考须走事件归约同入口（内核1期）")
         XCTAssertFalse(
             follow.contains("case .contentDelta(let delta),\n                 .interim"),
             "interim 不许与增量同分支拼接")
