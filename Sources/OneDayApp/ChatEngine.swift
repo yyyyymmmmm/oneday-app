@@ -611,11 +611,12 @@ final class ChatEngine {
     /// 跟踪记录并显示「已停止生成」。旧形态先删
     /// 账本假终局、后台还可能在跑，整删。
     func requestRunStop() {
-        let hasLedger = host?.currentThread()?.id
+        let currentID = host?.currentThread()?.id
+        let hasLedger = currentID
             .flatMap { appState.runLedger.entry(forThreadID: $0) } != nil
             || (activeRunThreadID
                 .flatMap { appState.runLedger.entry(forThreadID: $0) } != nil)
-        guard isStreaming || isDrivingRun
+        guard isDrivingRun
             || activeRunThreadID != nil || sendTask != nil || hasLedger
         else { return }
         Haptics.impact(.light)
