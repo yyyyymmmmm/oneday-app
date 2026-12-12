@@ -1,4 +1,4 @@
-# 有天中文个人部署包 v4.3.0
+# 有天中文个人部署包 v4.3.1
 
 本包参考 [MuseAI-Skills](https://github.com/win4r/MuseAI-Skills) 的部分工作流，按 Hermes 的技能目录与有天客户端的实际显示能力整理。见[上手指南](./QUICKSTART-新用户5分钟上手.md)。
 

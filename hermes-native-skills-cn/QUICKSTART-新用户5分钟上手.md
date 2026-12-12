@@ -8,7 +8,7 @@
 
 ## 从终端安装
 
-把 `hodie-kit-cn-v4.3.0.zip` 解压到新的空目录，在该目录执行下列命令。第一行仅预览，第二行只安装技能。
+把 `hodie-kit-cn-v4.3.1.zip` 解压到新的空目录，在该目录执行下列命令。第一行仅预览，第二行只安装技能。
 
 ```bash
 bash install-to-hermes.sh --skills-only --dry-run
