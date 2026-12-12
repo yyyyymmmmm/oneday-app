@@ -99,6 +99,23 @@ final class AppState {
     /// gateway publish 代次：onReady 接线递增，
     /// ChatView 观察后踢发件箱泵（恢复信号不断）。
     private(set) var gatewayReadyEpoch = 0
+    /// 快照回读义务（内核4期水位真回放）：补帧截断/
+    /// 快照要求时水位按服务端 latest 重置，内容义务
+    /// 不许随信号丢弃——会话 id 入账，ChatView 消费
+    /// 后标未同步并排历史回补，回补拉齐才清义务
+    private(set) var pendingSnapshotSessionIDs: Set<String> = []
+    private(set) var gatewaySnapshotEpoch = 0
+
+    func noteGatewaySnapshotNeeded(sessionID: String) {
+        pendingSnapshotSessionIDs.insert(sessionID)
+        gatewaySnapshotEpoch += 1
+        noteGatewaySyncChanged()
+    }
+
+    func consumePendingSnapshotSessionIDs() -> Set<String> {
+        defer { pendingSnapshotSessionIDs = [] }
+        return pendingSnapshotSessionIDs
+    }
     /// 上次对话网关就绪探测时刻（防高频重复探活）
     private var lastGatewayReadinessCheckAt: Date?
 
@@ -490,10 +507,12 @@ final class AppState {
         gatewaySync.onSessionsChanged = { [weak self] _ in
             self?.noteGatewaySyncChanged()
         }
-        gatewaySync.onSnapshotNeeded = { [weak self] _ in
-            // 快照段：历史为准，既有对账/尾同步收口；
-            // 本层只作废名单新鲜度并触发抽屉重拉
-            self?.noteGatewaySyncChanged()
+        gatewaySync.onSnapshotNeeded = { [weak self] sessionID in
+            // 快照段（内核4期）：义务入账真回读，不再
+            // 只作废名单新鲜度——旧口径信号丢弃、内容
+            // 靠时好时坏的历史重读
+            self?.noteGatewaySnapshotNeeded(
+                sessionID: sessionID)
         }
         gatewaySync.onServerRequest = { [weak self] method, sessionID, params in
             self?.recordCanonicalServerRequest(

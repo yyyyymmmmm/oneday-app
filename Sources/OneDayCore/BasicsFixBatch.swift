@@ -553,19 +553,28 @@ public struct HistoryPageWalk: Sendable {
         /// 方按 uniqueCount 对总数判定（未对齐＝
         /// partial，不许冒充 complete）
         case stuck
+        /// 处理预算耗尽（内核4期）：单轮页数到顶
+        /// 终止本轮，调用方标 partial/未同步续拉，
+        /// 不许冒充拉齐、不许无限走查占主线程
+        case budgetExhausted
     }
 
     public let pageSize: Int
     public let expectedTotal: Int
+    /// 单轮处理预算（页）：默认 200 页×100 条，
+    /// 长历史弱网一轮有界、余量下轮续拉
+    public let maxPages: Int
     public private(set) var seenIDs: Set<Double> = []
     public private(set) var pagesAccepted = 0
 
     public init(
         pageSize: Int = SessionHistoryPagePlanner.pageSize,
-        expectedTotal: Int = 0
+        expectedTotal: Int = 0,
+        maxPages: Int = 200
     ) {
         self.pageSize = pageSize
         self.expectedTotal = expectedTotal
+        self.maxPages = max(1, maxPages)
     }
 
     public var uniqueCount: Int { seenIDs.count }
@@ -590,6 +599,9 @@ public struct HistoryPageWalk: Sendable {
         if expectedTotal > 0,
            uniqueCount > expectedTotal + 2 * pageSize {
             return .stuck
+        }
+        if pagesAccepted >= maxPages {
+            return .budgetExhausted
         }
         return .advance(
             nextOffset: currentOffset + pageIDs.count

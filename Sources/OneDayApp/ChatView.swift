@@ -1003,7 +1003,7 @@ struct ChatView: View {
         .blurScaleAlert(Text("发送已暂停"), isPresented: Binding(get: { budgetNotice != nil }, set: { if !$0 { budgetNotice = nil } })) {
             Button("返回对话", role: .cancel) {}
         } message: { Text(budgetNotice ?? "") }
-        .onAppear { bindChatEngine(); handleChatAppear() }
+        .onAppear { bindChatEngine(); handleChatAppear(); handleSnapshotObligations() }
         .onChange(of: threads.map(\.id)) { _, _ in bindChatEngine() }
         // 0.7.0（D2 回告）：总览快照随前台 30 秒轮询换新
         // 时顺带拉新通知——回告卡与铃铛/通知 sheet 读
@@ -2064,6 +2064,11 @@ struct ChatView: View {
         .onChange(of: appState.gatewayReadyEpoch) {
             launchDrainedThreadIDs.removeAll()
             drainOutboxIfNeeded()
+        }
+        // 快照回读义务（内核4期）：补帧截断的会话标
+        // 未同步并排历史回补，拉齐才清
+        .onChange(of: appState.gatewaySnapshotEpoch) {
+            handleSnapshotObligations()
         }
         // 对话钥从无到有：即使没走到 noteCredentialsRecovered，也必须重排发件箱
         // （修：进页时钥为空会把线程记入 launchDrained，之后钥补上却再不 drain）

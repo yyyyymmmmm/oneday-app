@@ -225,3 +225,28 @@ events, status polling and control endpoints are deleted from Sources.
   Batch-2 fixes (reconnect refresh, goals board, files/history
   paging, cold-start copy) are merged; the duplicate batch-2
   data branch stays unmerged as equivalent to the phase-0 gate.
+
+## Watermark replay + history budget (kernel phase 4, 1.0.35/370)
+
+- Replay is true replay: hello/events.since events enter the same
+  frame path as live traffic and the watermark advances only
+  after each event is applied (phase 0/1). Truncated or
+  snapshot-required windows reset the watermark to the server
+  latest AND record a snapshot obligation
+  (`AppState.pendingSnapshotSessionIDs`); ChatView consumes it,
+  marks the matching thread `historyUnsynced` and schedules the
+  history backfill. The obligation clears only when backfill
+  completes. The old signal-only path (list freshness only) is
+  deleted.
+- Session list refresh is display-only (phase 0): missing local
+  threads are marked 待核验, never deleted.
+- History paging: the server `/messages` face has no backward
+  cursor, so offset paging runs through the single
+  `HistoryPageWalk` state machine (duplicate-page termination,
+  unique-count accounting, incremental index, off-main parse,
+  batched saves) with a per-round processing budget of 200
+  pages; budget exhaustion ends the round as partial/unsynced
+  for the next backfill round, never as complete.
+- Reasoning-depth settings copy states the phase-1 rule:
+  本机已选 vs 服务器已生效 (待生效 until sync succeeds); the
+  old 自动生效 wording is deleted.
