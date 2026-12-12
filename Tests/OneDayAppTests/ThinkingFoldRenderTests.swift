@@ -1,12 +1,14 @@
+import OneDayCore
+import OneDayDesign
 import SwiftUI
 import UIKit
 import XCTest
 
 @testable import OneDayApp
 
-/// 思考折叠行三态渲染（2026-12-12 先生真机返工）：
-/// 折叠无图标、展开行内、静止无状态行。旧形态
-/// （太阳头像＋底部 sheet）整删后以渲染图留痕。
+/// HQ 思考呈现三态渲染（2026-12-12）：开始思考
+/// 等待行／思考中工具等待行（带计时）／思考结束
+/// 折叠 oneLine。无图标、无三点胶囊（先生既令）。
 final class ThinkingFoldRenderTests: XCTestCase {
 
     @MainActor
@@ -23,20 +25,41 @@ final class ThinkingFoldRenderTests: XCTestCase {
             ),
         ]
         let store = ChatLiveTurnStore()
+        let toolStore = ChatLiveTurnStore()
+        toolStore.appendThinking("核对版本", now: 0)
+        toolStore.appendTool(
+            card: ToolCard(
+                id: "t2", toolName: "terminal",
+                category: .terminal, title: "运行命令",
+                summary: "", result: nil, resultFailed: false
+            ),
+            interactive: false, now: 1
+        )
+        let settled = ReasoningPresentation.oneLine(
+            seconds: 245, stepCount: 14, failedCount: 1)
         let states: [(String, AnyView)] = [
-            ("fold-collapsed", AnyView(ChatLiveActivityFooter(
+            ("thinking-start", AnyView(ChatLiveActivityFooter(
                 store: store, agentName: "Hermes", phaseLabel: "思考中",
+                showsActivity: true, expanded: false, steps: [],
+                onToggle: nil, elapsedOverride: 3
+            ))),
+            ("thinking-tool", AnyView(ChatLiveActivityFooter(
+                store: toolStore, agentName: "Hermes", phaseLabel: "思考中",
                 showsActivity: true, expanded: false, steps: steps,
-                onToggle: {}
+                onToggle: {}, elapsedOverride: 65
             ))),
-            ("fold-expanded", AnyView(ChatLiveActivityFooter(
-                store: store, agentName: "Hermes", phaseLabel: "思考中",
-                showsActivity: true, expanded: true, steps: steps,
-                onToggle: {}
-            ))),
-            ("fold-static", AnyView(
-                Text("你好。").font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ("thinking-settled", AnyView(
+                HStack(spacing: 4) {
+                    Text(settled.title)
+                    if let meta = settled.meta {
+                        Text(verbatim: "· \(meta)")
+                            .foregroundStyle(DesignTokens.dangerText)
+                    }
+                    ProcessDisclosureChevron(expanded: false)
+                }
+                .font(.subheadline)
+                .foregroundStyle(DesignTokens.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
             )),
         ]
         for (name, view) in states {

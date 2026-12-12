@@ -159,9 +159,11 @@ final class ProcessInlineTests: XCTestCase {
 
 }
 
-/// 滚动标题活动行钉测：标题替尾巴、工具期短语
-/// 优先、无标题回落微光尾巴、正文优先不变；
-/// 标题账 seq 只增不换、空响应不清屏、reset 归零。
+/// HQ 等待行活动派生钉测（2026-12-12）：
+/// 工具期短语优先、正文开流 replying 不成行
+/// （等待行消失）、无部件 phase；文案走 Core
+/// waitingWords。标题账 seq 只增不换、空响应
+/// 不清屏、reset 归零（下测）。
 final class LiveTitleActivityRowTests: XCTestCase {
 
     private func thinkingParts() -> [TurnPart] {
@@ -170,16 +172,7 @@ final class LiveTitleActivityRowTests: XCTestCase {
         return timeline.parts
     }
 
-    func testTitleReplacesReasoningTail() {
-        let label = LiveActivityRowView.derive(
-            parts: thinkingParts(),
-            publishedTextEmpty: true,
-            liveTitle: "核验网关与内存"
-        )
-        XCTAssertEqual(label, .title("核验网关与内存"))
-    }
-
-    func testOpenToolPhraseBeatsTitle() {
+    private func toolTimeline(closed: Bool) -> OrderedTurnParts {
         var timeline = OrderedTurnParts()
         timeline.appendThinking("先查状态", now: 0)
         timeline.appendTool(
@@ -191,106 +184,84 @@ final class LiveTitleActivityRowTests: XCTestCase {
             ),
             interactive: false, now: 1
         )
-        let label = LiveActivityRowView.derive(
-            parts: timeline.parts,
-            publishedTextEmpty: true,
-            liveTitle: "核验网关与内存"
-        )
-        guard case .tool(let phrase) = label else {
-            return XCTFail("工具执行期应显工具短语，实得 \(label)")
-        }
-        XCTAssertTrue(phrase.contains("运行命令"), phrase)
-    }
-
-    func testClosedToolReturnsToTitle() {
-        var timeline = OrderedTurnParts()
-        timeline.appendThinking("先查状态", now: 0)
-        timeline.appendTool(
-            card: ToolCard(
-                id: "t1", toolName: "terminal",
-                category: .terminal, title: "执行命令",
-                summary: "docker ps", result: nil,
-                resultFailed: false
-            ),
-            interactive: false, now: 1
-        )
-        timeline.updateTool(
-            card: ToolCard(
-                id: "t1", toolName: "terminal",
-                category: .terminal, title: "执行命令",
-                summary: "docker ps", result: "ok",
-                resultFailed: false
-            ),
-            interactive: false, now: 2
-        )
-        timeline.appendThinking("再想想下一步", now: 3)
-        let label = LiveActivityRowView.derive(
-            parts: timeline.parts,
-            publishedTextEmpty: true,
-            liveTitle: "整理下一步"
-        )
-        XCTAssertEqual(label, .title("整理下一步"))
-    }
-
-    func testNoTitleShowsThinkingNotRawTail() {
-        for title in [nil, ""] as [String?] {
-            let label = LiveActivityRowView.derive(
-                parts: thinkingParts(),
-                publishedTextEmpty: true,
-                liveTitle: title
+        if closed {
+            timeline.updateTool(
+                card: ToolCard(
+                    id: "t1", toolName: "terminal",
+                    category: .terminal, title: "执行命令",
+                    summary: "docker ps", result: "ok",
+                    resultFailed: false
+                ),
+                interactive: false, now: 2
             )
-            XCTAssertEqual(label, .thinking)
+            timeline.appendThinking("再想想下一步", now: 3)
         }
+        return timeline
     }
 
-    /// 正文已在流：活动派生 replying 且不成行，
-    /// 永不居终条下方报「正在回复」（先生
-    /// 2026-12-05 真机亲点；有序部件口径取代
-    /// 309 过程头补丁形态）
-    func testPublishedTextReplyingNotRow() {
-        let label = LiveActivityRowView.derive(
-            parts: thinkingParts(),
-            publishedTextEmpty: false,
-            liveTitle: "核验网关与内存"
-        )
-        XCTAssertEqual(label, .replying)
+    func testThinkingWaitingWords() {
         let turn = OrderedTurnParts(
-            parts: thinkingParts(), isSettled: false
-        )
-        XCTAssertFalse(
-            turn.activity(hasPublishedText: true).rendersAsRow
-        )
+            parts: thinkingParts(), isSettled: false)
+        guard case .thinking = turn.activity(
+            hasPublishedText: false) else {
+            return XCTFail("思考期应派生 thinking")
+        }
+        XCTAssertEqual(
+            ReasoningPresentation.waitingWords(
+                agentName: "Hermes", toolPhrase: nil,
+                hasSteps: false, elapsed: 3),
+            "Hermes 正在思考…")
     }
 
-    /// 工具执行期即使正文残留也报工具短语
-    /// （活动行居尾，封段后正文已清为常态）
-    func testOpenToolBeatsReplying() {
-        var timeline = OrderedTurnParts()
-        timeline.appendThinking("先查状态", now: 0)
-        timeline.appendTool(
-            card: ToolCard(
-                id: "t1", toolName: "terminal",
-                category: .terminal, title: "执行命令",
-                summary: "docker ps", result: nil,
-                resultFailed: false
-            ),
-            interactive: false, now: 1
-        )
-        let label = LiveActivityRowView.derive(
-            parts: timeline.parts,
-            publishedTextEmpty: false,
-            liveTitle: nil
-        )
-        guard case .tool = label else {
-            return XCTFail("工具期应显工具短语，实得 \(label)")
+    func testOpenToolPhraseBeatsThinking() {
+        let turn = toolTimeline(closed: false)
+        guard case .tool(let partID) = turn.activity(
+            hasPublishedText: false) else {
+            return XCTFail("工具执行期应派生 tool")
+        }
+        let tool = turn.parts.first { $0.id == partID }
+        let phrase = ToolCardClassifier.capsuleStatusPhrase(
+            forToolName: tool?.toolName ?? "",
+            preview: tool?.toolSummary ?? "")
+        XCTAssertTrue(phrase.contains("运行命令"), phrase)
+        XCTAssertEqual(
+            ReasoningPresentation.waitingWords(
+                agentName: "Hermes", toolPhrase: phrase,
+                hasSteps: true, elapsed: 3),
+            "Hermes 正在\(phrase)…")
+    }
+
+    func testClosedToolReturnsToThinking() {
+        let turn = toolTimeline(closed: true)
+        guard case .thinking = turn.activity(
+            hasPublishedText: false) else {
+            return XCTFail("工具闭合后应回 thinking")
         }
     }
 
-    func testPhaseFallbackWithoutPartsOrTitle() {
-        let label = LiveActivityRowView.derive(
-            parts: [], publishedTextEmpty: true, liveTitle: nil
-        )
-        XCTAssertEqual(label, .phase)
+    /// 正文已在流：replying 且不成行——HQ 等待行
+    /// 正文开流即消失，不报「回复中」
+    func testPublishedTextReplyingNotRow() {
+        let turn = OrderedTurnParts(
+            parts: thinkingParts(), isSettled: false)
+        XCTAssertEqual(
+            turn.activity(hasPublishedText: true), .replying)
+        XCTAssertFalse(
+            turn.activity(hasPublishedText: true).rendersAsRow)
+    }
+
+    func testOpenToolBeatsReplying() {
+        let turn = toolTimeline(closed: false)
+        guard case .tool = turn.activity(
+            hasPublishedText: true) else {
+            return XCTFail("工具期应显工具短语")
+        }
+    }
+
+    func testPhaseFallbackWithoutParts() {
+        let turn = OrderedTurnParts(parts: [], isSettled: false)
+        XCTAssertEqual(
+            turn.activity(hasPublishedText: false), .phase)
     }
 
     @MainActor

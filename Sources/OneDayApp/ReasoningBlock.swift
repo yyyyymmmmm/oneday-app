@@ -4,7 +4,7 @@ import SwiftUI
 
 /// 直播状态文案微光（2026-12-05 照参照源码
 /// ThinkingTextGradient 移植）：底文案恒在，一道
-/// 弱色光带自左向右扫过——周期 2250ms、缓动
+/// 弱色光带自左向右扫过——周期 2000ms（HQ shimmer 2s）、缓动
 /// cubic-bezier(0.25, 0.1, 0.25, 1)、整程不回头
 /// （repeat 不反向）；光带行程映射同源：缓动进
 /// 度 0–0.18 与 0.82–1 两端停驻、0.18–0.82 扫
@@ -22,8 +22,8 @@ struct LiveShimmerText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textWidth: CGFloat = 0
 
-    /// 微光周期（秒，参照源码 withTiming 2250ms）
-    private static let cycle: Double = 2.25
+    /// 微光周期（秒，HQ shimmer 周期 2s）
+    private static let cycle: Double = 2.0
 
     var body: some View {
         Text(text)
