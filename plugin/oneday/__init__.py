@@ -102,17 +102,26 @@ def _tools():
                 "does not confirm delivery to a phone.",
                 {"title": STRING, "body": STRING, "installation": STRING}, ["title", "body"],
                 lambda db, a: core.push_send(db, a["title"], a["body"], a.get("installation")))
-    yield _tool("oneday_feed_publish",
-                "Publish one feed item. Cite real URLs in body_md and sources.",
-                {"title": STRING, "body_md": STRING, "summary": STRING, "category": STRING,
-                 "why": STRING, "sources": {"type": "array", "items": {"type": "object"}}},
-                ["title", "body_md"], feed_ideas.feed_publish)
-    yield _tool("oneday_feed_brief", "Read the user's current feed preferences.",
-                {}, [], lambda db, a: feed_ideas.feed_brief_get(db))
-    yield _tool("oneday_feed_brief_update",
-                "Replace feed preferences only after user confirmation. Does not schedule a job.",
-                {"text": STRING, "confirm": CONFIRM}, ["text", "confirm"],
-                lambda db, a: feed_ideas.feed_brief_put(db, a["text"]))
+    sources = {"type": "array", "items": {"type": "object",
+               "properties": {"url": STRING, "title": STRING}, "required": ["url"],
+               "additionalProperties": False}}
+    def feed(name, properties, required, handler):
+        return _tool(name, core.FEED_TOOLS[name], properties, required, handler)
+
+    yield feed("oneday_feed_publish",
+               {"title": STRING, "body_md": STRING, "summary": STRING, "category": STRING,
+                "why": STRING, "sources": sources}, ["title", "body_md"], feed_ideas.feed_publish)
+    yield feed("oneday_feed_manage",
+               {"action": {"type": "string", "enum": list(feed_ideas.FEED_ACTIONS)},
+                "id": {"type": "integer", "minimum": 1, "description": "Exact feed post id, except for list."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "loved": {"type": "boolean", "description": "Required for love. False removes the like."},
+                "title": STRING, "summary": STRING, "body_md": STRING,
+                "sources": {**sources, "minItems": 1}, "confirm": CONFIRM},
+               ["action"], feed_ideas.feed_manage)
+    yield feed("oneday_feed_brief", {}, [], lambda db, a: feed_ideas.feed_brief_get(db))
+    yield feed("oneday_feed_brief_update", {"text": STRING, "confirm": CONFIRM}, ["text", "confirm"],
+               lambda db, a: feed_ideas.feed_brief_put(db, a["text"]))
     idea = {"title": STRING, "body": STRING, "request_id": STRING}
     yield _tool("oneday_idea_propose", "Propose a generated idea that expires in 14 days.",
                 {**idea, "why": STRING, "category": STRING}, ["title"],
@@ -139,7 +148,9 @@ def _tools():
                 "Include the returned oneday-card fence verbatim in chat.",
                 {"path": STRING, "title": STRING}, ["path"],
                 lambda db, a: core.deliver_file(db, a["path"], a.get("title")))
-    yield _tool("oneday_post_card", "Create a Hodie chat card (聊天卡片、地点、地图、清单、文件). Return the oneday-card fence "
+    yield _tool("oneday_post_card", "Create a Hodie chat card (聊天卡片、地图导航、清单、商品购物车、酒店、航班、日程、信件、选图、文件). "
+                "Use list.rows for choices, map.places with verified lat/lng, product.items for products or "
+                "product with data.lines for a cart. Never ask for passwords in a card. Return the oneday-card fence "
                 "verbatim in the reply. A file needs delivery_id from oneday_deliver_file or oneday_files_list.",
                 {"id": STRING, "kind": {"type": "string", "enum": sorted(phase3.ALLOWED_CARD_KINDS)},
                  "title": STRING, "data": {"type": "object"}},

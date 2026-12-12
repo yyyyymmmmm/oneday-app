@@ -12,6 +12,7 @@ Idea status flips to built only after the client confirms admission
 """
 from __future__ import annotations
 import json, re, time, uuid
+from urllib.parse import urlsplit
 
 def ensure(db):
     db.executescript("""
@@ -93,6 +94,10 @@ def feed_list(db, limit=50):
 
 def feed_get(db, uid):
     ensure(db)
+    return _feed_unit(db, uid)
+
+
+def _feed_unit(db, uid):
     r = db.execute("SELECT * FROM feed_units WHERE id=? AND deleted=0", (uid,)).fetchone()
     return _unit(r) if r else None
 
@@ -111,17 +116,128 @@ def feed_publish(db, body, trigger="agent"):
                (trigger, "ok", now, now, cur.lastrowid)); db.commit()
     return feed_get(db, cur.lastrowid)
 
-def feed_seen(db, uid):
-    ensure(db); db.execute("UPDATE feed_units SET seen=1 WHERE id=?", (uid,)); db.commit()
+def _set_feed_flag(db, sql, params, *, require_active):
+    # An app retry remains a no-op. Agent writes must also distinguish an absent
+    # item from success even if a different client deleted it during the call.
+    ensure(db)
+    with db:
+        changed = db.execute(sql, params).rowcount
+        if require_active and not changed:
+            raise ValueError("feed_item_not_found")
+
+
+def feed_seen(db, uid, *, require_active=False):
+    _set_feed_flag(db, "UPDATE feed_units SET seen=1 WHERE id=? AND deleted=0",
+                   (uid,), require_active=require_active)
     return {"ok": True}
 
-def feed_love(db, uid, loved):
-    ensure(db); db.execute("UPDATE feed_units SET loved=? WHERE id=?", (1 if loved else 0, uid)); db.commit()
+
+def feed_love(db, uid, loved, *, require_active=False):
+    _set_feed_flag(db, "UPDATE feed_units SET loved=? WHERE id=? AND deleted=0",
+                   (1 if loved else 0, uid), require_active=require_active)
     return {"ok": True, "loved": bool(loved)}
 
-def feed_delete(db, uid):
-    ensure(db); db.execute("UPDATE feed_units SET deleted=1 WHERE id=?", (uid,)); db.commit()
+
+def feed_delete(db, uid, *, require_active=False):
+    _set_feed_flag(db, "UPDATE feed_units SET deleted=1 WHERE id=? AND deleted=0",
+                   (uid,), require_active=require_active)
     return {"ok": True}
+
+
+_EDITABLE = ("title", "summary", "body_md", "sources")
+FEED_ACTIONS = {
+    "list": {"limit"},
+    "get": {"id"},
+    "seen": {"id"},
+    "love": {"id", "loved"},
+    "update": {"id", "confirm", *_EDITABLE},
+    "delete": {"id", "confirm"},
+}
+
+
+def _checked_sources(items, body):
+    if not isinstance(items, list) or not items:
+        raise ValueError("invalid sources")
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"url", "title"}:
+            raise ValueError("invalid source")
+        if any(not isinstance(v, str) or not v.strip() for v in item.values()):
+            raise ValueError("invalid source")
+        raw = item.get("url", "")
+        try:
+            parsed = urlsplit(raw)
+            valid = (raw.startswith(("https://", "http://")) and parsed.hostname
+                     and parsed.username is None and parsed.password is None
+                     and (parsed.port is None or parsed.port > 0)
+                     and not any(c.isspace() or ord(c) < 32 or c == "\\" for c in raw))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("invalid source URL")
+    cleaned = clean_sources(items, body)
+    if len(cleaned) != len(items):
+        raise ValueError("source needs a title or a citation in body_md")
+    return cleaned
+
+
+def _edit_feed_unit(db, uid, args):
+    patch = {key: args[key] for key in _EDITABLE if key in args}
+    if not patch:
+        raise ValueError("at least one feed field is required")
+    for name, value in patch.items():
+        if name != "sources" and (not isinstance(value, str) or not value.strip()):
+            raise ValueError("invalid " + name)
+    ensure(db)
+    with db:
+        # Read, validate and replace a single row under one write lock. Do not
+        # re-publish it, reorder it or overwrite unrelated metadata.
+        db.execute("BEGIN IMMEDIATE")
+        unit = _feed_unit(db, uid)
+        if not unit:
+            raise ValueError("feed_item_not_found")
+        if "sources" in patch:
+            patch["sources"] = _checked_sources(patch["sources"], patch.get("body_md", unit["body_md"]))
+        unit.update(patch)
+        db.execute("""UPDATE feed_units SET title=?, summary=?, body_md=?, sources=?
+                      WHERE id=? AND deleted=0""",
+                   (unit["title"], unit["summary"], unit["body_md"], json.dumps(unit["sources"]), uid))
+        return {"ok": True, **_feed_unit(db, uid)}
+
+
+def feed_manage(db, args):
+    """Manage existing feed items in this profile. Mutations set values, never toggle or append."""
+    action = args.get("action") if isinstance(args, dict) else None
+    if not isinstance(action, str) or action not in FEED_ACTIONS:
+        raise ValueError("invalid action")
+    if set(args) - {"action"} - FEED_ACTIONS[action]:
+        raise ValueError("invalid fields for " + action)
+    if action == "list":
+        limit = args.get("limit", 20)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("invalid limit")
+        return {"ok": True, **feed_list(db, limit)}
+    uid = args.get("id")
+    if type(uid) is not int or not 0 < uid <= 2**63 - 1:
+        raise ValueError("invalid id")
+    if action in ("update", "delete") and args.get("confirm") is not True:
+        raise ValueError("explicit user confirmation required")
+    if action == "get":
+        unit = feed_get(db, uid)
+        if not unit:
+            raise ValueError("feed_item_not_found")
+        return {"ok": True, **unit}
+    if action == "seen":
+        return {**feed_seen(db, uid, require_active=True), "id": uid, "seen": True}
+    if action == "love":
+        if type(args.get("loved")) is not bool:
+            raise ValueError("invalid loved")
+        return {**feed_love(db, uid, args["loved"], require_active=True), "id": uid}
+    if action == "update":
+        return _edit_feed_unit(db, uid, args)
+    if action == "delete":
+        return {**feed_delete(db, uid, require_active=True), "id": uid, "deleted": True}
+    raise ValueError("invalid action")
+
 
 def feed_brief_get(db):
     ensure(db)

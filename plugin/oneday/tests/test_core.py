@@ -151,7 +151,8 @@ class PluginApiImportTest(unittest.TestCase):
         self.assertEqual(len(routes), 41)
         status = asyncio.run(mod.status())
         self.assertEqual(status["version"], core.PLUGIN_VERSION)
-        self.assertEqual(len(status["tools"]), 20)
+        self.assertEqual(len(status["tools"]), 21)
+        self.assertIn("oneday_feed_manage", status["tools"])
         self.assertEqual(status["device_protocol"], 2)
         self.assertIn(("POST", "/computers/ssh-target"), routes)
         with patch.object(mod.ssh_storage, "_home", return_value=profile):
@@ -419,7 +420,7 @@ class SweepDeleteTest(unittest.TestCase):
     def test_plugin_yaml_declares_all_registered_tools(self):
         yaml_text = (Path(__file__).resolve().parent.parent
                      / "plugin.yaml").read_text()
-        for tool in ("oneday_push_send", "oneday_feed_publish",
+        for tool in ("oneday_push_send", "oneday_feed_publish", "oneday_feed_manage",
                      "oneday_idea_propose", "oneday_post_card",
                      "oneday_device_location", "oneday_device_calendar",
                      "oneday_device_reminders", "oneday_device_appearance",
@@ -504,6 +505,70 @@ class HodieContracts(unittest.TestCase):
             self.assertFalse(result["delivery_confirmed"])
             self.assertEqual(mock.call_count, 2)
 
+    def test_feed_manage_edits_in_place_and_rejects_removed_ids(self):
+        db = self.db
+        brief = feed_ideas.feed_brief_put(db, "技术周报")["brief"]
+        first = feed_ideas.feed_publish(db, {"title": "第一条", "body_md": "原文", "category": "技术"})
+        other = feed_ideas.feed_publish(db, {"title": "第二条", "body_md": "新文章"})
+        uid = first["id"]
+
+        def manage(action, **kwargs):
+            return feed_ideas.feed_manage(db, {"action": action, **kwargs})
+
+        self.assertEqual(manage("list", limit=1)["units"], [other])
+        self.assertEqual(manage("get", id=uid), {"ok": True, **first})
+        for _ in range(2):
+            self.assertTrue(manage("seen", id=uid)["seen"])
+        for loved in (True, True, False, False, True):
+            self.assertIs(manage("love", id=uid, loved=loved)["loved"], loved)
+            self.assertIs(feed_ideas.feed_get(db, uid)["loved"], loved)
+        url = "https://news.example/report"
+        fields = dict(title="新版", summary="摘要", body_md="原文见 " + url, sources=[{"url": url}])
+        expected = {**first, **fields, "seen": True, "loved": True,
+                    "sources": [{"url": url, "title": url}]}
+        for _ in range(2):
+            self.assertEqual(manage("update", id=uid, confirm=True, **fields),
+                             {"ok": True, **expected})
+        manage("update", id=uid, confirm=True, title="最终版")
+        self.assertEqual(manage("list")["units"], [other, {**expected, "title": "最终版"}])
+        self.assertEqual(feed_ideas.feed_status(db)["unread_notifications"], 1)
+        self.assertTrue(manage("delete", id=uid, confirm=True)["deleted"])
+        self.assertIsNone(feed_ideas.feed_get(db, uid))
+        self.assertEqual(db.execute("SELECT deleted FROM feed_units WHERE id=?", (uid,)).fetchone()[0], 1)
+        for missing in (uid, other["id"] + 1):
+            for action, args in (("get", {}), ("seen", {}), ("love", {"loved": True}),
+                                 ("update", {"confirm": True, "title": "x"}), ("delete", {"confirm": True})):
+                with self.subTest(action=action, id=missing), self.assertRaisesRegex(ValueError, "feed_item_not_found"):
+                    manage(action, id=missing, **args)
+        self.assertEqual(manage("list")["units"], [other])
+        self.assertEqual(feed_ideas.feed_brief_get(db), brief)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0], 2)
+
+    def test_feed_manage_rejects_invalid_arguments_before_editing(self):
+        db = self.db
+        post = feed_ideas.feed_publish(db, {"title": "原题", "body_md": "原文"})
+        uid = post["id"]
+        update = {"action": "update", "id": uid, "title": "勿写入"}
+        cases = [{}, {"action": "other"}, {"action": "list", "id": uid}, {"action": "get"},
+                 {"action": "seen", "id": uid, "loved": False}, {"action": "love", "id": uid},
+                 {"action": "love", "id": uid, "loved": 1}, {"action": "delete", "id": uid},
+                 update, {"action": "update", "id": uid, "confirm": True}]
+        cases.extend({"action": "list", "limit": limit} for limit in (0, 201, 1.0, True, "1"))
+        cases.extend({"action": "seen", "id": item} for item in (0, -1, 1.0, True, "1", 2**63))
+        for confirm in (False, 1, "true", None):
+            cases.extend(({**update, "confirm": confirm}, {"action": "delete", "id": uid, "confirm": confirm}))
+        for patch in ({"title": " "}, {"summary": []}, {"body_md": " "}, {"deleted": True}, {"loved": False}):
+            cases.append({**update, "confirm": True, **patch})
+        for sources in ([], "url", ["url"], [{}], [{"url": "file:///file"}], [{"url": "https://"}],
+                        [{"url": "https://uncited.example"}], [{"url": "https://user@example.org", "title": "x"}],
+                        [{"url": "https://example.org", "title": ""}]):
+            cases.append({**update, "confirm": True, "sources": sources})
+        for args in cases:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                feed_ideas.feed_manage(db, args)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(feed_ideas.feed_get(db, uid), post)
+
     def test_register_new_tools(self):
         base = Path(__file__).resolve().parents[1]
         spec = importlib.util.spec_from_file_location("hodie_test", base/"__init__.py")
@@ -520,7 +585,7 @@ class HodieContracts(unittest.TestCase):
         plugin.register(Ctx())
         declared = set(re.findall(r"- (oneday_\w+)", (base / "plugin.yaml").read_text()))
         self.assertEqual(set(tools), declared)
-        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(tools), 21)
         for name, tool in tools.items():
             self.assertEqual(set(tool["default_platforms"]), {"cli", "desktop", "api_server", "cron"}, name)
         self.assertIn("oneday_post_card", tools)
@@ -541,6 +606,23 @@ class HodieContracts(unittest.TestCase):
         self.assertFalse(call("memory_delete", id=entry["id"], confirm=False)["ok"])
         self.assertTrue(call("memory_delete", id=entry["id"], confirm=True)["deleted"])
         self.assertEqual(call("memory_list")["entries"], [])
+        for name in core.FEED_TOOLS:
+            self.assertIn("动态", tools[name]["description"])
+            self.assertIn("feed", tools[name]["schema"]["description"])
+        params = tools["oneday_feed_manage"]["schema"]["parameters"]
+        self.assertEqual(params["required"], ["action"])
+        self.assertEqual(set(params["properties"]["action"]["enum"]),
+                         {"list", "get", "seen", "love", "update", "delete"})
+        post = call("feed_publish", title="标题", body_md="原文")
+        self.assertEqual(call("feed_manage", action="list")["units"], [post])
+        uid = post["id"]
+        self.assertFalse(call("feed_manage", action="update", id=uid, body_md="修改")["ok"])
+        self.assertFalse(call("feed_manage", action="love", id=uid, loved="false")["ok"])
+        self.assertFalse(call("feed_manage", action="delete", id=uid, confirm=False)["ok"])
+        self.assertEqual(call("feed_manage", action="get", id=uid)["body_md"], "原文")
+        self.assertTrue(call("feed_manage", action="update", id=uid, body_md="修改", confirm=True)["ok"])
+        self.assertTrue(call("feed_manage", action="delete", id=uid, confirm=True)["deleted"])
+        self.assertEqual(call("feed_manage", action="get", id=uid)["error"], "feed_item_not_found")
         text = "每天看技术新闻"
         self.assertFalse(call("feed_brief_update", text=text)["ok"])
         self.assertTrue(call("feed_brief_update", text=text, confirm=True)["changed"])

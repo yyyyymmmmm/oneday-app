@@ -9,7 +9,7 @@ import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, urllib.reque
 from urllib.parse import quote
 from pathlib import Path
 
-PLUGIN_VERSION = "4.3.0"
+PLUGIN_VERSION = "4.3.1"
 # Stable context field for existing clients. Installation uses the bundled plugin.
 PLUGIN_IDENTIFIER = "oneday"
 # Compatibility gate semantics (returned by context(), enforced client-side):
@@ -24,6 +24,30 @@ PLUGIN_IDENTIFIER = "oneday"
 MIN_APP_VERSION = "1.0.19"
 RECOMMENDED_APP_VERSION = "1.0.38"
 COMPATIBLE_HERMES = ">=1.0.2"
+# Registered agent tools and their search descriptions. Dashboard operations below
+# are a separate wire contract: editing a post does not require a new client route.
+FEED_TOOLS = {
+    "oneday_feed_publish": (
+        "发布一条新的有天动态，正文和来源应引用真实网址。"
+        "Publish a new Hodie feed post. Cite real URLs in body_md and sources. "
+        "For existing posts use oneday_feed_manage."
+    ),
+    "oneday_feed_manage": (
+        "管理有天动态文章：查看动态列表、阅读详情、标为已读、喜欢或取消喜欢、编辑、删除。"
+        "Manage published Hodie feed posts. list(limit), get(id), seen(id), love(id, loved). "
+        "For update or delete, verify the id using get and obtain explicit user confirmation "
+        "before passing confirm=true. Update only the requested title, summary, body_md or sources."
+    ),
+    "oneday_feed_brief": (
+        "读取有天动态的订阅主题和偏好。查看已发布动态请用 oneday_feed_manage。"
+        "Read Hodie feed subscriptions and topic preferences. Use oneday_feed_manage to read posts."
+    ),
+    "oneday_feed_brief_update": (
+        "用户确认后替换有天动态订阅主题和偏好。保存不会生成动态。"
+        "Replace feed preferences only after user confirmation. Does not publish posts or schedule jobs."
+    ),
+}
+
 # operation -> feature. Every route in dashboard/plugin_api.py binds one of these.
 OPERATIONS = {
     "context.get": "context", "status.get": "context",

@@ -1,9 +1,10 @@
 name: oneday
-version: "4.3.0"
-description: "有天 · Hodie. App memories, computer inventory, phone actions, files, feed, ideas and push receipts."
+version: "4.3.1"
+description: "有天 · Hodie. 动态管理与订阅、记忆、电脑、手机、文件、点子和推送。Manage feed posts and subscriptions, app memories, computers, phone actions, files, ideas and push receipts."
 provides_tools:
   - oneday_push_send
   - oneday_feed_publish
+  - oneday_feed_manage
   - oneday_idea_propose
   - oneday_post_card
   - oneday_device_location
