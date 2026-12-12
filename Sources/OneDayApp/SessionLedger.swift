@@ -1154,15 +1154,17 @@ final class SessionLedger {
     // MARK: - 同步（唯一拉取者）
 
     /// 登录 / 冷启后名单刷新入口：拉齐 `/api/sessions`
-    /// 只更新展示名单。内核0期保数据闸：名单缺失只
-    /// 标待核验（SessionRecord.isMissingFromServer-
-    /// List），不删本地会话、不清缓存/账本——名单
-    /// 不完整或字段缺失更不许当空名单清数据。
+    /// 只更新展示名单。保数据闸：名单缺失只标待核验，
+    /// 不删本地会话、不清缓存/账本——名单不完整或
+    /// 字段缺失更不许当空名单清数据。返回本轮是否
+    /// 完整刷新成功：调用方据此记账，失败/不完整不
+    /// 标记已处理，下一次触发照旧重试。
+    @discardableResult
     func reconcileAfterConnect(
         appState: AppState,
         modelContext: ModelContext
-    ) async {
-        guard !appState.isDemo, appState.phase == .connected else { return }
+    ) async -> Bool {
+        guard !appState.isDemo, appState.phase == .connected else { return false }
         let generation = appState.accountGeneration
         let threads = (try? modelContext.fetch(
             FetchDescriptor<ChatThread>()
@@ -1173,14 +1175,22 @@ final class SessionLedger {
                 localThreads: threads,
                 modelContext: modelContext
             )
-            guard generation == appState.accountGeneration else { return }
+            guard generation == appState.accountGeneration else { return false }
+            guard case .complete = liveCompleteness else {
+                ChatDiagTrace.record(
+                    "登录后名单刷新未完成：名单不完整，本轮不记账、下次触发重试"
+                )
+                return false
+            }
             ChatDiagTrace.record(
                 "登录后名单刷新完成 local=\(threads.count) live=\(liveSessionIDs.count) complete=\(liveCompleteness.isComplete)"
             )
+            return true
         } catch {
             let detail = (error as? HermesError)?.diagnosticDetail
                 ?? error.localizedDescription
             ChatDiagTrace.record("登录后名单刷新失败：\(detail)")
+            return false
         }
     }
 

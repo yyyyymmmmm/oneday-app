@@ -586,8 +586,11 @@ struct RootView: View {
     /// 设备会话生命周期驱动（0.34.0）：前台＋已连接
     /// 才注册设备会话，退后台即断开（见 deviceHooks）
     @Environment(\.scenePhase) private var scenePhase
-    /// 登录后会话对账去重键（baseURL#凭据代次），避免回前台重复全量拉
-    @State private var lastSessionReconcileKey: String?
+    /// 登录后会话对账触发闸：同键成功后不重复全量
+    /// 拉；弱网失败不记账、下次触发重试；运行期新
+    /// 触发合并成一次补跑（见 CoalescingTriggerGate）
+    @State private var sessionReconcileGate =
+        CoalescingTriggerGate()
     /// 外观三档：Picker 写同一 AppStorage 键。根层只观察
     /// 并交给窗口 overrideUserInterfaceStyle，不挂
     /// preferredColorScheme。
@@ -746,22 +749,60 @@ struct RootView: View {
     /// 大厂对账：连上同一服务器后，以 `/api/sessions` 名单为准，
     /// 清掉服务端已不存在的本机幽灵旁聊（数据目录重建后的典型口子）。
     private func reconcileSessionsAfterConnectIfNeeded() async {
+        guard let initialKey = sessionReconcileKey() else { return }
+        // 成功前不记账：闸只在整轮完整成功后落键；
+        // 在飞期间的新触发（回前台/换票/冷启）合并
+        // 成一次补跑，不再被在飞轮次吞掉
+        var gate = sessionReconcileGate
+        let shouldRun = gate.request(key: initialKey)
+        sessionReconcileGate = gate
+        guard shouldRun else { return }
+        while true {
+            let pass = await performSessionReconcilePass()
+            var gate = sessionReconcileGate
+            let next = gate.finishPass(
+                success: pass.success, key: pass.key
+            )
+            sessionReconcileGate = gate
+            switch next {
+            case .done:
+                return
+            case .rerun:
+                continue
+            }
+        }
+    }
+
+    private func sessionReconcileKey() -> String? {
         guard appState.phase == .connected,
               !appState.isDemo,
               let base = appState.config?.baseString
-        else { return }
+        else { return nil }
+        return "\(base)#\(appState.accountGeneration)"
+            + "#\(appState.credentialsRecoveredEpoch)"
+    }
+
+    /// 单轮对账：键以本轮实际状态为准回给闸记账，
+    /// 补跑轮次不拿触发时的旧键冒充
+    private func performSessionReconcilePass() async
+        -> (key: String?, success: Bool)
+    {
+        guard let key = sessionReconcileKey() else {
+            return (nil, false)
+        }
         let generation = appState.accountGeneration
-        let key = "\(base)#\(generation)#\(appState.credentialsRecoveredEpoch)"
-        guard lastSessionReconcileKey != key else { return }
-        lastSessionReconcileKey = key
         // cookie 回装后直接拉名单；401 由 performAdmin
         // refresh 重试，不串 bootstrap 探钥链（整删）
         appState.restoreSessionCookiesFromKeychain()
-        guard generation == appState.accountGeneration, !Task.isCancelled else { return }
-        await appState.sessionLedger.reconcileAfterConnect(
-            appState: appState,
-            modelContext: modelContext
-        )
+        guard generation == appState.accountGeneration,
+              !Task.isCancelled
+        else { return (key, false) }
+        let success = await appState.sessionLedger
+            .reconcileAfterConnect(
+                appState: appState,
+                modelContext: modelContext
+            )
+        return (key, success)
     }
 }
 
