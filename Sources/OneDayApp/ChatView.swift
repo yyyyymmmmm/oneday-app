@@ -1097,15 +1097,9 @@ struct ChatView: View {
             await appState.refreshModelCatalog()
             await refreshMentionRosterIfNeeded()
         }
-        // §237 P1：待发暂存清扫——条目已删除的暂存目
-        // 录随聊天页首启清掉，防只进不出积压；仍在
-        // 的条目（含失败/待发待重发）一律保留
-        .task {
-            let validIDs = Set(
-                threads.flatMap { $0.entries }.map(\.id)
-            )
-            try? stagedSendStore.prune(keeping: validIDs)
-        }
+        // 内核0期保数据闸：待发暂存目录不再按最近
+        // 200 会话名单清扫——名单外会话的附件不是
+        // 垃圾；暂存只随条目本体的明确删除/送达清。
         // 身份名全局解析（0.6.1）：聊天页是默认格、首
         // 先出现，在此触发一次（AppState 内幂等）；胶
         // 囊/抽屉/活动页三处显示名共用解析结果
@@ -2090,9 +2084,6 @@ struct ChatView: View {
         .onChange(of: appState.gatewayReadyEpoch) {
             launchDrainedThreadIDs.removeAll()
             drainOutboxIfNeeded()
-        }
-        .onChange(of: appState.serverTruthGeneration) { _, _ in
-            readMarkStore.reloadFromDisk()
         }
         // 对话钥从无到有：即使没走到 noteCredentialsRecovered，也必须重排发件箱
         // （修：进页时钥为空会把线程记入 launchDrained，之后钥补上却再不 drain）
@@ -8162,11 +8153,10 @@ struct ChatView: View {
     /// 一律静默——用户无事可做就不占发送区上方。
     /// 状态机与后台重试逻辑不动；设置页「主线会话」
     /// 仍可查详细同步事实。
-    /// stagedSends 排队呈现（一期第 6 条，学 bighelp）：
-    /// WS 同步未就绪时发件箱排队条目在底部显示
-    /// Sending…；25 秒宽限内就绪由提交泵按序 drain，
-    /// 超时整批退回输入框（持久化用现发件箱，退回走
-    /// 既有撤回删条口，不丢字）。
+    /// stagedSends 排队呈现：WS 同步未就绪时发件箱
+    /// 排队条目在底部显示排队中；断线多久都不自动
+    /// 撤回、不清附件、不拼回输入框（内核0期保数据
+    /// 闸），就绪后由提交泵按序 drain。
     @ViewBuilder
     var stagedSendsBar: some View {
         if let thread = currentThread,
@@ -8177,7 +8167,6 @@ struct ChatView: View {
             // 离线停泊（.pending，自动重试中）同样常驻
             // 呈现：只弹首投文案会让长期停泊看起来像
             // 无限转圈无报错（2026-12-12 真机故障）。
-            // 25 秒退回输入框仍只认 .queued（下方）。
             let parked = thread.sortedEntries.filter {
                 $0.sendState == .pending
             }
@@ -8202,42 +8191,6 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, OneDayMetrics.pageGutter)
                 .transition(.opacity)
-                .task(id: queued.map(\.id)) {
-                    let entries = queued.map {
-                        GatewayStagedPolicy.Entry(
-                            id: $0.id.uuidString,
-                            text: $0.content,
-                            stagedAt: $0.createdAt
-                        )
-                    }
-                    // 等到宽限到期再判定（就绪则条目先被
-                    // drain 摘走，本 task 随 id 集变化重跑）
-                    if let oldest = entries.map(\.stagedAt).min() {
-                        let wait = GatewayStagedPolicy.graceSeconds
-                            - Date().timeIntervalSince(oldest)
-                        if wait > 0 {
-                            try? await Task.sleep(for: .seconds(wait))
-                        }
-                    }
-                    guard !Task.isCancelled,
-                          !appState.gatewaySync.isReady,
-                          case .returnToComposer(let ids, let text) =
-                              GatewayStagedPolicy.evaluate(
-                                  entries: entries,
-                                  ready: false,
-                                  now: Date()
-                              )
-                    else { return }
-                    let idSet = Set(ids)
-                    for entry in thread.sortedEntries
-                    where idSet.contains(entry.id.uuidString)
-                        && entry.sendState == .queued {
-                        forceCancelOutboxEntry(entry, announce: false)
-                    }
-                    composerStore.text = composerStore.text.isEmpty
-                        ? text
-                        : text + "\n\n" + composerStore.text
-                }
             }
         }
     }

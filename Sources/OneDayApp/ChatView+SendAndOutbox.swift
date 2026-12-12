@@ -2027,72 +2027,39 @@ extension ChatView {
         }
     }
 
-    /// 记账卫生（原 drain 趟首两件）：只清条目已不
-    /// 存在的残账。
-    /// 发送失败机制包（语义 1）：旧第二件「已落定
-    /// 条目的旧重试账同清」（clearDeliveredOutbox-
-    /// Records）整体退役——它按 !isOutboxEntry 在
-    /// 受理后立刻把在飞条目的账扫掉，是 B1 清账错
-    /// 位与死循环的一环；清账点全集只剩三处：落
-    /// 定成功（applySettledTurn 按条）、用户撤
-    /// 回、编辑重投
+    /// 记账卫生：只清**本会话**已终局条目的工单/
+    /// 泵标记（发送中残留治本，头部发送中只认真在
+    /// 飞）。内核0期保数据闸：清理按会话隔离——他
+    /// 会话的工单/上传标记/重试账一律不动，不再拿
+    /// 当前聊天（或最近 200 名单）过滤全局账；同文
+    /// 不判重复、不删条目（删除只认同提交 ID 核对，
+    /// 见内核设计 §1.3）。重试账只随条目落定/撤回/
+    /// 编辑按条清，无名单清扫。
     func outboxHousekeeping(in thread: ChatThread) {
-        let validIDs = Set(
-            threads.flatMap {
-                $0.entries.map { $0.id.uuidString }
-            }
-        )
-        appState.outboxRetry.prune(validEntryIDs: validIDs)
-        // 旧工单/旧泵标记清理（发送中残留治本）：
-        // 条目已送达/已失败/已不存在的工单与泵标记
-        // 当场摘除，头部发送中只认真在飞
-        let liveEntryIDs = Set(thread.entries.compactMap {
+        // 本会话已终局（送达/受理/失败）条目的工单摘除
+        let jobTerminalIDs = Set(thread.entries.compactMap {
             entry -> UUID? in
-            guard !entry.sendFailed,
-                  entry.sendState != .delivered,
-                  entry.sendState != .accepted,
-                  entry.sendState != .failed
+            guard entry.sendFailed
+                    || entry.sendState == .delivered
+                    || entry.sendState == .accepted
+                    || entry.sendState == .failed
             else { return nil }
             return entry.id
         })
-        submitJobs = submitJobs.filter {
-            liveEntryIDs.contains($0.key)
+        for id in jobTerminalIDs {
+            submitJobs[id] = nil
         }
-        // 泵标记只摘已终局/已消失条目（accepted 在飞
+        // 泵标记只摘本会话已终局条目（accepted 在飞
         // 收尾不摘，防提交段守卫误判停止）
-        let pumpLiveIDs = Set(thread.entries.compactMap {
+        let pumpTerminalIDs = Set(thread.entries.compactMap {
             entry -> UUID? in
-            guard !entry.sendFailed,
-                  entry.sendState != .delivered,
-                  entry.sendState != .failed
+            guard entry.sendFailed
+                    || entry.sendState == .delivered
+                    || entry.sendState == .failed
             else { return nil }
             return entry.id
         })
-        pumpInFlightEntryIDs.formIntersection(pumpLiveIDs)
-        // 存量双份清理（2026-12-12）：失败份与已送
-        // 达同文份并排＝双投残留，删失败份留送达
-        // 份；判定单源 DuplicateSendCleanup
-        let userEntries = thread.sortedEntries
-            .filter { $0.role == "user" }
-        let removeIDs = Set(DuplicateSendCleanup
-            .failedIDsToRemove(entries: userEntries.map {
-                .init(
-                    id: $0.id.uuidString, content: $0.content,
-                    isFailed: $0.sendFailed,
-                    isDelivered: $0.sendState == .delivered
-                        || $0.serverRowID != nil,
-                    createdAt: $0.createdAt.timeIntervalSince1970)
-            }))
-        if !removeIDs.isEmpty {
-            for entry in userEntries
-            where removeIDs.contains(entry.id.uuidString) {
-                appState.runLedger.remove(userEntryID: entry.id)
-                appState.outboxRetry.clear(entryID: entry.id)
-                FirstTurnOwedStore.clear(entry.id)
-                modelContext.delete(entry)
-            }
-            try? modelContext.save()
-        }
+        pumpInFlightEntryIDs.subtract(pumpTerminalIDs)
     }
 
     /// 提交段孤儿浮现（DESIGN §336）：状态 sending

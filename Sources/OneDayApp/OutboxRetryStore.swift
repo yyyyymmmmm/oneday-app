@@ -6,9 +6,9 @@ import OneDayCore
 /// 与人工接管标记，判定走 Core OutboxAutoRetry-
 /// Policy，本类只管 UserDefaults 存取（与 Run-
 /// LedgerStore 同模式；演示模式纯内存不落盘）。
-/// 记账随条目生灭：投递成功/撤回/编辑回收即清账，
-/// 条目已不存在的残账由 drain 起手 prune 清掉，
-/// 不许陈账无限累积。
+/// 记账随条目生灭：投递成功/撤回/编辑回收即按条
+/// 清账。内核0期起无名单清扫——名单不全时按名单
+/// 清账会误删他会话重试记录，宁可留残账。
 @MainActor
 @Observable
 /// §416 新鲜度普查豁免：发件箱重试队列事件驱动，无读触发拉取（判定表见 DESIGN §416）
@@ -109,18 +109,6 @@ final class OutboxRetryStore {
         }
         persist()
         return keys.count
-    }
-
-    /// 清残账：id 不在现存条目集里的记录整批删除
-    func prune(validEntryIDs: Set<String>) {
-        let stale = records.keys.filter {
-            !validEntryIDs.contains($0)
-        }
-        guard !stale.isEmpty else { return }
-        for key in stale {
-            records.removeValue(forKey: key)
-        }
-        persist()
     }
 
     /// 切换服务器时清空上一台服务器的发件箱重试记账（同服重登不调用）

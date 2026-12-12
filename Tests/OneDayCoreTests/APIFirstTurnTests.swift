@@ -267,17 +267,4 @@ extension APIFirstTurnTests {
             .runFailed(message: "boom"))
     }
 
-    func testDuplicateCleanupRemovesFailedTwinOnly() {
-        let entries: [DuplicateSendCleanup.Entry] = [
-            .init(id: "f", content: "你好", isFailed: true,
-                  isDelivered: false, createdAt: 1),
-            .init(id: "d", content: "你好", isFailed: false,
-                  isDelivered: true, createdAt: 2),
-            .init(id: "x", content: "真失败", isFailed: true,
-                  isDelivered: false, createdAt: 3),
-        ]
-        XCTAssertEqual(
-            DuplicateSendCleanup.failedIDsToRemove(
-                entries: entries), ["f"])
-    }
 }

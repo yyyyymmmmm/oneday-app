@@ -875,11 +875,10 @@ struct AllConversationsView: View {
 
     // MARK: - 动作
 
-    /// 名单重拉唯一口（§223）：全量拉成后 store 内
-    /// 顺带对账回收本地残留线程——本页所有重拉点
-    /// （首开/下拉/行变更）统一走此口，不许直调
-    /// store.load 漏掉对账（维护子页自持同口径的
-    /// reload，两页共用同一 store 与账本）
+    /// 名单重拉唯一口：本页所有重拉点（首开/下拉/
+    /// 行变更）统一走此口（维护子页自持同口径的
+    /// reload，两页共用同一 store 与账本）。内核0
+    /// 期起重拉只更新展示、名单外标待核验，不删本地
     private func reload() async {
         await store.load(
             appState: appState, localThreads: threads,
@@ -915,14 +914,13 @@ struct AllConversationsView: View {
 }
 
 /// 管理页数据层（0.18.0 立、第 67 条包一瘦身）：
-/// 自持名单退役——两段名单/主线兜底/对账/归档缓
+/// 自持名单退役——两段名单/主线兜底/归档缓
 /// 存对齐全归账本（SessionLedger），本店只剩本页
 /// UI 态（加载/错误/提示/prune 预演数）。存量迁
 /// 移执行与失败留痕第 90 条收尾迁账本（触发挂账
 /// 本 refresh 归档段同步完成点）。load 只做触发
-/// 与错误转译，拉取本体在账本 refresh（§223：本
-/// 页所有重拉点仍统一走 reload → 本 load，不许
-/// 漏对账）
+/// 与错误转译，拉取本体在账本 refresh（本页所有
+/// 重拉点仍统一走 reload → 本 load）
 @MainActor
 @Observable
 final class AllConversationsStore {

@@ -532,50 +532,7 @@ public struct GatewayRecoveryPlan: Equatable, Sendable {
     }
 }
 
-// MARK: - staged 呈现与后台 grace
-
-/// stagedSends 策略（呈现学 bighelp，持久化用现发件箱）：
-/// 未就绪时排队显示 Sending…；25 秒宽限内就绪则按序 drain；
-/// 超时整批退回输入框（不丢字、不自动重发）。
-public enum GatewayStagedPolicy {
-    public static let graceSeconds: TimeInterval = 25
-
-    public struct Entry: Equatable, Sendable {
-        public var id: String
-        public var text: String
-        public var stagedAt: Date
-        public init(id: String, text: String, stagedAt: Date) {
-            self.id = id
-            self.text = text
-            self.stagedAt = stagedAt
-        }
-    }
-
-    public enum Verdict: Equatable, Sendable {
-        case drain(ids: [String])
-        case keepWaiting
-        /// 整批退回：文本按序拼回输入框（空行分隔）。
-        case returnToComposer(ids: [String], text: String)
-    }
-
-    public static func evaluate(
-        entries: [Entry],
-        ready: Bool,
-        now: Date
-    ) -> Verdict {
-        guard !entries.isEmpty else { return .keepWaiting }
-        if ready {
-            return .drain(ids: entries.map(\.id))
-        }
-        guard let oldest = entries.map(\.stagedAt).min(),
-              now.timeIntervalSince(oldest) >= graceSeconds
-        else { return .keepWaiting }
-        return .returnToComposer(
-            ids: entries.map(\.id),
-            text: entries.map(\.text).joined(separator: "\n\n")
-        )
-    }
-}
+// MARK: - 后台 grace
 
 /// 切后台策略（学 bighelp BACKGROUND_CHAT_CONTINUITY）：
 /// 立即 flush 落盘 + 25 秒 grace 内保连接，超 grace 断开；

@@ -15,10 +15,9 @@ import UIKit
 ///   两形态）、重复页、总数漂移各自打标，完整名
 ///   单不误标；装配去重保首现序；
 /// ②下游闸——名单不完整时 AllConversationsStore
-///   .load 跳过对账回收（存活集外的绑定线程不动、
-///   名单展示照常落位）；
-/// ③对照——名单完整时对账照常执行（闸不是把对
-///   账整体关掉）。
+///   .load 不动本地线程、名单展示照常落位；
+/// ③内核0期保数据闸——名单完整时名单外本地会话
+///   同样不删，只标待核验（名单永不作删除依据）。
 /// 服务端页由脚本客户端按 (archived, offset) 定
 /// 页，不走真网络。
 @MainActor
@@ -228,12 +227,11 @@ final class SessionCatalogGuardTests: XCTestCase {
         )
     }
 
-    // MARK: - ② 下游闸：名单不完整→对账跳过、线程不动
+    // MARK: - ② 下游闸：名单不完整→线程不动
 
     /// 可见段总数漂移（不完整）、归档段完整为空：
-    /// 存活集外的自有绑定线程本该被对账清掉，闸在
-    /// 时必须原样保留；名单展示照常落位（闸只拦删
-    /// 除向动作、不拦读面）
+    /// 名单外的自有绑定线程必须原样保留；名单展示
+    /// 照常落位
     func testLoadSkipsReconcileWhenListIncomplete() async throws {
         let appState = makeAppState(pages: [
             "exclude|0": makePage(ids: ids(1...100), total: 120),
@@ -256,9 +254,9 @@ final class SessionCatalogGuardTests: XCTestCase {
         XCTAssertNil(store.loadError)
     }
 
-    // MARK: - ③ 对照：名单完整→对账照常、残留照清
+    // MARK: - ③ 内核0期：名单完整→名单外不删、标待核验
 
-    func testLoadReconcilesWhenListsComplete() async throws {
+    func testLoadKeepsMissingThreadWhenListsComplete() async throws {
         let appState = makeAppState(pages: [
             "exclude|0": makePage(ids: ["s-live"], total: 1),
             "only|0": makePage(ids: [], total: 0),
@@ -275,8 +273,22 @@ final class SessionCatalogGuardTests: XCTestCase {
             ),
             modelContext: context
         )
-        XCTAssertFalse(try threadExists(victim.id))
+        XCTAssertTrue(try threadExists(victim.id))
         XCTAssertTrue(try threadExists(live.id))
+        let records = appState.sessionLedger.records(
+            appState: appState,
+            localThreads: try context.fetch(
+                FetchDescriptor<ChatThread>()))
+        let victimRecord = records.first {
+            $0.localThreadID == victim.id
+        }
+        XCTAssertEqual(
+            victimRecord?.isMissingFromServerList, true)
+        let liveRecord = records.first {
+            $0.localThreadID == live.id
+        }
+        XCTAssertEqual(
+            liveRecord?.isMissingFromServerList, false)
     }
 
     // MARK: - ④ 端到端钉链（B-1 销账决胜例，筹备稿 §4.4-3）

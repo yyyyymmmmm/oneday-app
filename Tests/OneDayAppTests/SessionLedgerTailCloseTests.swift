@@ -131,6 +131,59 @@ final class SessionLedgerTailCloseTests: XCTestCase {
         )
     }
 
+    // MARK: - 内核0期保数据闸：名单刷新只展示
+
+    /// 完整空名单刷新：名单外本地会话与主线绑定
+    /// 原样保留，只在记录上标待核验，零删除
+    func testRefreshEmptyListKeepsLocalThreads() async throws {
+        var client = ScriptedSessionsClient()
+        client.scriptedPages = [
+            "exclude|0": makePage(ids: [], total: 0),
+            "only|0": makePage(ids: [], total: 0),
+        ]
+        let appState = AppState(client: client, demoMode: .connected)
+        let mainSID = "oneday-main-kernel0-keep"
+        appState.sessionLedger.setMainServerSessionID(mainSID)
+        let side = ChatThread(title: "名单外旁聊")
+        side.serverSessionID = "oneday-side-kernel0-gone"
+        context.insert(side)
+        let main = ChatThread(title: "主线")
+        main.serverSessionID = mainSID
+        context.insert(main)
+        let unbound = ChatThread(title: "纯本地")
+        context.insert(unbound)
+        try context.save()
+
+        try await appState.sessionLedger.refresh(
+            appState: appState,
+            localThreads: [side, main, unbound],
+            modelContext: context
+        )
+
+        let remaining = try context.fetch(
+            FetchDescriptor<ChatThread>())
+        XCTAssertEqual(
+            Set(remaining.map(\.id)),
+            Set([side.id, main.id, unbound.id]))
+        XCTAssertEqual(
+            appState.sessionLedger.mainServerSessionID, mainSID)
+        let records = appState.sessionLedger.records(
+            appState: appState,
+            localThreads: [side, main, unbound])
+        let byID = Dictionary(
+            uniqueKeysWithValues: records.compactMap { record in
+                record.localThreadID.map { ($0, record) }
+            })
+        XCTAssertEqual(
+            byID[side.id]?.isMissingFromServerList, true)
+        XCTAssertEqual(
+            byID[main.id]?.isMissingFromServerList, true)
+        XCTAssertEqual(
+            byID[unbound.id]?.isMissingFromServerList, false)
+        appState.sessionLedger.clearDeadMainBinding(
+            userVisibleReason: "kernel0-test-cleanup")
+    }
+
     // MARK: - ②③ 持有迁入：原键同值（双轨回写）
 
     func testLedgerReadsAndWritesLegacyKeys() throws {

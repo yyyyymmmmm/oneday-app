@@ -124,3 +124,22 @@ events, status polling and control endpoints are deleted from Sources.
 - Real-device proof still pending: APNs sealed delivery, lock-screen
   reachability, and in-app busy/stop/attachment interaction on device;
   server-side behavior above does not substitute for those.
+
+## Data-preservation gate (kernel phase 0, 1.0.31/366)
+
+- Disconnect never auto-withdraws queued sends: no 25s return-to-composer,
+  no attachment clearing; queued/parked entries stay in place and drain on
+  reconnect (`GatewayStagedPolicy` deleted).
+- Session-list refresh is display-only: a local session missing from a
+  complete server list is marked 待核验 (`isMissingFromServerList`, drawer
+  badge) and never deleted by the list; a response missing the `sessions`
+  field is a decode error, not an empty list. Login refresh no longer
+  purges local sessions/caches/ledgers.
+- Staged-send attachments are not pruned against the recent-200 thread
+  list; outbox housekeeping is per-session (other sessions' submit jobs,
+  pump/upload marks and retry records are untouched).
+- Same-text duplicate cleanup is deleted: deletion requires same
+  submission-id reconciliation, never identical content.
+- File upload defaults to no-overwrite: same-name pre-check failure
+  cancels the upload, server 409 returns to the overwrite confirmation,
+  and `overwrite:true` is sent only after the user confirms.

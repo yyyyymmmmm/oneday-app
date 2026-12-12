@@ -903,7 +903,11 @@ struct DrawerView: View {
                         }
                     guard hit else { continue }
                 }
-                rows.append(.thread(thread, activityAt: record.activityAt ?? thread.updatedAt))
+                rows.append(.thread(
+                    thread,
+                    activityAt: record.activityAt ?? thread.updatedAt,
+                    isMissingFromServerList: record
+                        .isMissingFromServerList))
             } else if let session = record.session {
                 if !query.isEmpty {
                     guard session.resolvedTitle(
@@ -923,12 +927,14 @@ struct DrawerView: View {
     /// 防撞），版式与点达各走自家分支（见 sideRows
     /// 与 drawerUnadoptedSideRow）
     private enum DrawerSideRow: Identifiable {
-        case thread(ChatThread, activityAt: Date)
+        case thread(
+            ChatThread, activityAt: Date,
+            isMissingFromServerList: Bool)
         case unadopted(ServerSession, activityAt: Date)
 
         var id: String {
             switch self {
-            case .thread(let thread, _):
+            case .thread(let thread, _, _):
                 return "local-\(thread.id.uuidString)"
             case .unadopted(let session, _):
                 return "server-\(session.id)"
@@ -937,7 +943,7 @@ struct DrawerView: View {
 
         var activityAt: Date {
             switch self {
-            case .thread(_, let date), .unadopted(_, let date):
+            case .thread(_, let date, _), .unadopted(_, let date):
                 return date
             }
         }
@@ -950,8 +956,10 @@ struct DrawerView: View {
         _ row: DrawerSideRow, titles: [UUID: String]
     ) -> some View {
         switch row {
-        case .thread(let thread, _):
-            drawerSideThreadRow(thread, titles: titles)
+        case .thread(let thread, _, let isMissing):
+            drawerSideThreadRow(
+                thread, titles: titles,
+                isMissingFromServerList: isMissing)
         case .unadopted(let session, _):
             drawerUnadoptedSideRow(session)
         }
@@ -1034,7 +1042,8 @@ struct DrawerView: View {
     /// （时间呈现已于 2026-11-22 整段退役、AX 排
     /// 列随之只剩标题与置顶钉两件，见 label 内注）
     private func drawerSideThreadRow(
-        _ thread: ChatThread, titles: [UUID: String]
+        _ thread: ChatThread, titles: [UUID: String],
+        isMissingFromServerList: Bool = false
     ) -> some View {
         // 0.36.7：当前位只认单一政策（§10.2）——正在
         // 看这条旁聊时胶囊只归本行、主线聊天行无胶囊
@@ -1092,6 +1101,13 @@ struct DrawerView: View {
             let trailing = HStack(
                 spacing: OneDayMetrics.rowInnerGap
             ) {
+                // 内核0期保数据闸：名单外本地会话只标
+                // 待核验、照常展示点开，永不因名单被删
+                if isMissingFromServerList {
+                    Text(L10n.string("待核验"))
+                        .font(.caption2)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
                 // §157④：置顶行给小图钉标——旧口径置
                 // 顶只落数据、抽屉呈现无任何标记，用
                 // 户在此面无从分辨；本批只补呈现（排
@@ -1171,6 +1187,7 @@ struct DrawerView: View {
         .accessibilityValue(
             [
                 thread.isPinned ? L10n.string("已置顶") : nil,
+                isMissingFromServerList ? L10n.string("待核验") : nil,
                 isRunning ? L10n.string("正在生成") : (hasUnread ? L10n.string("有未读回复") : nil)
             ]
             .compactMap { $0 }

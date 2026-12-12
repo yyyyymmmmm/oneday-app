@@ -976,7 +976,11 @@ public struct SessionsPage: Decodable, Sendable {
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = try container.decodeIfPresent([ServerSession].self, forKey: .sessions) ?? []
+        // 内核0期保数据闸：缺 sessions 字段是坏响应，
+        // 不是空名单——抛错让调用方保留旧名单，绝不
+        // 当「服务端已无会话」清本地数据
+        sessions = try container.decode(
+            [ServerSession].self, forKey: .sessions)
         total = try container.decodeIfPresent(Int.self, forKey: .total)
     }
 

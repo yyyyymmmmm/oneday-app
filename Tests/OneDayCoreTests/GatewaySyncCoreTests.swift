@@ -351,33 +351,7 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertEqual(plan.stage, .failed(reason: "gap-unclosed"))
     }
 
-    // MARK: - staged / 后台
-
-    func testStagedPolicy() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        let entries = [
-            GatewayStagedPolicy.Entry(
-                id: "a", text: "第一条",
-                stagedAt: now.addingTimeInterval(-30)),
-            GatewayStagedPolicy.Entry(
-                id: "b", text: "第二条",
-                stagedAt: now.addingTimeInterval(-10)),
-        ]
-        XCTAssertEqual(
-            GatewayStagedPolicy.evaluate(
-                entries: entries, ready: true, now: now),
-            .drain(ids: ["a", "b"]))
-        XCTAssertEqual(
-            GatewayStagedPolicy.evaluate(
-                entries: entries, ready: false, now: now),
-            .returnToComposer(ids: ["a", "b"], text: "第一条\n\n第二条"))
-        let fresh = [GatewayStagedPolicy.Entry(
-            id: "c", text: "新", stagedAt: now)]
-        XCTAssertEqual(
-            GatewayStagedPolicy.evaluate(
-                entries: fresh, ready: false, now: now),
-            .keepWaiting)
-    }
+    // MARK: - 后台
 
     func testBackgroundPolicy() {
         XCTAssertEqual(
@@ -392,7 +366,6 @@ final class GatewaySyncCoreTests: XCTestCase {
             GatewayBackgroundPolicy.onEnterForeground(),
             .reconnectAndReread)
         XCTAssertEqual(GatewayBackgroundPolicy.graceSeconds, 25)
-        XCTAssertEqual(GatewayStagedPolicy.graceSeconds, 25)
     }
 
     /// 先生核验①：补帧条目须带正文与任务 ID，

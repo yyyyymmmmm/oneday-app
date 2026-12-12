@@ -109,6 +109,18 @@ final class AdminModelsDecodeTests: XCTestCase {
         XCTAssertNotNil(session.startedDate)
     }
 
+    /// 内核0期保数据闸：缺 sessions 字段是坏响应、
+    /// 不是空名单——必须抛错，不许当服务端无会话
+    func testSessionsPageMissingFieldThrows() {
+        XCTAssertThrowsError(
+            try decoder.decode(
+                SessionsPage.self,
+                from: Data("{\"total\":0}".utf8)))
+        XCTAssertThrowsError(
+            try decoder.decode(
+                SessionsPage.self, from: Data("{}".utf8)))
+    }
+
     func testCronRunsWrapper() throws {
         let json = """
         {"runs": [{"id": "run-1", "source": "cron", "started_at": 1762000000000,

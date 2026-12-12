@@ -167,6 +167,9 @@ struct FileIconBox: View {
 /// 同一条链——上限拦截→（可选）确保目标目录→同名预
 /// 检（命中回 needsOverwrite 待宿主确认）→POST→回读
 /// 对账（同名条目 size 与本地字节一致才算落定）。
+/// 内核0期保数据闸：默认不覆盖——同名预检失败绝不
+/// 直传，服务端冲突（409）回 needsOverwrite，用户
+/// 在确认框点「覆盖上传」才许 overwrite:true。
 /// 旧 FileUploadControl（控件自带按钮与确认框）退
 /// 役：上传入口按规格 §4.2/§七收进各页 ••• 菜单，
 /// 控件形态不再适配宿主。
@@ -209,23 +212,34 @@ enum FileUploadPerformer {
                 )
             }
         }
-        if let listing = try? await fetchListing(
-               appState: appState, path: targetDirectory
-           ),
-           listing.entries.contains(
-               where: { !$0.isDirectory && $0.name == name }
-           ) {
+        // 同名预检必须成功才许直传：查不到名单＝不知
+        // 道有没有同名文件，fail-closed 取消，绝不
+        // overwrite:true 盲传覆盖
+        guard let listing = try? await fetchListing(
+            appState: appState, path: targetDirectory
+        ) else {
+            return .finished(
+                message: "没能核对服务器上有没有同名文件，已取消上传「\(name)」，请稍后再试。",
+                confirmed: false
+            )
+        }
+        if listing.entries.contains(
+            where: { !$0.isDirectory && $0.name == name }
+        ) {
             return .needsOverwrite(name: name, data: data)
         }
         return await upload(
             appState: appState, name: name, data: data,
-            targetDirectory: targetDirectory
+            targetDirectory: targetDirectory,
+            overwrite: false
         )
     }
 
+    /// overwrite 只许宿主确认框的「覆盖上传」传 true；
+    /// 其余路径恒 false（默认不覆盖）
     static func upload(
         appState: AppState, name: String, data: Data,
-        targetDirectory: String
+        targetDirectory: String, overwrite: Bool
     ) async -> Outcome {
         do {
             let target = FileBrowserLogic.joinPath(
@@ -237,7 +251,7 @@ enum FileUploadPerformer {
             try await appState.performAdmin { client, config in
                 try await client.uploadFile(
                     config: config, path: target,
-                    dataURL: dataURL, overwrite: true
+                    dataURL: dataURL, overwrite: overwrite
                 )
             }
             // 回读对账：同名条目在且字节数一致才算落定
@@ -259,6 +273,11 @@ enum FileUploadPerformer {
                 confirmed: false
             )
         } catch {
+            // 服务端冲突（预检后同名文件被他人先放）：
+            // 不覆盖，回宿主确认框由用户决定
+            if !overwrite, Self.isConflict(error) {
+                return .needsOverwrite(name: name, data: data)
+            }
             // 失败改判 error（0.36.2，表 D 语义归位）
             await MainActor.run { Haptics.error() }
             return .finished(
@@ -266,6 +285,20 @@ enum FileUploadPerformer {
                     ?? "上传失败，请稍后再试。",
                 confirmed: false
             )
+        }
+    }
+}
+
+extension FileUploadPerformer {
+    /// 服务端同名冲突判定：409（unexpectedStatus /
+    /// serverError 两形态同认）
+    static func isConflict(_ error: Error) -> Bool {
+        switch error as? HermesError {
+        case .unexpectedStatus(_, let status),
+             .serverError(_, let status, _):
+            return status == 409
+        default:
+            return false
         }
     }
 }
@@ -333,7 +366,8 @@ struct FileUploadPickerModifier: ViewModifier {
                                     appState: appState,
                                     name: pending.name,
                                     data: pending.data,
-                                    targetDirectory: targetDirectory
+                                    targetDirectory: targetDirectory,
+                                    overwrite: true
                                 )
                             if case .finished(
                                 let message, let confirmed
@@ -538,7 +572,8 @@ struct FilesBrowserView: View {
                                 appState: appState,
                                 name: pending.name,
                                 data: pending.data,
-                                targetDirectory: directory
+                                targetDirectory: directory,
+                                overwrite: true
                             )
                         if case .finished(let message, _) = outcome {
                             notice = message

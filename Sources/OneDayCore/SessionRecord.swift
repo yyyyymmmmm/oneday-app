@@ -67,10 +67,9 @@ public enum LedgerLinkPhase: Sendable, Equatable {
     case failed(count: Int)
 }
 
-/// 名单完整性列（B-1 防护的接口级形态）：存活集只
-/// 许连完整性一并交出——complete 才可用于对账删除
-/// 判定，incomplete 只可留痕/呈现，消费方拿不到
-/// 「裸 ids」去做删除判定
+/// 名单完整性列：complete 时名单外本地会话可标
+/// 待核验，incomplete 只可留痕/呈现。名单永不作
+/// 删除判定依据（内核0期保数据闸）
 public enum LedgerCompleteness: Sendable, Equatable {
     case complete
     case incomplete(reason: String)
@@ -115,6 +114,9 @@ public struct SessionRecord: Sendable, Identifiable {
     public var archived: Bool
     public var archiveSource: LedgerArchiveSource
     public var isPendingDeletion: Bool
+    /// 待核验：本地绑定会话不在完整服务端名单内。
+    /// 只展示标记，不删本地数据（内核0期保数据闸）
+    public var isMissingFromServerList: Bool
     /// 来源原始标识（服务端会话的 source；纯本地
     /// 线程为 nil）
     public var source: String?
@@ -138,7 +140,9 @@ public struct SessionRecord: Sendable, Identifiable {
         serverSessionID: String?, origin: SessionLayer,
         birthRule: String, title: String, archived: Bool,
         archiveSource: LedgerArchiveSource,
-        isPendingDeletion: Bool, source: String?,
+        isPendingDeletion: Bool,
+        isMissingFromServerList: Bool = false,
+        source: String?,
         activityAt: Date?, linkPhase: LedgerLinkPhase,
         session: ServerSession?, segment: LedgerSegment,
         segmentIndex: Int, localIndex: Int?
@@ -152,6 +156,7 @@ public struct SessionRecord: Sendable, Identifiable {
         self.archived = archived
         self.archiveSource = archiveSource
         self.isPendingDeletion = isPendingDeletion
+        self.isMissingFromServerList = isMissingFromServerList
         self.source = source
         self.activityAt = activityAt
         self.linkPhase = linkPhase
@@ -175,19 +180,24 @@ public enum SessionLedgerMerge {
         public var archivedKeys: Set<String>
         public var pendingDeletionIDs: Set<String>
         public var firstUserMessages: [String: String]
+        /// 服务端名单是否完整拉全（待核验标记凭据；
+        /// 未拉全恒 false、缺失不标）
+        public var serverListComplete: Bool
 
         public init(
             mainThreadID: UUID?,
             mainServerSessionID: String?,
             archivedKeys: Set<String>,
             pendingDeletionIDs: Set<String>,
-            firstUserMessages: [String: String]
+            firstUserMessages: [String: String],
+            serverListComplete: Bool = false
         ) {
             self.mainThreadID = mainThreadID
             self.mainServerSessionID = mainServerSessionID
             self.archivedKeys = archivedKeys
             self.pendingDeletionIDs = pendingDeletionIDs
             self.firstUserMessages = firstUserMessages
+            self.serverListComplete = serverListComplete
         }
     }
 
@@ -413,6 +423,12 @@ public enum SessionLedgerMerge {
             origin: origin, birthRule: rule, title: title,
             archived: archived, archiveSource: archiveSource,
             isPendingDeletion: pending,
+            isMissingFromServerList: inputs.serverListComplete
+                && session == nil
+                && (thread.serverSessionID.map {
+                    !$0.isEmpty
+                        && !SideChatLink.isMergeBucket($0)
+                } ?? false),
             source: session?.source,
             activityAt: thread.updatedAt,
             linkPhase: linkPhase,

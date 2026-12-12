@@ -461,10 +461,9 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
 
     public func remove(entryID: UUID) throws {
         // 超时放行（2026-12-02 卡死批）：删除是清
-        // 理动作，写者未落定时本趟跳过——落定后写
-        // 出的目录由 prune(keeping:) 按有效条目集
-        // 补扫（ChatView 出现时已在跑），不在此与
-        // 写者抢目录、更不许无限期等下去
+        // 理动作，写者未落定时本趟跳过，不在此与
+        // 写者抢目录、更不许无限期等下去。内核0期
+        // 起无名单清扫补账：宁可留暂存，不误删附件
         guard waitForStageFlight(entryID) else { return }
         let directory = entryDirectory(entryID)
         if fileManager.fileExists(atPath: directory.path) {
@@ -472,23 +471,6 @@ public final class StagedSendAttachmentStore: @unchecked Sendable {
         }
     }
 
-    /// 清掉已不存在的条目留下的暂存。只按调用方给
-    /// 的现存 id 集合清理，不扫描/猜测其他目录。
-    public func prune(keeping validEntryIDs: Set<UUID>) throws {
-        guard fileManager.fileExists(atPath: rootURL.path) else {
-            return
-        }
-        let children = try fileManager.contentsOfDirectory(
-            at: rootURL, includingPropertiesForKeys: nil
-        )
-        for child in children {
-            guard let id = UUID(uuidString: child.lastPathComponent),
-                  !validEntryIDs.contains(id) else {
-                continue
-            }
-            try fileManager.removeItem(at: child)
-        }
-    }
 }
 
 /// 服务端会话历史分页计划。`/messages` 分页口径
