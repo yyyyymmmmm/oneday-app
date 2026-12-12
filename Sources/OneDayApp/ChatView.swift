@@ -135,12 +135,6 @@ struct ChatView: View {
     /// 链接预览提供者（按 iMessage 通行做法）：检出输入文本
     /// 中第一个 URL、异步获取元数据、会话级缓存
     @State var linkPreviewProvider = LinkPreviewProvider()
-    /// 在飞旗（§409 步 A 语义收口）：非 nil＝本轮
-    /// 生成在飞、nil＝不在飞——只承载生命周期，
-    /// 不再承载正文快照（生成期呈现只有 §407 占位
-    /// 行；正文/思考全文只在部件数组与思考累积器里
-    /// 累积，落盘与落定兜底直读、不经视图状态）
-    @State var streamingText: String?
     /// 本轮首个思考增量的到达时刻（0.5.1）：落盘
     /// reasoningSeconds 的计时起点（直播思考块已
     /// 随 §409 步 A 退役，呈现侧无读者，计时口径
@@ -896,9 +890,6 @@ struct ChatView: View {
     /// 现状态退役——分享单改由中间页内的动作触发
     @State var fileOpenTarget: FileOpenTarget?
     /// §452.6：聊天侧 QuickLook 直达呈示项
-    /// 思考折叠行展开账（2026-12-12 先生令：行内
-    /// 展开、删 sheet）：键＝折叠行键，直播与落定同账
-    @State private var expandedTurnStepKeys: Set<String> = []
     @State var chatQuickLookItem: ChatQuickLookItem?
     /// §452.6：聊天侧兜底页呈示目标
     @State var chatFallbackTarget: FileOpenTarget?
@@ -953,7 +944,14 @@ struct ChatView: View {
         return SideChatClassifier.zone(localThreadID: thread.id, mainThreadID: mainID) == .main
     }
 
-    var isStreaming: Bool { streamingText != nil }
+    /// 在飞判定单源（2026-12-12 先生亲审④）：
+    /// 旧在飞文本变量只赋空/nil 却被停止路径当半截
+    /// 正文读、已见字消失，整删；在飞只认轮身份
+    /// （activeRunThreadID）与驱动旗（isDrivingRun，
+    /// 演示流/消费环），正文真值在 liveTurnStore
+    var isStreaming: Bool {
+        activeRunThreadID != nil || isDrivingRun
+    }
 
     // MARK: - §158 隐藏服务商（§449 迁中枢选择面）
 
@@ -1097,10 +1095,20 @@ struct ChatView: View {
             await appState.refreshModelCatalog()
             await refreshMentionRosterIfNeeded()
         }
-        // 内核0期保数据闸：待发暂存目录不再按最近
-        // 200 会话名单清扫——名单外会话的附件不是
-        // 垃圾；暂存只随条目本体的明确删除/送达清。
-        // 身份名全局解析（0.6.1）：聊天页是默认格、首
+        // §237 P1：待发暂存清扫——条目已删除的暂存目
+        // 录随聊天页首启清掉，防只进不出积压；仍在
+        // 的条目（含失败/待发待重发）一律保留。归属
+        // 核对（2026-12-12 先生亲审②）：validIDs 必须
+        // 是本地库全量条目——threads 是最近 200 会话
+        // 名单，拿它清共享暂存目录会误删旧会话/别账
+        // 号条目的暂存；不在名单≠可删。全量取不到
+        // （fetch 失败）整趟不清，保数据优先
+        .task {
+            guard let all = try? modelContext.fetch(
+                FetchDescriptor<ChatEntry>()) else { return }
+            try? stagedSendStore.prune(
+                keeping: Set(all.map(\.id)))
+        }        // 身份名全局解析（0.6.1）：聊天页是默认格、首
         // 先出现，在此触发一次（AppState 内幂等）；胶
         // 囊/抽屉/活动页三处显示名共用解析结果
         .task {
@@ -4009,6 +4017,7 @@ struct ChatView: View {
                     )
                 }
             } catch {
+                FirstTurnOwedStore.clear(newEntry.id)
                 modelContext.delete(newEntry)
                 try? stagedSendStore.remove(
                     entryID: newEntry.id
@@ -4030,6 +4039,7 @@ struct ChatView: View {
                 return
             }
             for entry in tail {
+                FirstTurnOwedStore.clear(entry.id)
                 modelContext.delete(entry)
             }
             try? modelContext.save()
@@ -4148,6 +4158,7 @@ struct ChatView: View {
             // FailedEntry 同式清标记进队列态、由
             // launchTurn 接管推进
             for entry in segment {
+                FirstTurnOwedStore.clear(entry.id)
                 modelContext.delete(entry)
             }
             userEntry.markSendState(.failed, in: modelContext)
@@ -4475,7 +4486,7 @@ struct ChatView: View {
         _ summary: TurnStepsSummary, styleKey: String, live: Bool = false,
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
-        let expanded = expandedTurnStepKeys.contains(summary.key)
+        let expanded = rowStateLedger.expansionOverride(for: summary.key) ?? false
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(live)
@@ -4517,11 +4528,7 @@ struct ChatView: View {
                     Button {
                         Haptics.selection()
                         withAnimation(MotionTokens.disclosure) {
-                            if expanded {
-                                expandedTurnStepKeys.remove(summary.key)
-                            } else {
-                                expandedTurnStepKeys.insert(summary.key)
-                            }
+                            rowStateLedger.setExpansion(!expanded, for: summary.key)
                         }
                     } label: {
                         HStack(spacing: OneDayMetrics.spacingXS) {
@@ -4726,14 +4733,13 @@ struct ChatView: View {
         composer: ChatNativeRowHeightComposer
     ) -> ChatNativeRow {
         let key = "activity-\(liveStreamRowKey())"
-        let expanded = expandedTurnStepKeys.contains(key)
+        let expanded = rowStateLedger.expansionOverride(for: key) ?? false
         let steps = ProcessInlineStep.activitySteps(from: liveTurnStore.structureParts)
         var revision = ChatNativeRowRevision()
         revision.addText(styleKey)
         revision.addFlag(expanded)
         let label = Self.activityPhaseLabel(activity)
         revision.addText(label)
-        revision.addText(liveTurnStore.liveTitle)
         for step in steps {
             revision.addText(step.id)
             revision.addText(step.text)
@@ -4756,11 +4762,7 @@ struct ChatView: View {
                     expanded: expanded, steps: steps,
                     onToggle: steps.isEmpty ? nil : {
                         withAnimation(MotionTokens.disclosure) {
-                            if expanded {
-                                expandedTurnStepKeys.remove(key)
-                            } else {
-                                expandedTurnStepKeys.insert(key)
-                            }
+                            rowStateLedger.setExpansion(!expanded, for: key)
                         }
                     },
                     startedAt: reasoningStartedAt
@@ -4817,8 +4819,7 @@ struct ChatView: View {
             == entry.id.uuidString
             && (reasoningStartedAt != nil
                 || !liveTurnStore.structureParts.isEmpty
-                || !liveTurnStore.currentText.isEmpty
-                || streamingText?.isEmpty == false)
+                || !liveTurnStore.currentText.isEmpty)
         return SendingLabelPolicy.presentationLabel(
             state: entry.sendState, elapsed: elapsed,
             hasGenerationSignal: generation)
@@ -8156,8 +8157,7 @@ struct ChatView: View {
     /// stagedSends 排队呈现：WS 同步未就绪时发件箱
     /// 排队条目在底部显示排队中；断线多久都不自动
     /// 撤回、不清附件、不拼回输入框（内核0期保数据
-    /// 闸），就绪后由提交泵按序 drain。
-    @ViewBuilder
+    /// 闸），就绪后由提交泵按序 drain。    @ViewBuilder
     var stagedSendsBar: some View {
         if let thread = currentThread,
            !appState.gatewaySync.isReady {

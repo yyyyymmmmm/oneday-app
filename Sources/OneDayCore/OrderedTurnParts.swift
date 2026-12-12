@@ -119,7 +119,7 @@ public enum TurnActivity: Equatable, Sendable {
     case none
     /// 轮外相位（等待发送/同步等，文案由 App 提供）
     case phase
-    /// 思考中：滚动标题优先，无标题回落思考尾巴
+    /// 思考中：标题为最新思考段尾巴
     case thinking(title: String?)
     /// 工具执行中（部件 id，人话短语由 App 派生）
     case tool(partID: String)
@@ -709,10 +709,9 @@ public struct OrderedTurnParts: Equatable, Sendable {
 
     /// 活动派生（规格层级）：运行中工具优先（在干什么
     /// 比在想什么更实）；正文已上屏为 replying（不成
-    /// 行）；滚动标题替思考尾巴；无标题回落最新思考段
-    /// 尾巴；再否则相位。settled 恒 none。
+    /// 行）；思考期标题为最新思考段尾巴；再否则相位。
+    /// settled 恒 none。
     public func activity(
-        liveTitle: String? = nil,
         hasPublishedText: Bool = false
     ) -> TurnActivity {
         guard !isSettled else { return .none }
@@ -724,7 +723,6 @@ public struct OrderedTurnParts: Equatable, Sendable {
         }
         if hasPublishedText { return .replying }
         for part in parts.reversed() where part.kind == .thinking {
-            if let liveTitle, !liveTitle.isEmpty { return .thinking(title: liveTitle) }
             let collapsed = part.text
                 .split(whereSeparator: { $0.isWhitespace })
                 .joined(separator: " ")

@@ -807,32 +807,6 @@ extension HermesClient {
         )
     }
 
-    func thinkingLiveTitle(
-        config: ServerConfig, sessionID: String, turnID: String
-    ) async throws -> ThinkingLiveTitleResponse {
-        try await getJSON(
-            config: config,
-            path: "/api/plugins/thinking-summary/live",
-            endpoint: L10n.string("滚动标题"),
-            query: [
-                URLQueryItem(name: "session_id", value: sessionID),
-                URLQueryItem(name: "turn_id", value: turnID),
-            ]
-        )
-    }
-
-    func thinkingLiveTitleCurrent(
-        config: ServerConfig, sessionID: String
-    ) async throws -> ThinkingLiveTitleResponse {
-        try await getJSON(
-            config: config,
-            path: "/api/plugins/thinking-summary/live/current",
-            endpoint: L10n.string("滚动标题"),
-            query: [
-                URLQueryItem(name: "session_id", value: sessionID),
-            ]
-        )
-    }
 }
 
 /// rewind 的定性失败（DESIGN §352）：分类器耗尽/目标

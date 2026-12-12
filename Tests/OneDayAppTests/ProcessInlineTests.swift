@@ -162,9 +162,8 @@ final class ProcessInlineTests: XCTestCase {
 /// HQ 等待行活动派生钉测（2026-12-12）：
 /// 工具期短语优先、正文开流 replying 不成行
 /// （等待行消失）、无部件 phase；文案走 Core
-/// waitingWords。标题账 seq 只增不换、空响应
-/// 不清屏、reset 归零（下测）。
-final class LiveTitleActivityRowTests: XCTestCase {
+/// waitingWords。
+final class ActivityRowDerivationTests: XCTestCase {
 
     private func thinkingParts() -> [TurnPart] {
         var timeline = OrderedTurnParts()
@@ -262,36 +261,5 @@ final class LiveTitleActivityRowTests: XCTestCase {
         let turn = OrderedTurnParts(parts: [], isSettled: false)
         XCTAssertEqual(
             turn.activity(hasPublishedText: false), .phase)
-    }
-
-    @MainActor
-    func testStoreSeqGuardAndReset() {
-        let store = ChatLiveTurnStore()
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "甲", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // seq 不增不换
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "乙", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // 空标题不清空已上屏
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .generating, title: nil, seq: 2
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // seq 递增才换
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "乙", seq: 2
-        ))
-        XCTAssertEqual(store.liveTitle, "乙")
-        // reset 归零，seq 从头收
-        store.reset()
-        XCTAssertNil(store.liveTitle)
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "丙", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "丙")
     }
 }

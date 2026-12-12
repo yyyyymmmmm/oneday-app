@@ -258,7 +258,7 @@ final class StreamingPresentation485Tests: XCTestCase {
             to: "func requestRunStop()"
         )
         XCTAssertTrue(finish.contains("resetStreamPresentation()"))
-        XCTAssertTrue(finish.contains("streamingText = nil"))
+        XCTAssertFalse(finish.contains("streamingText"))
     }
 
     /// driveRun：呈现待发复位＋发布心跳在席

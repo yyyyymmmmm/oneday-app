@@ -946,19 +946,6 @@ protocol HermesClientProtocol: Sendable {
     func thinkingSummary(
         config: ServerConfig, sessionID: String, replyMessageID: Int
     ) async throws -> ThinkingSummaryResponse
-    /// GET /api/plugins/thinking-summary/live?session_id=&turn_id=
-    /// （dashboard 登录鉴权；直播期轮询滚动标题。
-    /// 精确键接缝：run 事件面现行不带 turn_id，
-    /// 本体将来带上时可切回此路）
-    func thinkingLiveTitle(
-        config: ServerConfig, sessionID: String, turnID: String
-    ) async throws -> ThinkingLiveTitleResponse
-    /// GET /api/plugins/thinking-summary/live/current?session_id=
-    /// （dashboard 登录鉴权；按会话取当前 live 行，
-    /// 轮次认领走 OneDayCore.LiveTitleGate）
-    func thinkingLiveTitleCurrent(
-        config: ServerConfig, sessionID: String
-    ) async throws -> ThinkingLiveTitleResponse
 }
 
 /// URLSession 实现。会话 cookie 走 .shared 存储：登录一次，
@@ -1001,22 +988,6 @@ extension HermesClientProtocol {
     ) async throws -> ThinkingSummaryResponse {
         throw HermesError.unexpectedStatus(
             endpoint: L10n.string("思考摘要"), status: 501
-        )
-    }
-
-    func thinkingLiveTitle(
-        config: ServerConfig, sessionID: String, turnID: String
-    ) async throws -> ThinkingLiveTitleResponse {
-        throw HermesError.unexpectedStatus(
-            endpoint: L10n.string("滚动标题"), status: 501
-        )
-    }
-
-    func thinkingLiveTitleCurrent(
-        config: ServerConfig, sessionID: String
-    ) async throws -> ThinkingLiveTitleResponse {
-        throw HermesError.unexpectedStatus(
-            endpoint: L10n.string("滚动标题"), status: 501
         )
     }
 

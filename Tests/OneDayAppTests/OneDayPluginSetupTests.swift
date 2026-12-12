@@ -58,14 +58,38 @@ final class OneDayPluginSetupTests: XCTestCase {
     }
 
     func testContextDecoding() throws {
-        let data = Data(#"{"plugin":"oneday","pluginVersion":"0.2.0","features":["feed"],"unavailable":[]}"#.utf8)
+        let data = Data(#"{"plugin":"oneday","pluginVersion":"0.2.0","features":["feed"],"unavailable":{}}"#.utf8)
         let decoded = try JSONDecoder().decode(OneDayPluginContext.self, from: data)
         XCTAssertEqual(decoded.pluginVersion, "0.2.0")
         XCTAssertEqual(decoded.features, ["feed"])
+        XCTAssertEqual(decoded.unavailable, [:])
 
         let fallback = Data(#"{"version":"0.1.0"}"#.utf8)
         let decodedFallback = try JSONDecoder().decode(OneDayPluginContext.self, from: fallback)
         XCTAssertEqual(decodedFallback.pluginVersion, "0.1.0")
+    }
+
+    /// 真服形态钉测（plugin/oneday/core.py
+    /// context()）：unavailable 是功能→原因码字典，
+    /// push 中继未配时回 {"push":"relay_not_configured"}
+    /// ——旧 [String] 解码在此必炸、整份 context 丢失。
+    /// 解完须消费：probe 后 store 呈现原因一行
+    func testContextUnavailableDictDecodesAndPresentsReason() async throws {
+        let data = Data(#"{"plugin":"oneday","pluginVersion":"0.2.0","features":["feed","ideas"],"unavailable":{"push":"relay_not_configured"}}"#.utf8)
+        let decoded = try JSONDecoder().decode(OneDayPluginContext.self, from: data)
+        XCTAssertEqual(decoded.unavailable, ["push": "relay_not_configured"])
+        XCTAssertEqual(decoded.features, ["feed", "ideas"])
+
+        let client = FakePluginSetupClient()
+        client.contextResults = [.success(decoded)]
+        let store = makeStore(client)
+        await store.probe(config: config)
+        XCTAssertEqual(store.state, .ready(version: "0.2.0"))
+        XCTAssertEqual(
+            store.unavailableReasons, ["push": "relay_not_configured"])
+        let summary = try XCTUnwrap(store.unavailableSummary)
+        XCTAssertTrue(summary.contains("推送"), summary)
+        XCTAssertTrue(summary.contains("中继"), summary)
     }
 
     func testSpecConstants() {

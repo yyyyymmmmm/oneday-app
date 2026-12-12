@@ -144,14 +144,6 @@ public struct RunEventEnvelope: Sendable, Equatable {
     public var timestamp: Double?
     public var textPhase: TurnPartKind?
     public var child: RunChildProgress?
-    /// 本轮 turn_id（滚动标题精确键接缝）：服务端
-    /// 事件现行不带此字段（2026-12-05 字段白名单
-    /// 核查：api_server_runs 事件构造全固定字段、
-    /// platforms 面零 turn_id），轮询已改走插件
-    /// /live/current 按会话取当前行＋LiveTitleGate
-    /// 认领；解析器宽容提取保留——本体将来在任一
-    /// 事件带上 turn_id 时可切回 /live 精确键
-    public var turnID: String?
     /// canonical message.delta 的段内偏移/段号
     /// （真服实测：offset 为本段已流字符数、segment
     /// 跨 interim/工具递增且 offset 归零）。重放/补帧
