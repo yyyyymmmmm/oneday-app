@@ -170,7 +170,7 @@ public struct LatencyDistribution: Equatable, Sendable {
             let rank = Int(
                 (p * Double(sorted.count)).rounded(.up)
             )
-            return sorted[min(max(rank, 1), sorted.count) - 1]
+            return sorted[Swift.min(Swift.max(rank, 1), sorted.count) - 1]
         }
         p50 = percentile(0.50)
         p90 = percentile(0.90)
