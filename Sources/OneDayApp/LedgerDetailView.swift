@@ -419,10 +419,13 @@ struct LedgerDetailView: View {
         } catch {
             return
         }
+        messages = SessionHistoryImport.visibleTranscript(messages)
         if item.id.hasPrefix("turn:") {
             let receipt = store.receipts[item.id]
             let entry = appState.runLedger.entries.first { $0.runID == item.runId && $0.sessionID == sessionID }
-            let candidates = messages.indices.filter { messages[$0].role == "user" }
+            let candidates = messages.indices.filter {
+                messages[$0].role == "user" && !SessionHistoryImport.isSteerRow(messages[$0])
+            }
             let matching = candidates.filter { messages[$0].content == entry?.userText }
             let anchor = receipt?.anchor.flatMap { id in candidates.first { messages[$0].id == Double(id) } }
                 ?? (matching.count == 1 ? matching.first : nil)

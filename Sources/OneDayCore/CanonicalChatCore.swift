@@ -157,7 +157,7 @@ public struct CanonicalAdmission: Equatable, Sendable {
         let cancelled = flag("cancelled") || flag("canceled")
             || statuses.contains { ["cancelled", "canceled"].contains($0) }
         let hidden = [dict, result ?? [:]].contains {
-            $0["display_kind"] as? String == "hidden" || $0["phase"] as? String == "analysis"
+            SessionHistoryImport.hidesLiveContent($0)
         }
         let resolvedStatus: AdmissionStatus =
             cancelled && status == .terminal
@@ -356,7 +356,9 @@ public enum CanonicalEventParser {
         func envelope(_ e: RunStreamEvent) {
             event.envelope = RunEventEnvelope(seq: event.seq, event: e)
         }
-        let hidden = str("display_kind") == "hidden" || str("phase") == "analysis"
+        // 用户补充沿用本机气泡，由 transcript 核对。分片不能当作助手新增正文。
+        let hidden = SessionHistoryImport.hidesLiveContent(payload)
+            || SessionHistoryImport.hidesLiveContent(params)
         if hidden, type == "message.interim" || type.hasPrefix("reasoning.") || type.hasPrefix("tool.") {
             envelope(.other(name: type))
             return event
@@ -393,8 +395,7 @@ public enum CanonicalEventParser {
             event.userRowID = str("user_row_id") ?? (payload["user_row_id"] as? NSNumber)?.stringValue
             envelope(.other(name: type))
         case "message.delta":
-            if str("display_kind") == "hidden"
-                || str("phase") == "analysis" {
+            if hidden {
                 // Hidden analysis never becomes visible text.
                 envelope(.other(name: type))
             } else if let text = str("text") {
@@ -417,7 +418,7 @@ public enum CanonicalEventParser {
             envelope(payload["already_streamed"] as? Bool == true
                 ? .interimBoundary : .interim(text))
         case "message.complete":
-            let text = hidden ? nil : str("text")
+            let text = hidden ? nil : (str("display_content") ?? str("text"))
             event.completeText = text
             let status = (str("status") ?? "complete").lowercased()
             let statuses = [status, str("outcome")?.lowercased() ?? ""]

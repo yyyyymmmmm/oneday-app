@@ -251,6 +251,44 @@ final class ThinkingPreservationTests: XCTestCase {
         XCTAssertEqual(tools.compactMap(\.turnOwnerID), [second.id])
     }
 
+    func testCachedSteerKeepsOriginalDeliveryAndOnlyJoinsSameTurn() throws {
+        let context = try makeContext()
+        let thread = ChatThread(title: "测试")
+        context.insert(thread)
+        let wire = "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n？说话\n[/OUT-OF-BAND USER MESSAGE]"
+        func add(_ text: String, at time: Double, row: Int?, steer: Bool = false) -> ChatEntry {
+            let entry = ChatEntry(role: "user", content: text, thread: thread)
+            entry.createdAt = Date(timeIntervalSince1970: time)
+            entry.serverRowID = row
+            if steer { entry.turnPartRole = "steer" }
+            context.insert(entry)
+            return entry
+        }
+        let prompt = add(wire, at: 10, row: 1)
+        let sent = add("？说话", at: 11, row: nil, steer: true)
+        sent.clientMessageID = "client"
+        sent.turnOwnerID = prompt.id
+        sent.sendStateRaw = ChatSendState.delivered.rawValue
+        _ = add(wire, at: 14, row: 2, steer: true)
+        _ = add("新一轮", at: 15, row: 3)
+        let other = add(wire, at: 16, row: 4, steer: true)
+        let pending = add(wire, at: 17, row: nil, steer: true)
+        try context.save()
+        XCTAssertEqual(other.historyDisplayContent, "？说话")
+        XCTAssertEqual(prompt.historyDisplayContent, wire)
+        XCTAssertEqual(pending.historyDisplayContent, wire)
+        SessionHistoryInserter.repairCachedSteers(in: thread, context: context)
+        try context.save()
+        XCTAssertEqual(sent.serverRowID, 2)
+        XCTAssertEqual(sent.sendState, .delivered)
+        XCTAssertEqual(sent.clientMessageID, "client")
+        XCTAssertEqual(thread.entries.filter { $0.serverRowID == 2 }.count, 1)
+        XCTAssertEqual(other.content, "？说话")
+        XCTAssertEqual(prompt.content, wire)
+        XCTAssertEqual(pending.content, wire)
+        XCTAssertEqual(SessionHistoryInserter.repairCachedSteers(in: thread, context: context), 0)
+    }
+
     func testImportedSteerIsNotANewTurnAndPreservesItsWords() throws {
         let context = try makeContext()
         let thread = ChatThread(title: "测试")
@@ -258,7 +296,9 @@ final class ThinkingPreservationTests: XCTestCase {
         let messages = [
             SessionMessage(id: 1, role: "user", content: "查日志"),
             SessionMessage(id: 2, role: "assistant", content: "发现问题", reasoningContent: "摘要一"),
-            SessionMessage(id: 3, role: "user", content: "只看今天", displayKind: "steer"),
+            SessionMessage(id: 3, role: "user",
+                content: "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n只看今天\n[/OUT-OF-BAND USER MESSAGE]",
+                displayKind: "steer"),
             SessionMessage(id: 4, role: "assistant", content: "完成", reasoningContent: "摘要二")
         ]
         let entries = SessionHistoryInserter.insertReturningEntries(

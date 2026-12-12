@@ -2,6 +2,20 @@ import Foundation
 import OneDayCore
 import SwiftData
 
+extension ChatEntry {
+    var isHistorySteer: Bool {
+        role == "user" && (turnPartRole == "steer"
+            || (steerTargetRunID != nil && turnPartRole != "requeuedSteer"))
+    }
+
+    /// 旧版本可能把模型输入写回已经送达的气泡。待发原文、普通消息和助手引用均不处理。
+    var historyDisplayContent: String {
+        guard role == "user", serverRowID != nil else { return content }
+        if turnPartRole == "steer" { return SessionHistoryImport.steerBody(in: content) ?? content }
+        return clientMessageID == nil ? SessionHistoryImport.projectedUserBody(content) : content
+    }
+}
+
 /// 导入落盘单点（§331 自 ChatView.insertImported-
 /// Entries 收口）：富内容项 → ChatEntry 的组装只此
 /// 一份——导入首开（ChatView 分页路）与后台回补
@@ -11,6 +25,51 @@ import SwiftData
 /// 具卡 role="tool" 不进发送上下文（send 组装只
 /// 取 user/assistant 正文）。
 enum SessionHistoryInserter {
+    /// 旧记录可能同时保留本机补充气泡和带包装的服务端副本。仅凭同轮唯一配对修复。
+    @discardableResult
+    static func repairCachedSteers(in thread: ChatThread, context: ModelContext) -> Int {
+        struct Key: Hashable {
+            let owner: UUID
+            let text: String
+        }
+        var local: [Key: [ChatEntry]] = [:]
+        var remote: [Key: [ChatEntry]] = [:]
+        var owner: UUID?
+        var changed = 0
+        let entries = thread.sortedEntries
+        let referenced = Set(entries.compactMap(\.turnOwnerID))
+        for entry in entries {
+            if entry.startsChatTurn { owner = entry.id; continue }
+            guard entry.role == "user", entry.turnPartRole == "steer" else { continue }
+            let text = entry.historyDisplayContent
+            if entry.content != text {
+                entry.content = text
+                changed += 1
+            }
+            guard let turnID = entry.turnOwnerID ?? owner, !text.isEmpty,
+                  entry.quote == nil, entry.sourceQuote == nil,
+                  entry.remoteImagePaths.isEmpty, entry.remoteFilePaths.isEmpty,
+                  entry.imageData == nil, entry.imageDatasData == nil else { continue }
+            let key = Key(owner: turnID, text: text)
+            if entry.serverRowID != nil {
+                remote[key, default: []].append(entry)
+            } else if entry.turnOwnerID != nil, entry.clientMessageID != nil,
+                      entry.sendState == .delivered {
+                local[key, default: []].append(entry)
+            }
+        }
+        for (key, candidates) in local where candidates.count == 1 {
+            guard let rows = remote[key], rows.count == 1, let copy = rows.first,
+                  copy.clientMessageID == nil, !referenced.contains(copy.id) else { continue }
+            let original = candidates[0]
+            original.serverRowID = copy.serverRowID
+            original.applyReactions(copy.reactions)
+            context.delete(copy)
+            changed += 1
+        }
+        return changed
+    }
+
     /// One instance belongs to one thread/import walk. Call IDs can recur
     /// across turns. Old tools without owners are read in place, never edited.
     final class ToolTurnIndex {
@@ -121,8 +180,11 @@ enum SessionHistoryInserter {
     static func hiddenRowIDs(
         messages: [SessionMessage], visible: [SessionMessage]
     ) -> Set<Int> {
-        Set(messages.lazy.filter { $0.displayKind == "hidden" }.compactMap { Int(exactly: $0.id) })
-            .subtracting(visible.compactMap { Int(exactly: $0.id) })
+        func excluded(_ row: SessionMessage) -> Bool {
+            row.displayKind == "hidden" || (row.role == "system" && SessionHistoryImport.isNotice(row.displayKind))
+        }
+        return Set(messages.filter(excluded).compactMap { Int(exactly: $0.id) })
+            .subtracting(visible.filter { !excluded($0) }.compactMap { Int(exactly: $0.id) })
     }
 
     /// 删本地已缓存的 hidden 普通气泡，返回删除
@@ -403,10 +465,10 @@ enum SessionHistoryInserter {
     ) -> HistoryFingerprint {
         SessionHistorySync.fingerprint(
             role: entry.role, date: entry.createdAt,
-            content: entry.content, quote: entry.quote,
+            content: entry.historyDisplayContent, quote: entry.quote,
             attachmentPaths: entry.remoteImagePaths
                 + entry.remoteFilePaths,
-            toolCardID: entry.toolCard?.id
+            toolCardID: entry.toolCard?.id, isSteer: entry.isHistorySteer
         )
     }
 
@@ -433,13 +495,13 @@ enum SessionHistoryInserter {
         // 剥净正文（修复前落盘的带头/带块行就地回
         // 正，不再把整块载荷当原话渲染）；附件路径
         // 本地未持有时一并回填（与 heal 同口径）
-        let knownQuoteTexts = Set(entries.map(\.content))
+        let knownQuoteTexts = Set(entries.map(\.historyDisplayContent))
         for entry in entries
         where entry.role == "user" && entry.quote == nil
             && entry.sourceQuote == nil {
             let normalized = SessionHistoryImport
                 .normalizedUserContent(
-                    entry.content,
+                    entry.historyDisplayContent,
                     knownQuoteTexts: knownQuoteTexts
                 )
             if let quote = normalized.quote {
@@ -939,6 +1001,9 @@ final class SessionHistoryBackfiller {
                 SessionHistoryInserter.convergeStockDuplicates(
                     entries: localEntries, context: context
                 )
+                if localEntries.contains(where: { $0.isHistorySteer && $0.serverRowID == nil }) {
+                    SessionHistoryInserter.repairCachedSteers(in: thread, context: context)
+                }
             }
             thread.historyLoadedCount = thread.entries.count
             try? context.save()
@@ -1099,15 +1164,15 @@ final class SessionHistoryBackfiller {
         // 判定单点 Core HistoryMergePlanner，本处只执行
         let localFacts = thread.sortedEntries.map {
             HistoryMergePlanner.Local(
-                id: $0.id, role: $0.role, content: $0.content,
+                id: $0.id, role: $0.role, content: $0.historyDisplayContent,
                 serverRowID: $0.serverRowID,
-                submissionID: $0.clientMessageID)
+                submissionID: $0.clientMessageID, isSteer: $0.isHistorySteer)
         }
         let serverFacts = items.map {
             HistoryMergePlanner.Server(
                 role: $0.role, content: $0.content,
                 serverRowID: $0.serverRowID,
-                submissionID: $0.submissionID)
+                submissionID: $0.submissionID, isSteer: $0.isSteer)
         }
         let actions = HistoryMergePlanner.plan(
             local: localFacts, server: serverFacts)
@@ -1134,8 +1199,14 @@ final class SessionHistoryBackfiller {
                     healedCount += 1
                 }
                 let isUnverified = unverifiedStore.contains(existing.id)
+                if item.isSteer, existing.role == "user", existing.turnPartRole != "steer" {
+                    existing.turnPartRole = "steer"
+                    healedCount += 1
+                }
                 if item.role == existing.role,
                    (item.content.count > existing.content.count
+                    || item.isSteer
+                    || (item.role == "user" && existing.clientMessageID == nil)
                     || isClaim
                     || (isUnverified && item.content != existing.content)) {
                     if existing.content != item.content {

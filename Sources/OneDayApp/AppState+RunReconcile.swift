@@ -851,7 +851,7 @@ extension AppState {
             return receiptRowID
         }
         let localUsers = thread.entries.filter {
-            $0.role == "user"
+            $0.role == "user" && !$0.isHistorySteer
         }
         guard let position = localUsers.firstIndex(
             where: { $0.id == userEntry.id }
@@ -885,7 +885,7 @@ extension AppState {
         context: ModelContext
     ) {
         let localUsers = thread.entries
-            .filter { $0.role == "user" }
+            .filter { $0.role == "user" && !$0.isHistorySteer }
             .map {
                 (content: $0.content, createdAt: $0.createdAt,
                  filePaths: $0.remoteFilePaths,
@@ -905,6 +905,7 @@ extension AppState {
             for backfill in reconcile.pathBackfills {
                 guard let entry = thread.entries.first(where: {
                     $0.role == "user"
+                        && !$0.isHistorySteer
                         && $0.createdAt == backfill.createdAt
                         && SessionHistoryImport
                             .normalizedUserContent($0.content)

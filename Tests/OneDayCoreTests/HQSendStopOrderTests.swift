@@ -80,6 +80,24 @@ final class HQSendStopOrderTests: XCTestCase {
         ])
     }
 
+    func testTailClaimsSteerSeparatelyWhenAnswerWasAlreadyStreaming() {
+        let prompt = UUID(), steer = UUID(), answer = UUID()
+        let actions = HistoryMergePlanner.plan(local: [
+            .init(id: prompt, role: "user", content: "继续", serverRowID: nil, submissionID: nil),
+            .init(id: steer, role: "user", content: "继续", serverRowID: nil, submissionID: nil, isSteer: true),
+            .init(id: answer, role: "assistant", content: "答复", serverRowID: nil, submissionID: nil)
+        ], server: [
+            .init(role: "assistant", content: "答复", serverRowID: 42, submissionID: nil),
+            .init(role: "user", content: "继续", serverRowID: 43, submissionID: nil, isSteer: true),
+            .init(role: "user", content: "继续", serverRowID: 44, submissionID: nil, isSteer: true)
+        ])
+        XCTAssertEqual(actions, [
+            .claimByOrderedText(localID: answer, serverIndex: 0),
+            .claimByOrderedText(localID: steer, serverIndex: 1),
+            .insert(serverIndex: 2)
+        ])
+    }
+
     func testRepeatedSameTextKeepsCount() {
         let a = UUID()
         // 本地一条、服务端同文两条（真连发）：认领

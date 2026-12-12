@@ -101,15 +101,17 @@ public enum HistoryMergePlanner {
         public let content: String
         public let serverRowID: Int?
         public let submissionID: String?
+        public let isSteer: Bool
         public init(
             id: UUID, role: String, content: String,
-            serverRowID: Int?, submissionID: String?
+            serverRowID: Int?, submissionID: String?, isSteer: Bool = false
         ) {
             self.id = id
             self.role = role
             self.content = content
             self.serverRowID = serverRowID
             self.submissionID = submissionID
+            self.isSteer = isSteer
         }
     }
 
@@ -118,14 +120,16 @@ public enum HistoryMergePlanner {
         public let content: String
         public let serverRowID: Int?
         public let submissionID: String?
+        public let isSteer: Bool
         public init(
             role: String, content: String,
-            serverRowID: Int?, submissionID: String?
+            serverRowID: Int?, submissionID: String?, isSteer: Bool = false
         ) {
             self.role = role
             self.content = content
             self.serverRowID = serverRowID
             self.submissionID = submissionID
+            self.isSteer = isSteer
         }
     }
 
@@ -151,7 +155,9 @@ public enum HistoryMergePlanner {
         var actions: [Action] = []
         // 顺序兜底游标：认领位置单调前进（HQ
         // j>lastFreshIndex 同义），防后行认领前条
+        // 直播时补充在助手正文前，服务端可能在正文后才写入它。两类消息单独保序。
         var textCursor = 0
+        var steerCursor = 0
         for (index, item) in server.enumerated() {
             // ① 行号精确
             if let rowID = item.serverRowID,
@@ -168,6 +174,8 @@ public enum HistoryMergePlanner {
                !submissionID.isEmpty,
                let hit = local.first(where: {
                    $0.serverRowID == nil
+                       && $0.role == item.role
+                       && $0.isSteer == item.isSteer
                        && $0.submissionID == submissionID
                        && !claimedLocal.contains($0.id)
                }) {
@@ -178,18 +186,19 @@ public enum HistoryMergePlanner {
             }
             // ③ 顺序文本认领未钉（不看时刻）
             var claimed: Local?
-            var scan = textCursor
+            var scan = item.isSteer ? steerCursor : textCursor
             while scan < local.count {
                 let candidate = local[scan]
                 scan += 1
                 guard candidate.serverRowID == nil,
                       !claimedLocal.contains(candidate.id),
                       candidate.role == item.role,
+                      candidate.isSteer == item.isSteer,
                       flat(candidate.content) == flat(item.content),
                       !flat(item.content).isEmpty
                 else { continue }
                 claimed = candidate
-                textCursor = scan
+                if item.isSteer { steerCursor = scan } else { textCursor = scan }
                 break
             }
             if let claimed {

@@ -69,6 +69,7 @@ public enum SeedSyncState: String, Equatable, Sendable {
 /// 2026-11-24，P4-1）。
 public struct HistoryFingerprint: Hashable, Sendable {
     public let role: String
+    public let isSteer: Bool
     public let epochSeconds: Int
     public let content: String
     public let attachmentPaths: [String]
@@ -76,9 +77,10 @@ public struct HistoryFingerprint: Hashable, Sendable {
 
     public init(
         role: String, date: Date?, content: String,
-        attachmentPaths: [String], toolCardID: String?
+        attachmentPaths: [String], toolCardID: String?, isSteer: Bool = false
     ) {
         self.role = role
+        self.isSteer = isSteer
         // 无服务端时刻的条目以 0 记：这类条目回补重
         // 拉时同样无时刻、指纹仍可比；本地落盘时刻
         // 是插入时刻、与 0 不等——故无时刻条目在重
@@ -107,7 +109,7 @@ public enum SessionHistorySync {
     public static func fingerprint(
         role: String, date: Date?, content: String,
         quote: MessageQuote?,
-        attachmentPaths: [String], toolCardID: String?
+        attachmentPaths: [String], toolCardID: String?, isSteer: Bool = false
     ) -> HistoryFingerprint {
         HistoryFingerprint(
             role: role, date: date,
@@ -115,7 +117,7 @@ public enum SessionHistorySync {
                 userText: content, quote: quote
             ),
             attachmentPaths: attachmentPaths,
-            toolCardID: toolCardID
+            toolCardID: toolCardID, isSteer: isSteer
         )
     }
 
@@ -128,7 +130,7 @@ public enum SessionHistorySync {
             role: item.role, date: item.date,
             content: item.content, quote: item.quote,
             attachmentPaths: item.imagePaths + item.fileRefs,
-            toolCardID: item.toolCard?.id
+            toolCardID: item.toolCard?.id, isSteer: item.isSteer
         )
     }
 

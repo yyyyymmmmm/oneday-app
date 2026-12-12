@@ -6,6 +6,24 @@ import XCTest
 /// 内容可名时「未命名会话」；时间＋条数只作副信息；
 /// source 原始标识永不上屏。
 final class SessionDisplayTests: XCTestCase {
+    func testControlFramesNeverReplaceConversationAndActivityTitles() {
+        let clipped = "[OUT-OF-BAND USER MESSAG…"
+        let rows = [
+            SessionMessage(id: 1, role: "user", content: "内部指令", displayKind: "hidden"),
+            SessionMessage(id: 2, role: "user", content: "定时检查", displayKind: "scheduled_wake"),
+            SessionMessage(id: 3, role: "user", content: "只看今天", displayKind: "steer"),
+            SessionMessage(id: 4, role: "user", content: "查看连接")
+        ]
+        let first = ServerSession.firstUserMessage(in: rows)
+        XCTAssertEqual(first, "查看连接")
+        XCTAssertEqual(session(serverTitle: clipped).resolvedTitle(firstUserMessage: first), "查看连接")
+        XCTAssertEqual(ActivityRunTitle.displayTitle(rawTitle: clipped, summary: "摘要", firstUserText: first), "查看连接")
+        XCTAssertNil(ActivityRunSummary.make(finalAssistantText: nil, lastActivityDescription: clipped))
+        XCTAssertEqual(DrawerThreadTitle.resolve(localTitle: clipped, titleIsManual: true, serverTitle: nil), clipped)
+        XCTAssertNotEqual(DrawerThreadTitle.resolve(localTitle: clipped, titleIsManual: false, serverTitle: nil), clipped)
+        XCTAssertEqual(SessionTitleSanitizer.projectedSummary("请解释 " + clipped), "请解释 " + clipped)
+    }
+
     private var calendar: Calendar {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!

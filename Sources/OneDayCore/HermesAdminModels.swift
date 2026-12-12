@@ -741,7 +741,7 @@ extension ServerSession: Decodable {
 extension ServerSession {
     /// 标题：display_name 优先，其次来源＋时间，最后 id 前缀
     public var title: String {
-        if let displayName, !displayName.isEmpty { return displayName }
+        if let displayName = SessionTitleSanitizer.projectedSummary(displayName), !displayName.isEmpty { return displayName }
         if let source, !source.isEmpty { return "\(source) 会话" }
         return "会话 \(id.prefix(8))"
     }
@@ -1414,6 +1414,12 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, timestamp
+        case displayContent = "display_content"
+        case displayMetadata = "display_metadata"
+        case modelOnly = "model_only"
+        case apiContent = "api_content"
+        case text
+        case rowID = "row_id"
         case toolCalls = "tool_calls"
         case toolCallID = "tool_call_id"
         case toolName = "tool_name"
@@ -1435,9 +1441,33 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // 工具调用类消息的 content 可能为 null：整页解码不许被一条打死
-        id = try container.decodeIfPresent(Double.self, forKey: .id) ?? 0
-        role = try container.decodeIfPresent(String.self, forKey: .role) ?? "unknown"
-        content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+        id = try container.decodeIfPresent(Double.self, forKey: .id)
+            ?? (try? container.decode(Double.self, forKey: .rowID)) ?? 0
+        let rawRole = try container.decodeIfPresent(String.self, forKey: .role) ?? "unknown"
+        let phase = try? container.decode(String.self, forKey: .phase)
+        let kind = try container.decodeIfPresent(String.self, forKey: .displayKind)
+        let modelOnly = (try? container.decode(Bool.self, forKey: .modelOnly)) == true
+        let metadata = (try? container.decode([String: JSONValue].self, forKey: .displayMetadata)) ?? [:]
+        func text(_ key: CodingKeys) -> String? {
+            guard container.contains(key), (try? container.decodeNil(forKey: key)) != true else { return nil }
+            if let value = try? container.decode(String.self, forKey: key) { return value }
+            // 分块载荷只提取文本。工具结果、推理和图像二进制不能拼进用户正文。
+            let parts = (try? container.decode([JSONValue].self, forKey: key)) ?? []
+            return parts.compactMap { chunk -> String? in
+                if let value = chunk.stringValue { return value }
+                guard let object = chunk.objectValue, let type = object["type"]?.stringValue,
+                      ["text", "input_text", "output_text"].contains(type) else { return nil }
+                return object["text"]?.stringValue
+            }.joined(separator: "\n")
+        }
+        let projection = SessionHistoryImport.project(
+            role: rawRole, kind: phase == "analysis" || modelOnly ? "hidden" : kind,
+            content: text(.content) ?? text(.text) ?? "", displayContent: text(.displayContent),
+            apiContent: kind == "steer" ? text(.apiContent) : nil, metadata: metadata
+        )
+        role = projection.role
+        displayKind = projection.kind
+        content = projection.text
         timestamp = try container.decodeIfPresent(Double.self, forKey: .timestamp)
         toolCalls = try container.decodeIfPresent(
             [SessionToolCall].self, forKey: .toolCalls
@@ -1447,9 +1477,6 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         toolCallLabels = try container.decodeIfPresent(
             [String: [SessionToolCallLabel]].self, forKey: .toolCallLabels
         ) ?? [:]
-        let phase = try? container.decode(String.self, forKey: .phase)
-        let kind = try container.decodeIfPresent(String.self, forKey: .displayKind)
-        displayKind = phase == "analysis" ? "hidden" : kind
         // An explicitly empty public projection must not fall through to raw reasoning.
         if displayKind == "hidden" || container.contains(.displayReasoning) {
             reasoningContent = displayKind == "hidden" ? nil
@@ -1497,8 +1524,9 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         submissionID: String? = nil
     ) {
         self.id = id
-        self.role = role
-        self.content = content
+        let projection = SessionHistoryImport.project(role: role, kind: displayKind, content: content)
+        self.role = projection.role
+        self.content = projection.text
         self.timestamp = timestamp
         self.toolCalls = toolCalls
         self.toolCallID = toolCallID
@@ -1506,7 +1534,7 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         self.toolCallLabels = toolCallLabels
         self.reasoningContent = reasoningContent
         self.reasoning = reasoning
-        self.displayKind = displayKind
+        self.displayKind = projection.kind
         self.reactions = reactions
         self.options = options
         self.vaultRequest = vaultRequest

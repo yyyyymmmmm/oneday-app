@@ -2,6 +2,29 @@ import XCTest
 @testable import OneDayCore
 
 final class CanonicalChatCoreTests: XCTestCase {
+    func testLiveSteerEchoIsNotAssistantTextAndQuotedFramesRemainVisible() {
+        func parse(_ type: String, _ payload: [String: Any]) -> CanonicalLiveEvent? {
+            CanonicalEventParser.parse(["method": "event", "params": [
+                "type": type, "session_id": "runtime", "payload": payload
+            ]])
+        }
+        for part in ["[OUT-OF-", "BAND USER MESSAGE", "？说话", "[/OUT-OF-BAND USER MESSAGE]"] {
+            XCTAssertEqual(parse("message.delta", ["display_kind": "steer", "text": part])?.envelope?.event,
+                           .other(name: "message.delta"))
+            XCTAssertEqual(parse("message.delta", ["role": "assistant", "text": part])?.envelope?.event,
+                           .contentDelta(part))
+        }
+        XCTAssertEqual(parse("message.interim", ["role": "user", "text": "补充"])?.envelope?.event,
+                       .other(name: "message.interim"))
+        XCTAssertNil(parse("message.complete", ["display_kind": "steer", "text": "补充"])?.completeText)
+        XCTAssertEqual(parse("message.delta", ["display_metadata": ["model_only": true], "text": "内部输入"])?.envelope?.event,
+                       .other(name: "message.delta"))
+        XCTAssertNil(parse("message.complete", ["display_kind": "process_complete", "text": "进程输出"])?.completeText)
+        XCTAssertNil(CanonicalAdmission.parse(["status": "terminal", "result": [
+            "display_metadata": ["model_only": true], "final_response": "内部输出"
+        ]])?.resultText)
+    }
+
     func testNegativeTerminalSignalsWinOverGenericComplete() throws {
         let cases: [([String: Any], RunStatusKind)] = [
             (["status": "failed"], .failed), (["status": "interrupted"], .interrupted),

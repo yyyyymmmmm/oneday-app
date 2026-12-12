@@ -81,13 +81,7 @@ public enum SteerUnknownReconcile {
                 guard SessionHistoryImport.isSteerRow(message),
                       let date = message.date, date.timeIntervalSince1970 >= floor else { return false }
                 let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if content == needle || content == "[steer] " + needle { return true }
-                let closing = "[/OUT-OF-BAND USER MESSAGE]"
-                guard content.hasPrefix("[OUT-OF-BAND USER MESSAGE"),
-                      let openingEnd = content.firstIndex(of: "]"), content.hasSuffix(closing)
-                else { return false }
-                return content[content.index(after: openingEnd)...].dropLast(closing.count)
-                    .trimmingCharacters(in: .whitespacesAndNewlines) == needle
+                return content == needle || content == "[steer] " + needle
             }
             if matches.count == 1 { return .absorbed }
         }

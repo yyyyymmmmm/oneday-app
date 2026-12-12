@@ -821,7 +821,7 @@ public enum ActivityRunTitle {
         firstUserText: String?,
         locale: Locale = AppLocale.uiLocale
     ) -> String {
-        if let rawTitle {
+        if let rawTitle = SessionTitleSanitizer.projectedSummary(rawTitle) {
             let trimmed = rawTitle.trimmingCharacters(
                 in: .whitespacesAndNewlines
             )
@@ -829,7 +829,7 @@ public enum ActivityRunTitle {
                 return trimmed
             }
         }
-        if let firstUserText {
+        if let firstUserText = SessionTitleSanitizer.projectedSummary(firstUserText) {
             let trimmed = firstUserText.trimmingCharacters(
                 in: .whitespacesAndNewlines
             )
@@ -837,7 +837,7 @@ public enum ActivityRunTitle {
                 return ToolArguments.truncate(trimmed, limit: 40)
             }
         }
-        if let summary {
+        if let summary = SessionTitleSanitizer.projectedSummary(summary) {
             let trimmed = summary.trimmingCharacters(
                 in: .whitespacesAndNewlines
             )
@@ -866,7 +866,7 @@ public enum ActivityRunSummary {
                 )
             }
         }
-        if let lastActivityDescription {
+        if let lastActivityDescription = SessionTitleSanitizer.projectedSummary(lastActivityDescription) {
             let trimmed = lastActivityDescription
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {

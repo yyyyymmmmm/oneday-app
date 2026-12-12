@@ -174,7 +174,7 @@ struct ChatView: View {
     /// 速归本队列单点裁定（旧发布门＋词级 reveal
     /// 双门串联整件退役，跳尾窗/skip 随之删除）
 
-    @State private var didRepairHistoricalImageRows = false
+    @State private var didRepairHistoricalUserRows = false
     /// 聊天内核引擎（2 期）：泵/消费环/停止/恢复
     /// 唯一主人，AppState 持有、跨页面存活；本页
     /// 只读投影＋注入 Host 呈现叶子，不持有调度状态
@@ -2176,19 +2176,35 @@ struct ChatView: View {
             }
         }
         .task {
-            guard !didRepairHistoricalImageRows else { return }
+            guard !didRepairHistoricalUserRows else { return }
             await Task.yield()
-            let affected = FetchDescriptor<ChatEntry>(predicate: #Predicate {
+            let imageRows = FetchDescriptor<ChatEntry>(predicate: #Predicate {
                 $0.role == "user" && ($0.content.contains("[screenshot") || $0.content.contains("[image]"))
             })
-            guard let entries = try? modelContext.fetch(affected) else { return }
-            var repaired: Set<UUID> = []
-            for thread in entries.compactMap(\.thread) {
-                if repaired.insert(thread.id).inserted {
-                    SessionHistoryInserter.repairUserImageRows(in: thread, context: modelContext)
+            let steerRows = FetchDescriptor<ChatEntry>(predicate: #Predicate {
+                $0.turnPartRole == "steer" && $0.content.contains("[OUT-OF-BAND USER MESSAGE")
+            })
+            guard let imageEntries = try? modelContext.fetch(imageRows),
+                  let steerEntries = try? modelContext.fetch(steerRows) else { return }
+            let entries = imageEntries + steerEntries
+            var images: [UUID: ChatThread] = [:]
+            var steers: [UUID: ChatThread] = [:]
+            for entry in entries {
+                guard let thread = entry.thread else { continue }
+                if entry.turnPartRole == "steer" { steers[thread.id] = thread }
+                if entry.content.contains("[screenshot") || entry.content.contains("[image]") {
+                    images[thread.id] = thread
                 }
             }
-            didRepairHistoricalImageRows = true
+            for thread in steers.values {
+                if SessionHistoryInserter.repairCachedSteers(in: thread, context: modelContext) > 0 {
+                    try? modelContext.save()
+                }
+            }
+            for thread in images.values {
+                SessionHistoryInserter.repairUserImageRows(in: thread, context: modelContext)
+            }
+            didRepairHistoricalUserRows = true
         }
         .task(id: currentThreadID) {
             // 新建空白本地会话（尚无服务端会话 ID 且无任何条目）直接短路：
@@ -3574,7 +3590,8 @@ struct ChatView: View {
         }
 
         if entry.role == "user" {
-            guard !entry.content.isEmpty,
+            let body = entry.historyDisplayContent
+            guard !body.isEmpty,
                   entry.quote == nil,
                   entry.sourceQuote == nil,
                   (optimisticAttachments[entry.id] ?? entry.allImageDatas).isEmpty,
@@ -3586,11 +3603,11 @@ struct ChatView: View {
             else { return nil }
 
             let rawAttributed: NSAttributedString
-            if let prebuilt = entrySegmentProducts(entry)?[0] {
+            if body == entry.content, let prebuilt = entrySegmentProducts(entry)?[0] {
                 rawAttributed = prebuilt
             } else {
                 let para = InlineTextParagraph(
-                    runs: TextShaping.shapeRuns(InlineRunBuilder.plainRuns(entry.content))
+                    runs: TextShaping.shapeRuns(InlineRunBuilder.plainRuns(body))
                 )
                 rawAttributed = SelectableInlineText.build(
                     paragraphs: [para],
@@ -6599,7 +6616,8 @@ struct ChatView: View {
                             // 整行菜单挂载面之一
                             .modifier(messageMenu(for: entry))
                     }
-                    if !entry.content.isEmpty {
+                    let userBody = entry.historyDisplayContent
+                    if !userBody.isEmpty {
                         // 条 8（§14）：段落渲染前过断行整形
                         // （尾行孤字防护，TextShaping 纯函数）
                         // §152：正文改走 SelectableInline-
@@ -6625,7 +6643,7 @@ struct ChatView: View {
                                     InlineTextParagraph(
                                         runs: TextShaping.shapeRuns(
                                             InlineRunBuilder.plainRuns(
-                                                entry.content
+                                                userBody
                                             )
                                         )
                                     )

@@ -79,7 +79,7 @@ struct ServerSessionDetailView: View {
 
     private var detailTitle: String {
         guard let session else { return "会话信息" }
-        let firstUser = messages.first { $0.role == "user" }?.content
+        let firstUser = ServerSession.firstUserMessage(in: messages)
         return session.resolvedTitle(firstUserMessage: firstUser)
     }
 
@@ -203,7 +203,7 @@ struct ServerSessionDetailView: View {
         if let loaded = try? await appState.performAdmin({ client, config in
             try await client.sessionMessages(config: config, id: sessionID)
         }) {
-            messages = loaded.filter { !$0.content.isEmpty }
+            messages = SessionHistoryImport.visibleTranscript(loaded).filter { !$0.content.isEmpty }
         }
     }
 
