@@ -682,6 +682,22 @@ extension ChatView {
     /// 不齐按退避再续两轮，仍不齐就留在未同步态等
     /// 下个触发点（打开线程/发送/进页），不许无限
     /// 空转
+    /// 快照回读义务消费（内核4期）：义务会话对应
+    /// 本地线程标未同步并排回补；无本地线程的义务
+    /// 丢弃（名单只展示、点开导入时全量拉，不预建）
+    func handleSnapshotObligations() {
+        let ids = appState.consumePendingSnapshotSessionIDs()
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            guard let thread = threads.first(where: {
+                $0.serverSessionID == id
+            }) else { continue }
+            thread.historyUnsynced = true
+            scheduleHistoryBackfillIfNeeded(thread: thread)
+        }
+        try? modelContext.save()
+    }
+
     func scheduleHistoryBackfillIfNeeded(
         thread: ChatThread
     ) {
@@ -1330,6 +1346,7 @@ extension ChatView {
                 pageIDs: firstPage.map(\.id), currentOffset: 0
             )
             var walkStuck = walkDecision == .stuck
+                || walkDecision == .budgetExhausted
             var pagesSinceSave = 0
             while !historyComplete,
                   case .advance(let offset) = walkDecision {
@@ -1354,7 +1371,8 @@ extension ChatView {
                     pageIDs: page.map(\.id),
                     currentOffset: offset
                 )
-                if walkDecision == .stuck {
+                if walkDecision == .stuck
+                    || walkDecision == .budgetExhausted {
                     walkStuck = true
                     break
                 }

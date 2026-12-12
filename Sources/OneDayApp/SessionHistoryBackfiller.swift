@@ -889,8 +889,10 @@ final class SessionHistoryBackfiller {
                 offset = next
             case .exhausted:
                 walkExhausted = true
-            case .stuck:
-                break
+            case .stuck, .budgetExhausted:
+                // 预算耗尽：本页已落、余量下轮续拉，
+                // walkStuck 使收尾判 partial 不冒充齐
+                walkStuck = true
             }
             if walkExhausted { break }
         }

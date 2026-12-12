@@ -297,6 +297,20 @@ final class BasicsFixBatchTests: XCTestCase {
         )
     }
 
+    func testHistoryPageWalkBudgetExhausted() {
+        // 内核4期处理预算：单轮页数到顶终止，
+        // 不冒充拉齐（调用方标 partial 续拉）
+        var walk = HistoryPageWalk(
+            pageSize: 2, expectedTotal: 0, maxPages: 2)
+        XCTAssertEqual(
+            walk.accept(pageIDs: [1, 2], currentOffset: 0),
+            .advance(nextOffset: 2))
+        XCTAssertEqual(
+            walk.accept(pageIDs: [3, 4], currentOffset: 2),
+            .budgetExhausted)
+        XCTAssertEqual(walk.uniqueCount, 4)
+    }
+
     func testHistoryPageWalkExpectedTotalHardCap() {
         var walk = HistoryPageWalk(pageSize: 2, expectedTotal: 4)
         // 服务端每页造新 id：超过总数＋两页余量终止

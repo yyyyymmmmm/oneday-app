@@ -292,7 +292,7 @@ struct ReasoningEffortSheet: View {
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 } else {
-                    Text("不同模型可分别记住自己的推理档位，切换模型时自动生效。")
+                    Text("不同模型可分别记住本机已选的推理档位；同步成功后服务器已生效，未同步时标待生效。")
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
