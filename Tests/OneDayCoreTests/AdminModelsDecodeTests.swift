@@ -109,6 +109,41 @@ final class AdminModelsDecodeTests: XCTestCase {
         XCTAssertNotNil(session.startedDate)
     }
 
+    /// 2026-12-12 保数据：缺 sessions 字段/为 null/
+    /// 异形、坏行、空 id 一律判无效抛错，绝不当空
+    /// 名单；真空名单与裸数组照常解
+    func testSessionsPageStrictDecoding() throws {
+        for invalid in [
+            "{}",
+            "{\"total\": 0}",
+            "{\"sessions\": null, \"total\": 0}",
+            "{\"sessions\": \"nope\"}",
+            "{\"sessions\": [{\"source\": \"x\"}], \"total\": 1}",
+            "{\"sessions\": [{\"id\": \"\"}], \"total\": 1}",
+            "[{\"id\": \"ok\"}, {\"source\": \"x\"}]",
+            "{\"detail\": \"not found\"}",
+        ] {
+            XCTAssertThrowsError(
+                try decoder.decode(
+                    SessionsPage.self, from: Data(invalid.utf8)
+                ),
+                "应判无效：\(invalid)"
+            )
+        }
+        let empty = try decoder.decode(
+            SessionsPage.self,
+            from: Data("{\"sessions\": [], \"total\": 0}".utf8)
+        )
+        XCTAssertTrue(empty.sessions.isEmpty)
+        XCTAssertEqual(empty.total, 0)
+        let bare = try decoder.decode(
+            SessionsPage.self,
+            from: Data("[{\"id\": \"a\"}, {\"id\": \"b\"}]".utf8)
+        )
+        XCTAssertEqual(bare.sessions.map(\.id), ["a", "b"])
+        XCTAssertEqual(bare.total, 2)
+    }
+
     func testCronRunsWrapper() throws {
         let json = """
         {"runs": [{"id": "run-1", "source": "cron", "started_at": 1762000000000,

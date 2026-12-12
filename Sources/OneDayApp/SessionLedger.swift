@@ -425,11 +425,17 @@ final class SessionLedger {
     /// （旧 AllConversationsStore.mainFallback 收编）
     private(set) var mainFallback: ServerSession?
     /// 最近一轮全量刷新的存活集＋完整性（refresh 内
-    /// 以未过滤两段构造；不完整时 completeness 带原
-    /// 因、ids 只作留痕呈现、不许喂删除判定）
+    /// 以未过滤两段构造）。2026-12-12 保数据定版：
+    /// 存活集只许决定缺失是否标待核验，任何完整性
+    /// 都不许喂删除判定——刷新只更新展示
     private(set) var liveSessionIDs: Set<String> = []
     private(set) var liveCompleteness: LedgerCompleteness =
         .incomplete(reason: "尚未拉取")
+    /// 待核验集：最近一轮完整名单里缺席的本地绑定
+    /// 会话 id（名单不完整时为空集、核验列回
+    /// unknown）。只作标记与留痕，本地线程/草稿/
+    /// 待发/历史原样保留
+    private(set) var unverifiedMissingSessionIDs: Set<String> = []
     /// 可见段刷新在飞标记（多路触发合并成一轮）
     private var isRefreshingVisible = false
     /// 可见段新鲜度门（§370，缓存 C3）：名单类标准
@@ -528,7 +534,7 @@ final class SessionLedger {
         )
     }
 
-    /// 服务端真源对账：主线会话 id 已不在 `/api/sessions` → 清绑定，交给恢复链重认领
+    /// 清主线绑定（仅测试夹具污染等身份无效形态）：交给恢复链重认领。名单缺失不许走本口——缺失只标待核验
     func clearDeadMainBinding(userVisibleReason: String? = nil) {
         mainServerSessionID = nil
         mainServerConfirmed = false
@@ -552,13 +558,6 @@ final class SessionLedger {
                 "服务端已无此主线会话，正在按服务器数据重新认领"
             )
         }
-    }
-
-    /// 主线本地线程被对账物理删除时清掉钦定 thread id
-    func clearMainThreadID() {
-        mainThreadID = nil
-        identityStore.set(nil, forKey: IdentityKey.mainThreadID)
-        defaults?.removeObject(forKey: Key.mainThreadID)
     }
 
     func confirmMainServer() {
@@ -983,31 +982,6 @@ final class SessionLedger {
         clearFailedSessionArchive(sessionID)
     }
 
-    /// 对账后摘掉指向已删除本地线程的点子/目标/动态讨论绑定
-    func pruneThreadBindings(keeping threadIDs: Set<UUID>) {
-        let keep = Set(threadIDs.map(\.uuidString))
-        let ideas = ideaThreadIDs.filter { keep.contains($0.value) }
-        let goals = goalThreadIDs.filter { keep.contains($0.value) }
-        let handoffs = assistantTaskThreads.filter { keep.contains($0.key) }
-        let discusses = feedDiscussPostIDs.filter { keep.contains($0.key) }
-        if ideas.count != ideaThreadIDs.count {
-            ideaThreadIDs = ideas
-            persist(ideaThreadIDs, Key.ideaThreadIDs)
-        }
-        if goals.count != goalThreadIDs.count {
-            goalThreadIDs = goals
-            persist(goalThreadIDs, Key.goalThreadIDs)
-        }
-        if handoffs.count != assistantTaskThreads.count {
-            assistantTaskThreads = handoffs
-            persist(assistantTaskThreads, Key.assistantTaskThreads)
-        }
-        if discusses.count != feedDiscussPostIDs.count {
-            feedDiscussPostIDs = discusses
-            persist(feedDiscussPostIDs, Key.feedDiscussPostIDs)
-        }
-    }
-
     // MARK: - 关联表（第 90 条收尾：持有迁入，同键）
 
     /// 点子→旁聊关联（0.48.0，§122）：采纳时建的旁聊
@@ -1121,12 +1095,14 @@ final class SessionLedger {
                 archivedKeys: archivedKeys,
                 pendingDeletionIDs: deletions.queue.sessionIDs,
                 firstUserMessages: appState.sessionTitles
-                    .firstUserMessages
+                    .firstUserMessages,
+                verifiedLiveSessionIDs: liveCompleteness.isComplete
+                    ? liveSessionIDs : nil
             )
         )
     }
 
-    /// 存活集＋完整性（B-1 闸的接口级形态）
+    /// 存活集＋完整性（只供待核验标记与留痕）
     func liveSet() -> (ids: Set<String>,
                        completeness: LedgerCompleteness) {
         (liveSessionIDs, liveCompleteness)
@@ -1176,47 +1152,42 @@ final class SessionLedger {
 
     // MARK: - 同步（唯一拉取者）
 
-    /// 登录 / 冷启后对账入口（大厂：服务端是唯一真源）：
-    /// 拉齐 `/api/sessions` → 清本机一切对不上的会话缓存，
-    /// 并在确有幽灵时作废依赖服务端的内存店（目标/定时/中枢等）。
+    /// 登录 / 冷启后名单刷新入口（2026-12-12 保数
+    /// 据定版）：拉齐 `/api/sessions` 只更新展示，
+    /// 完整名单里缺失的本地绑定标待核验——不删本
+    /// 地线程/草稿/待发/历史，不清主线绑定，不作
+    /// 废任何内存店。旧「服务端真源对账清幽灵＋连
+    /// 带清缓存」整层删除
     func reconcileAfterConnect(
         appState: AppState,
         modelContext: ModelContext
     ) async {
         guard !appState.isDemo, appState.phase == .connected else { return }
         let generation = appState.accountGeneration
-        let threadsBefore = (try? modelContext.fetch(
+        let threads = (try? modelContext.fetch(
             FetchDescriptor<ChatThread>()
         )) ?? []
         do {
-            let purged = try await refresh(
+            let unverified = try await refresh(
                 appState: appState,
-                localThreads: threadsBefore,
+                localThreads: threads,
                 modelContext: modelContext
             )
             guard generation == appState.accountGeneration else { return }
-            let threadsAfter = (try? modelContext.fetch(
-                FetchDescriptor<ChatThread>()
-            )) ?? []
-            if case .complete = liveCompleteness {
-                appState.invalidateCachesAfterServerTruthReconcile(
-                    didPurgeLocalSessions: !purged.isEmpty,
-                    survivingThreadIDs: Set(threadsAfter.map(\.id))
-                )
-            }
             ChatDiagTrace.record(
-                "登录后全量对账完成 before=\(threadsBefore.count) after=\(threadsAfter.count) purged=\(purged.count) live=\(liveSessionIDs.count)"
+                "登录后名单刷新完成 threads=\(threads.count) unverified=\(unverified.count) live=\(liveSessionIDs.count)"
             )
         } catch {
             let detail = (error as? HermesError)?.diagnosticDetail
                 ?? error.localizedDescription
-            ChatDiagTrace.record("登录后全量对账失败：\(detail)")
+            ChatDiagTrace.record("登录后名单刷新失败：\(detail)")
         }
     }
 
     /// 全量刷新（管理页 load 的收编）：两段拉全→合
-    /// 并落位→完整时对账回收（B-1 闸：任一段不完整
-    /// 跳过对账并留痕，宁可不清、不可误清）→主线兜
+    /// 并落位→完整时把缺失标待核验（2026-12-12 保
+    /// 数据定版：只更新展示，永不删本地线程/草稿/
+    /// 待发/历史；任一段不完整则不下缺失结论）→主线兜
     /// 底单查→标题回落素材。§233 归档缓存回写已退
     /// 役（包二）：归档态直接读记录归档列（过回写
     /// 闸的绑定以服务端段为准、余者以本地键为准，
@@ -1224,7 +1195,7 @@ final class SessionLedger {
     /// 向改写本地键。时序与旧 AllConversationsStore
     /// .load 逐拍一致：可见段拉成即落位（不被归档
     /// 段失败连坐）；任一段 throw 由调用方转人话错误。
-    /// 返回本轮对账清掉的会话 id（名单不完整时为空）。
+    /// 返回本轮标待核验的会话 id（名单不完整时为空）。
     @discardableResult
     func refresh(
         appState: AppState, localThreads: [ChatThread],
@@ -1237,9 +1208,9 @@ final class SessionLedger {
         guard generation == appState.accountGeneration else { throw CancellationError() }
         let visible = visibleFetch.sessions
         // §232：待删集不进展示与目录（服务端此刻仍
-        // 有其行，不过滤会被重拉带回）；对账存活集
-        // 用未过滤全集（待删会话在服务端尚存活，其
-        // 墓碑线程不许被对账误清）
+        // 有其行，不过滤会被重拉带回）；存活集用未
+        // 过滤全集（待删会话在服务端尚存活，不标待
+        // 核验）
         let pendingDeletions = deletions.queue.sessionIDs
         visibleSessions = visible.filter {
             !pendingDeletions.contains($0.id)
@@ -1247,8 +1218,7 @@ final class SessionLedger {
         hasLoaded = true
         // §370：可见段已按现值落位——新鲜度同拍落账
         // （代次未变才落，横跨写事件不冒充新鲜）；此
-        // 后归档段/对账若摘行失效，保守作废、下次读
-        // 触发真拉
+        // 后归档段若摘行失效，保守作废、下次读触发真拉
         if epochAtStart == listFreshnessEpoch {
             listFreshness.stamp(
                 configKey: appState.config?.baseString,
@@ -1262,17 +1232,25 @@ final class SessionLedger {
         archivedSessions = archived.filter {
             !pendingDeletions.contains($0.id)
         }
-        var purged: [String] = []
-        // §223 名单对账＋B-1 防护闸（2026-11-14）
+        var unverified: [String] = []
         if visibleFetch.isComplete && archivedFetch.isComplete {
             liveSessionIDs = Set(visible.map(\.id))
                 .union(archived.map(\.id))
             liveCompleteness = .complete
-            purged = DeletedSessionCloseout.reconcileLocalThreads(
-                threads: localThreads,
-                liveSessionIDs: liveSessionIDs,
-                appState: appState, modelContext: modelContext
-            )
+            unverifiedMissingSessionIDs =
+                SessionLedgerMerge.unverifiedMissingIDs(
+                    localThreads: localThreads.map(
+                        LedgerLocalThread.init
+                    ),
+                    verifiedLiveSessionIDs: liveSessionIDs,
+                    pendingDeletionIDs: pendingDeletions
+                )
+            unverified = Array(unverifiedMissingSessionIDs)
+            if !unverified.isEmpty {
+                ChatDiagTrace.record(
+                    "名单刷新：\(unverified.count) 条本地绑定不在完整名单内，标待核验、本地数据不动"
+                )
+            }
         } else {
             liveCompleteness = .incomplete(
                 reason: "可见段："
@@ -1282,15 +1260,16 @@ final class SessionLedger {
                     + (archivedFetch.incompleteReason?
                         .traceLabel ?? "完整")
             )
+            unverifiedMissingSessionIDs = []
             ChatDiagTrace.record(
-                "全部对话名单对账跳过：名单不完整"
+                "全部对话名单不完整"
                     + "（可见段："
                     + (visibleFetch.incompleteReason?
                         .traceLabel ?? "完整")
                     + "；归档段："
                     + (archivedFetch.incompleteReason?
                         .traceLabel ?? "完整")
-                    + "），本地线程本轮不动"
+                    + "），不下缺失结论、本地线程不动"
             )
         }
         if let mainID = mainServerSessionID,
@@ -1320,15 +1299,14 @@ final class SessionLedger {
             appState: appState, localThreads: localThreads,
             modelContext: modelContext
         )
-        return purged
+        return unverified
     }
 
     /// 可见段刷新（抽屉/频道页触发点的收编）：旧抽
     /// 屉 loadDrawerData 每开必拉第一页喂 source/标
     /// 题映射；本路改拉可见段全量落账本（现存规模
     /// 下与一页同价），source/标题改读记录列。只喂
-    /// 显示、不驱动任何删除——名单不完整也照常落
-    /// 位（防护闸只拦以名单为存活集的删除/回收）。
+    /// 显示、不驱动任何删除——名单不完整也照常落位。
     /// 标题回落素材补拉同在本路（包二：名单面的标
     /// 题补拉只许在账本内发生）。返回是否拉到名单
     /// （频道页据此呈现失败态）
@@ -1456,8 +1434,8 @@ final class SessionLedger {
 
     /// 单条落定收口（转发 §223 共享收口实现）：服
     /// 务端删除已回查落定后清侧账＋账本摘行＋删绑
-    /// 定线程。删除引擎的落定段与名单对账都经账本
-    /// 内部路径至此，外部面不许再直调收口件
+    /// 定线程。删除引擎的落定段经账本内部路径至
+    /// 此，外部面不许再直调收口件
     func closeoutDeletedSession(
         sessionID: String, appState: AppState,
         threads: [ChatThread], modelContext: ModelContext
@@ -1574,6 +1552,7 @@ final class SessionLedger {
         mainFallback = nil
         liveSessionIDs = []
         liveCompleteness = .incomplete(reason: "尚未拉取")
+        unverifiedMissingSessionIDs = []
         invalidateListFreshness()
 
         mainThreadID = nil
@@ -1661,9 +1640,8 @@ final class SessionLedger {
     /// 上限 10 页（防服务端分页异常时无界拉取）——
     /// 本函数是全 App 唯一实现，两处不许再各抄一份。
     /// B-1 防护（2026-11-14）：旧形态 append 累加、
-    /// 无去重、无对账、上限处静默截断，下游对账以
-    /// 此名单为存活集清本地线程——截断/漏行会被误
-    /// 判「服务端已删」造成数据丢失。本形态：装配
+    /// 无去重、无对账、上限处静默截断，截断/漏行
+    /// 会被误判「服务端已删」。本形态：装配
     /// 时去重（保首现序）、全程对账，任一不完整信
     /// 号（上限走满/总数对不上或漂移/出现重行）即
     /// 在结果上打标并留痕，删除向消费点据标跳过
@@ -1683,7 +1661,7 @@ final class SessionLedger {
             ChatDiagTrace.record(
                 "会话名单不完整（archived=\(archived)）："
                     + reason.traceLabel
-                    + "——以名单为存活集的删除/回收本轮跳过"
+                    + "——不下缺失结论，用户清理面本轮跳过"
             )
         }
         return result

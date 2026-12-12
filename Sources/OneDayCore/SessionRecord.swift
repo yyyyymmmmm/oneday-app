@@ -68,9 +68,12 @@ public enum LedgerLinkPhase: Sendable, Equatable {
 }
 
 /// 名单完整性列（B-1 防护的接口级形态）：存活集只
-/// 许连完整性一并交出——complete 才可用于对账删除
-/// 判定，incomplete 只可留痕/呈现，消费方拿不到
-/// 「裸 ids」去做删除判定
+/// 许连完整性一并交出。2026-12-12 保数据定版：名
+/// 单刷新只更新展示，complete 也只许把缺失标待核
+/// 验（LedgerServerPresence.unverifiedMissing），
+/// 任何完整性都不许驱动删除本地线程/草稿/待发/
+/// 历史——删除只走用户确认的删除管线与点开 404
+/// 的既成事实收口
 public enum LedgerCompleteness: Sendable, Equatable {
     case complete
     case incomplete(reason: String)
@@ -79,6 +82,22 @@ public enum LedgerCompleteness: Sendable, Equatable {
         if case .complete = self { return true }
         return false
     }
+}
+
+/// 服务端在册核验列（2026-12-12 保数据定版）：刷
+/// 新名单后本地绑定会话的核验状态，只作呈现与待
+/// 核验标记，永不驱动删除
+public enum LedgerServerPresence: Sendable, Equatable {
+    /// 在服务端名单里（或待删队列在册、服务端尚存）
+    case present
+    /// 两段名单完整拉全仍不在册：标待核验，本地
+    /// 线程/草稿/待发/历史原样保留，等用户处置或
+    /// 后续核验（单查/点开）定性
+    case unverifiedMissing
+    /// 纯本地（无服务端绑定或合并桶）：无可核验
+    case localOnly
+    /// 名单未拉全/未完整：不在册不构成任何结论
+    case unknown
 }
 
 /// 记录所在的服务端名单段（合并输入口径）：管理页
@@ -132,6 +151,9 @@ public struct SessionRecord: Sendable, Identifiable {
     /// 本地线程输入序（抽屉本地行保 @Query 序用；
     /// 无本地线程为 nil）
     public var localIndex: Int?
+    /// 服务端在册核验列（待核验标记，见
+    /// LedgerServerPresence）
+    public var serverPresence: LedgerServerPresence
 
     public init(
         ledgerID: String, localThreadID: UUID?,
@@ -141,7 +163,8 @@ public struct SessionRecord: Sendable, Identifiable {
         isPendingDeletion: Bool, source: String?,
         activityAt: Date?, linkPhase: LedgerLinkPhase,
         session: ServerSession?, segment: LedgerSegment,
-        segmentIndex: Int, localIndex: Int?
+        segmentIndex: Int, localIndex: Int?,
+        serverPresence: LedgerServerPresence = .unknown
     ) {
         self.ledgerID = ledgerID
         self.localThreadID = localThreadID
@@ -159,6 +182,7 @@ public struct SessionRecord: Sendable, Identifiable {
         self.segment = segment
         self.segmentIndex = segmentIndex
         self.localIndex = localIndex
+        self.serverPresence = serverPresence
     }
 }
 
@@ -175,19 +199,25 @@ public enum SessionLedgerMerge {
         public var archivedKeys: Set<String>
         public var pendingDeletionIDs: Set<String>
         public var firstUserMessages: [String: String]
+        /// 已核验存活集：仅当最近一轮两段名单完整拉
+        /// 全时由账本传入（未完整/未拉全为 nil）——
+        /// 只决定缺失是否标待核验，不驱动任何删除
+        public var verifiedLiveSessionIDs: Set<String>?
 
         public init(
             mainThreadID: UUID?,
             mainServerSessionID: String?,
             archivedKeys: Set<String>,
             pendingDeletionIDs: Set<String>,
-            firstUserMessages: [String: String]
+            firstUserMessages: [String: String],
+            verifiedLiveSessionIDs: Set<String>? = nil
         ) {
             self.mainThreadID = mainThreadID
             self.mainServerSessionID = mainServerSessionID
             self.archivedKeys = archivedKeys
             self.pendingDeletionIDs = pendingDeletionIDs
             self.firstUserMessages = firstUserMessages
+            self.verifiedLiveSessionIDs = verifiedLiveSessionIDs
         }
     }
 
@@ -406,6 +436,27 @@ public enum SessionLedgerMerge {
         } else {
             linkPhase = .unlinked
         }
+        // 核验列：名单里有行＝在册；无绑定/合并桶＝
+        // 纯本地；待删在册＝服务端尚存；名单完整仍
+        // 缺席＝待核验（只标记、不删）；名单未完整
+        // 缺席不下结论
+        let serverPresence: LedgerServerPresence
+        if session != nil {
+            serverPresence = .present
+        } else if let sessionID = thread.serverSessionID,
+                  !sessionID.isEmpty,
+                  !SideChatLink.isMergeBucket(sessionID) {
+            if inputs.pendingDeletionIDs.contains(sessionID) {
+                serverPresence = .present
+            } else if let verified = inputs.verifiedLiveSessionIDs {
+                serverPresence = verified.contains(sessionID)
+                    ? .present : .unverifiedMissing
+            } else {
+                serverPresence = .unknown
+            }
+        } else {
+            serverPresence = .localOnly
+        }
         return SessionRecord(
             ledgerID: "local:\(thread.id.uuidString)",
             localThreadID: thread.id,
@@ -419,8 +470,31 @@ public enum SessionLedgerMerge {
             session: session,
             segment: server?.segment ?? .none,
             segmentIndex: server?.index ?? 0,
-            localIndex: localIndex
+            localIndex: localIndex,
+            serverPresence: serverPresence
         )
+    }
+
+    /// 待核验集（账本刷新落账用，与记录核验列同
+    /// 口径单源）：完整名单里缺席的本地绑定会话 id
+    /// ——无绑定草稿/合并桶/待删在册不入集。只作标
+    /// 记与留痕，调用方不许据此删任何本地数据
+    public static func unverifiedMissingIDs(
+        localThreads: [LedgerLocalThread],
+        verifiedLiveSessionIDs: Set<String>,
+        pendingDeletionIDs: Set<String>
+    ) -> Set<String> {
+        var missing = Set<String>()
+        for thread in localThreads {
+            guard let sessionID = thread.serverSessionID,
+                  !sessionID.isEmpty,
+                  !SideChatLink.isMergeBucket(sessionID),
+                  !pendingDeletionIDs.contains(sessionID),
+                  !verifiedLiveSessionIDs.contains(sessionID)
+            else { continue }
+            missing.insert(sessionID)
+        }
+        return missing
     }
 
     private static func serverRecord(
@@ -455,7 +529,8 @@ public enum SessionLedgerMerge {
             activityAt: session.endedDate ?? session.startedDate,
             linkPhase: .unlinked,
             session: session, segment: segment,
-            segmentIndex: index, localIndex: nil
+            segmentIndex: index, localIndex: nil,
+            serverPresence: .present
         )
     }
 }

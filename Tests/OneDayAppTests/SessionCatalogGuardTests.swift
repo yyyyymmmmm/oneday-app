@@ -14,11 +14,11 @@ import UIKit
 /// ①fetchAll 完整性判定——截断（报总数/不报总数
 ///   两形态）、重复页、总数漂移各自打标，完整名
 ///   单不误标；装配去重保首现序；
-/// ②下游闸——名单不完整时 AllConversationsStore
-///   .load 跳过对账回收（存活集外的绑定线程不动、
-///   名单展示照常落位）；
-/// ③对照——名单完整时对账照常执行（闸不是把对
-///   账整体关掉）。
+/// ②名单不完整时 AllConversationsStore.load 不下
+///   缺失结论（绑定线程不动、名单展示照常落位）；
+/// ③名单完整时也只标待核验——2026-12-12 保数据
+///   定版：刷新永不删本地线程（含无绑定旁聊），
+///   缺失进 unverifiedMissingSessionIDs＋记录核验列。
 /// 服务端页由脚本客户端按 (archived, offset) 定
 /// 页，不走真网络。
 @MainActor
@@ -228,12 +228,11 @@ final class SessionCatalogGuardTests: XCTestCase {
         )
     }
 
-    // MARK: - ② 下游闸：名单不完整→对账跳过、线程不动
+    // MARK: - ② 名单不完整→不下缺失结论、线程不动
 
     /// 可见段总数漂移（不完整）、归档段完整为空：
-    /// 存活集外的自有绑定线程本该被对账清掉，闸在
-    /// 时必须原样保留；名单展示照常落位（闸只拦删
-    /// 除向动作、不拦读面）
+    /// 存活集外的自有绑定线程原样保留且不标待核
+    /// 验；名单展示照常落位
     func testLoadSkipsReconcileWhenListIncomplete() async throws {
         let appState = makeAppState(pages: [
             "exclude|0": makePage(ids: ids(1...100), total: 120),
@@ -253,12 +252,21 @@ final class SessionCatalogGuardTests: XCTestCase {
         )
         XCTAssertTrue(try threadExists(victim.id))
         XCTAssertEqual(appState.sessionLedger.visibleSessions.count, 120)
+        XCTAssertTrue(
+            appState.sessionLedger.unverifiedMissingSessionIDs.isEmpty
+        )
         XCTAssertNil(store.loadError)
     }
 
-    // MARK: - ③ 对照：名单完整→对账照常、残留照清
+    // MARK: - ③ 名单完整→只标待核验、本地全保留
 
-    func testLoadReconcilesWhenListsComplete() async throws {
+    /// 场景复现（2026-12-12 保数据）：两段名单完整
+    /// 且只有一条存活会话，本地另有名单外绑定旁聊
+    /// 与无绑定旁聊——旧形态两者都被物理删；新形
+    /// 态全保留，绑定缺失标待核验、无绑定记纯本地
+    func testLoadKeepsLocalThreadsAndMarksUnverifiedWhenListsComplete()
+        async throws
+    {
         let appState = makeAppState(pages: [
             "exclude|0": makePage(ids: ["s-live"], total: 1),
             "only|0": makePage(ids: [], total: 0),
@@ -266,6 +274,7 @@ final class SessionCatalogGuardTests: XCTestCase {
         let victim = try makeThread(
             sessionID: "oneday-side-guard-victim"
         )
+        let unbound = try makeThread(sessionID: nil)
         let live = try makeThread(sessionID: "s-live")
         let store = AllConversationsStore()
         await store.load(
@@ -275,8 +284,32 @@ final class SessionCatalogGuardTests: XCTestCase {
             ),
             modelContext: context
         )
-        XCTAssertFalse(try threadExists(victim.id))
+        XCTAssertNil(store.loadError)
+        XCTAssertTrue(try threadExists(victim.id))
+        XCTAssertTrue(try threadExists(unbound.id))
         XCTAssertTrue(try threadExists(live.id))
+        XCTAssertEqual(
+            appState.sessionLedger.unverifiedMissingSessionIDs,
+            ["oneday-side-guard-victim"]
+        )
+        let records = appState.sessionLedger.records(
+            appState: appState,
+            localThreads: try context.fetch(
+                FetchDescriptor<ChatThread>()
+            )
+        )
+        let byThread = Dictionary(
+            uniqueKeysWithValues: records.compactMap { record in
+                record.localThreadID.map { ($0, record) }
+            }
+        )
+        XCTAssertEqual(
+            byThread[victim.id]?.serverPresence, .unverifiedMissing
+        )
+        XCTAssertEqual(
+            byThread[unbound.id]?.serverPresence, .localOnly
+        )
+        XCTAssertEqual(byThread[live.id]?.serverPresence, .present)
     }
 
     // MARK: - ④ 端到端钉链（B-1 销账决胜例，筹备稿 §4.4-3）
@@ -286,12 +319,12 @@ final class SessionCatalogGuardTests: XCTestCase {
     /// total=1001，10 页上限只拉到前 1000 条；自有旁
     /// 聊线程绑第 1001 条（尾部 id）——旧形态名单静
     /// 默截断、对账以残缺名单为存活集，线程被物理删
-    /// ＋侧账 purge；防护后必须整件不动（线程在、标
+    /// ＋侧账 purge；新形态必须整件不动（线程在、标
     /// 题覆盖在）。
     /// 段二（offset 位移重页）：第 2 页含第 1 页尾行
     /// （重行指纹），一条自有旁聊被位移挤出名单——
-    /// 装配必须去重（展示名单 149 条无重行）、对账必
-    /// 须跳过（被挤出的线程不动）。
+    /// 装配必须去重（展示名单 149 条无重行）、不下
+    /// 缺失结论（被挤出的线程不动）。
     /// 本例在 .47 旧代码上两段皆红（线程删＋侧账清
     /// ＋名单带重行），防护入线后必绿
     func testLoadEndToEndTruncationAndShiftedPageKeepLocalThreads()

@@ -165,30 +165,78 @@ struct FileIconBox: View {
 
 /// 上传执行体（0.36.31 抽单源）：选件/相册两路共用
 /// 同一条链——上限拦截→（可选）确保目标目录→同名预
-/// 检（命中回 needsOverwrite 待宿主确认）→POST→回读
-/// 对账（同名条目 size 与本地字节一致才算落定）。
+/// 检→POST→回读对账（同名条目 size 与本地字节一致
+/// 才算落定）。
+/// 2026-12-12 保数据定版：默认不覆盖。预检命中同名
+/// 回 needsOverwrite 待宿主确认；预检失败停下明示、
+/// 不当无同名继续传（旧形态预检失败直传
+/// overwrite:true 可跳过确认覆盖）；直传恒
+/// overwrite=false，服务端报同名冲突同样转确认，
+/// 只有用户确认后的续传才 overwrite=true。
 /// 旧 FileUploadControl（控件自带按钮与确认框）退
 /// 役：上传入口按规格 §4.2/§七收进各页 ••• 菜单，
 /// 控件形态不再适配宿主。
 enum FileUploadPerformer {
-    enum Outcome {
+    enum Outcome: Equatable {
         case finished(message: String, confirmed: Bool)
         case needsOverwrite(name: String, data: Data)
     }
 
-    static func fetchListing(
-        appState: AppState, path: String
-    ) async throws -> FilesListing {
-        try await appState.performAdmin { client, config in
-            try await client.files(config: config, path: path)
-        }
+    /// 服务端三动作（注入缝：生产走 performAdmin，
+    /// 单测以脚本动作直驱状态机、钉 overwrite 实参）
+    struct Operations {
+        var listing: (String) async throws -> FilesListing
+        var makeDirectory: (String) async throws -> Void
+        var upload: (_ path: String, _ dataURL: String,
+                     _ overwrite: Bool) async throws -> Void
     }
 
-    /// 备料段：上限→保目录→同名预检；可直传则继续走
-    /// upload(...)，同名则回 needsOverwrite 由宿主弹
-    /// 确认后续传
+    private static func operations(
+        appState: AppState
+    ) -> Operations {
+        Operations(
+            listing: { path in
+                try await appState.performAdmin { client, config in
+                    try await client.files(
+                        config: config, path: path
+                    )
+                }
+            },
+            makeDirectory: { path in
+                try await appState.performAdmin { client, config in
+                    try await client.makeDirectory(
+                        config: config, path: path
+                    )
+                }
+            },
+            upload: { path, dataURL, overwrite in
+                try await appState.performAdmin { client, config in
+                    try await client.uploadFile(
+                        config: config, path: path,
+                        dataURL: dataURL, overwrite: overwrite
+                    )
+                }
+            }
+        )
+    }
+
+    /// 备料段：上限→保目录→同名预检；无同名以
+    /// overwrite=false 直传，同名回 needsOverwrite
+    /// 由宿主弹确认后续传，预检/保目录失败停下明示
     static func prepare(
         appState: AppState, name: String, data: Data,
+        targetDirectory: String, ensureDirectory: Bool
+    ) async -> Outcome {
+        await prepare(
+            operations: operations(appState: appState),
+            name: name, data: data,
+            targetDirectory: targetDirectory,
+            ensureDirectory: ensureDirectory
+        )
+    }
+
+    static func prepare(
+        operations: Operations, name: String, data: Data,
         targetDirectory: String, ensureDirectory: Bool
     ) async -> Outcome {
         guard FileBrowserLogic.isUploadSizeAllowed(
@@ -199,33 +247,75 @@ enum FileUploadPerformer {
                 confirmed: false
             )
         }
-        if ensureDirectory,
-           (try? await fetchListing(
-               appState: appState, path: targetDirectory
-           )) == nil {
-            try? await appState.performAdmin { client, config in
-                try await client.makeDirectory(
-                    config: config, path: targetDirectory
-                )
+        if ensureDirectory {
+            do {
+                _ = try await operations.listing(targetDirectory)
+            } catch {
+                do {
+                    try await operations.makeDirectory(
+                        targetDirectory
+                    )
+                } catch {
+                    await MainActor.run { Haptics.error() }
+                    return .finished(
+                        message: "目标文件夹没准备好，这次没上传「\(name)」。请稍后再试。",
+                        confirmed: false
+                    )
+                }
             }
         }
-        if let listing = try? await fetchListing(
-               appState: appState, path: targetDirectory
-           ),
-           listing.entries.contains(
-               where: { !$0.isDirectory && $0.name == name }
-           ) {
-            return .needsOverwrite(name: name, data: data)
+        let listing: FilesListing
+        do {
+            listing = try await operations.listing(
+                targetDirectory
+            )
+        } catch {
+            // 检查失败停下明示：查不清有没有同名就
+            // 不许传，更不许覆盖
+            await MainActor.run { Haptics.error() }
+            return .finished(
+                message: "没查清目标文件夹里有没有同名文件，这次没上传「\(name)」。请稍后再试。",
+                confirmed: false
+            )
         }
-        return await upload(
-            appState: appState, name: name, data: data,
-            targetDirectory: targetDirectory
+        switch FileBrowserLogic.uploadNameDecision(
+            existingEntries: listing.entries, name: name
+        ) {
+        case .needsOverwriteConfirmation:
+            return .needsOverwrite(name: name, data: data)
+        case .blockedBySameNameDirectory:
+            await MainActor.run { Haptics.error() }
+            return .finished(
+                message: "已存在同名文件夹「\(name)」，换个名字再上传。",
+                confirmed: false
+            )
+        case .proceedWithoutOverwrite:
+            return await upload(
+                operations: operations, name: name, data: data,
+                targetDirectory: targetDirectory,
+                overwriteConfirmed: false
+            )
+        }
+    }
+
+    /// 续传口：overwriteConfirmed 只许宿主在用户点
+    /// 「覆盖上传」后传 true；其余一律 false，服务
+    /// 端报同名冲突转 needsOverwrite 待确认
+    static func upload(
+        appState: AppState, name: String, data: Data,
+        targetDirectory: String, overwriteConfirmed: Bool
+    ) async -> Outcome {
+        await upload(
+            operations: operations(appState: appState),
+            name: name, data: data,
+            targetDirectory: targetDirectory,
+            overwriteConfirmed: overwriteConfirmed
         )
     }
 
     static func upload(
-        appState: AppState, name: String, data: Data,
-        targetDirectory: String
+        operations: Operations, name: String, data: Data,
+        targetDirectory: String, overwriteConfirmed: Bool
     ) async -> Outcome {
         do {
             let target = FileBrowserLogic.joinPath(
@@ -234,15 +324,12 @@ enum FileUploadPerformer {
             let dataURL = FileBrowserLogic.makeDataURL(
                 data: data, fileName: name
             )
-            try await appState.performAdmin { client, config in
-                try await client.uploadFile(
-                    config: config, path: target,
-                    dataURL: dataURL, overwrite: true
-                )
-            }
+            try await operations.upload(
+                target, dataURL, overwriteConfirmed
+            )
             // 回读对账：同名条目在且字节数一致才算落定
-            if let listing = try? await fetchListing(
-                   appState: appState, path: targetDirectory
+            if let listing = try? await operations.listing(
+                   targetDirectory
                ),
                let entry = listing.entries.first(
                    where: { $0.name == name && !$0.isDirectory }
@@ -259,6 +346,13 @@ enum FileUploadPerformer {
                 confirmed: false
             )
         } catch {
+            if !overwriteConfirmed,
+               let hermesError = error as? HermesError,
+               FileBrowserLogic.isUploadNameConflict(hermesError) {
+                // 服务端报同名冲突：转用户确认，不自
+                // 行覆盖重传
+                return .needsOverwrite(name: name, data: data)
+            }
             // 失败改判 error（0.36.2，表 D 语义归位）
             await MainActor.run { Haptics.error() }
             return .finished(
@@ -333,7 +427,8 @@ struct FileUploadPickerModifier: ViewModifier {
                                     appState: appState,
                                     name: pending.name,
                                     data: pending.data,
-                                    targetDirectory: targetDirectory
+                                    targetDirectory: targetDirectory,
+                                    overwriteConfirmed: true
                                 )
                             if case .finished(
                                 let message, let confirmed
@@ -538,7 +633,8 @@ struct FilesBrowserView: View {
                                 appState: appState,
                                 name: pending.name,
                                 data: pending.data,
-                                targetDirectory: directory
+                                targetDirectory: directory,
+                                overwriteConfirmed: true
                             )
                         if case .finished(let message, _) = outcome {
                             notice = message

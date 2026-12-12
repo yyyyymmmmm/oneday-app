@@ -2091,9 +2091,6 @@ struct ChatView: View {
             launchDrainedThreadIDs.removeAll()
             drainOutboxIfNeeded()
         }
-        .onChange(of: appState.serverTruthGeneration) { _, _ in
-            readMarkStore.reloadFromDisk()
-        }
         // 对话钥从无到有：即使没走到 noteCredentialsRecovered，也必须重排发件箱
         // （修：进页时钥为空会把线程记入 launchDrained，之后钥补上却再不 drain）
         .onChange(of: appState.apiKey ?? "") { oldKey, newKey in

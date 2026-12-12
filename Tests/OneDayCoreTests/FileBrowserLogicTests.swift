@@ -250,4 +250,62 @@ final class FileBrowserLogicTests: XCTestCase {
             ["old.txt", "mid.txt", "new.txt"]
         )
     }
+
+    // MARK: 上传同名判定（2026-12-12 保数据）
+
+    func testUploadNameDecision() {
+        XCTAssertEqual(
+            FileBrowserLogic.uploadNameDecision(
+                existingEntries: [entry(name: "other.txt")],
+                name: "a.txt"
+            ),
+            .proceedWithoutOverwrite
+        )
+        XCTAssertEqual(
+            FileBrowserLogic.uploadNameDecision(
+                existingEntries: [entry(name: "a.txt", size: 3)],
+                name: "a.txt"
+            ),
+            .needsOverwriteConfirmation
+        )
+        XCTAssertEqual(
+            FileBrowserLogic.uploadNameDecision(
+                existingEntries: [
+                    entry(name: "a.txt", isDirectory: true),
+                ],
+                name: "a.txt"
+            ),
+            .blockedBySameNameDirectory
+        )
+    }
+
+    func testUploadNameConflictSignal() {
+        XCTAssertTrue(FileBrowserLogic.isUploadNameConflict(
+            .unexpectedStatus(endpoint: "文件上传", status: 409)
+        ))
+        XCTAssertTrue(FileBrowserLogic.isUploadNameConflict(
+            .serverError(
+                endpoint: "文件上传", status: 400,
+                code: "file_already_exists"
+            )
+        ))
+        XCTAssertTrue(FileBrowserLogic.isUploadNameConflict(
+            .serverError(
+                endpoint: "文件上传", status: 409,
+                code: "whatever"
+            )
+        ))
+        XCTAssertFalse(FileBrowserLogic.isUploadNameConflict(
+            .unexpectedStatus(endpoint: "文件上传", status: 500)
+        ))
+        XCTAssertFalse(FileBrowserLogic.isUploadNameConflict(
+            .serverError(
+                endpoint: "文件上传", status: 400,
+                code: "invalid_path"
+            )
+        ))
+        XCTAssertFalse(FileBrowserLogic.isUploadNameConflict(
+            .transientNetwork
+        ))
+    }
 }

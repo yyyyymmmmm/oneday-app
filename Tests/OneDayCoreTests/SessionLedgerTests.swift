@@ -122,6 +122,56 @@ final class SessionLedgerTests: XCTestCase {
         XCTAssertNil(records[0].localThreadID)
     }
 
+    /// 核验列矩阵（2026-12-12 保数据）：完整名单缺
+    /// 席标待核验、未完整不下结论、无绑定/合并桶纯
+    /// 本地、待删在册算在册、在册行 present
+    func testServerPresenceMatrix() {
+        let live = makeSession(id: "s-live")
+        let missing = makeThread(sessionID: "s-missing")
+        let unbound = makeThread()
+        let bucket = makeThread(sessionID: "api-592647b9ae21ec54")
+        let pending = makeThread(sessionID: "s-pending")
+        let present = makeThread(sessionID: "s-live")
+        let threads = [missing, unbound, bucket, pending, present]
+
+        var inputs = makeInputs(pending: ["s-pending"])
+        inputs.verifiedLiveSessionIDs = ["s-live", "s-pending"]
+        let verified = SessionLedgerMerge.records(
+            visible: [live], archived: [],
+            localThreads: threads, inputs: inputs
+        )
+        let byID = Dictionary(
+            uniqueKeysWithValues: verified.compactMap { record in
+                record.localThreadID.map { ($0, record.serverPresence) }
+            }
+        )
+        XCTAssertEqual(byID[missing.id], .unverifiedMissing)
+        XCTAssertEqual(byID[unbound.id], .localOnly)
+        XCTAssertEqual(byID[bucket.id], .localOnly)
+        XCTAssertEqual(byID[pending.id], .present)
+        XCTAssertEqual(byID[present.id], .present)
+        XCTAssertEqual(
+            SessionLedgerMerge.unverifiedMissingIDs(
+                localThreads: threads,
+                verifiedLiveSessionIDs: ["s-live", "s-pending"],
+                pendingDeletionIDs: ["s-pending"]
+            ),
+            ["s-missing"]
+        )
+
+        // 名单未完整（verifiedLive 为 nil）：缺席不标
+        let unverified = SessionLedgerMerge.records(
+            visible: [live], archived: [],
+            localThreads: threads,
+            inputs: makeInputs(pending: ["s-pending"])
+        )
+        XCTAssertEqual(
+            unverified.first { $0.localThreadID == missing.id }?
+                .serverPresence,
+            .unknown
+        )
+    }
+
     // MARK: - 出生证明规则↔分类层一致性矩阵
 
     func testBirthRuleMatchesClassifierLayer() {

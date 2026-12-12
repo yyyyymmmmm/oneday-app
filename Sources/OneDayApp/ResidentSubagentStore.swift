@@ -135,20 +135,7 @@ final class ResidentSubagentStore: ObservableObject {
         return nil
     }
 
-    /// 对账后只留仍存在的线程上的分身
-    func prune(keepingThreadIDs ids: Set<UUID>) {
-        let keep = Set(ids.map(\.uuidString))
-        let next = allAgents.filter { keep.contains($0.threadID) }
-        guard next.count != allAgents.count else { return }
-        allAgents = next
-        save()
-    }
 
-    func clearAll() {
-        guard !allAgents.isEmpty else { return }
-        allAgents = []
-        save()
-    }
 
     func resetForServerSwitch() {
         allAgents = []

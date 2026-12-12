@@ -187,6 +187,52 @@ public enum FileBrowserLogic {
         byteCount > 0 && byteCount <= uploadByteLimit
     }
 
+    /// 同名预检判定（2026-12-12 保数据定版）：上传
+    /// 默认不覆盖——预检只是先行呈现，真正的覆盖
+    /// 闸在服务端（overwrite=false 时同名冲突由服
+    /// 务端报错、用户确认后才许 overwrite=true）。
+    /// 预检本身失败不进本判定：调用方停下明示，
+    /// 不许当「无同名」继续传
+    public enum UploadNameDecision: Equatable, Sendable {
+        /// 无同名条目：以 overwrite=false 直传
+        case proceedWithoutOverwrite
+        /// 同名文件在册：待用户确认覆盖
+        case needsOverwriteConfirmation
+        /// 同名文件夹在册：覆盖无从谈起，停下明示
+        case blockedBySameNameDirectory
+    }
+
+    public static func uploadNameDecision(
+        existingEntries: [WorkspaceFileEntry], name: String
+    ) -> UploadNameDecision {
+        guard let clash = existingEntries.first(
+            where: { $0.name == name }
+        ) else { return .proceedWithoutOverwrite }
+        return clash.isDirectory
+            ? .blockedBySameNameDirectory
+            : .needsOverwriteConfirmation
+    }
+
+    /// 服务端同名冲突信号判定：overwrite=false 上传
+    /// 被服务端以冲突拒——409，或结构化错误码明示
+    /// 已存在/冲突。命中才转用户确认覆盖；其余错
+    /// 误如实报失败，绝不降级成覆盖重传
+    public static func isUploadNameConflict(
+        _ error: HermesError
+    ) -> Bool {
+        switch error {
+        case .unexpectedStatus(_, let status):
+            return status == 409
+        case .serverError(_, let status, let code):
+            if status == 409 { return true }
+            let lowered = code.lowercased()
+            return lowered.contains("exist")
+                || lowered.contains("conflict")
+        default:
+            return false
+        }
+    }
+
     /// 图标盒 pastel 轮换序号（0 sky / 1 green / 2 lavender /
     /// 3 orange，设计标准 §7 P8 锚：类型图标盒 pastel 轮换）：
     /// 按类别稳定取色，同类文件同色；未分类文件按名称的

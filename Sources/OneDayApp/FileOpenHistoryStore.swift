@@ -31,14 +31,5 @@ final class FileOpenHistoryStore {
         history.openedAtByPath
     }
 
-    func reloadFromDisk() {
-        history = FileOpenHistory.deserialize(
-            ScopedUserDefaults.shared.data(forKey: Self.defaultsKey)
-        )
-    }
 
-    /// 服务器已无会话：清掉「最近打开」排序账
-    static func clearPersisted() {
-        ScopedUserDefaults.shared.removeObject(forKey: defaultsKey)
-    }
 }

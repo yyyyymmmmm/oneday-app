@@ -693,7 +693,7 @@ struct RootView: View {
             }
         }
         .onChange(of: appState.credentialsRecoveredEpoch) { _, _ in
-            // 密码重登 / 换票成功：服务端可能已重建，立刻对账清幽灵旁聊
+            // 密码重登 / 换票成功：刷新名单只更新展示、缺失标待核验
             Task { await reconcileSessionsAfterConnectIfNeeded() }
         }
         // App 级对账触发二：网络路径恢复/切换——离
@@ -729,8 +729,9 @@ struct RootView: View {
         }
     }
 
-    /// 大厂对账：连上同一服务器后，以 `/api/sessions` 名单为准，
-    /// 清掉服务端已不存在的本机幽灵旁聊（数据目录重建后的典型口子）。
+    /// 连上同一服务器后刷新 `/api/sessions` 名单只更新
+    /// 展示：缺失标待核验，不删任何本地会话数据
+    /// （2026-12-12 保数据定版，旧清幽灵对账整删）。
     private func reconcileSessionsAfterConnectIfNeeded() async {
         guard appState.phase == .connected,
               !appState.isDemo,

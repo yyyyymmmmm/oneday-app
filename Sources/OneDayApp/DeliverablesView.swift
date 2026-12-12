@@ -292,9 +292,6 @@ struct DeliverablesView: View {
             .task(id: appState.fileLibraryRevision) {
                 await collectIfNeeded()
             }
-            .onChange(of: appState.serverTruthGeneration) { _, _ in
-                openHistory.reloadFromDisk()
-            }
             .onChange(of: appState.router.fileRevealPath) { _, _ in
                 consumeRevealIfReady()
             }

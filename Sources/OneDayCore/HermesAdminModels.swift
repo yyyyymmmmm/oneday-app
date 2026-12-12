@@ -958,26 +958,42 @@ public enum RewindDirective: Sendable, Equatable {
     }
 }
 
+/// 会话名单一页（GET /api/sessions）：两种形态
+/// {"sessions": [...]} 与裸数组都收，但严格解码
+/// ——缺 sessions 字段、字段为 null/异形、任一行
+/// 解不出或 id 为空，整页判无效抛错，绝不当空名
+/// 单。旧形态缺字段回 []、坏行静默跳过，下游会
+/// 把「服务端回了个看不懂的包」误读成「服务端已
+/// 无会话」（2026-12-12 保数据修复：名单只许更新
+/// 展示，解析失败必须有声失败、由调用方停手）
 public struct SessionsPage: Decodable, Sendable {
     public let sessions: [ServerSession]
     public let total: Int?
 
     public init(from decoder: Decoder) throws {
-        // 兼容两种形态：{"sessions": [...]} 与裸数组
-        if var container = try? decoder.unkeyedContainer() {
-            var items: [ServerSession] = []
-            while !container.isAtEnd {
-                if let item = try? container.decode(ServerSession.self) {
-                    items.append(item)
-                }
-            }
+        if let items = try? decoder.singleValueContainer()
+            .decode([ServerSession].self) {
             sessions = items
             total = items.count
-            return
+        } else {
+            let container = try decoder.container(
+                keyedBy: CodingKeys.self
+            )
+            sessions = try container.decode(
+                [ServerSession].self, forKey: .sessions
+            )
+            total = try container.decodeIfPresent(
+                Int.self, forKey: .total
+            )
         }
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = try container.decodeIfPresent([ServerSession].self, forKey: .sessions) ?? []
-        total = try container.decodeIfPresent(Int.self, forKey: .total)
+        if sessions.contains(where: { $0.id.isEmpty }) {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "sessions 含空 id 行"
+                )
+            )
+        }
     }
 
     enum CodingKeys: String, CodingKey {

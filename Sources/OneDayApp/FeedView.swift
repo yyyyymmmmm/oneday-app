@@ -325,10 +325,6 @@ struct FeedView: View {
         .onChange(of: appState.accountGeneration) { _, _ in
             swipeRemoval.undo(animated: false)
         }
-        .onChange(of: appState.serverTruthGeneration) { _, _ in
-            store.discardLocalProjection()
-            Task { await store.load(appState: appState) }
-        }
         .navigationDestination(for: Route.self) { route in
             routeDestination(route)
         }

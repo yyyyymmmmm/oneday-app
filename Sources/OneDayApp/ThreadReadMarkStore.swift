@@ -75,22 +75,8 @@ final class ThreadReadMarkStore {
         }
     }
 
-    func reloadFromDisk() {
-        marks = Self.loadMarks()
-    }
 
-    /// 只留还在的线程。磁盘与之后打开的聊天页一起对齐。
-    static func prunePersisted(keeping threadIDs: Set<UUID>) {
-        let keep = Set(threadIDs.map(\.uuidString))
-        let marks = loadMarks()
-        let pruned = marks.filter { keep.contains($0.key) }
-        guard pruned.count != marks.count else { return }
-        save(pruned)
-    }
 
-    static func clearPersisted() {
-        ScopedUserDefaults.shared.removeObject(forKey: defaultsKey)
-    }
 
     private static func loadMarks() -> [String: Mark] {
         guard let data = ScopedUserDefaults.shared.data(forKey: defaultsKey),

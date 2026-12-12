@@ -9,10 +9,7 @@ import XCTest
 /// ①共享收口 apply——删除落定后绑定本地线程、共享
 ///   目录行、侧账同拍消失；主线整件保护；删的若是
 ///   当前线程经 drawerDeletedThreadID 通知 ChatView；
-/// ②名单对账 reconcile——服务端是唯一真源：存活集
-///   外一切本地绑定（旁聊/导入/主线）与无绑定幽灵
-///   一律物理清除；合并桶除外；
-/// ③点开 404 防御收口 handleOpenedSessionMissing
+/// ②点开 404 防御收口 handleOpenedSessionMissing
 ///   ——目录行与侧账就地清掉。
 /// 「未落定本地不动」由各调用点的 .verified 闸保
 /// 证（抽屉/行组件/批删三处同式），本组钉收口本
@@ -39,11 +36,10 @@ final class DeleteCloseoutTests: XCTestCase {
         try await super.setUp()
         priorMainSessionID = UserDefaults.standard.string(forKey: mainKey)
         appState = AppState()
-        // 服务端真源对账会清死主线绑定：用例间不许串上一条的钦定 id
+        // 用例间不许串上一条的钦定 id
         appState.sessionLedger.clearDeadMainBinding(
             userVisibleReason: "closeout-test-setup"
         )
-        appState.sessionLedger.clearMainThreadID()
         let schema = Schema([ChatThread.self, ChatEntry.self])
         container = try ModelContainer(
             for: schema,
@@ -201,95 +197,7 @@ final class DeleteCloseoutTests: XCTestCase {
         appState.router.drawerDeletedThreadID = nil
     }
 
-    // MARK: - ② 名单对账
-
-    /// 服务端真源：存活集外的旁聊 / 导入 / 主线绑定
-    /// 一律物理清除；存活集内（含归档段）保留
-    func testReconcilePurgesEverythingNotOnServer() throws {
-        let mainSID = "oneday-main-closeout-reconcile"
-        appState.sessionLedger.setMainServerSessionID(mainSID)
-        let dead = try makeThread(
-            sessionID: "oneday-side-closeout-dead"
-        )
-        let live = try makeThread(
-            sessionID: "oneday-side-closeout-live"
-        )
-        let archivedLive = try makeThread(
-            sessionID: "oneday-side-closeout-archived-live"
-        )
-        let imported = try makeThread(
-            sessionID: "tg-imported-session-1"
-        )
-        let mainThread = try makeThread(sessionID: mainSID)
-        appState.sessionLedger.designateMainThread(mainThread.id)
-
-        let purged = DeletedSessionCloseout.reconcileLocalThreads(
-            threads: try fetchThreads(),
-            liveSessionIDs: [
-                "oneday-side-closeout-live",
-                "oneday-side-closeout-archived-live",
-            ],
-            appState: appState,
-            modelContext: context
-        )
-
-        XCTAssertEqual(
-            Set(purged),
-            Set([
-                "oneday-side-closeout-dead",
-                "tg-imported-session-1",
-                mainSID,
-            ])
-        )
-        XCTAssertFalse(try threadExists(dead.id))
-        XCTAssertTrue(try threadExists(live.id))
-        XCTAssertTrue(try threadExists(archivedLive.id))
-        XCTAssertFalse(try threadExists(imported.id))
-        XCTAssertFalse(try threadExists(mainThread.id))
-        XCTAssertNil(appState.sessionLedger.mainServerSessionID)
-        XCTAssertNil(appState.sessionLedger.mainThreadID)
-    }
-
-    /// 无服务端绑定的幽灵旁聊也清；主线空壳保留
-    func testReconcilePurgesUnboundGhostsKeepsMainShell() throws {
-        let ghost = try makeThread(sessionID: nil)
-        let mainShell = try makeThread(sessionID: nil)
-        appState.sessionLedger.designateMainThread(mainShell.id)
-
-        let purged = DeletedSessionCloseout.reconcileLocalThreads(
-            threads: try fetchThreads(),
-            liveSessionIDs: [],
-            appState: appState,
-            modelContext: context
-        )
-
-        XCTAssertEqual(purged, ["local:\(ghost.id.uuidString)"])
-        XCTAssertFalse(try threadExists(ghost.id))
-        XCTAssertTrue(try threadExists(mainShell.id))
-        XCTAssertEqual(
-            appState.sessionLedger.mainThreadID, mainShell.id
-        )
-    }
-
-    /// 存活集覆盖全部绑定时对账零动作（名单齐全不
-    /// 许误删）
-    func testReconcileKeepsEverythingWhenLiveSetCoversAll() throws {
-        let a = try makeThread(sessionID: "oneday-side-closeout-a")
-        let b = try makeThread(sessionID: "oneday-ai-closeout-b")
-        let purged = DeletedSessionCloseout.reconcileLocalThreads(
-            threads: try fetchThreads(),
-            liveSessionIDs: [
-                "oneday-side-closeout-a", "oneday-ai-closeout-b",
-            ],
-            appState: appState,
-            modelContext: context
-        )
-        XCTAssertTrue(purged.isEmpty)
-        XCTAssertTrue(try threadExists(a.id))
-        XCTAssertTrue(try threadExists(b.id))
-    }
-
-    // MARK: - ③ 点开 404 防御
+    // MARK: - ② 点开 404 防御
 
     /// 点开残留行撞 404 的收口：目录行摘掉＋侧账
     /// 清掉，行不会再被点第二次

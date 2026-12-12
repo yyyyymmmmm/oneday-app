@@ -82,13 +82,6 @@ final class FeedStore {
         ContentSnapshotFile.fileURL("FeedListSnapshot-v1.json")
     }
 
-    /// 服务器已无会话时删掉落盘快照（防下次冷启把
-    /// 已清服务端的内容当种子复活）
-    static func removeSnapshot() {
-        ContentSnapshotFile.remove(
-            from: defaultSnapshotFileURL
-        )
-    }
 
     /// 播种（stale 半边，照 LibraryListStore 口径）：
     /// 同步完成、无网络——load 入口首行调用，网络返
@@ -172,47 +165,7 @@ final class FeedStore {
         )
     }
 
-    /// 服务器已无会话：清掉本机已读/点赞和「种子帖已删」标记
-    static func clearPersistedMarks() {
-        let scoped = ScopedUserDefaults.shared
-        scoped.removeObject(forKey: seedDeletedKey)
-        scoped.removeObject(forKey: briefingDeletedKey)
-        scoped.removeAll(withPrefix: "native.feed.read.")
-        scoped.removeAll(withPrefix: "native.feed.liked.")
-        // 落盘内容快照同清（缓存优先包）：服务端既
-        // 已无会话，旧内容不许再作种子上屏
-        removeSnapshot()
-    }
 
-    /// 内存投影丢掉，下一轮 load 按服务端重拉
-    func discardLocalProjection() {
-        refreshFeedback.clear()
-        loadRequest = nil
-        posts = []
-        generation = nil
-        briefDoc = nil
-        briefDraftText = nil
-        briefError = nil
-        likeNotice = nil
-        deleteNotice = nil
-        deletedSeedIDs = []
-        if let saved = ScopedUserDefaults.shared.stringArray(forKey: Self.seedDeletedKey) {
-            deletedSeedIDs = Set(saved)
-        }
-        deletedBriefingIDs = []
-        if let saved = ScopedUserDefaults.shared.stringArray(forKey: Self.briefingDeletedKey) {
-            deletedBriefingIDs = Set(saved)
-        }
-        freshness = FreshnessGate(ttl: FreshnessGate.standardListTTL)
-        loadState = .loading
-        // 落盘快照一并作废（本机投影既已按服务端真
-        // 源丢弃，种子不得把旧内容再带回来）
-        ContentSnapshotFile.remove(from: snapshotFileURL)
-        contentConfigKey = nil
-        contentUpdatedAt = nil
-        lastRefreshFailed = false
-        cacheSeededForKey = nil
-    }
 
     init(
         client: OneDayBridgeClientProtocol = NativeFeedIdeasClient(),
