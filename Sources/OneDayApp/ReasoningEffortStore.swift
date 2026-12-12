@@ -11,7 +11,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
     case low
     case medium
     case high
+    case xhigh
     case max
+    case ultra
 
     var id: String { rawValue }
 
@@ -22,7 +24,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "轻度"
         case .medium: return "均衡"
         case .high: return "深度"
+        case .xhigh: return "超深"
         case .max: return "极限"
+        case .ultra: return "极致"
         }
     }
 
@@ -33,7 +37,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "Low"
         case .medium: return "Med"
         case .high: return "High"
+        case .xhigh: return "XHigh"
         case .max: return "Max"
+        case .ultra: return "Ultra"
         }
     }
 
@@ -44,7 +50,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "快速推理，兼顾响应速度与准确度"
         case .medium: return "默认推荐，平衡深度与延迟"
         case .high: return "适合复杂代码、架构与多步分析"
+        case .xhigh: return "更深推理，长链路任务"
         case .max: return "最大推理预算，用于疑难攻关"
+        case .ultra: return "后端最高档，延迟与消耗最高"
         }
     }
 
@@ -55,7 +63,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return "gauge.with.dots.needle.33percent"
         case .medium: return "gauge.with.dots.needle.50percent"
         case .high: return "gauge.with.dots.needle.67percent"
+        case .xhigh: return "gauge.with.dots.needle.84percent"
         case .max: return "flame.fill"
+        case .ultra: return "flame.circle.fill"
         }
     }
 
@@ -66,7 +76,9 @@ enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .low: return DesignTokens.accent
         case .medium: return DesignTokens.accent
         case .high: return DesignTokens.warning
+        case .xhigh: return DesignTokens.warning
         case .max: return DesignTokens.systemPurple
+        case .ultra: return DesignTokens.systemPurple
         }
     }
 }
@@ -86,6 +98,11 @@ final class ReasoningEffortStore {
     var fastModels: Set<String> = []
     var isSyncing = false
     var lastSyncMessage: String?
+    /// 本机已选 vs 服务器生效分开记（2026-12-12
+    /// 先生亲审）：同步请求被收≠后端已采用，
+    /// 无配置回读口前只报「生效待核验」，
+    /// 不许把本机选择冒充服务器已生效。
+    var syncState: ReasoningEffortSyncState = .localSelected
 
     private init() {
         load()
@@ -106,6 +123,7 @@ final class ReasoningEffortStore {
 
     func setEffort(_ level: ReasoningEffortLevel, for model: String) {
         overrides[model] = level
+        syncState = .localSelected
         save()
     }
 
@@ -121,6 +139,7 @@ final class ReasoningEffortStore {
     func syncToServer(model: String, appState: AppState) async {
         guard appState.config != nil else { return }
         isSyncing = true
+        syncState = .syncing
         defer { isSyncing = false }
 
         let patch: [String: JSONValue] = [
@@ -133,10 +152,12 @@ final class ReasoningEffortStore {
         do {
             try await appState.applyDashboardConfig(patch
             )
-            lastSyncMessage = "已同步至 Hermes 服务端（\(effort(for: model).title)\(isFastEnabled(for: model) ? " + Fast" : "")）"
+            syncState = .syncAcceptedUnverified
+            lastSyncMessage = "本机已选 \(effort(for: model).title)\(isFastEnabled(for: model) ? " + Fast" : "")，已同步服务器，生效待核验"
             Haptics.success()
         } catch {
-            lastSyncMessage = "已保存在本机，服务端同步失败：\(error.localizedDescription)"
+            syncState = .syncFailed(error.localizedDescription)
+            lastSyncMessage = syncState.label
         }
     }
 

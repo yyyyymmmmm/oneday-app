@@ -359,8 +359,8 @@ struct ChatNativeRowHeightComposer {
     /// 过程原地展开区高（2026-12-05 DeepSeek 式）：
     /// 与 ProcessInlineContentView 几何逐项同源——
     /// 头行下 spacingXS 由行构造点加，本式只算展开
-    /// 区本体（左竖线＋灰字分段）。摘要就绪时节数
-    /// 组替思考原文、工具步同列在后，与呈现同判。
+    /// 区本体（左竖线＋灰字分段）。thought 全文
+    /// 在上、工具步在下，与呈现同判。
     /// 超 150pt 封顶（2026-12-06 块内滚动，量测与
     /// 视图同 cap，托管回报纠到同一实测高）。
     /// 托管尺寸回报随后纠到实测高，本式管首帧不跳。
@@ -369,7 +369,6 @@ struct ChatNativeRowHeightComposer {
     /// 思考原文再长也不改展开区行高；落定调用不传
     func processInlineContentHeight(
         steps: [ProcessInlineStep],
-        summarySections: [ThinkingSummarySection]?,
         thoughtAsPlaceholder: Bool = false
     ) -> CGFloat {
         let textWidth = contentWidth
@@ -445,38 +444,13 @@ struct ChatNativeRowHeightComposer {
             return max(height, 12)
         }
         var blocks: [CGFloat] = []
-        if let summarySections, !summarySections.isEmpty {
-            for section in summarySections {
-                var height = paragraphHeight(
-                    section.title, width: textWidth, semibold: true
-                )
-                let paragraphs = ProcessInlineStepBlock
-                    .paragraphs(section.body)
-                if !paragraphs.isEmpty {
-                    height += OneDayMetrics.spacingXS
-                        + paragraphs.reduce(0) {
-                            $0 + paragraphHeight($1, width: textWidth)
-                        }
-                        + OneDayMetrics.spacingS
-                        * CGFloat(paragraphs.count - 1)
-                }
-                blocks.append(height)
-            }
-            for step in steps where step.kind != .thought {
-                blocks.append(
-                    step.kind == .progress
-                        ? progressHeight(step)
-                        : thoughtHeight(step.text)
-                )
-            }
-        } else if steps.isEmpty {
+        if steps.isEmpty {
             blocks.append(swiftLineHeight(plainFont(.footnote)))
         } else {
             for step in steps {
                 switch step.kind {
                 case .thought:
-                    // 直播占位口径只占一行；落定（原文/
-                    // 摘要替身）仍按全文量高
+                    // 直播占位口径只占一行；落定仍按全文量高
                     blocks.append(
                         thoughtAsPlaceholder
                             ? swiftLineHeight(plainFont(.footnote))

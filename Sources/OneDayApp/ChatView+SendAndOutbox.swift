@@ -966,6 +966,17 @@ extension ChatView {
         // 正文在流顶栏仍报发送中）。后续停泊/终局
         // 失败照常覆写状态，不被本标记钉死
         var firstEvidenceMarked = false
+        // API 边工具帧可能不带 id：本地生成 id 并按
+        // 名排队配对完成帧，工具步照常入部件
+        var apiToolIDsByName: [String: [String]] = [:]
+        var apiToolSerial = 0
+        func apiToolID(_ raw: String, name: String) -> String {
+            if !raw.isEmpty { return raw }
+            apiToolSerial += 1
+            let generated = "api-tool-\(apiToolSerial)"
+            apiToolIDsByName[name, default: []].append(generated)
+            return generated
+        }
         func markFirstEvidence() {
             guard !firstEvidenceMarked else { return }
             firstEvidenceMarked = true
@@ -990,6 +1001,19 @@ extension ChatView {
                     if Task.isCancelled {
                         markLedgerStopRequested(
                             userEntryID: userEntry.id)
+                        // 停止保留已产出思考/工具/正文
+                        TurnProcessPreservation
+                            .insertProcessEntries(
+                                thread: thread,
+                                ownerID: userEntry.id,
+                                toolCards: liveTurnStore.toolCards,
+                                texts: liveTurnStore
+                                    .fullTextSegments,
+                                reasoning: liveTurnStore
+                                    .turnParts.reasoningText,
+                                context: modelContext
+                            )
+                        try? modelContext.save()
                         finishRunPresentation(
                             failed: false, cancelled: true)
                         return .stopped
@@ -1015,8 +1039,43 @@ extension ChatView {
                         liveTurnStore.appendTextDelta(
                             text, now: Self.liveNow)
                         offerStreamPublish()
-                    case .toolProgress:
+                    case .reasoningDelta(let text):
                         markFirstEvidence()
+                        if reasoningStartedAt == nil {
+                            reasoningStartedAt = Date()
+                        }
+                        liveTurnStore.appendThinking(
+                            text, now: Self.liveNow)
+                    case .reasoningAvailable(let text):
+                        markFirstEvidence()
+                        if reasoningStartedAt == nil {
+                            reasoningStartedAt = Date()
+                        }
+                        liveTurnStore.applyReasoningAvailable(
+                            text, now: Self.liveNow)
+                    case .toolStarted(let id, let name, let preview):
+                        markFirstEvidence()
+                        appendLiveToolCard(
+                            id: apiToolID(id, name: name),
+                            name: name, preview: preview)
+                        appState.liveActivityPhrase =
+                            Self.liveToolActivityPhrase(
+                                toolName: name, preview: preview)
+                    case .toolCompleted(let id, let name, let preview, let failed):
+                        markFirstEvidence()
+                        let resolvedID: String
+                        if !id.isEmpty {
+                            resolvedID = id
+                        } else if var queue = apiToolIDsByName[name],
+                                  !queue.isEmpty {
+                            resolvedID = queue.removeFirst()
+                            apiToolIDsByName[name] = queue
+                        } else {
+                            resolvedID = apiToolID(id, name: name)
+                        }
+                        completeLiveToolCard(
+                            id: resolvedID, name: name,
+                            preview: preview, failed: failed)
                         appState.liveActivityPhrase = "处理中"
                     case .completed(let content, _):
                         markFirstEvidence()
@@ -1074,14 +1133,17 @@ extension ChatView {
         if let finalContent {
             liveTurnStore.settle(now: Self.liveNow)
             flushStreamPublish()
-            if !finalContent.isEmpty {
-                let assistantEntry = ChatEntry(
-                    role: "assistant", content: finalContent,
-                    thread: thread)
-                assistantEntry.turnOwnerID = userEntry.id
-                assistantEntry.turnPartRole = "answer"
-                modelContext.insert(assistantEntry)
-            }
+            // 思考/工具随终文一并落盘（旧口径只插
+            // finalContent 一条，首轮过程恒消失）
+            TurnProcessPreservation.insertProcessEntries(
+                thread: thread, ownerID: userEntry.id,
+                toolCards: liveTurnStore.toolCards,
+                texts: finalContent.isEmpty
+                    ? liveTurnStore.fullTextSegments
+                    : [finalContent],
+                reasoning: liveTurnStore.turnParts.reasoningText,
+                context: modelContext
+            )
             thread.updatedAt = Date()
             FirstTurnOwedStore.clear(userEntry.id)
             userEntry.markSendState(.delivered, in: modelContext)
@@ -1098,6 +1160,15 @@ extension ChatView {
         FirstTurnOwedStore.clear(userEntry.id)
         let terminalKind: SendFailureKind = preClaimRefusal
             ? .authRejected : .runGeneric
+        // 失败轮保留已产出思考/工具/正文（照 HQ）
+        TurnProcessPreservation.insertProcessEntries(
+            thread: thread, ownerID: userEntry.id,
+            toolCards: liveTurnStore.toolCards,
+            texts: liveTurnStore.fullTextSegments,
+            reasoning: liveTurnStore.turnParts.reasoningText,
+            context: modelContext
+        )
+        try? modelContext.save()
         markTurnFailed(entry: userEntry, failureKind: terminalKind)
         presentSendFailure(
             kind: terminalKind,
@@ -1755,6 +1826,14 @@ extension ChatView {
             var segmentIndex = 0
             var restoredThinking = false
             for partial in ordered {
+                // 思考可挂正文/工具/纯思考载体任一形态，
+                // 按落盘序在宿主条目前回填
+                if !restoredThinking,
+                   let reasoning = partial.reasoning,
+                   !reasoning.isEmpty {
+                    restored.append(.thinking(reasoning))
+                    restoredThinking = true
+                }
                 if partial.role == "tool",
                    let card = partial.toolCard {
                     restored.append(.tool(
@@ -1764,12 +1843,6 @@ extension ChatView {
                     ))
                 } else if partial.role == "assistant", partial.turnPartRole != "partialFile",
                           !partial.content.isEmpty {
-                    if !restoredThinking,
-                       let reasoning = partial.reasoning,
-                       !reasoning.isEmpty {
-                        restored.append(.thinking(reasoning))
-                        restoredThinking = true
-                    }
                     restored.append(.text(
                         segmentIndex: segmentIndex,
                         text: partial.content
@@ -2366,7 +2439,7 @@ extension ChatView {
     }
 
     /// Canonical 事件订阅：part 事件驱动直播 fold
-    /// （SegmentReducer + 有序部件同源），终态看
+    /// （OrderedTurnParts 唯一 fold），终态看
     /// message.complete / session.info running=false。
     enum FollowEventsOutcome: Equatable {
         case received
@@ -2443,16 +2516,6 @@ extension ChatView {
                     appState.runLedger.upsert(ledger)
                 }
             }
-            if let segment = event.segment {
-                if case .messageDelta(let text) = segment,
-                   let offset = event.envelope?.deltaOffset {
-                    liveTurnStore.segmentReducer.applyDelta(
-                        text, offset: offset, now: Self.liveNow)
-                } else {
-                    liveTurnStore.segmentReducer.apply(
-                        segment, now: Self.liveNow)
-                }
-            }
             if let rowID = event.userRowID,
                let userEntry = thread.entries.first(
                    where: { $0.id.uuidString == entry.userEntryID }),
@@ -2497,11 +2560,23 @@ extension ChatView {
                 flushStreamPublish()
             case .interimBoundary:
                 sealStreamSegment()
-            case .reasoningPreview(let text):
+            case .reasoningDelta(let text):
+                // 增量续段追加（照 HQ onDelta reasoning）
                 if reasoningStartedAt == nil {
                     reasoningStartedAt = Date()
                 }
-                liveTurnStore.applyStepReasoning(
+                liveTurnStore.appendThinking(
+                    text, now: Self.liveNow)
+                if liveToolStack.isEmpty,
+                   activeRunApproval == nil, activeRunClarify == nil {
+                    setLivePhrase("思考中")
+                }
+            case .reasoningAvailable(let text):
+                // 全量快照：本步无正文时整段替换（照 HQ）
+                if reasoningStartedAt == nil {
+                    reasoningStartedAt = Date()
+                }
+                liveTurnStore.applyReasoningAvailable(
                     text, now: Self.liveNow)
                 if liveToolStack.isEmpty,
                    activeRunApproval == nil, activeRunClarify == nil {
@@ -3088,6 +3163,16 @@ extension ChatView {
         var complete = settled
         if activeRunUserEntryID == entry.userEntryID {
             complete.retainObservedPrefix(liveTurnStore.fullTextSegments, fallbackDate: Date())
+            // 失败段服务端没带思考/工具时，直播过程
+            // 补齐（照 HQ error 保留 thought/步）
+            if complete.reasoning == nil,
+               !liveTurnStore.turnParts.reasoningText.isEmpty {
+                complete.reasoning =
+                    liveTurnStore.turnParts.reasoningText
+            }
+            if complete.toolCards.isEmpty {
+                complete.toolCards = liveTurnStore.toolCards
+            }
         }
         // 空落定守卫（2026-12-12 回复消失专项）：段只
         // 有思考/空行、直播却已上屏正文时，落定等于
@@ -3130,14 +3215,37 @@ extension ChatView {
     ) {
         let userStopped = runMachine.stopRequested || entry.stopRequested
         if runMachine.terminalKind == .failed && !userStopped {
+            let liveReasoning =
+                liveTurnStore.turnParts.reasoningText
             if !appState.isDemo, let config = appState.config {
-                let failed = SettledRunTurn(found: true, toolCards: liveTurnStore.toolCards, reasoning: nil,
+                let failed = SettledRunTurn(found: true, toolCards: liveTurnStore.toolCards,
+                    reasoning: liveReasoning.isEmpty ? nil : liveReasoning,
                     finalText: nil, failed: true, failureText: terminalStatusHint?.error)
                 appState.sharedLedgerStore().archive(entry, settled: failed, status: .failed, config: config)
             }
+            // 失败轮保留思考/工具/已流正文（照 HQ）：
+            // 半截思考与直播思考合并后整段入账，
+            // 再删半截副本防双份
+            let mergedReasoning = TurnProcessPreservation
+                .mergedReasoning(
+                    settled: liveReasoning,
+                    partial: TurnProcessPreservation
+                        .partialReasoning(
+                            in: thread,
+                            ownerID: entry.userEntryID))
+            let liveCards = liveTurnStore.toolCards
+            let liveTexts = liveTurnStore.fullTextSegments
             deleteTurnPartialEntries(
                 thread: thread, entry: entry
             )
+            TurnProcessPreservation.insertProcessEntries(
+                thread: thread,
+                ownerID: UUID(uuidString: entry.userEntryID),
+                toolCards: liveCards, texts: liveTexts,
+                reasoning: mergedReasoning,
+                context: modelContext
+            )
+            try? modelContext.save()
             if !appState.isDemo,
                let uid = UUID(uuidString: entry.userEntryID) {
                 // §451：清账只清本轮这条
@@ -3182,8 +3290,10 @@ extension ChatView {
             )
         }
         let segments = recovered.fullTextSegments
+        let liveReasoning = recovered.reasoningText
         var settled = SettledRunTurn(
-            found: true, toolCards: liveTurnStore.toolCards, reasoning: nil,
+            found: true, toolCards: liveTurnStore.toolCards,
+            reasoning: liveReasoning.isEmpty ? nil : liveReasoning,
             finalText: segments.isEmpty ? nil : segments.joined(separator: "\n\n"),
             failed: false, failureText: nil, finalTexts: segments
         )
@@ -3281,10 +3391,25 @@ extension ChatView {
         // 322（规格 4.3 #1）：落定默认收起——直播与落
         // 定共用 thinking-<用户条目> 键，直播期用户点
         // 开的展开态到此清零，不许一路带到落定；落定
-        // 后用户亲手点开才重新记账
-        rowStateLedger.clearExpansion(
-            for: Self.thinkingRowKey(token: entry.userEntryID)
+        // 后用户亲手点开才重新记账。清账清行真正读的
+        // expandedTurnStepKeys（旧口径清 rowStateLedger
+        // 另一本账，直播展开恒带进落定）
+        expandedTurnStepKeys.remove(
+            Self.thinkingRowKey(token: entry.userEntryID)
         )
+        expandedTurnStepKeys.remove(
+            "activity-\(StreamingRowIdentity.streamRowKey(userEntryID: entry.userEntryID))"
+        )
+        var settled = settled
+        // 半截思考先取数再删半截：与段思考合并，
+        // 状态路后半截＋半截前半截拼齐
+        let effectiveReasoning = TurnProcessPreservation
+            .mergedReasoning(
+                settled: settled.reasoning,
+                partial: TurnProcessPreservation
+                    .partialReasoning(
+                        in: thread, ownerID: entry.userEntryID))
+        settled.reasoning = effectiveReasoning
         // H2-a 自动朗读的在场判读：本轮是不是用户在
         // 本页亲手发出并看着落定的（发送打点起点只
         // 在这种轮有；恢复轮/后台轮无起点）——必须
@@ -3305,30 +3430,22 @@ extension ChatView {
         }
         runMachine.apply(.transcriptSettled)
         let phase = runMachine.phase
-        // 空落定最后一道门：成功落定却无任何可见内
-        // 容时不许删半截——半截是已上屏回复的唯一副
-        // 本，原地晋升为正式条目，尾对账再与服务端
-        // 行收敛。删了不插＝回复消失（2026-12-12）。
-        if !settled.failed, !settled.hasVisibleContent {
-            for row in thread.entries
-            where row.turnOwnerID?.uuidString
-                == entry.userEntryID {
-                switch row.turnPartRole {
-                case "partialText":
-                    row.turnPartRole = "narration"
-                case "partialAnswer":
-                    row.turnPartRole = "answer"
-                case "partialTool":
-                    row.turnPartRole = "tool"
-                case "partialFile":
-                    row.turnPartRole = "file"
-                default:
-                    break
-                }
+        // 空落定最后一道门：落定无正文/工具可替换时
+        // 不许删半截（成功与失败同口径）——半截是已
+        // 上屏过程的唯一副本，原地晋升为正式条目，
+        // 尾对账再与服务端行收敛。删了不插＝回复/
+        // 思考消失（2026-12-12）。
+        var promotedPartials = false
+        if settled.displayTexts.isEmpty,
+           settled.toolCards.isEmpty {
+            promotedPartials = TurnProcessPreservation
+                .promotePartials(
+                    in: thread, ownerID: entry.userEntryID)
+            if promotedPartials {
+                ChatDiagTrace.record(
+                    "空落定晋升半截 run=\(entry.runID ?? "-")"
+                )
             }
-            ChatDiagTrace.record(
-                "空落定晋升半截 run=\(entry.runID ?? "-")"
-            )
         } else {
             deleteTurnPartialEntries(
                 thread: thread, entry: entry
@@ -3359,6 +3476,27 @@ extension ChatView {
                 "run 失败分型（落定）kind=\(failure)"
                     + " run=\(entry.runID ?? "-")"
             )
+            // 失败轮保留思考/工具/已流正文（照 HQ
+            // complete status=error），失败标记另挂
+            if promotedPartials {
+                TurnProcessPreservation.attachReasoning(
+                    effectiveReasoning, thread: thread,
+                    ownerID: UUID(uuidString: entry.userEntryID),
+                    context: modelContext
+                )
+            } else {
+                TurnProcessPreservation.insertProcessEntries(
+                    thread: thread,
+                    ownerID: UUID(uuidString: entry.userEntryID),
+                    toolCards: settled.toolCards,
+                    toolCardDates: settled.toolCardDates,
+                    texts: settled.displayTexts,
+                    textRowIDs: settled.textOrigins.map(\.rowID),
+                    reasoning: effectiveReasoning,
+                    context: modelContext
+                )
+            }
+            try? modelContext.save()
             if !appState.isDemo {
                 // §451：清账只清本轮这条
                 if let uid = UUID(
@@ -3457,28 +3595,16 @@ extension ChatView {
         ) {
             appState.noteFileLibraryChanged()
         }
-        // 思考时长随条目落盘（2026-12-04）：直播期一行
-        // 「思考中 · N 秒」，正文起流即折成「已思考 N 秒」，
-        // 落定后同一行继续在——秒数不丢、行不消失，气泡
-        // 高度在接缝处零变化（此前落定丢思考行＝少一行、
-        // 正文上跳，就是那次闪）
-        // 思考时长落盘夹紧（322）：reasoningStartedAt
-        // 未清零/时钟跳变会落出 978 分钟级异常值——
-        // <0 丢弃；超过用户发消息→落定（同一时钟、
-        // 无容差）即丢弃，表头回落「已思考」
-        let thinkingSeconds: Double? = {
-            guard let start = reasoningStartedAt else {
-                return nil
-            }
-            let raw = Date().timeIntervalSince(start)
-            guard raw >= 0 else { return nil }
-            if let userEntry = thread.entries.first(where: {
-                $0.id.uuidString == entry.userEntryID
-            }), raw > Date().timeIntervalSince(userEntry.createdAt) {
-                return nil
-            }
-            return raw
-        }()
+        // 思考时长随条目落盘：只认思考部件区间和
+        // （OrderedTurnParts.thinkingSeconds 单源，
+        // 2026-12-12 先生亲审）。旧口径 reasoning-
+        // StartedAt→落定整轮耗时冒充思考时长（无
+        // 工具历史整轮标思考）整删；无思考部件回
+        // nil，表头回落「已思考」不编秒数。排队/
+        // 模型运行/整轮另记 TurnTiming 分账。
+        let thinkingSeconds = liveTurnStore.thinkingSeconds(
+            now: Self.liveNow
+        )
         for (textIndex, text) in texts.enumerated() {
             let isFirst = textIndex == 0
             let isLast = textIndex == texts.count - 1
@@ -3502,7 +3628,7 @@ extension ChatView {
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
-                reasoning: isFirst ? settled.reasoning : nil,
+                reasoning: isFirst ? effectiveReasoning : nil,
                 reasoningSeconds: isFirst ? thinkingSeconds : nil
             )
             if landedAssistantEntry == nil {
@@ -3568,7 +3694,25 @@ extension ChatView {
             }
             thread.updatedAt = Date()
         }
-        if !settled.toolCards.isEmpty || !texts.isEmpty {
+        // 落定无正文只有工具卡时 reasoning 挂工具条
+        // 目；首段双落定幂等跳过时补写到既有条目；
+        // 都没有才建纯思考载体（旧口径三路全丢）
+        TurnProcessPreservation.attachReasoning(
+            effectiveReasoning, seconds: thinkingSeconds,
+            thread: thread,
+            ownerID: UUID(uuidString: entry.userEntryID),
+            candidates: thread.entries.filter { candidate in
+                candidate.role == "assistant"
+                    && candidate.serverRowID != nil
+                    && (settled.textOrigins.contains {
+                        $0.rowID == candidate.serverRowID
+                    } || settled.assistantRowID
+                        == candidate.serverRowID)
+            },
+            context: modelContext
+        )
+        if !settled.toolCards.isEmpty || !texts.isEmpty
+            || effectiveReasoning != nil {
             ChatSaveCoalescer.shared.flushNow(
                 context: modelContext,
                 reason: "runSettled"
@@ -3762,17 +3906,15 @@ extension ChatView {
         // flush 定稿两行随发布语义退役删除，落盘
         // 直读两口径（条目写入逻辑逐字不变）
         deleteLivePartialEntries(in: thread)
-        // 思考从部件取（各步快照按序合并），不再另设累积器
-        let reasoningText = liveTurnStore.turnParts.parts
-            .filter { $0.kind == .thinking && !$0.text.isEmpty }
-            .map(\.text)
-            .joined(separator: "\n\n")
+        // 思考从部件取（各段按序合并），不再另设累积器
+        let reasoningText = liveTurnStore.turnParts.reasoningText
         let endDate = Date()
         var ids: [UUID] = []
         var slot = 0
-        var insertedAssistant = false
         let owner = activeRunUserEntryID.flatMap(UUID.init(uuidString:))
         var lastText: ChatEntry?
+        var firstText: ChatEntry?
+        var firstTool: ChatEntry?
         func persistCard(_ card: ToolCard) {
             let cardEntry = ChatEntry(
                 role: "tool", content: "", thread: thread,
@@ -3784,6 +3926,7 @@ extension ChatView {
             slot += 1
             modelContext.insert(cardEntry)
             ids.append(cardEntry.id)
+            if firstTool == nil { firstTool = cardEntry }
             cardEntry.turnOwnerID = owner
             cardEntry.turnPartRole = "partialTool"
         }
@@ -3802,27 +3945,20 @@ extension ChatView {
             )
             slot += 1
             modelContext.insert(fileEntry)
-            insertedAssistant = true
             ids.append(fileEntry.id)
             fileEntry.turnOwnerID = owner
             fileEntry.turnPartRole = "partialFile"
         }
         func persistSegment(_ text: String) {
-            // 思考挂第一条助理条目：思考是本轮的单一
-            // 折叠单元、不按段拆（与落定口径同）
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
-                thread: thread,
-                reasoning: !insertedAssistant
-                    && !reasoningText.isEmpty
-                    ? reasoningText : nil,
-                reasoningSeconds: nil
+                thread: thread
             )
             assistantEntry.createdAt = endDate
                 .addingTimeInterval(Double(slot) * 0.001)
             slot += 1
             modelContext.insert(assistantEntry)
-            insertedAssistant = true
+            if firstText == nil { firstText = assistantEntry }
             ids.append(assistantEntry.id)
             assistantEntry.turnOwnerID = owner
             assistantEntry.turnPartRole = "partialText"
@@ -3849,7 +3985,28 @@ extension ChatView {
             }
         }
         lastText?.turnPartRole = "partialAnswer"
-        if insertedAssistant {
+        // 思考挂载三形态（2026-12-12 半截三洞）：
+        // 有正文挂首段；思考+工具无正文挂首个工具
+        // 条目；纯思考建载体条目。文件先到不占挂载
+        // 位（旧 insertedAssistant 置位即丢思考）
+        if !reasoningText.isEmpty {
+            if let host = firstText ?? firstTool {
+                host.reasoning = reasoningText
+            } else {
+                let carrier = ChatEntry(
+                    role: "assistant", content: "",
+                    thread: thread, reasoning: reasoningText
+                )
+                carrier.createdAt = endDate
+                    .addingTimeInterval(Double(slot) * 0.001)
+                slot += 1
+                modelContext.insert(carrier)
+                ids.append(carrier.id)
+                carrier.turnOwnerID = owner
+                carrier.turnPartRole = "partialText"
+            }
+        }
+        if !ids.isEmpty {
             thread.updatedAt = Date()
         }
         if !ids.isEmpty {
@@ -4001,17 +4158,70 @@ extension ChatView {
             submitPumpThreads.remove(threadID)
             submitPumpGenerations[threadID] = nil
         }
-        if !partialContent.isEmpty,
-           let thread = currentThread, thread.id == targetThreadID {
-            let lastAssistant = thread.sortedEntries.last(
-                where: { $0.role == "assistant" && $0.toolCard == nil })
-            if lastAssistant?.content
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                != partialContent {
-                let stoppedEntry = ChatEntry(
-                    role: "assistant", content: partialContent,
-                    thread: thread)
-                modelContext.insert(stoppedEntry)
+        // 手动停止本地即时落定保留过程（照 HQ Stop）：
+        // 思考/工具/已流正文整段入账，纯思考期停止
+        // 也有载体；旧口径只存 streamingText 纯文本，
+        // 纯思考停止什么都不存
+        if let threadID = targetThreadID {
+            let threads = (try? modelContext.fetch(
+                FetchDescriptor<ChatThread>())) ?? []
+            if let thread = threads.first(
+                where: { $0.id == threadID }
+            ) {
+                let ownerID = stopEntry.flatMap {
+                    UUID(uuidString: $0.userEntryID)
+                }
+                let liveCards = liveTurnStore.toolCards
+                let liveTexts = liveTurnStore.fullTextSegments
+                let liveReasoning =
+                    liveTurnStore.turnParts.reasoningText
+                let partialReasoning = stopEntry.flatMap {
+                    TurnProcessPreservation.partialReasoning(
+                        in: thread, ownerID: $0.userEntryID)
+                }
+                if liveCards.isEmpty, liveTexts.isEmpty,
+                   liveReasoning.isEmpty {
+                    // 无直播部件：半截晋升或已发布文本兜底
+                    let promoted = stopEntry.map {
+                        TurnProcessPreservation.promotePartials(
+                            in: thread, ownerID: $0.userEntryID)
+                    } ?? false
+                    if !promoted, !partialContent.isEmpty {
+                        let lastAssistant = thread.sortedEntries
+                            .last(where: {
+                                $0.role == "assistant"
+                                    && $0.toolCard == nil
+                            })
+                        if lastAssistant?.content
+                            .trimmingCharacters(
+                                in: .whitespacesAndNewlines
+                            ) != partialContent {
+                            let stoppedEntry = ChatEntry(
+                                role: "assistant",
+                                content: partialContent,
+                                thread: thread)
+                            stoppedEntry.turnOwnerID = ownerID
+                            stoppedEntry.turnPartRole = "answer"
+                            modelContext.insert(stoppedEntry)
+                        }
+                    }
+                } else {
+                    if let stopEntry {
+                        deleteTurnPartialEntries(
+                            thread: thread, entry: stopEntry)
+                    }
+                    TurnProcessPreservation
+                        .insertProcessEntries(
+                            thread: thread, ownerID: ownerID,
+                            toolCards: liveCards,
+                            texts: liveTexts,
+                            reasoning: TurnProcessPreservation
+                                .mergedReasoning(
+                                    settled: liveReasoning,
+                                    partial: partialReasoning),
+                            context: modelContext
+                        )
+                }
                 try? modelContext.save()
             }
         }
@@ -4158,7 +4368,30 @@ extension ChatView {
     /// 本或驱动在途即返回
     /// 切离正在生成的会话时，把该会话交接给 AppState 后台完成哨兵：
     /// 服务端完成后自动停转圈并点亮侧边栏 + 抽屉按钮蓝点，绝不永久转圈。
+    /// 切走/切后台前落半截（2026-12-12 思考整层）：
+    /// 直播部件只活在内存时，思考存活全押回放缓冲；
+    /// 落盘后切回靠半截回填、杀进程也可恢复。
+    func persistLivePartialsBeforeHandoff(
+        previousThreadID: UUID
+    ) {
+        guard !liveTurnStore.turnParts.parts.isEmpty,
+              let ledgerEntry = appState.runLedger
+                  .entry(forThreadID: previousThreadID)
+        else { return }
+        let threads = (try? modelContext.fetch(
+            FetchDescriptor<ChatThread>())) ?? []
+        guard let thread = threads.first(
+            where: { $0.id == previousThreadID }
+        ) else { return }
+        let savedOwner = activeRunUserEntryID
+        activeRunUserEntryID = ledgerEntry.userEntryID
+        persistRunPartials(thread: thread)
+        activeRunUserEntryID = savedOwner
+    }
+
     func handoffActiveRunToBackground(previousThreadID: UUID) {
+        persistLivePartialsBeforeHandoff(
+            previousThreadID: previousThreadID)
         if let ledgerEntry = appState.runLedger.entry(forThreadID: previousThreadID) {
             appState.watchBackgroundThreadRun(
                 threadID: previousThreadID,

@@ -25,31 +25,12 @@ final class ChatRowStateLedger {
     private(set) var expansionOverrides: [String: Bool] = [:]
     /// 审批详情四态：记录 id→状态
     private(set) var approvalDetails: [String: ApprovalDetailState] = [:]
-    /// 思考原文查看态（322）：过程行键→用户是否点开
-    /// 「查看原文」——影响行高，入 §329 账本纪律
-    private(set) var rawThoughtShown: [String: Bool] = [:]
-
-    func showsRawThought(for key: String) -> Bool {
-        rawThoughtShown[key] ?? false
-    }
-
-    func setRawThought(_ shown: Bool, for key: String) {
-        rawThoughtShown[key] = shown
-    }
-
     func expansionOverride(for key: String) -> Bool? {
         expansionOverrides[key]
     }
 
     func setExpansion(_ expanded: Bool, for key: String) {
         expansionOverrides[key] = expanded
-    }
-
-    /// 清展开覆盖（322）：落定入口清本轮思考键——
-    /// 直播期用户点开的展开态不许一路带到落定；落
-    /// 定默认收起，落定后用户亲手点开才重新记账
-    func clearExpansion(for key: String) {
-        expansionOverrides.removeValue(forKey: key)
     }
 
     /// NEW 未读分界线已演过入场动画的锚键（台账

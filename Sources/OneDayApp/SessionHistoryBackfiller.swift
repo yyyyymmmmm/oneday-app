@@ -10,6 +10,16 @@ import SwiftData
 /// 图片标记剥成路径、服务端时刻落 createdAt；工
 /// 具卡 role="tool" 不进发送上下文（send 组装只
 /// 取 user/assistant 正文）。
+/// 历史自动清理总闸（2026-12-12 先生定版协调
+/// 序：保留 UI 历史数据，先关误删自动清理，
+/// 真机三场景跑通再删旧路径）。关闸期：合并/
+/// 转移照做，删除一律不执行——重复行宁可多留，
+/// 不许自动清理误删历史。开闸须真机三场景
+/// （正常/切后台/停止）跑通后另行拍板。
+enum HistoryAutoCleanupPolicy {
+    static let isEnabled = false
+}
+
 enum SessionHistoryInserter {
     /// 同一线程的 user 服务端行号唯一。优先保留本机发送对象及其草稿/发件箱身份。
     static func repairUserImageRows(in thread: ChatThread, context: ModelContext) {
@@ -33,7 +43,9 @@ enum SessionHistoryInserter {
             if keeper.remoteImagePaths.isEmpty { keeper.remoteImagePathsData = duplicate.remoteImagePathsData }
             if keeper.remoteFilePaths.isEmpty { keeper.remoteFilePathsData = duplicate.remoteFilePathsData }
             if keeper.reactions.isEmpty { keeper.applyReactions(duplicate.reactions) }
-            context.delete(duplicate)
+            if HistoryAutoCleanupPolicy.isEnabled {
+                context.delete(duplicate)
+            }
             changed = true
         }
         if changed { try? context.save() }
@@ -48,8 +60,10 @@ enum SessionHistoryInserter {
             var removed = false
             for entry in thread.entries where !entry.isSystemAnchored && (entry.role == "user" || entry.role == "assistant") {
                 if let id = entry.serverRowID, id > 0, hidden.contains(id) {
-                    context.delete(entry)
-                    removed = true
+                    if HistoryAutoCleanupPolicy.isEnabled {
+                        context.delete(entry)
+                        removed = true
+                    }
                 }
             }
             if removed {
@@ -358,6 +372,17 @@ enum SessionHistoryInserter {
                     != (rhs.serverRowID != nil) {
                     return lhs.serverRowID != nil
                 }
+                // 带思考/轮归属的份优先留（2026-12-12：
+                // 排名不看 reasoning 时思考随删份消失）
+                let lhsThought = lhs.reasoning?.isEmpty == false
+                let rhsThought = rhs.reasoning?.isEmpty == false
+                if lhsThought != rhsThought {
+                    return lhsThought
+                }
+                if (lhs.turnOwnerID != nil)
+                    != (rhs.turnOwnerID != nil) {
+                    return lhs.turnOwnerID != nil
+                }
                 return lhs.createdAt < rhs.createdAt
             }
             let keeper = ranked[0]
@@ -369,8 +394,25 @@ enum SessionHistoryInserter {
                    !duplicate.reactions.isEmpty {
                     keeper.applyReactions(duplicate.reactions)
                 }
-                context.delete(duplicate)
-                removed += 1
+                // 被删份的思考/归属转移给 keeper（与③
+                // 累积链收敛同纪律：缺者才接）
+                if keeper.reasoning?.isEmpty != false,
+                   let reasoning = duplicate.reasoning,
+                   !reasoning.isEmpty {
+                    keeper.reasoning = reasoning
+                    if keeper.reasoningSeconds == nil {
+                        keeper.reasoningSeconds =
+                            duplicate.reasoningSeconds
+                    }
+                }
+                if keeper.turnOwnerID == nil {
+                    keeper.turnOwnerID = duplicate.turnOwnerID
+                    keeper.turnPartRole = duplicate.turnPartRole
+                }
+                if HistoryAutoCleanupPolicy.isEnabled {
+                    context.delete(duplicate)
+                    removed += 1
+                }
             }
         }
         // ③ 累积快照链收敛（2026-12-02 同轮去重
@@ -428,8 +470,10 @@ enum SessionHistoryInserter {
                         survivor.reasoning = reasoning
                     }
                 }
-                context.delete(duplicate)
-                removed += 1
+                if HistoryAutoCleanupPolicy.isEnabled {
+                    context.delete(duplicate)
+                    removed += 1
+                }
             }
         }
         return removed

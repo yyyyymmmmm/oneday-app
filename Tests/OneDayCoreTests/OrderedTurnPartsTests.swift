@@ -3,7 +3,7 @@ import XCTest
 
 /// 有序部件钉测（2026-12-05 架构重构）：一轮一数组、
 /// 活动纯派生、终条下无活动行。未接线渲染投影与历史
-/// 映射已删，投影语义由 SegmentReducerTests 钉。
+/// 映射已删，本数组即唯一 fold。
 final class OrderedTurnPartsTests: XCTestCase {
     private func card(
         _ id: String, result: String? = nil, failed: Bool = false
@@ -20,13 +20,13 @@ final class OrderedTurnPartsTests: XCTestCase {
         turn.appendThinking("先查网关", now: 0)
         XCTAssertEqual(turn.parts.map(\.kind), [.thinking])
         XCTAssertEqual(
-            turn.activity(liveTitle: "核验网关"),
-            .thinking(title: "核验网关"))
+            turn.activity(),
+            .thinking(title: "先查网关"))
         XCTAssertTrue(
-            turn.activity(liveTitle: "核验网关").rendersAsRow)
+            turn.activity().rendersAsRow)
     }
 
-    func testToolStateBeatsTitle() {
+    func testToolStateBeatsThinking() {
         var turn = OrderedTurnParts()
         turn.appendThinking("先查", now: 0)
         turn.appendTextDelta("我先查一下", now: 1)
@@ -34,7 +34,7 @@ final class OrderedTurnPartsTests: XCTestCase {
         XCTAssertEqual(
             turn.parts.map(\.kind), [.thinking, .narration, .tool])
         XCTAssertEqual(turn.parts[1].status, .completed)
-        guard case .tool = turn.activity(liveTitle: "标题") else {
+        guard case .tool = turn.activity() else {
             return XCTFail("工具期应派生工具活动")
         }
     }

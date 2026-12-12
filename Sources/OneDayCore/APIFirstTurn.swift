@@ -17,9 +17,18 @@ public enum APIFirstTurnEvent: Sendable, Equatable {
     /// 发送中挂多久。reasoning 为真时调用方另
     /// 置思考起点。
     case accepted(reasoning: Bool)
+    /// reasoning.delta/thinking.delta/assistant.reasoning
+    /// 增量原文（2026-12-12 思考整层：旧口径只置计时
+    /// 起点、原文丢弃，API 首轮思考恒消失）
+    case reasoningDelta(String)
+    /// reasoning.available 全量快照
+    case reasoningAvailable(String)
     case delta(String)
     case commentary(String)
-    case toolProgress(name: String)
+    case toolStarted(id: String, name: String, preview: String)
+    case toolCompleted(
+        id: String, name: String, preview: String, failed: Bool
+    )
     case completed(content: String, replayed: Bool)
     case failed(message: String)
     /// run 已执行并终局失败（与受理前/传输未知分家：
@@ -42,18 +51,52 @@ public enum APIFirstTurnSSE {
              "assistant.started":
             return .accepted(reasoning: false)
         case "assistant.reasoning", "reasoning.delta",
-             "reasoning.available", "thinking.delta":
-            return .accepted(reasoning: true)
+             "thinking.delta":
+            let text = payload["delta"] as? String
+                ?? payload["text"] as? String
+                ?? payload["content"] as? String
+                ?? payload["reasoning"] as? String ?? ""
+            return text.isEmpty
+                ? .accepted(reasoning: true)
+                : .reasoningDelta(text)
+        case "reasoning.available":
+            let text = payload["text"] as? String
+                ?? payload["content"] as? String
+                ?? payload["reasoning"] as? String ?? ""
+            return text.isEmpty
+                ? .accepted(reasoning: true)
+                : .reasoningAvailable(text)
         case "assistant.delta":
             let delta = payload["delta"] as? String ?? ""
             return delta.isEmpty ? .ignored : .delta(delta)
         case "assistant.commentary":
             let text = payload["text"] as? String ?? ""
             return text.isEmpty ? .ignored : .commentary(text)
-        case "tool.started", "tool.completed", "tool.failed",
-             "tool.progress":
-            let name = payload["tool_name"] as? String ?? ""
-            return name.isEmpty ? .accepted(reasoning: false) : .toolProgress(name: name)
+        case "tool.started", "tool.progress":
+            let name = payload["tool_name"] as? String
+                ?? payload["name"] as? String ?? ""
+            guard !name.isEmpty else {
+                return .accepted(reasoning: false)
+            }
+            return .toolStarted(
+                id: Self.toolID(payload), name: name,
+                preview: payload["context"] as? String
+                    ?? payload["preview"] as? String ?? "")
+        case "tool.completed", "tool.failed":
+            let name = payload["tool_name"] as? String
+                ?? payload["name"] as? String ?? ""
+            guard !name.isEmpty else {
+                return .accepted(reasoning: false)
+            }
+            let failed = event == "tool.failed"
+                || (payload["is_error"] as? Bool) == true
+                || (payload["error"] as? Bool) == true
+            return .toolCompleted(
+                id: Self.toolID(payload), name: name,
+                preview: payload["summary"] as? String
+                    ?? payload["result_text"] as? String
+                    ?? payload["preview"] as? String ?? "",
+                failed: failed)
         case "assistant.completed":
             return .completed(
                 content: payload["content"] as? String ?? "",
@@ -80,6 +123,14 @@ public enum APIFirstTurnSSE {
         default:
             return .ignored
         }
+    }
+    private static func toolID(
+        _ payload: [String: Any]
+    ) -> String {
+        payload["tool_call_id"] as? String
+            ?? payload["tool_id"] as? String
+            ?? payload["call_id"] as? String
+            ?? payload["id"] as? String ?? ""
     }
 }
 

@@ -324,10 +324,11 @@ extension AppState {
                 errorText: status.error,
                 outputText: status.output
             )
-            deleteTurnPartialsAtAppLevel(
-                thread: thread, entry: entry,
-                context: context
-            )
+            // 失败轮保留半截思考/工具/正文（照 HQ，
+            // 与前台同口径）：晋升不删除
+            TurnProcessPreservation.promotePartials(
+                in: thread, ownerID: entry.userEntryID)
+            try? context.save()
             if let uid = UUID(
                 uuidString: entry.userEntryID
             ) {
@@ -349,15 +350,8 @@ extension AppState {
                 && entry.stopRequested) {
             // These are the only remaining copies of an interrupted reply.
             // Promote owned partials in place; never erase them on cancellation.
-            for row in thread.entries where row.turnOwnerID?.uuidString == entry.userEntryID {
-                switch row.turnPartRole {
-                case "partialText": row.turnPartRole = "narration"
-                case "partialAnswer": row.turnPartRole = "answer"
-                case "partialTool": row.turnPartRole = "tool"
-                case "partialFile": row.turnPartRole = "file"
-                default: break
-                }
-            }
+            TurnProcessPreservation.promotePartials(
+                in: thread, ownerID: entry.userEntryID)
             try? context.save()
             if let uid = UUID(
                 uuidString: entry.userEntryID
@@ -377,7 +371,10 @@ extension AppState {
            ).isEmpty {
             let settled = SettledRunTurn(
                 found: true, toolCards: [],
-                reasoning: nil, finalText: output,
+                reasoning: TurnProcessPreservation
+                    .partialReasoning(
+                        in: thread, ownerID: entry.userEntryID),
+                finalText: output,
                 failed: false, failureText: nil,
                 finalTexts: [output]
             )
@@ -414,30 +411,26 @@ extension AppState {
         context: ModelContext
     ) {
         var settled = incoming
+        let effectiveReasoning = TurnProcessPreservation
+            .mergedReasoning(
+                settled: settled.reasoning,
+                partial: TurnProcessPreservation
+                    .partialReasoning(
+                        in: thread, ownerID: entry.userEntryID))
+        settled.reasoning = effectiveReasoning
         let observed = thread.sortedEntries.filter { row in
             row.turnOwnerID?.uuidString == entry.userEntryID && (row.turnPartRole == "partialText" || row.turnPartRole == "partialAnswer")
         }.map(\.content)
         settled.retainObservedPrefix(observed, fallbackDate: Date(), finalStepOnly: incoming.textOrigins.isEmpty && statusHint?.output == incoming.finalText)
-        // 空落定最后一道门（与前台同口径）：成功落
-        // 定无可见内容时半截原地晋升、不删——唯一副
-        // 本删了不插＝回复消失（2026-12-12）。
-        if !settled.failed, !settled.hasVisibleContent {
-            for row in thread.entries
-            where row.turnOwnerID?.uuidString
-                == entry.userEntryID {
-                switch row.turnPartRole {
-                case "partialText":
-                    row.turnPartRole = "narration"
-                case "partialAnswer":
-                    row.turnPartRole = "answer"
-                case "partialTool":
-                    row.turnPartRole = "tool"
-                case "partialFile":
-                    row.turnPartRole = "file"
-                default:
-                    break
-                }
-            }
+        // 空落定最后一道门（与前台同口径）：落定无
+        // 正文/工具可替换时半截原地晋升、不删（成功
+        // 与失败同）——唯一副本删了不插＝消失。
+        var promotedPartials = false
+        if settled.displayTexts.isEmpty,
+           settled.toolCards.isEmpty {
+            promotedPartials = TurnProcessPreservation
+                .promotePartials(
+                    in: thread, ownerID: entry.userEntryID)
             try? context.save()
         } else {
             deleteTurnPartialsAtAppLevel(
@@ -467,6 +460,26 @@ extension AppState {
                 "run 失败分型（App 级落定）kind=\(failure)"
                     + " run=\(entry.runID ?? "-")"
             )
+            // 失败轮保留思考/工具/已流正文（照 HQ）
+            if promotedPartials {
+                TurnProcessPreservation.attachReasoning(
+                    effectiveReasoning, thread: thread,
+                    ownerID: UUID(uuidString: entry.userEntryID),
+                    context: context
+                )
+            } else {
+                TurnProcessPreservation.insertProcessEntries(
+                    thread: thread,
+                    ownerID: UUID(uuidString: entry.userEntryID),
+                    toolCards: settled.toolCards,
+                    toolCardDates: settled.toolCardDates,
+                    texts: settled.displayTexts,
+                    textRowIDs: settled.textOrigins.map(\.rowID),
+                    reasoning: effectiveReasoning,
+                    context: context
+                )
+            }
+            try? context.save()
             if let uid = UUID(
                 uuidString: entry.userEntryID
             ) {
@@ -543,7 +556,7 @@ extension AppState {
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
-                reasoning: isFirst ? settled.reasoning : nil,
+                reasoning: isFirst ? effectiveReasoning : nil,
                 reasoningSeconds: nil
             )
             assistantEntry.turnOwnerID = UUID(uuidString: entry.userEntryID)
@@ -600,7 +613,23 @@ extension AppState {
             }
             thread.updatedAt = Date()
         }
-        if !settled.toolCards.isEmpty || !texts.isEmpty {
+        // 无正文只有工具/首段幂等跳过：reasoning
+        // 挂工具条目或补写既有条目（与前台同口径）
+        TurnProcessPreservation.attachReasoning(
+            effectiveReasoning, thread: thread,
+            ownerID: UUID(uuidString: entry.userEntryID),
+            candidates: thread.entries.filter { candidate in
+                candidate.role == "assistant"
+                    && candidate.serverRowID != nil
+                    && (settled.textOrigins.contains {
+                        $0.rowID == candidate.serverRowID
+                    } || settled.assistantRowID
+                        == candidate.serverRowID)
+            },
+            context: context
+        )
+        if !settled.toolCards.isEmpty || !texts.isEmpty
+            || effectiveReasoning != nil {
             ChatSaveCoalescer.shared.flushNow(
                 context: context,
                 reason: "runSettledAppLevel"

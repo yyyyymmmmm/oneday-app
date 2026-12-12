@@ -265,30 +265,6 @@ public enum CanonicalQueue {
     }
 }
 
-/// Single RowBuilder over canonical segments (live == history by construction).
-public enum CanonicalRowBuilder {
-    public static func rows(for turn: SegmentTurn) -> [SegmentRow] {
-        SegmentProjection.rows(for: turn)
-    }
-    public static func rows(live: SegmentReducer) -> [SegmentRow] {
-        SegmentProjection.rows(for: live)
-    }
-    public static func rows(history: [SegmentHistoryRow], turnID: String) -> [SegmentRow] {
-        SegmentProjection.rows(for: SegmentReducer(history: history, turnID: turnID))
-    }
-    /// Whole-turn fold header: reasoning+tools collapse, non-interim text
-    /// stays outside in order; header is human summary + real duration.
-    public static func workedHeader(segments: [Segment]) -> String? {
-        let activity = segments.filter(\.isVisibleActivity)
-        guard !activity.isEmpty else { return nil }
-        let tools = activity.filter { $0.kind == .tool }.count
-        let start = activity.map(\.startedAt).min() ?? 0
-        let end = activity.compactMap(\.endedAt).max() ?? start
-        let secs = max(0, Int((end - start).rounded()))
-        return tools > 0 ? "工作了 \(secs) 秒 · \(tools) 步" : "思考了 \(secs) 秒"
-    }
-}
-
 /// Streaming feel: adaptive apply interval + layout throttle + windowing.
 public enum CanonicalStreamPolicy {
     public static func applyIntervalMs(pendingChars: Int, thermalThrottled: Bool = false) -> Int {
@@ -323,8 +299,8 @@ public enum CanonicalStreamPolicy {
 }
 
 
-/// One canonical live frame, parsed once for both the segment fold
-/// (SegmentReducer) and the existing live presentation store.
+/// One canonical live frame, parsed once for the live
+/// presentation store (OrderedTurnParts is the single fold).
 /// Wire shape (upstream contracts/events.py + phase-0 capture):
 /// {method:"event", params:{type, session_id, seq, payload,
 /// admission_id?, execution_generation?, replay_epoch?}}
@@ -334,7 +310,6 @@ public struct CanonicalLiveEvent: Sendable {
     public var seq: Int?
     public var admissionID: String?
     public var generation: Int?
-    public var segment: SegmentEvent?
     public var envelope: RunEventEnvelope?
     public var completeText: String?
     public var completeStatus: String?
@@ -362,7 +337,7 @@ public enum CanonicalEventParser {
             admissionID: params["admission_id"] as? String
                 ?? payload["admission_id"] as? String,
             generation: (params["execution_generation"] as? NSNumber)?.intValue,
-            segment: nil, envelope: nil,
+            envelope: nil,
             completeText: nil, completeStatus: nil,
             running: nil, userRowID: nil)
         func envelope(_ e: RunStreamEvent) {
@@ -370,14 +345,13 @@ public enum CanonicalEventParser {
         }
         switch type {
         case "message.start":
-            event.segment = .messageStart(turnID: str("turn_id"))
+            break
         case "message.delta":
             if str("display_kind") == "hidden"
                 || str("phase") == "analysis" {
                 // Hidden analysis never becomes visible text.
                 envelope(.other(name: type))
             } else if let text = str("text") {
-                event.segment = .messageDelta(text)
                 envelope(.contentDelta(text))
                 event.envelope?.deltaOffset =
                     (payload["offset"] as? NSNumber)?.intValue
@@ -390,12 +364,10 @@ public enum CanonicalEventParser {
                 }
             } else {
                 // null text = segment boundary before tool lines
-                event.segment = .messageInterim("")
                 envelope(.interimBoundary)
             }
         case "message.interim":
             let text = str("text") ?? ""
-            event.segment = .messageInterim(text)
             envelope(payload["already_streamed"] as? Bool == true
                 ? .interimBoundary : .interim(text))
         case "message.complete":
@@ -404,7 +376,6 @@ public enum CanonicalEventParser {
             event.completeStatus = str("status")
                 ?? str("outcome")
                 ?? (payload["error"] != nil ? "error" : "complete")
-            event.segment = .messageComplete(text)
             if let persisted = payload["persisted_turn"] as? [String: Any] {
                 event.userRowID = (persisted["user_row_id"] as? NSNumber)
                     .map { "\($0.intValue)" }
@@ -423,24 +394,19 @@ public enum CanonicalEventParser {
             if text.isEmpty {
                 envelope(.other(name: type))
             } else {
-                event.segment = .reasoningDelta(text)
-                envelope(.reasoningPreview(text))
+                envelope(.reasoningDelta(text))
             }
         case "reasoning.available":
             let text = str("text") ?? ""
             if text.isEmpty {
                 envelope(.other(name: type))
             } else {
-                event.segment = .reasoningAvailable(text)
-                envelope(.reasoningPreview(text))
+                envelope(.reasoningAvailable(text))
             }
         case "tool.start":
             let id = str("tool_id") ?? ""
             let name = str("name") ?? ""
             let preview = str("context") ?? str("preview") ?? ""
-            event.segment = .toolStart(
-                id: id, name: name, title: nil,
-                summary: preview, silent: false)
             envelope(.toolStarted(id: id, name: name, preview: preview))
         case "tool.complete":
             let id = str("tool_id") ?? ""
@@ -452,15 +418,10 @@ public enum CanonicalEventParser {
             let failed = (payload["is_error"] as? Bool) == true
                 || (payload["result"] as? [String: Any])?["error"] != nil
                 || (payload["error"] as? Bool) == true
-            event.segment = .toolComplete(
-                id: id, failed: failed, summary: preview)
             envelope(.toolCompleted(
                 id: id, name: name, preview: preview, failed: failed))
         case "session.info":
             event.running = payload["running"] as? Bool
-            if let running = event.running {
-                event.segment = .sessionInfo(running: running)
-            }
         case "error":
             event.completeStatus = "error"
             event.completeText = str("message") ?? str("text")

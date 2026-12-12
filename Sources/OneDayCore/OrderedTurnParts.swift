@@ -8,10 +8,10 @@ import Foundation
 /// 不再是独立实体——它由末个运行部件派生；终条落定即
 /// 无活动行，机制上消灭「终条气泡下挂正在回复」。
 ///
-/// 持久化仍用既有 ChatEntry（不迁库）。历史映射旧口
-/// 未接线部
-/// 已于治本一期整删，历史改走 SegmentReducer(history:)
-/// 与直播共用 SegmentProjection（docs/spec/segment-reducer.md）。
+/// 持久化仍用既有 ChatEntry（不迁库）。本数组是
+/// 直播唯一 fold（2026-12-12 思考整层：影子 fold
+/// 全家整删，不许第二套并存）；落定/历史由 ChatEntry
+/// reasoning＋工具条目重建同一思考行。
 public enum TurnPartKind: String, Equatable, Sendable {
     /// 旁白文本（工具前的中间文本；直播期未定性的文本
     /// 先以此入列，落定时最后一个文本晋升 final）。
@@ -119,7 +119,7 @@ public enum TurnActivity: Equatable, Sendable {
     case none
     /// 轮外相位（等待发送/同步等，文案由 App 提供）
     case phase
-    /// 思考中：滚动标题优先，无标题回落思考尾巴
+    /// 思考中：思考尾巴作标题
     case thinking(title: String?)
     /// 工具执行中（部件 id，人话短语由 App 派生）
     case tool(partID: String)
@@ -196,6 +196,29 @@ public struct OrderedTurnParts: Equatable, Sendable {
     /// 落定合并口径全文（段间空行，与 transcript 拼接同制）
     public var mergedFullText: String {
         fullTextSegments.joined(separator: "\n\n")
+    }
+
+    /// 本轮思考原文（各思考段按序合并）：半截落盘/
+    /// 失败保留/状态落定的单一取数口，不许各处自拼
+    public var reasoningText: String {
+        parts
+            .filter { $0.kind == .thinking && !$0.text.isEmpty }
+            .map(\.text)
+            .joined(separator: "\n\n")
+    }
+
+    /// 思考时长单源：各思考部件区间和（运行中
+    /// 部件算到 now）。整轮耗时不许冒充思考时长
+    /// （2026-12-12 先生亲审）；无思考部件回 nil，
+    /// 表头回落「已思考」不编秒数。
+    public func thinkingSeconds(
+        now: TimeInterval
+    ) -> Double? {
+        let thinking = parts.filter { $0.kind == .thinking }
+        guard !thinking.isEmpty else { return nil }
+        return thinking.reduce(0) {
+            $0 + $1.elapsedSeconds(now: now)
+        }
     }
 
     public var toolCards: [ToolCard] {
@@ -366,14 +389,16 @@ public struct OrderedTurnParts: Equatable, Sendable {
         sealCurrentText(now: now)
     }
 
-    /// `reasoning.available`：本步思考的**快照**（≤500 字），
-    /// 在本步正文流完、工具开始前才到（turn_response_intake.py
-    /// `_relay_thinking`）。语义：替换本步思考，并排在本步
-    /// 正文之前——旧实现按增量追加到数组尾，思考跑到正
-    /// 文下面、落定再跳回上面。322：快照只作直播预览，
-    /// 落定折叠不读部件原文、只放服务端摘要——快照永
-    /// 不进落定呈现。
-    public mutating func applyStepReasoning(
+    /// `reasoning.available` 全量快照（照 HQ
+    /// onReasoningAvailable 机制）：本步无正文时删旧
+    /// 思考段整段替换；本步已有正文且已有增量思考
+    /// 时不覆盖（快照 ≤500 字截断不许冲掉 delta
+    /// 全文）。与 HQ 字面守卫一处差异：咱们服务端
+    /// available 在本步正文流完后才到（既有回放钉
+    /// 测实证序），本步尚无思考时快照仍入段排在
+    /// 正文前——否则 available-only 轮直播思考恒
+    /// 消失，正是先生报的病。
+    public mutating func applyReasoningAvailable(
         _ text: String, now: TimeInterval
     ) {
         let snapshot = text.trimmingCharacters(
@@ -381,24 +406,33 @@ public struct OrderedTurnParts: Equatable, Sendable {
         )
         guard !snapshot.isEmpty else { return }
         let start = currentStepStart
-        if let index = parts[start...].firstIndex(where: {
+        let step = parts[start...]
+        let hasText = step.contains(where: {
+            $0.kind.isText
+                && !$0.text.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                ).isEmpty
+        })
+        let hasThinking = step.contains(where: {
+            $0.kind == .thinking && !$0.text.isEmpty
+        })
+        guard !(hasText && hasThinking) else { return }
+        let firstThinking = step.firstIndex {
             $0.kind == .thinking
-        }) {
-            // 含发送即立的空思考占位：原位填入快照并定格
-            parts[index].text = snapshot
-            if parts[index].status == .running {
-                parts[index].status = .completed
-                parts[index].endedAt = now
-            }
-            return
         }
-        // 思考在本步已结束（模型响应已收齐才发此事件）
-        let stepBegan = parts[start...].map(\.startedAt).min() ?? now
+        let began = step.map(\.startedAt).min() ?? now
+        let doomed = Set(parts.indices.filter {
+            $0 >= start && parts[$0].kind == .thinking
+        })
+        parts = parts.enumerated()
+            .filter { !doomed.contains($0.offset) }
+            .map(\.element)
+        let at = min(firstThinking ?? start, parts.count)
         parts.insert(TurnPart(
             id: makeID(.thinking), kind: .thinking,
             status: .completed, text: snapshot,
-            startedAt: stepBegan, endedAt: now
-        ), at: start)
+            startedAt: began, endedAt: now
+        ), at: at)
     }
 
     /// `run.completed.output`＝最后一步的 final_response（不
@@ -709,10 +743,9 @@ public struct OrderedTurnParts: Equatable, Sendable {
 
     /// 活动派生（规格层级）：运行中工具优先（在干什么
     /// 比在想什么更实）；正文已上屏为 replying（不成
-    /// 行）；滚动标题替思考尾巴；无标题回落最新思考段
-    /// 尾巴；再否则相位。settled 恒 none。
+    /// 行）；最新思考段尾巴作标题；再否则相位。
+    /// settled 恒 none。
     public func activity(
-        liveTitle: String? = nil,
         hasPublishedText: Bool = false
     ) -> TurnActivity {
         guard !isSettled else { return .none }
@@ -724,7 +757,6 @@ public struct OrderedTurnParts: Equatable, Sendable {
         }
         if hasPublishedText { return .replying }
         for part in parts.reversed() where part.kind == .thinking {
-            if let liveTitle, !liveTitle.isEmpty { return .thinking(title: liveTitle) }
             let collapsed = part.text
                 .split(whereSeparator: { $0.isWhitespace })
                 .joined(separator: " ")

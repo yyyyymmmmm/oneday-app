@@ -39,7 +39,7 @@ final class ProcessInlineTests: XCTestCase {
         XCTAssertEqual(ProcessInlineStep.activitySteps(from: store.structureParts).map(\.text), [previous, "运行命令"])
     }
 
-    func testLiveStepsKeepArrivalOrderAndSkipText() {
+    func testActivityStepsKeepArrivalOrderAndSkipOpenText() {
         var timeline = OrderedTurnParts()
         timeline.appendThinking("先想想从哪查", now: 0)
         timeline.appendTool(
@@ -63,7 +63,7 @@ final class ProcessInlineTests: XCTestCase {
         timeline.openTextSegment(index: 0, now: 3)
         timeline.appendThinking("再想想下一步", now: 4)
 
-        let steps = ProcessInlineStep.liveSteps(from: timeline.parts)
+        let steps = ProcessInlineStep.activitySteps(from: timeline.parts)
         XCTAssertEqual(steps.map(\.kind), [.thought, .progress, .thought])
         XCTAssertEqual(steps[0].text, "先想想从哪查")
         XCTAssertEqual(steps[1].text, "执行命令")
@@ -129,29 +129,18 @@ final class ProcessInlineTests: XCTestCase {
             ),
         ]
         let shortHeight = composer.processInlineContentHeight(
-            steps: short, summarySections: nil
+            steps: short
         )
         let longHeight = composer.processInlineContentHeight(
-            steps: long, summarySections: nil
+            steps: long
         )
         XCTAssertGreaterThan(shortHeight, 0)
         XCTAssertGreaterThan(longHeight, shortHeight)
 
-        // 摘要就绪：节数组替思考原文，工具步仍计高
-        let summaryHeight = composer.processInlineContentHeight(
-            steps: long,
-            summarySections: [
-                ThinkingSummarySection(
-                    title: "先查状态", body: "确认容器都活着。"
-                )
-            ]
-        )
-        XCTAssertGreaterThan(summaryHeight, 0)
-        XCTAssertLessThan(summaryHeight, longHeight)
 
         // 空步给一行高（「思考中…」占位）
         let emptyHeight = composer.processInlineContentHeight(
-            steps: [], summarySections: nil
+            steps: []
         )
         XCTAssertGreaterThan(emptyHeight, 0)
         XCTAssertLessThan(emptyHeight, shortHeight + 40)
@@ -162,9 +151,8 @@ final class ProcessInlineTests: XCTestCase {
 /// HQ 等待行活动派生钉测（2026-12-12）：
 /// 工具期短语优先、正文开流 replying 不成行
 /// （等待行消失）、无部件 phase；文案走 Core
-/// waitingWords。标题账 seq 只增不换、空响应
-/// 不清屏、reset 归零（下测）。
-final class LiveTitleActivityRowTests: XCTestCase {
+/// waitingWords。
+final class LiveActivityRowTests: XCTestCase {
 
     private func thinkingParts() -> [TurnPart] {
         var timeline = OrderedTurnParts()
@@ -264,34 +252,4 @@ final class LiveTitleActivityRowTests: XCTestCase {
             turn.activity(hasPublishedText: false), .phase)
     }
 
-    @MainActor
-    func testStoreSeqGuardAndReset() {
-        let store = ChatLiveTurnStore()
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "甲", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // seq 不增不换
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "乙", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // 空标题不清空已上屏
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .generating, title: nil, seq: 2
-        ))
-        XCTAssertEqual(store.liveTitle, "甲")
-        // seq 递增才换
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "乙", seq: 2
-        ))
-        XCTAssertEqual(store.liveTitle, "乙")
-        // reset 归零，seq 从头收
-        store.reset()
-        XCTAssertNil(store.liveTitle)
-        store.applyLiveTitle(ThinkingLiveTitleResponse(
-            status: .ready, title: "丙", seq: 1
-        ))
-        XCTAssertEqual(store.liveTitle, "丙")
-    }
 }

@@ -29,8 +29,10 @@ final class HermesEventReplayTests: XCTestCase {
                 turn.applyInterim(text, now: now)
             case .interimBoundary:
                 turn.sealCurrentText(now: now)
-            case .reasoningPreview(let text):
-                turn.applyStepReasoning(text, now: now)
+            case .reasoningDelta(let text):
+                turn.appendThinking(text, now: now)
+            case .reasoningAvailable(let text):
+                turn.applyReasoningAvailable(text, now: now)
             case .toolStarted(let id, let name, _):
                 _ = turn.sealCurrentText(now: now)
                 turn.appendTool(
@@ -267,14 +269,64 @@ final class HermesEventReplayTests: XCTestCase {
         )
     }
 
-    /// 同一步重复到达的思考快照替换而不叠加
+    /// 本步无正文时重复快照整段替换而不叠加（HQ）
     func testRepeatedReasoningSnapshotReplaces() {
         var turn = OrderedTurnParts()
-        turn.appendTextDelta("正文", now: 1)
-        turn.applyStepReasoning("想法 v1", now: 2)
-        turn.applyStepReasoning("想法 v2", now: 3)
+        turn.applyReasoningAvailable("想法 v1", now: 1)
+        turn.applyReasoningAvailable("想法 v2", now: 2)
         let thinking = turn.parts.filter { $0.kind == .thinking }
         XCTAssertEqual(thinking.map(\.text), ["想法 v2"])
+    }
+
+    /// reasoning.delta 增量续段：多片拼成全文，不许
+    /// 只剩最后一片（2026-12-12 消失洞①）
+    func testReasoningDeltaAppendsAcrossFrames() {
+        var turn = OrderedTurnParts()
+        turn.appendThinking("先查", now: 1)
+        turn.appendThinking("网关", now: 2)
+        turn.appendThinking("再看内存", now: 3)
+        XCTAssertEqual(
+            turn.parts.filter { $0.kind == .thinking }
+                .map(\.text),
+            ["先查网关再看内存"])
+        XCTAssertEqual(turn.reasoningText, "先查网关再看内存")
+    }
+
+    /// 正文已流＋增量思考在场时，available 快照不许
+    /// 冲掉增量全文；本步无思考时快照入段排正文前
+    func testReasoningAvailableDoesNotClobberDelta() {
+        var turn = OrderedTurnParts()
+        turn.appendThinking("增量思考全文", now: 1)
+        turn.appendTextDelta("正文", now: 2)
+        turn.applyReasoningAvailable("截断快照", now: 3)
+        XCTAssertEqual(turn.reasoningText, "增量思考全文")
+
+        var snapshotOnly = OrderedTurnParts()
+        snapshotOnly.appendTextDelta("正文", now: 1)
+        snapshotOnly.applyReasoningAvailable("快照思考", now: 2)
+        XCTAssertEqual(
+            snapshotOnly.parts.map(\.kind),
+            [.thinking, .narration])
+        XCTAssertEqual(snapshotOnly.reasoningText, "快照思考")
+    }
+
+    /// 工具多步：每步思考各成段、步序不乱
+    func testMultiStepReasoningOrder() {
+        var turn = OrderedTurnParts()
+        turn.appendThinking("第一步想", now: 1)
+        turn.appendTool(
+            card: card("a", name: "terminal", result: "ok"),
+            interactive: false, now: 2)
+        turn.appendThinking("第二步想", now: 3)
+        turn.appendTool(
+            card: card("b", name: "terminal", result: "ok"),
+            interactive: false, now: 4)
+        turn.appendTextDelta("答复", now: 5)
+        XCTAssertEqual(
+            turn.parts.map(\.kind),
+            [.thinking, .tool, .thinking, .tool, .narration])
+        XCTAssertEqual(
+            turn.reasoningText, "第一步想\n\n第二步想")
     }
 
     // MARK: - 落定形态：终条唯一

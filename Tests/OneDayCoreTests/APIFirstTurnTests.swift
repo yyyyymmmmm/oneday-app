@@ -240,6 +240,40 @@ extension APIFirstTurnTests {
             .runFailed(message: "boom"))
     }
 
+    /// API 首轮思考原文与工具步入事件（旧口径只置
+    /// 计时/短语，原文与工具卡全丢）
+    func testSSEReasoningAndToolEvents() {
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "reasoning.delta",
+                data: #"{"text":"先想"}"#),
+            .reasoningDelta("先想"))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "reasoning.available",
+                data: #"{"text":"整段思考"}"#),
+            .reasoningAvailable("整段思考"))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "tool.started",
+                data: #"{"tool_name":"terminal","tool_call_id":"c1","preview":"ls"}"#),
+            .toolStarted(id: "c1", name: "terminal", preview: "ls"))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "tool.completed",
+                data: #"{"tool_name":"terminal","tool_call_id":"c1","summary":"done"}"#),
+            .toolCompleted(
+                id: "c1", name: "terminal",
+                preview: "done", failed: false))
+        XCTAssertEqual(
+            APIFirstTurnSSE.parse(
+                event: "tool.failed",
+                data: #"{"tool_name":"terminal","tool_call_id":"c1"}"#),
+            .toolCompleted(
+                id: "c1", name: "terminal",
+                preview: "", failed: true))
+    }
+
     func testDuplicateCleanupRemovesFailedTwinOnly() {
         let entries: [DuplicateSendCleanup.Entry] = [
             .init(id: "f", content: "你好", isFailed: true,

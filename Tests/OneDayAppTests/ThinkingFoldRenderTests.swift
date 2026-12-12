@@ -7,8 +7,8 @@ import XCTest
 @testable import OneDayApp
 
 /// HQ 思考呈现三态渲染（2026-12-12）：开始思考
-/// 等待行／思考中工具等待行（带计时）／思考结束
-/// 折叠 oneLine。无图标、无三点胶囊（先生既令）。
+/// 等待行／思考中工具等待行（带计时）／落定
+/// oneLine 展开（thought 全文＋步）。无图标、无三点胶囊（先生既令）。
 final class ThinkingFoldRenderTests: XCTestCase {
 
     @MainActor
@@ -49,16 +49,22 @@ final class ThinkingFoldRenderTests: XCTestCase {
                 onToggle: {}, elapsedOverride: 65
             ))),
             ("thinking-settled", AnyView(
-                HStack(spacing: 4) {
-                    Text(settled.title)
-                    if let meta = settled.meta {
-                        Text(verbatim: "· \(meta)")
-                            .foregroundStyle(DesignTokens.dangerText)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 4) {
+                        Text(settled.title)
+                        if let meta = settled.meta {
+                            Text(verbatim: "· \(meta)")
+                                .foregroundStyle(DesignTokens.dangerText)
+                        }
+                        ProcessDisclosureChevron(expanded: true)
                     }
-                    ProcessDisclosureChevron(expanded: false)
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    ProcessInlineContentView(
+                        steps: steps,
+                        emptyText: "思考中"
+                    )
                 }
-                .font(.subheadline)
-                .foregroundStyle(DesignTokens.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
             )),
         ]

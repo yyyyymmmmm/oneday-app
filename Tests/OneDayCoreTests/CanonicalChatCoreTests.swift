@@ -58,23 +58,30 @@ final class CanonicalChatCoreTests: XCTestCase {
         XCTAssertEqual(CanonicalQueue.withdraw(q, id: "1").map(\.id), ["2"])
         XCTAssertEqual(CanonicalQueue.edit(q, id: "1", text: "z").first?.text, "z")
     }
-    func testRowBuilderLiveEqualsHistory() {
-        var r = SegmentReducer()
-        r.apply(.messageStart(turnID: "t1"), now: 0)
-        r.apply(.messageDelta("first"), now: 1)
-        r.apply(.toolStart(id: "x", name: "search", title: nil, summary: nil, silent: false), now: 2)
-        r.apply(.toolComplete(id: "x", failed: false, summary: nil), now: 3)
-        r.apply(.messageDelta("second"), now: 4)
-        r.apply(.sessionInfo(running: false), now: 5)
-        let live = CanonicalRowBuilder.rows(live: r)
-        let history = CanonicalRowBuilder.rows(history: [
-            SegmentHistoryRow(id: "h1", kind: .text, text: "first", at: 1),
-            SegmentHistoryRow(id: "h2", kind: .tool, toolID: "x", toolName: "search", at: 2),
-            SegmentHistoryRow(id: "h3", kind: .text, text: "second", at: 3),
-        ], turnID: "t1")
-        XCTAssertEqual(live.count, history.count)
-        XCTAssertEqual(live.count, 3)
+    /// reasoning.delta 与 available 分型不压扁
+    /// （消失洞①：增量曾被当快照替换只剩最后一片）
+    func testReasoningDeltaAndAvailableDistinct() {
+        func parse(_ type: String, _ text: String)
+            -> RunStreamEvent? {
+            CanonicalEventParser.parse([
+                "method": "event",
+                "params": [
+                    "type": type, "session_id": "s",
+                    "payload": ["text": text],
+                ],
+            ])?.envelope?.event
+        }
+        XCTAssertEqual(
+            parse("reasoning.delta", "片一"),
+            .reasoningDelta("片一"))
+        XCTAssertEqual(
+            parse("reasoning.available", "整段"),
+            .reasoningAvailable("整段"))
+        XCTAssertEqual(
+            parse("thinking.delta", ""),
+            .other(name: "thinking.delta"))
     }
+
     func testStreamPolicy() {
         XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 10), 50)
         XCTAssertEqual(CanonicalStreamPolicy.applyIntervalMs(pendingChars: 1000), 90)
@@ -127,7 +134,7 @@ final class CanonicalChatCoreTests: XCTestCase {
         let delta = parse("message.delta", ["text": "hi"])
         XCTAssertEqual(delta?.admissionID, "a1")
         XCTAssertEqual(delta?.generation, 2)
-        XCTAssertEqual(delta?.segment, .messageDelta("hi"))
+        XCTAssertEqual(delta?.envelope?.event, .contentDelta("hi"))
         XCTAssertEqual(
             parse("message.delta", ["text": NSNull()])?
                 .envelope?.event,

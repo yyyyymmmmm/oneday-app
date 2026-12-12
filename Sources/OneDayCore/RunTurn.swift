@@ -106,7 +106,10 @@ public enum RunStreamEvent: Sendable, Equatable {
     case toolCompleted(
         id: String, name: String, preview: String, failed: Bool
     )
-    case reasoningPreview(String)
+    /// reasoning.delta 增量（照 HQ onDelta reasoning:true：续段追加）
+    case reasoningDelta(String)
+    /// reasoning.available 全量快照（照 HQ：本步无正文时整段替换）
+    case reasoningAvailable(String)
     /// 文件部件到达（`message.part`，part.type ==
     /// "file"）：引用已齐，客户端即渲染文件卡、
     /// 下载走独立传输，不等流结束
@@ -144,14 +147,6 @@ public struct RunEventEnvelope: Sendable, Equatable {
     public var timestamp: Double?
     public var textPhase: TurnPartKind?
     public var child: RunChildProgress?
-    /// 本轮 turn_id（滚动标题精确键接缝）：服务端
-    /// 事件现行不带此字段（2026-12-05 字段白名单
-    /// 核查：api_server_runs 事件构造全固定字段、
-    /// platforms 面零 turn_id），轮询已改走插件
-    /// /live/current 按会话取当前行＋LiveTitleGate
-    /// 认领；解析器宽容提取保留——本体将来在任一
-    /// 事件带上 turn_id 时可切回 /live 精确键
-    public var turnID: String?
     /// canonical message.delta 的段内偏移/段号
     /// （真服实测：offset 为本段已流字符数、segment
     /// 跨 interim/工具递增且 offset 归零）。重放/补帧
@@ -881,20 +876,13 @@ public enum RunTranscriptSettle {
         }
         guard hasTurnRows else { return .notFound }
 
-        if let failedRow = segment.first(
+        // failed_turn 只定性失败，不再整段丢弃（照 HQ
+        // complete status=error：已流正文/reasoning/工具
+        // 步保留呈现，失败标记另挂）——提取照常走完，
+        // 末尾带 failed 返回
+        let failedRow = segment.first(
             where: { $0.displayKind == "failed_turn" }
-        ) {
-            let text = failedRow.content.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            return SettledRunTurn(
-                found: true, toolCards: [], reasoning: nil,
-                finalText: nil, failed: true,
-                failureText: text.isEmpty ? nil : text,
-                userRowID: Self.rowID(messages[anchorIndex]),
-                userRowDate: messages[anchorIndex].date
-            )
-        }
+        )
 
         // 工具卡与各自来源行的服务端时刻成对提取
         // （0.51.2：落定写行级时刻用，见 Settled-
@@ -918,6 +906,7 @@ public enum RunTranscriptSettle {
             switch item {
             case .message(let row):
                 guard row.role == "assistant", row.displayKind != "hidden",
+                      row.displayKind != "failed_turn",
                       !row.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 else { continue }
                 texts.append(row.content)
@@ -928,7 +917,10 @@ public enum RunTranscriptSettle {
             }
         }
         let reasoningParts = segment
-            .filter { $0.role == "assistant" }
+            .filter {
+                $0.role == "assistant"
+                    && $0.displayKind != "failed_turn"
+            }
             .map {
                 ($0.reasoningContent ?? $0.reasoning ?? "")
                     .trimmingCharacters(
@@ -938,7 +930,8 @@ public enum RunTranscriptSettle {
             .filter { !$0.isEmpty }
         var turnAttachments: [BridgeDelivery] = []
         var seenAttachmentIDs: Set<String> = []
-        for row in segment where row.role == "assistant" && row.displayKind != "hidden" {
+        for row in segment where row.role == "assistant" && row.displayKind != "hidden"
+            && row.displayKind != "failed_turn" {
             for att in row.attachments where seenAttachmentIDs.insert(att.id).inserted {
                 turnAttachments.append(att)
             }
@@ -958,7 +951,8 @@ public enum RunTranscriptSettle {
         if !extraFences.isEmpty {
             textParts.append(extraFences.joined(separator: "\n"))
         }
-        guard !cards.isEmpty || !textParts.isEmpty
+        guard failedRow != nil || !cards.isEmpty
+                || !textParts.isEmpty
                 || !reasoningParts.isEmpty
         else { return .notFound }
         var result = SettledRunTurn(
@@ -968,7 +962,13 @@ public enum RunTranscriptSettle {
                 ? nil : reasoningParts.joined(separator: "\n\n"),
             finalText: textParts.isEmpty
                 ? nil : textParts.joined(separator: "\n\n"),
-            failed: false, failureText: nil,
+            failed: failedRow != nil,
+            failureText: failedRow.flatMap { row in
+                let text = row.content.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                return text.isEmpty ? nil : text
+            },
             userRowID: Self.rowID(messages[anchorIndex]),
             assistantRowID: origins.count == 1 ? origins[0].rowID : nil,
             options: segment.last(where: {

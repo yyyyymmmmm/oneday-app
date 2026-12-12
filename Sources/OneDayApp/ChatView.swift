@@ -892,7 +892,7 @@ struct ChatView: View {
     /// §452.6：聊天侧 QuickLook 直达呈示项
     /// 思考折叠行展开账（2026-12-12 先生令：行内
     /// 展开、删 sheet）：键＝折叠行键，直播与落定同账
-    @State private var expandedTurnStepKeys: Set<String> = []
+    @State var expandedTurnStepKeys: Set<String> = []
     @State var chatQuickLookItem: ChatQuickLookItem?
     /// §452.6：聊天侧兜底页呈示目标
     @State var chatFallbackTarget: FileOpenTarget?
@@ -2053,6 +2053,13 @@ struct ChatView: View {
                 }
             } else if phase == .background {
                 ReplyCompletedNotifier.viewingThreadID = nil
+                // 切后台即落半截：进程被杀后思考/工具/
+                // 正文靠半截回填恢复，不押回放缓冲
+                if let activeID = activeRunThreadID,
+                   activeID == currentThreadID {
+                    persistLivePartialsBeforeHandoff(
+                        previousThreadID: activeID)
+                }
                 // 0.36.15：退后台弃置已备分析器——不在
                 // 后台占着系统语音资源；录音中的分析器
                 // 不在此列（走中断/收尾原有路径）
@@ -3053,7 +3060,7 @@ struct ChatView: View {
                     hasDivider: plan.dividers[entry.id] != nil || entry.id == unreadAnchorEntryID
                 )
             }
-            let turnSteps = settledTurnSteps(plan.items)
+            let turnSteps = Self.settledTurnSteps(plan.items)
             let inputs = plan.items.map(gapInput)
             let liveInput: ChatRowGapInput? = (sendTask != nil || activeRunThreadID != nil)
                 && (liveTurnStore.hasPublishedText || !liveTurnStore.sealedTextSegments.isEmpty)
@@ -3084,6 +3091,15 @@ struct ChatView: View {
                     if isRestoredAnswerText(entry), liveTurnStore.hasPublishedText { continue }
                     if let summary = turnSteps[entry.id] {
                         rows.append(turnStepsRow(summary, styleKey: styleKey, composer: composer))
+                    }
+                    // 纯思考载体（无正文、只挂 reasoning）：
+                    // 只出上方思考行，不出空泡
+                    if entry.role == "assistant", entry.toolCardData == nil,
+                       !entry.content.contains(where: { !$0.isWhitespace }),
+                       let thought = entry.reasoning,
+                       !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        previousGapInput = gapInput
+                        continue
                     }
                     rows.append(nativeEntryRow(
                         entry,
@@ -4505,8 +4521,10 @@ struct ChatView: View {
         )
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: summary.steps, summarySections: nil,
-                thoughtAsPlaceholder: live)
+                steps: summary.steps,
+                // 落定展开默认原文收二级入口，首帧
+                // 按一行占位量高（点开后托管回报纠）
+                thoughtAsPlaceholder: true)
             : 0)
         return ChatNativeRow(
             key: summary.key, entryID: nil, revision: revision,
@@ -4552,7 +4570,6 @@ struct ChatView: View {
                     if expanded {
                         ProcessInlineContentView(
                             steps: summary.steps,
-                            summarySections: nil,
                             emptyText: L10n.string("思考中"),
                             followLive: live,
                             hideThoughtText: live
@@ -4566,15 +4583,20 @@ struct ChatView: View {
     }
 
     /// The process summary belongs to the whole turn and is anchored above its answer.
+    /// 2026-12-12 思考整层：半截条目同样出思考行
+    /// （旧 isPartial 整轮撤行＝落盘后思考消失，整删）；
+    /// 轮界除 user 行外认 turnOwnerID 变化——vault 回
+    /// 执轮不上屏成 user 行，其思考不许并入上一轮；
+    /// reasoning 挂工具条目/纯思考载体同样收集。
     @MainActor
-    func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
+    static func settledTurnSteps(_ items: [EntryRenderItem]) -> [UUID: TurnStepsSummary] {
         var result: [UUID: TurnStepsSummary] = [:]
         var root: ChatEntry?
+        var rootToken: String?
         var anchor: UUID?
         var answer: ChatEntry?
         var lastText: ChatEntry?
         var steps: [ProcessInlineStep] = []
-        var isPartial = false
         var seenTools: Set<String> = []
 
         func flush(lastTextID: UUID?, lastTextDate: Date?) {
@@ -4584,16 +4606,40 @@ struct ChatView: View {
                 lastText = nil
                 steps.removeAll(keepingCapacity: true)
                 seenTools.removeAll(keepingCapacity: true)
-                isPartial = false
             }
-            guard !isPartial, !steps.isEmpty,
+            guard !steps.isEmpty,
                   let rowID = answer?.id ?? lastTextID ?? anchor else { return }
             let end = answer?.createdAt ?? lastTextDate ?? steps.compactMap(\.at).max()
             let duration = root.flatMap { start in end.map { max(0, $0.timeIntervalSince(start.createdAt)) } }
             result[rowID] = TurnStepsSummary(
-                key: Self.thinkingRowKey(token: root?.id.uuidString ?? rowID.uuidString),
+                key: Self.thinkingRowKey(token: root?.id.uuidString ?? rootToken ?? rowID.uuidString),
                 steps: steps, seconds: duration
             )
+        }
+
+        func noteOwner(_ entry: ChatEntry) {
+            guard let owner = entry.turnOwnerID else { return }
+            let current = root?.id.uuidString ?? rootToken
+            if let current, current != owner.uuidString {
+                flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
+                root = nil
+                rootToken = owner.uuidString
+            } else if current == nil {
+                rootToken = owner.uuidString
+            }
+        }
+
+        func collectThought(_ entry: ChatEntry) {
+            guard !entry.isSystemAnchored else { return }
+            if let thought = entry.reasoning, !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
+                    text: thought, detail: nil, at: entry.createdAt))
+                if anchor == nil { anchor = entry.id }
+            } else if entry.reasoningSeconds != nil {
+                steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
+                    text: L10n.string("已思考"), detail: nil, at: entry.createdAt))
+                if anchor == nil { anchor = entry.id }
+            }
         }
 
         for item in items {
@@ -4602,22 +4648,16 @@ struct ChatView: View {
                 if entry.startsChatTurn {
                     flush(lastTextID: lastText?.id, lastTextDate: lastText?.createdAt)
                     root = entry
+                    rootToken = entry.id.uuidString
                     continue
                 }
-                isPartial = isPartial || livePartialEntryIDs.contains(entry.id)
-                guard entry.role == "assistant", !entry.isSystemAnchored, entry.toolCardData == nil else { continue }
-                if let thought = entry.reasoning, !thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
-                        text: thought, detail: nil, at: entry.createdAt))
-                    if anchor == nil { anchor = entry.id }
-                } else if entry.reasoningSeconds != nil {
-                    steps.append(.init(id: "reasoning-\(entry.id)", kind: .thought,
-                        text: L10n.string("已思考"), detail: nil, at: entry.createdAt))
-                    if anchor == nil { anchor = entry.id }
-                }
+                noteOwner(entry)
+                guard entry.role == "assistant" || entry.role == "tool" else { continue }
+                collectThought(entry)
+                guard entry.role == "assistant", entry.toolCardData == nil else { continue }
                 if entry.content.contains(where: { !$0.isWhitespace }) {
                     lastText = entry
-                    if entry.turnPartRole == "answer" {
+                    if entry.turnPartRole == "answer" || entry.turnPartRole == "partialAnswer" {
                         answer = entry
                     } else if entry.turnPartRole == "narration",
                               let step = ProcessInlineStep.narration(
@@ -4627,10 +4667,16 @@ struct ChatView: View {
                     }
                 }
             case .traceGroup(let entries):
+                if let first = entries.first { noteOwner(first) }
                 if anchor == nil { anchor = entries.first?.id }
                 for entry in entries {
-                    isPartial = isPartial || livePartialEntryIDs.contains(entry.id)
+                    collectThought(entry)
                     if let card = entry.toolCard, !seenTools.insert(card.id).inserted { continue }
+                    // 纯思考载体（无卡无回响无正文）只供
+                    // thought 步，不冒充工具步
+                    guard entry.toolCard != nil || entry.traceEcho != nil
+                            || entry.content.contains(where: { !$0.isWhitespace })
+                    else { continue }
                     let detail = entry.toolCard?.summary ?? entry.traceEcho?.outcome
                     steps.append(.init(id: entry.id.uuidString, kind: .progress,
                         text: entry.toolCard?.title ?? entry.traceEcho?.headline ?? entry.content,
@@ -4736,7 +4782,6 @@ struct ChatView: View {
         revision.addFlag(expanded)
         let label = Self.activityPhaseLabel(activity)
         revision.addText(label)
-        revision.addText(liveTurnStore.liveTitle)
         for step in steps {
             revision.addText(step.id)
             revision.addText(step.text)
@@ -4745,7 +4790,7 @@ struct ChatView: View {
         let store = liveTurnStore
         let height = OneDayMetrics.minTapTarget + (expanded
             ? OneDayMetrics.spacingXS + composer.processInlineContentHeight(
-                steps: steps, summarySections: nil,
+                steps: steps,
                 thoughtAsPlaceholder: true)
             : 0)
         return ChatNativeRow(
@@ -6022,39 +6067,34 @@ struct ChatView: View {
         else {
             return nil
         }
-        // 生成信号恒压过发送中（2026-12-12 发送慢
-        // 专题放大器修复）：思考已起/部件已到/正文
-        // 在流＝服务端已受理在跑，条目状态或相位再
-        // 卡「发送中」文案也不许撒谎——旧实现
-        // .sending 判定排在生成信号之前且信号算了
-        // 没用（死变量），正文在流仍恒报发送中
-        let hasGenerationSignal =
-            reasoningStartedAt != nil
-            || !liveTurnStore.structureParts.isEmpty
-            || !liveTurnStore.currentText.isEmpty
-        if hasGenerationSignal { return .thinking }
-        // 「发送中」标 2 秒宽限才亮（HQ 两件套，
-        // SendingLabelPolicy）：宽限内活动行不亮
-        // 发送中，受理回执先到即全程看不见；满宽
-        // 限仍未受理才亮（2.05s 唤醒重算）
+        // 可信状态单源（2026-12-12 先生亲审定版）：
+        // 发送/排队/运行/等待批准/断线待确认/停止/
+        // 终态只走 TurnRunState.derive 一处。旧口径
+        // 对账中/结果未知/本地残留思考信号一律报
+        // 「思考中」＝误报整删——思考文案只许真有
+        // 思考部件在跑（activity=.thinking）时出现；
+        // 正文在流为运行中、工具在跑报工具、待批
+        // 报等待批准、断线报断线待确认、已发停止
+        // 只报正在停止（已停止须服务端终态确认）。
         let sendingLabelVisible =
             sendPresentationLabel(for: lastUser) == "发送中"
-        if lastUser.sendState == .sending {
-            return sendingLabelVisible ? .sending : nil
-        }
-        // 同步类文案已删（2026-12-12 先生令：常动焦虑），
-        // 旧实现里 runMachine.phase 停在 reconciling/unknown
-        // 就一直报同步，哪怕思考计时已经在跑、正文已经在
-        // 流——对账/未知相位统一报思考折叠行动态文案。
-        // 与 OpenBot 同序：有内容信号就压过协调态
-        switch runMachine.phase {
-        case .submitting:
-            return sendingLabelVisible ? .sending : nil
-        case .generating(stopping: false):
+        let state = TurnRunState.derive(
+            phase: runMachine.phase,
+            activity: liveTurnStore.activity(),
+            hasApproval: activeRunApproval != nil,
+            queued: lastUser.sendState == .queued
+        )
+        switch state {
+        case .thinking:
             return .thinking
-        case .reconciling, .unknown:
-            return .thinking
-        default:
+        case .sending:
+            // 「发送中」2 秒宽限才亮（HQ 两件套）
+            return sendingLabelVisible ? .sending : nil
+        case .queued, .running, .toolRunning,
+             .waitingApproval,
+             .disconnectedPendingConfirm, .stopping:
+            return .outbox(state?.label ?? "")
+        case .terminal, nil:
             return nil
         }
     }

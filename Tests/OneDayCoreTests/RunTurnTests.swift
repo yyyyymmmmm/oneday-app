@@ -459,6 +459,37 @@ final class RunTurnTests: XCTestCase {
         XCTAssertNil(settled.finalText)
     }
 
+    /// failed_turn 只定性：段内思考/工具/已流正文保留
+    func testSettleFailedTurnPreservesProcess() {
+        let settled = RunTranscriptSettle.settle(messages: [
+            message(role: "user", content: "查一下"),
+            message(
+                role: "assistant", content: "我先查",
+                reasoningContent: "先 ls 看看",
+                toolCalls: [
+                    SessionToolCall(
+                        id: "tc1", name: "terminal",
+                        arguments: "{}"
+                    )
+                ]
+            ),
+            message(
+                role: "tool", content: "结果",
+                toolName: "terminal", toolCallID: "tc1"
+            ),
+            message(
+                role: "assistant", content: "HTTP 503 上游挂了",
+                displayKind: "failed_turn"
+            )
+        ])
+        XCTAssertTrue(settled.found)
+        XCTAssertTrue(settled.failed)
+        XCTAssertEqual(settled.failureText, "HTTP 503 上游挂了")
+        XCTAssertEqual(settled.reasoning, "先 ls 看看")
+        XCTAssertEqual(settled.toolCards.count, 1)
+        XCTAssertEqual(settled.finalText, "我先查")
+    }
+
     func testSettleExcludesHiddenRows() {
         let settled = RunTranscriptSettle.settle(messages: [
             message(role: "user", content: "sleep"),

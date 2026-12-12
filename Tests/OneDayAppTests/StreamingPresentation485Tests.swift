@@ -136,8 +136,11 @@ final class StreamingPresentation485Tests: XCTestCase {
             follow.contains("liveTurnStore.applyInterim("),
             "interim 须走替换语义")
         XCTAssertTrue(
-            follow.contains("liveTurnStore.applyStepReasoning("),
-            "思考须走本步快照语义")
+            follow.contains("liveTurnStore.appendThinking("),
+            "reasoning.delta 须走增量续段语义")
+        XCTAssertTrue(
+            follow.contains("liveTurnStore.applyReasoningAvailable("),
+            "reasoning.available 须走快照语义")
         XCTAssertFalse(
             follow.contains("case .contentDelta(let delta),\n                 .interim"),
             "interim 不许与增量同分支拼接")

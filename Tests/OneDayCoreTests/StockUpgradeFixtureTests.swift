@@ -75,18 +75,4 @@ final class StockUpgradeFixtureTests: XCTestCase {
         XCTAssertTrue(shortReply.hasVisibleContent)
     }
 
-    /// 直播行序 == 历史行序（单一 RowBuilder 契约）。
-    /// App 接线前本测是契约钉；接线后呈现只许走此口。
-    func testLiveRowsEqualHistoryRows() {
-        var r = SegmentReducer()
-        r.apply(.messageStart(turnID: "t1"), now: 0)
-        r.apply(.messageDelta("你好"), now: 1)
-        r.apply(.sessionInfo(running: false), now: 2)
-        let live = CanonicalRowBuilder.rows(live: r)
-        let history = CanonicalRowBuilder.rows(history: [
-            SegmentHistoryRow(id: "h1", kind: .text, text: "你好", at: 1)
-        ], turnID: "t1")
-        XCTAssertEqual(live.count, history.count)
-        XCTAssertFalse(live.isEmpty)
-    }
 }
