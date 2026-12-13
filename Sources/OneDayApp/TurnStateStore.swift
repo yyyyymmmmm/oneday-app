@@ -102,11 +102,17 @@ final class TurnStateStore {
         store(state, for: entryID)
     }
 
-    /// 引导的送达未知，保留待确认状态，不占用后续提交车道。
-    func holdUnconfirmedSteer(entryID: UUID) {
+    /// 钉死为人工接管（manualOnly）：自动链永不碰，
+    /// 只许用户手动作为新消息重发（七件之5）或取消。
+    func pinManualOnly(entryID: UUID) {
         var state = records[entryID.uuidString] ?? TurnState()
         state.retry.manualOnly = true
         store(state, for: entryID)
+    }
+
+    /// 引导的送达未知，保留待确认状态，不占用后续提交车道。
+    func holdUnconfirmedSteer(entryID: UUID) {
+        pinManualOnly(entryID: entryID)
     }
 
     func clearManualOnly(entryID: UUID) {

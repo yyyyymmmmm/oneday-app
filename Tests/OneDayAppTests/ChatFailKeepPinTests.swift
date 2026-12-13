@@ -161,7 +161,7 @@ final class ChatFailKeepPinTests: XCTestCase {
     }
 
     /// 已连接装配：非演示态＋connectDirect 落位
-    /// config/apiKey——drainOutboxIfNeeded 的守卫
+    /// config/apiKey——drainFromConnectionLayer 的守卫
     /// （!isDemo、config/apiKey 非空）由此全过
     private func makeConnectedAppState(
         mainThreadID: UUID
@@ -289,7 +289,7 @@ final class ChatFailKeepPinTests: XCTestCase {
     /// 待发条目——自动尝试落账、真跑到链接段落败
     /// 后原位转失败态（同 id 同序位、总数不变）。
     /// send() 在账本落定后插入的 drain 钩子与本钉
-    /// 走同一 drainOutboxIfNeeded 入口
+    /// 走同一 drainFromConnectionLayer 入口
     func testPendingEntryDispatchedInPlaceOnceLedgerSettles()
         async throws
     {

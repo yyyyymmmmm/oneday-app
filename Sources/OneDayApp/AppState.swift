@@ -488,13 +488,18 @@ final class AppState {
                 sessionID: sessionID)
         }
         installPromptHandlers()
-        // onReady 接线（旧口径无人赋值、恢复信号断）：
-        // publish 即递增 epoch，ChatView 踢泵续发
-        // 停泊条目，不等任何固定钟。
+        // onReady 接线（七件之4 drain 解绑挂连接层）：
+        // publish 即在连接层生命周期内排空发件箱、快
+        // 照对账摘残账、停止复核，不等页面 onChange
+        // ——用户不在聊天页重连同样自愈。epoch 保留
+        // 供呈现层观察，不再承担 drain 触发
         gatewaySync.onReady = { [weak self] in
-            self?.gatewayAuthIssue = nil
-            self?.gatewayReadyEpoch += 1
-            self?.resumePendingPromptSessions()
+            guard let self else { return }
+            gatewayAuthIssue = nil
+            gatewayReadyEpoch += 1
+            resumePendingPromptSessions()
+            chatEngine.drainFromConnectionLayer()
+            reconcileAfterReconnect()
         }
         gatewaySync.onDiscardTicket = { [weak self] in
             self?.gatewayTicketTask?.cancel()
@@ -588,6 +593,81 @@ final class AppState {
                       self.gatewayReadyEpoch == epoch, self.gatewaySync.isReady else { return }
                 _ = await self.gatewaySync.attach(storedSessionID: session)
             }
+        }
+    }
+
+    /// 最近一次 App 级对账用过的上下文（连接层重连
+    /// 对账复用；弱引用，视图树释放即失效不强留）
+    weak var reconcileContext: ModelContext?
+
+    /// 重连后快照对账自愈（七件之4）：连接层就绪即
+    /// 对账本全部会话逐个 refreshSnapshot（服务端快
+    /// 照为真值，onPromptSnapshot 同步恢复卡片/复核
+    /// 记录轮），再跑 App 级对账摘残账（receipt 第
+    /// 二证据定案）；停止意图同拍复核（补3）。全程
+    /// 挂连接层生命周期，不依赖聊天页挂载
+    private func reconcileAfterReconnect() {
+        let owner = accountGeneration
+        let epoch = gatewayReadyEpoch
+        let sessions = Array(Set(runLedger.entries.map(\.sessionID)))
+        guard !sessions.isEmpty else { return }
+        Task { [weak self] in
+            for session in sessions {
+                guard let self, accountGeneration == owner,
+                      gatewayReadyEpoch == epoch,
+                      gatewaySync.isReady else { return }
+                _ = await gatewaySync.refreshSnapshot(
+                    storedSessionID: session)
+            }
+            guard let self, accountGeneration == owner,
+                  gatewayReadyEpoch == epoch else { return }
+            await recheckStopRequestedAfterReconnect(
+                owner: owner, epoch: epoch)
+            if let context = reconcileContext {
+                await reconcileAllRunsAtAppLevel(context: context)
+            }
+            chatEngine.drainFromConnectionLayer()
+        }
+    }
+
+    /// 补3 重连停止复核：按原 submission_id/受理 ID
+    /// 对快照核对，只对确认仍在 pending 的轮发停止；
+    /// 无受理 ID 且重绑不上跳过收口（补2）；拿不到
+    /// 快照保持未确认，不报仍生成不当已结束
+    private func recheckStopRequestedAfterReconnect(
+        owner: UUID, epoch: Int
+    ) async {
+        for entry in runLedger.entries where entry.stopRequested {
+            guard accountGeneration == owner,
+                  gatewayReadyEpoch == epoch,
+                  gatewaySync.isReady else { return }
+            let snapshot = await gatewaySync.refreshSnapshot(
+                storedSessionID: entry.sessionID)
+            guard accountGeneration == owner,
+                  let live = runLedger.entries.first(where: {
+                      $0.userEntryID == entry.userEntryID
+                          && $0.sessionID == entry.sessionID
+                          && $0.idempotencyKey == entry.idempotencyKey
+                          && $0.stopRequested
+                  }) else { continue }
+            let verdict = StopRecoveryPolicy.verdict(
+                admissionID: live.runID,
+                submissionID: live.idempotencyKey,
+                snapshot: snapshot.map {
+                    (pending: $0.pending, running: $0.running)
+                })
+            guard verdict == .sendStop else { continue }
+            // 无受理 ID 重绑形态：停止对象用快照重绑的
+            // admission，不凭空发
+            let admissionID = live.runID ?? snapshot.flatMap {
+                $0.pendingAdmission(
+                    admissionID: nil,
+                    submissionID: live.idempotencyKey)?.admissionID
+            }
+            _ = await gatewaySync.interrupt(
+                storedSessionID: live.sessionID,
+                generation: live.executionGeneration,
+                admissionID: admissionID, holdQueue: true)
         }
     }
 
@@ -1975,6 +2055,9 @@ final class AppState {
         gatewayAuthIssue = nil
         turnState.clearAuthRejectedRecords()
         credentialsRecoveredEpoch += 1
+        // drain 挂连接层（七件之4）：凭据恢复即在连
+        // 接层排空，不等聊天页 onChange
+        chatEngine.drainFromConnectionLayer()
     }
 
     /// Dashboard 会话已有效时采纳密码会话（不再 reveal 网关钥匙）。
@@ -2043,6 +2126,9 @@ final class AppState {
         let result = await task.value
         guard accountGeneration == generation else { return nil }
         silentGatewayKeyRefreshTask = nil
+        // 鉴权自愈成功即连接层排空（七件之4），不靠
+        // 聊天页横幅 task 触发 drain
+        if result != nil { chatEngine.drainFromConnectionLayer() }
         return result
     }
 

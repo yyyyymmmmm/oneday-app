@@ -72,19 +72,24 @@ extension ChatView {
         guard entry.role == "user", !entry.isVaultReceipt, !entry.isSystemAnchored,
               entry.toolCardData == nil else { return false }
         let record = appState.turnState.record(for: entry.id)
-        guard record?.manualOnly != true, !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id) else { return false }
-        if entry.sendFailed, record?.lastFailureKind?.isRunFace == true {
+        if entry.sendFailed, record?.lastFailureKind?.isRunFace == true,
+           record?.manualOnly != true {
             return Self.confirmedRunFailure(entry, kind: record?.lastFailureKind)
                 && entry.thread?.id == currentThreadID
                 && appState.runLedger.entry(forUserEntryID: entry.id) == nil
         }
         guard isOutboxEntry(entry) else { return false }
-        switch entry.sendState {
-        case .pending, .queued, .uploading, .linking, .failed:
-            return true
-        case .sending, .accepted, .delivered, .none:
-            return false
-        }
+        // 七件之5：manualOnly 不再整挡手动入口——钉死
+        // 条目可作为新消息重发（新 submission_id），
+        // 自动链仍永不碰；判定单点 ManualResendPolicy
+        return ManualResendPolicy.verdict(
+            state: entry.sendState,
+            manualOnly: record?.manualOnly == true,
+            hasLedgerEntry: appState.runLedger.entry(
+                forUserEntryID: entry.id) != nil,
+            pumpInFlight: pumpInFlightEntryIDs.contains(entry.id),
+            preparing: engine.preparingContext.contains(entry.id)
+        ) != .blocked
     }
 
     /// Only a terminal run failure proves that the original submission was
@@ -145,6 +150,44 @@ extension ChatView {
         }
     }
 
+    /// manualOnly 手动出口（七件之5）：钉死条目作为
+    /// 新消息重发——sendAfterBudgetCheck(retrying:)
+    /// 落新条目并铸新 clientMessageID（submission_id），
+    /// 原条目同点落 delivered 退出发件箱，自动链永
+    /// 不重发不确定投递；用户显式点击才走此口
+    private func resendManualOnlyAsNewMessage(
+        _ entry: ChatEntry, in thread: ChatThread
+    ) {
+        guard !checkingBudget else {
+            showNotice("正在检查用量，请稍后重试。", tier: .brief)
+            return
+        }
+        let text = entry.content
+        withChatBudget {
+            guard currentThread?.id == thread.id,
+                  entry.thread?.id == thread.id, entry.content == text,
+                  appState.turnState.record(for: entry.id)?.manualOnly == true,
+                  canManuallyRetryOutboxEntry(entry),
+                  appState.runLedger.entry(forUserEntryID: entry.id) == nil,
+                  !engine.rewindingThreads.contains(thread.id) else {
+                showNotice("当前会话状态已变化，未重新发送。", tier: .brief)
+                return
+            }
+            guard !Self.requiresAttachmentReselection(entry),
+                  failedFilePayloads[entry.id]?.isEmpty != false,
+                  pendingResendAttachments[entry.id]?.isEmpty != false else {
+                showNotice("原消息含有附件，请重新选择附件后发送。", tier: .persistent)
+                return
+            }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showNotice("原消息没有可重新发送的文字。", tier: .brief)
+                return
+            }
+            Haptics.selection()
+            sendAfterBudgetCheck(targetRunID: nil, retrying: entry)
+        }
+    }
+
     /// 发件箱条目的统一重发口（动作面与提交泵共
     /// 用）：失败条目走既有 resendFailedEntry；待
     /// 发与准备段中断条目先折回待发巷（markPend-
@@ -161,11 +204,25 @@ extension ChatView {
         guard !entry.isVaultReceipt else { return }
         let entryID = entry.id
         guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
-        if Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entryID)?.lastFailureKind) {
+        if Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entryID)?.lastFailureKind),
+           appState.turnState.record(for: entryID)?.manualOnly != true {
             retryFailedRun(entry, in: thread)
             return
         }
         guard isOutboxEntry(entry) else { return }
+        // 七件之5：manualOnly 走新消息出口，不走原条
+        // 目同键重发（不确定投递不自动、手动也换新
+        // submission_id）
+        if ManualResendPolicy.verdict(
+            state: entry.sendState,
+            manualOnly: appState.turnState.record(for: entryID)?.manualOnly == true,
+            hasLedgerEntry: appState.runLedger.entry(forUserEntryID: entryID) != nil,
+            pumpInFlight: pumpInFlightEntryIDs.contains(entryID),
+            preparing: engine.preparingContext.contains(entryID)
+        ) == .asNewMessage {
+            resendManualOnlyAsNewMessage(entry, in: thread)
+            return
+        }
         Haptics.selection()
         let generation = appState.accountGeneration
         appState.runLedger.remove(userEntryID: entryID)
@@ -1498,15 +1555,6 @@ extension ChatView {
         }
     }
 
-    /// 回前台、网络恢复、切换对话时继续当前账号的提交和回执消费。
-    func drainOutboxIfNeeded() {
-        guard !appState.isDemo, appState.config != nil, appState.hasDashboardAuth,
-              let thread = currentThread else { return }
-        outboxHousekeeping(in: thread)
-        engine.kickPump(thread: thread)
-        engine.kickConsumer()
-    }
-
     /// 记账卫生：只清**本会话**已终局条目的工单/
     /// 泵标记（发送中残留治本，头部发送中只认真在
     /// 飞）。内核0期保数据闸：清理按会话隔离——他
@@ -1516,29 +1564,48 @@ extension ChatView {
     /// 见内核设计 §1.3）。重试账只随条目落定/撤回/
     /// 编辑按条清，无名单清扫。
     func outboxHousekeeping(in thread: ChatThread) {
-        // 本会话已终局（送达/受理/失败）条目的工单摘除
-        let jobTerminalIDs = Set(thread.entries.compactMap {
+        // 补1：旧条目移出队列的标记清理不得误清新入
+        // 队消息——已登记提交工单（用户显式新投递）
+        // 与仍在队列态的条目进保护集，清理只清保护
+        // 集外的终局条目标记（QueueMarkerPolicy）
+        let protectedIDs = Set(thread.entries.compactMap {
             entry -> UUID? in
-            guard entry.sendFailed
-                    || entry.sendState == .delivered
-                    || entry.sendState == .accepted
-                    || entry.sendState == .failed
+            guard submitJobs[entry.id] != nil
+                    || entry.sendState == .pending
+                    || entry.sendState == .queued
+                    || entry.sendState == .uploading
+                    || entry.sendState == .linking
+                    || entry.sendState == .sending
             else { return nil }
             return entry.id
         })
+        // 本会话已终局（送达/受理/失败）条目的工单摘除
+        let jobTerminalIDs = QueueMarkerPolicy.clearable(
+            removing: Set(thread.entries.compactMap {
+                entry -> UUID? in
+                guard entry.sendFailed
+                        || entry.sendState == .delivered
+                        || entry.sendState == .accepted
+                        || entry.sendState == .failed
+                else { return nil }
+                return entry.id
+            }),
+            protected: protectedIDs)
         for id in jobTerminalIDs {
             submitJobs[id] = nil
         }
         // 泵标记只摘本会话已终局条目（accepted 在飞
         // 收尾不摘，防提交段守卫误判停止）
-        let pumpTerminalIDs = Set(thread.entries.compactMap {
-            entry -> UUID? in
-            guard entry.sendFailed
-                    || entry.sendState == .delivered
-                    || entry.sendState == .failed
-            else { return nil }
-            return entry.id
-        })
+        let pumpTerminalIDs = QueueMarkerPolicy.clearable(
+            removing: Set(thread.entries.compactMap {
+                entry -> UUID? in
+                guard entry.sendFailed
+                        || entry.sendState == .delivered
+                        || entry.sendState == .failed
+                else { return nil }
+                return entry.id
+            }),
+            protected: protectedIDs)
         pumpInFlightEntryIDs.subtract(pumpTerminalIDs)
     }
 
@@ -2082,10 +2149,54 @@ extension ChatView {
         let owner = appState.accountGeneration
         guard hangBudgetSeconds > 0, !demoMode, thread.id == currentThreadID,
               let admissionID = entry.runID,
-              currentFollowEntry(entry, owner: owner, token: token) != nil,
-              await appState.gatewaySync.attach(storedSessionID: entry.sessionID) != nil,
               currentFollowEntry(entry, owner: owner, token: token) != nil
         else { return .endedIdle }
+        // attach 终局停止（七件之4）：attach 前先拿快
+        // 照真值——本轮不在 pending（absent*）即停
+        // attach/直播等待，receipt 第二证据立即定案，
+        // 不耗满跟随窗等一帧永不到的终局帧；快照拿
+        // 不到才走既有 attach＋帧/receipt 双路。attach
+        // 缓存已证本轮在 pending 时不重复 session.resume
+        let cached = appState.gatewaySync.attachedSession(
+            storedSessionID: entry.sessionID)
+        let cachedVerdict = cached.map {
+            SnapshotLedgerPolicy.verdict(
+                admissionID: admissionID,
+                submissionID: entry.idempotencyKey,
+                pending: $0.pending, running: $0.running)
+        }
+        if case .stillPending = cachedVerdict {
+            // 缓存实证在跑：直接进帧/receipt 双路等待
+        } else if let snapshot = await appState.gatewaySync
+            .refreshSnapshot(storedSessionID: entry.sessionID) {
+            guard currentFollowEntry(entry, owner: owner, token: token) != nil
+            else { return .endedIdle }
+            let verdict = SnapshotLedgerPolicy.verdict(
+                admissionID: admissionID,
+                submissionID: entry.idempotencyKey,
+                pending: snapshot.pending, running: snapshot.running)
+            if AttachWaitPolicy.verdict(
+                terminalFrameSeen: false, snapshotVerdict: verdict
+            ) == .stopWaitUseReceipt {
+                if let reply = await appState.gatewaySync.receipt(
+                    storedSessionID: entry.sessionID,
+                    admissionID: admissionID, timeout: 5),
+                   let current = currentFollowEntry(
+                       entry, owner: owner, token: token),
+                   reply.submissionID == nil
+                       || reply.submissionID == current.idempotencyKey,
+                   reply.userRowID == nil || current.userRowID == nil
+                       || reply.userRowID == current.userRowID {
+                    return .receipt(reply)
+                }
+                return .endedIdle
+            }
+        } else {
+            guard await appState.gatewaySync.attach(
+                      storedSessionID: entry.sessionID) != nil,
+                  currentFollowEntry(entry, owner: owner, token: token) != nil
+            else { return .endedIdle }
+        }
 
         // Keep one consumer alive during silent checks. Reattaching on
         // every poll would discard the live tool stack and replay deltas.
@@ -2542,14 +2653,32 @@ extension ChatView {
         // 同键续投（恢复路），受理后账本自订阅踢环
         guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return }
         if entry.runID == nil {
+            // 补2：无 admission ID 的记录恢复跳过停止
+            // 收口——stopRequested 在场不踢泵自动续投、
+            // 不误判终局，等重连按原 submission_id 核
+            // 对确认在跑才发停止（补3）
+            if entry.stopRequested { return }
             engine.kickPump(thread: thread)
             return
         }
         if entry.stopRequested {
-            _ = await appState.gatewaySync.interrupt(
-                storedSessionID: entry.sessionID,
-                generation: entry.executionGeneration,
-                admissionID: entry.runID, holdQueue: true)
+            // 补3：只对快照确认仍在 pending 的轮发停
+            // 止；拿不到快照保持未确认，不凭空 interrupt
+            let snapshot = await appState.gatewaySync
+                .refreshSnapshot(storedSessionID: entry.sessionID)
+            guard currentFollowEntry(entry, owner: owner, token: token) != nil
+            else { return }
+            if StopRecoveryPolicy.verdict(
+                admissionID: entry.runID,
+                submissionID: entry.idempotencyKey,
+                snapshot: snapshot.map {
+                    (pending: $0.pending, running: $0.running)
+                }) == .sendStop {
+                _ = await appState.gatewaySync.interrupt(
+                    storedSessionID: entry.sessionID,
+                    generation: entry.executionGeneration,
+                    admissionID: entry.runID, holdQueue: true)
+            }
         }
         let deadline = Date().addingTimeInterval(600)
         while !runMachine.isSettled, Date() < deadline {

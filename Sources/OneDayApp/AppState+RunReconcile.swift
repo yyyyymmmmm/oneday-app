@@ -55,6 +55,8 @@ extension AppState {
     func reconcileAllRunsAtAppLevel(
         context: ModelContext
     ) async {
+        // 连接层重连对账复用同一上下文（七件之4）
+        reconcileContext = context
         guard !isDemo, phase == .connected, config != nil else { return }
         let generation = accountGeneration
         // 运行期新触发（哨兵回铃/网络恢复）合并成
@@ -189,8 +191,18 @@ extension AppState {
         // server): re-bind a receipt-lost entry by submission
         // key (pending input_id) and refresh held/generation.
         var entry = live
+        // 快照分类（七件之4）：服务端快照为真值，分类
+        // 供停止门与 receipt 双证摘残账共用
+        var snapshotVerdict: SnapshotLedgerVerdict?
+        var snapshotEvidence: (pending: [CanonicalPendingAdmission], running: Bool)?
         if let snapshot = await gatewaySync.refreshSnapshot(
             storedSessionID: entry.sessionID) {
+            snapshotEvidence = (pending: snapshot.pending,
+                                running: snapshot.running)
+            snapshotVerdict = SnapshotLedgerPolicy.verdict(
+                admissionID: entry.runID,
+                submissionID: entry.idempotencyKey,
+                pending: snapshot.pending, running: snapshot.running)
             guard ownsSession(),
                   let latest = runLedger.entry(forUserEntryID: uid), latest.threadID == entry.threadID,
                   latest.sessionID == entry.sessionID,
@@ -199,9 +211,17 @@ extension AppState {
             entry = latest
             var changed = false
             if entry.runID == nil {
+                // 补2：无 admission ID 的记录恢复跳过
+                // 分支——快照按原 submission_id 重绑不
+                // 上即保持未知，不误判终局、不进停止收
+                // 口（stopRequested 亦然，等重连复核）
                 guard let restored = ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot) else { return .deferred }
                 entry = restored
                 changed = true
+                snapshotVerdict = SnapshotLedgerPolicy.verdict(
+                    admissionID: entry.runID,
+                    submissionID: entry.idempotencyKey,
+                    pending: snapshot.pending, running: snapshot.running)
             }
             let pending = snapshot.pending.first { $0.admissionID == entry.runID }
             if let pending, pending.submissionID == nil || pending.submissionID == entry.idempotencyKey {
@@ -226,17 +246,38 @@ extension AppState {
         }
         guard ownsSession(),
               let admissionID = entry.runID else {
+            // 无受理 ID：跳过停止收口与终局判定（补2）
             return .deferred
         }
         if entry.stopRequested {
-            _ = await gatewaySync.interrupt(
-                storedSessionID: entry.sessionID,
-                generation: entry.executionGeneration,
-                admissionID: admissionID, holdQueue: true)
+            // 补3：只对快照确认仍在 pending 的轮发停
+            // 止；拿不到快照/已不在 pending 不发，保
+            // 持未确认等重连按原提交 ID 复核
+            let stopVerdict = StopRecoveryPolicy.verdict(
+                admissionID: admissionID,
+                submissionID: entry.idempotencyKey,
+                snapshot: snapshotEvidence)
+            if stopVerdict == .sendStop {
+                _ = await gatewaySync.interrupt(
+                    storedSessionID: entry.sessionID,
+                    generation: entry.executionGeneration,
+                    admissionID: admissionID, holdQueue: true)
+            }
         }
         guard ownsSession() else { return .deferred }
-        let receipt = await gatewaySync.receipt(
+        // receipt 第二证据（七件之4）：拒绝与未知分开
+        // 拿，拒绝＋快照 absentIdle 双证才摘残账
+        let receiptOutcome = await gatewaySync.receiptOutcome(
             storedSessionID: entry.sessionID, admissionID: admissionID, timeout: 5)
+        let receipt: CanonicalAdmission?
+        var refusalCode: String?
+        switch receiptOutcome {
+        case .admission(let admission): receipt = admission
+        case .refused(let refusal):
+            receipt = nil
+            refusalCode = refusal.code
+        case .unknown: receipt = nil
+        }
         guard ownsSession() else { return .deferred }
         if chatEngine.isDrivingRun,
            chatEngine.activeRunThreadID == thread.id {
@@ -247,6 +288,29 @@ extension AppState {
               current.idempotencyKey == entry.idempotencyKey else { return .deferred }
         entry = current
         guard let receipt else {
+            // 快照对账摘残账（七件之4）：receipt 明确
+            // 拒绝不存在＋快照 absentIdle 双证，服务端
+            // 真值清本地残账——先试 transcript 落定
+            // （成品可能已落行），落不了摘账并把条目
+            // 钉 manualOnly 浮现手动出口，不删条目、
+            // 不自动重发不确定投递
+            if ReceiptEvidencePolicy.verdict(
+                receiptStatus: nil, refusalCode: refusalCode,
+                snapshotVerdict: snapshotVerdict) == .retireResidual {
+                if await settleRunFromTranscriptAtAppLevel(
+                    thread: thread, entry: entry,
+                    statusHint: nil, context: context) {
+                    return .settled
+                }
+                guard ownsSession(),
+                      runLedger.entry(forUserEntryID: uid)?.runID == admissionID
+                else { return .deferred }
+                runLedger.clearApproval(runID: admissionID, sessionID: entry.sessionID)
+                runLedger.clearClarify(runID: admissionID, sessionID: entry.sessionID)
+                runLedger.remove(userEntryID: uid)
+                turnState.pinManualOnly(entryID: uid)
+                return .settled
+            }
             // A lost receipt is not terminal. Keep the background watcher
             // alive if no visible chat can take over after this pass.
             if !entry.queueHeld {
