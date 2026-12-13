@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "product": "Hodie",
-  "version": "4.3.1",
-  "file": "hodie-kit-cn-v4.3.1.zip",
-  "size": 384969,
-  "sha256": "168892864fd1ac4add375b3a8bdfa20af481fed200e5061ea8c7fc4880294cbb",
+  "version": "4.3.2",
+  "file": "hodie-kit-cn-v4.3.2.zip",
+  "size": 357199,
+  "sha256": "59e74422ae8206ed304652e42b3d044a419de8a0e1345f3219a6d05a837a1bed",
   "plugin": {
     "id": "oneday",
-    "version": "4.3.1",
-    "revision": "26a8dc67db13b63495eb4eef4cb62608ce15fefc"
+    "version": "4.3.2",
+    "revision": "9520a051f14e6af4136c0e5a96bcdbd6e700afb3"
   },
-  "skills": 35,
+  "skills": 28,
   "coreSkills": 3,
   "scheduledTasks": 4
 }
