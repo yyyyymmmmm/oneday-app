@@ -374,6 +374,9 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
     /// An admission may be first on this client while an automation owns the server.
     /// queueHeld pauses consumption. A queued admission still needs its subscription.
     public private(set) var admissionStatus: AdmissionStatus?
+    /// Set immediately before writing prompt.submit. A restart between the write
+    /// and its receipt must look up the submission before doing anything else.
+    public var awaitingSubmitReceipt = false
 
     public mutating func observeAdmission(_ status: AdmissionStatus, for admissionID: String?) {
         guard let runID, !runID.isEmpty, runID == admissionID,
@@ -445,7 +448,7 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case threadID, sessionID, runID, idempotencyKey, executionGeneration, userRowID, queueHeld, admissionStatus
-        case userEntryID, userText, submittedAt
+        case userEntryID, userText, submittedAt, awaitingSubmitReceipt
         case stopRequested
         case pendingApprovals, pendingClarify, approvalEventSeq, missingReconcileCount, firstMissingAt
         case remainingClarifications, clarifyEventSeq, partialCursor
@@ -461,6 +464,7 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         approvalEventSeq = try container.decodeIfPresent(Int.self, forKey: .approvalEventSeq)
         executionGeneration = try container.decodeIfPresent(Int.self, forKey: .executionGeneration)
         userRowID = try container.decodeIfPresent(String.self, forKey: .userRowID)
+        awaitingSubmitReceipt = try container.decodeIfPresent(Bool.self, forKey: .awaitingSubmitReceipt) ?? false
         admissionStatus = try container.decodeIfPresent(String.self, forKey: .admissionStatus)
             .flatMap(AdmissionStatus.init(rawValue:))
         queueHeld = try container.decodeIfPresent(Bool.self, forKey: .queueHeld) ?? false

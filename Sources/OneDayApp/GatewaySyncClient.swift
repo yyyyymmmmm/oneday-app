@@ -1195,16 +1195,19 @@ final class GatewaySyncClient {
 
     /// A refusal and an unconfirmed write have different retry semantics.
     func rpcOutcome(
-        method: String, params: [String: Any], timeout: Double = 30
+        method: String, params: [String: Any], timeout: Double = 30,
+        beforeWrite: (@MainActor () -> Bool)? = nil
     ) async -> RPCOutcome {
         guard !sendUnsupported else { return .unknown }
         if let rpcResponderOverride {
+            guard beforeWrite?() != false else { return .unknown }
             return await rpcResponderOverride(method, params)
         }
         guard let socket, isReady, sessionAuthority else { return .unknown }
         let id = claimID()
         guard let frame = GatewayHandshake.requestFrame(
             id: id, method: method, params: params) else { return .unknown }
+        guard beforeWrite?() != false else { return .unknown }
         do { try await socket.send(.string(frame)) } catch { return .unknown }
         guard self.socket === socket, isReady,
               let box = await awaitResult(id: id, timeout: timeout),
@@ -1504,7 +1507,8 @@ final class GatewaySyncClient {
         storedSessionID: String, submissionID: String, text: String,
         apiText: String? = nil, model: String? = nil,
         provider: String? = nil, queued: Bool = false,
-        attachments: [CanonicalAttachment] = []
+        attachments: [CanonicalAttachment] = [],
+        beforeWrite: (@MainActor () -> Bool)? = nil
     ) async -> SubmitOutcome {
         guard let session = await attach(storedSessionID: storedSessionID)
         else { return .unknown }
@@ -1514,7 +1518,7 @@ final class GatewaySyncClient {
             attachments: attachments, queued: queued,
             apiText: apiText, model: model, provider: provider)
         switch await rpcOutcome(method: CanonicalVerb.submit.rawValue,
-                                params: params) {
+                                params: params, beforeWrite: beforeWrite) {
         case .result(let r):
             if r["voice_stopped"] as? Bool == true {
                 return .refused(CanonicalRPCRefusal(

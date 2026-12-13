@@ -196,14 +196,13 @@ extension AppState {
                   latest.runID == entry.runID, latest.idempotencyKey == entry.idempotencyKey,
                   !chatEngine.pumpInFlightEntryIDs.contains(uid) else { return .deferred }
             entry = latest
-            let pending = snapshot.pending.first {
-                if let runID = entry.runID { return $0.admissionID == runID }
-                return $0.submissionID == entry.idempotencyKey
-            }
             var changed = false
-            if entry.runID == nil, let pending {
-                entry.runID = pending.admissionID; changed = true
+            if entry.runID == nil {
+                guard let restored = ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot) else { return .deferred }
+                entry = restored
+                changed = true
             }
+            let pending = snapshot.pending.first { $0.admissionID == entry.runID }
             if let pending, pending.submissionID == nil || pending.submissionID == entry.idempotencyKey {
                 entry.observeAdmission(pending.status, for: pending.admissionID)
                 if entry.admissionStatus != latest.admissionStatus { changed = true }

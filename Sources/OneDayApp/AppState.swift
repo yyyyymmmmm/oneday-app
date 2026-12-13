@@ -1178,7 +1178,16 @@ final class AppState {
     /// 值在本机只剩带时间戳的缓存副本，全 App 露脸面
     /// 经下方收敛口读缓存，不再各自拼回落链、更不许
     /// 写死字面名
-    private(set) var agentProfileStore = AgentProfileStore()
+    private(set) var agentProfileStore: AgentProfileStore = {
+        #if DEBUG
+        if HostedAppTests.active {
+            let namespace = "Hodie.Test.Profile." + UUID().uuidString
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)
+            return AgentProfileStore(defaults: UserDefaults(suiteName: namespace)!, directory: directory)
+        }
+        #endif
+        return AgentProfileStore()
+    }()
 
     /// 上次头像仓同步尝试时刻（呈现跟随节流）：开枢
     /// 纽/开抽屉也成了触发点后防高频打仓，30 秒内不
@@ -1505,7 +1514,10 @@ final class AppState {
     func connectDirect(config: ServerConfig, apiKey: String) async throws {
         guard !(client is HermesClient) else { throw HermesError.sessionExpired }
         _ = try await client.health(config: config)
-        prepareForConnectedServer(config, key: apiKey)
+        // This DEBUG entry only accepts fixture clients. Never activate a live
+        // storage namespace or replace the dashboard used by the login screen.
+        authExpiredNotice = nil
+        lastConnectedBaseURL = config.baseString
         self.config = config
         sessionAPIKey = apiKey
         sessionPassword = "fixture"
@@ -1634,6 +1646,9 @@ final class AppState {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         lastDashboardUsername = trimmed
+        #if DEBUG
+        if HostedAppTests.active { return }
+        #endif
         UserDefaults.standard.set(trimmed, forKey: "oneday.lastDashboardUsername")
     }
 
@@ -1709,6 +1724,13 @@ final class AppState {
     }
 
     private func prepareForConnectedServer(_ newConfig: ServerConfig, key: String) {
+        #if DEBUG
+        if HostedAppTests.active {
+            authExpiredNotice = nil
+            lastConnectedBaseURL = newConfig.baseString
+            return
+        }
+        #endif
         authExpiredNotice = nil
         if !isDemo {
             let defaults = UserDefaults.standard

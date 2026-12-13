@@ -1,6 +1,21 @@
 import Foundation
 import OneDayCore
 import Security
+#if DEBUG
+import os
+
+/// App-hosted tests share the installed app's container. Keep credentials in RAM
+/// for this process. UI tests launch a separate, ordinary application process.
+enum HostedAppTests {
+    static let active: Bool = {
+        let name = "OneDayAppTests.xctest"
+        if let path = ProcessInfo.processInfo.environment["XCTestBundlePath"],
+           URL(fileURLWithPath: path).lastPathComponent == name { return true }
+        return Bundle.allBundles.contains { $0.bundleURL.lastPathComponent == name }
+    }()
+    static let credentials = OSAllocatedUnfairLock(initialState: [String: String]())
+}
+#endif
 #if canImport(KeychainAccess)
 import KeychainAccess
 #endif
@@ -56,6 +71,11 @@ enum KeychainStore {
     }
 
     static func readResult(account: String) -> ReadResult {
+        #if DEBUG
+        if HostedAppTests.active {
+            return HostedAppTests.credentials.withLock { $0[account].map(ReadResult.found) ?? .notFound }
+        }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -80,6 +100,12 @@ enum KeychainStore {
     }
 
     static func save(_ value: String, account: String) {
+        #if DEBUG
+        if HostedAppTests.active {
+            HostedAppTests.credentials.withLock { $0[account] = value }
+            return
+        }
+        #endif
         #if canImport(KeychainAccess)
         do {
             try keychain.set(value, key: account)
@@ -113,6 +139,11 @@ enum KeychainStore {
     }
 
     static func read(account: String) -> String? {
+        #if DEBUG
+        if HostedAppTests.active {
+            return HostedAppTests.credentials.withLock { $0[account] }
+        }
+        #endif
         #if canImport(KeychainAccess)
         do {
             return try keychain.getString(account)
@@ -141,6 +172,12 @@ enum KeychainStore {
     }
 
     static func delete(account: String) {
+        #if DEBUG
+        if HostedAppTests.active {
+            HostedAppTests.credentials.withLock { $0[account] = nil }
+            return
+        }
+        #endif
         #if canImport(KeychainAccess)
         do {
             try keychain.remove(account)

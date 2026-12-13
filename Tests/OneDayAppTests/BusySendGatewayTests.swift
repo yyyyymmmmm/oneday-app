@@ -128,6 +128,36 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertEqual(refreshes, 1)
     }
 
+    func testWriteBoundaryOnlyJournalsTheActualSubmissionAndSurvivesAColdStart() async throws {
+        let gateway = GatewaySyncClient()
+        var journal = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "stored", runID: nil,
+            idempotencyKey: "ours", userEntryID: UUID().uuidString, submittedAt: Date())
+        var received = 0
+        gateway.rpcResponderOverride = { method, _ in
+            if method == "session.resume" { return .unknown }
+            XCTFail("A failed attach must not send")
+            return .unknown
+        }
+        _ = await gateway.submit(storedSessionID: "stored", submissionID: "ours", text: "hi",
+                                 beforeWrite: { journal.awaitingSubmitReceipt = true; return true })
+        XCTAssertFalse(journal.awaitingSubmitReceipt)
+        gateway.rpcResponderOverride = { method, _ in
+            if method == "session.resume" { return .result(["session_id": "runtime", "stored_session_id": "stored"]) }
+            XCTAssertEqual(method, "prompt.submit")
+            XCTAssertTrue(journal.awaitingSubmitReceipt)
+            received += 1
+            return .unknown
+        }
+        _ = await gateway.submit(storedSessionID: "stored", submissionID: "ours", text: "hi", beforeWrite: { false })
+        XCTAssertEqual(received, 0)
+        _ = await gateway.submit(storedSessionID: "stored", submissionID: "ours", text: "hi",
+                                 beforeWrite: { journal.awaitingSubmitReceipt = true; return true })
+        XCTAssertEqual(received, 1)
+        let restored = try JSONDecoder().decode(RunLedgerEntry.self, from: JSONEncoder().encode(journal))
+        XCTAssertTrue(restored.awaitingSubmitReceipt)
+        XCTAssertNil(restored.runID)
+    }
+
     func testWrongSubmissionOrAdmissionCannotConfirmDelivery() async {
         let gateway = GatewaySyncClient()
         gateway.rpcResponderOverride = { method, params in

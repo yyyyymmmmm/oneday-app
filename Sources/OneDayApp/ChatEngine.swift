@@ -146,6 +146,7 @@ final class ChatEngine {
               snapshot.pending.filter({ $0.admissionID == pending.admissionID }).count == 1 else { return nil }
         var restored = original
         restored.runID = pending.admissionID
+        restored.awaitingSubmitReceipt = false
         restored.observeAdmission(pending.status, for: pending.admissionID)
         restored.queueHeld = snapshot.queueHeld && pending.status == .queued
         restored.executionGeneration = pending.generation
@@ -418,6 +419,8 @@ final class ChatEngine {
             let admittedIDs = Set(ledgerEntries
                 .filter { SingleEntryDelivery.isAdmitted(runID: $0.runID) }
                 .map(\.userEntryID))
+            let unconfirmedIDs = Set(ledgerEntries.filter { $0.runID == nil && $0.awaitingSubmitReceipt }
+                .map(\.userEntryID))
             var laneEntries: [SubmissionLane.Entry] = []
             var byID: [UUID: ChatEntry] = [:]
             // 本趟见到的最早退避到期点：泵退出时排唤
@@ -426,6 +429,7 @@ final class ChatEngine {
             for entry in thread.sortedEntries
             where !entry.isVaultReceipt
                 && (host.isOutboxEntry(entry) || ledgerIDs.contains(entry.id.uuidString)) {
+                guard !unconfirmedIDs.contains(entry.id.uuidString) else { continue }
                 // 等待本机上下文的条目阻挡后续消息，不能按半成品重建。
                 if preparingContext.contains(entry.id) { break }
                 byID[entry.id] = entry

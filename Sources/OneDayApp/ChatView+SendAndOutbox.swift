@@ -1088,7 +1088,13 @@ extension ChatView {
                 submissionID: submissionID,
                 text: tail.content, apiText: apiTextOrNil,
                 model: choice?.model, provider: choice?.providerField,
-                queued: busy, attachments: attachments)
+                queued: busy, attachments: attachments,
+                beforeWrite: {
+                    guard canContinueSubmission() else { return false }
+                    ledger.awaitingSubmitReceipt = true
+                    appState.runLedger.upsert(ledger)
+                    return true
+                })
             guard stillOwnsSubmission() else { return .stopped }
             let stoppedInFlight = Task.isCancelled ||
                 engine.stopOrders[thread.id, default: StopOrderMachine()].isVoided(sendEpoch: sendEpoch)
@@ -1101,6 +1107,7 @@ extension ChatView {
             }
             switch outcome {
             case .admission(let admission):
+                ledger.awaitingSubmitReceipt = false
                 if admission.admissionID != nil, admission.status != .unknown,
                    !admission.queueHeld, !stoppedInFlight {
                     appState.runLedger.releaseQueue(threadID: thread.id, sessionID: sessionID)
@@ -1182,6 +1189,10 @@ extension ChatView {
                     return await performSubmit(thread: thread, tail: tail, sessionID: sessionID, userEntry: userEntry,
                         deviceSnapshot: deviceSnapshot, busyMode: busyMode, images: images, filePaths: filePaths, mayReattach: false)
                 }
+                if refusal.code == "4009" {
+                    ledger.awaitingSubmitReceipt = false
+                    appState.runLedger.upsert(ledger)
+                }
                 if refusal.code == "4009", !busy {
                     busy = true
                     _ = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
@@ -1197,6 +1208,12 @@ extension ChatView {
                 presentSendFailure(kind: kind, detail: refusal.message)
                 return .rejected
             case .unknown:
+                // Attach failed before a frame could leave this device.
+                guard ledger.awaitingSubmitReceipt else {
+                    appState.runLedger.remove(userEntryID: entryID)
+                    userEntry.markPendingSend(in: modelContext)
+                    return .offlineParked
+                }
                 return await confirmSubmission()
             }
         }
@@ -1520,6 +1537,14 @@ extension ChatView {
         for entry in thread.sortedEntries
         where entry.role == "user" && !entry.isVaultReceipt && !pumpInFlightEntryIDs.contains(entry.id) {
             let run = appState.runLedger.entry(forUserEntryID: entry.id)
+            if let run, run.awaitingSubmitReceipt, run.runID == nil, !run.stopRequested,
+               run.threadID == thread.id.uuidString, run.idempotencyKey == entry.clientMessageID,
+               entry.sendState != .delivered, entry.sendState != .accepted, entry.serverRowID == nil {
+                // The process ended in the write/receipt gap. Convert the journal
+                // into the same read-only check used by a transport timeout.
+                markTurnFailed(entry: entry, failureKind: .sendConflict)
+                appState.runLedger.remove(userEntryID: entry.id)
+            }
             if run?.runID == nil, ChatEngine.requiresRecordedTurnCheck(
                 state: entry.sendState, rowID: entry.serverRowID,
                 failure: appState.turnState.record(for: entry.id)?.lastFailureKind

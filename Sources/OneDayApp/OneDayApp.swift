@@ -285,8 +285,7 @@ struct OneDayApp: App {
         #if DEBUG
         // XCTest loads hosted unit tests into the app process. Keep its background
         // scene off the real account while tests mount their own configured roots.
-        let isUnitTestHost = ProcessInfo.processInfo.environment["XCTestBundlePath"]?.hasSuffix("OneDayAppTests.xctest") == true
-        let demo: DemoMode = isUnitTestHost ? .connectPage : DemoMode.current
+        let demo: DemoMode = HostedAppTests.active ? .connectPage : DemoMode.current
         #else
         let demo = DemoMode.current
         #endif
