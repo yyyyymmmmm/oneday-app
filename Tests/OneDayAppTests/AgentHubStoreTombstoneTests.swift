@@ -184,18 +184,18 @@ final class AgentHubStoreTombstoneTests: XCTestCase {
         )
         entry.executionGeneration = 3
         app.runLedger.upsert(entry)
-        @MainActor func event(_ type: String, _ sequence: Int) {
-            app.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+        @MainActor func event(_ type: String, _ sequence: Int) async {
+            await app.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
                 "session_id": "main", "admission_id": "run-1", "seq": sequence, "type": type,
                 "payload": ["prompt_id": "request-1", "execution_generation": 3, "choices": ["deny"]],
             ]])
         }
-        event("approval.request", 1)
+        await event("approval.request", 1)
         XCTAssertTrue(store.needsApproval)
         XCTAssertFalse(store.hasPendingApprovals)
         await store.refreshApprovalForChat()
         XCTAssertEqual(app.hubLiveToolApprovals.map(\.id), ["request-1"])
-        event("approval.settled", 2)
+        await event("approval.settled", 2)
         XCTAssertFalse(store.needsApproval)
     }
 

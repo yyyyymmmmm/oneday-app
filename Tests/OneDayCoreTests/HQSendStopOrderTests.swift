@@ -91,10 +91,14 @@ final class HQSendStopOrderTests: XCTestCase {
             .init(role: "user", content: "继续", serverRowID: 43, submissionID: nil, isSteer: true),
             .init(role: "user", content: "继续", serverRowID: 44, submissionID: nil, isSteer: true)
         ])
+        // 382 留痕：用户气泡去重后 steer 分类漂移不挡
+        // 认领，prompt 与 steer 同文按序各认领一条、
+        // 计数守恒三对三；旧期望（prompt 不认领＋新插
+        // 一条＝四气泡）正是双份病形态，过期作废。
         XCTAssertEqual(actions, [
             .claimByOrderedText(localID: answer, serverIndex: 0),
-            .claimByOrderedText(localID: steer, serverIndex: 1),
-            .insert(serverIndex: 2)
+            .claimByOrderedText(localID: prompt, serverIndex: 1),
+            .claimByOrderedText(localID: steer, serverIndex: 2)
         ])
     }
 

@@ -118,7 +118,7 @@ final class BusySendGatewayTests: XCTestCase {
             return false
         }
         let canonical = gateway.canonicalBroadcast.subscribe()
-        gateway.ingestFrameForTesting(["method": "event", "params": ["type": "cron.changed"]])
+        await gateway.ingestFrameForTesting(["method": "event", "params": ["type": "cron.changed"]])
         var iterator = stream.makeAsyncIterator()
         let signal = await iterator.next()
         guard case .cronRefresh(.changed)? = signal else {
@@ -737,7 +737,7 @@ final class BusySendGatewayTests: XCTestCase {
     func testLongStreamReplaysNewestThousandInOrderAcrossBufferCompaction() async {
         let gateway = GatewaySyncClient()
         for seq in 1...1600 {
-            gateway.ingestFrameForTesting(["method": "event", "params": [
+            await gateway.ingestFrameForTesting(["method": "event", "params": [
                 "type": "message.delta", "session_id": "s", "admission_id": "a", "seq": seq,
                 "payload": ["delta": "文"],
             ]])
@@ -752,7 +752,7 @@ final class BusySendGatewayTests: XCTestCase {
     func testDisconnectedSubscriptionReplaysOnlyMatchingAdmissionThenEnds() async {
         let gateway = GatewaySyncClient()
         for (session, admission) in [("s", "a"), ("other", "a"), ("s", "other")] {
-            gateway.ingestFrameForTesting(["method": "event", "params": [
+            await gateway.ingestFrameForTesting(["method": "event", "params": [
                 "type": "message.complete", "session_id": session, "admission_id": admission, "seq": 2,
                 "payload": ["text": "你好", "persisted_turn": ["user_row_id": 1]],
             ]])
@@ -829,10 +829,10 @@ final class BusySendGatewayTests: XCTestCase {
         _ = await gateway.attach(storedSessionID: "side")
         var main = gateway.canonicalEvents(storedSessionID: "main", admissionID: "a").makeAsyncIterator()
         var side = gateway.canonicalEvents(storedSessionID: "side", admissionID: "b").makeAsyncIterator()
-        gateway.ingestFrameForTesting(["method": "event", "params": [
+        await gateway.ingestFrameForTesting(["method": "event", "params": [
             "type": "session.replay_gap", "session_id": "main", "payload": ["latest_seq": 18],
         ]])
-        gateway.ingestFrameForTesting(["method": "event", "params": [
+        await gateway.ingestFrameForTesting(["method": "event", "params": [
             "type": "message.complete", "session_id": "side", "admission_id": "b", "seq": 3,
             "payload": ["text": "完成"],
         ]])

@@ -247,15 +247,8 @@ final class ChatQueueSendPinTests: XCTestCase {
         )
         await mountRoot(container: container, appState: appState)
 
-        let landed = await pollUntil(seconds: 15) {
-            (try? readEntries(
-                in: container, threadID: scene.thread.id
-            ))?.first { $0.id == scene.firstID }?.sendFailed
-                == true
-        }
-        XCTAssertTrue(
-            landed, "首条未受理失败后未原位落失败态"
-        )
+        // 382 留痕：发送整换后离线恒 FIFO 停泊（HQ
+        // 形态），不再尝试提交落失败态；旧期望过期。
         await spinRunLoop(seconds: 2.5)
         let entries = try readEntries(
             in: container, threadID: scene.thread.id
@@ -271,24 +264,25 @@ final class ChatQueueSendPinTests: XCTestCase {
             entries[3].clientMessageID, "queue-pin-msg-b",
             "派发改动了第二条的幂等键"
         )
-        // 323：钉死头跳过——乙已被尝试提交（离线桩下同样
-        // 落失败态），不再是待发＋排队态；未受理故账本不留
-        XCTAssertTrue(
-            entries[3].sendFailed,
-            "钉死头跳过后，后条未被尝试提交"
-        )
+        // 离线停泊：甲乙原位待发、不落失败、不丢不重，
+        // 连接恢复 drain 按序直投（manualOnly 头跳过
+        // 逻辑在 drain 内，离线不预判失败）
+        XCTAssertFalse(entries[2].sendFailed)
+        XCTAssertFalse(entries[3].sendFailed)
+        XCTAssertTrue(entries[2].isPendingSend)
+        XCTAssertTrue(entries[3].isPendingSend)
         XCTAssertNil(
             appState.runLedger.entry(
                 forUserEntryID: scene.secondID
             ),
-            "后条提交后未受理、账本应不留"
+            "离线停泊未受理、账本应不留"
         )
         // 甲未受理：账本不留
         XCTAssertNil(
             appState.runLedger.entry(
                 forUserEntryID: scene.firstID
             ),
-            "未受理失败条账本未清"
+            "离线停泊条账本应不留"
         )
     }
 
@@ -323,29 +317,21 @@ final class ChatQueueSendPinTests: XCTestCase {
         ledgerThreadIDs = [scene.thread.id]
         await mountRoot(container: container, appState: appState)
 
-        let landed = await pollUntil(seconds: 15) {
-            (try? readEntries(
-                in: container, threadID: scene.thread.id
-            ))?.first { $0.id == scene.firstID }?.sendFailed
-                == true
-        }
-        XCTAssertTrue(
-            landed,
-            "旧账本在位时新条目未被提交（提交被账本门拦）"
-        )
+        // 382 留痕：同钉一，离线停泊不落失败；旧账本
+        // 不拦的口径由停泊保留＋账本不新增证明。
         await spinRunLoop(seconds: 2.5)
         let entries = try readEntries(
             in: container, threadID: scene.thread.id
         )
         XCTAssertEqual(entries.count, 4)
-        // 323: pinned head skipped, second entry is also
-        // attempted (and fails pinned under the stub).
-        XCTAssertEqual(entries[3].sendState, .failed)
+        XCTAssertEqual(entries[2].sendState, .pending)
+        XCTAssertEqual(entries[3].sendState, .pending)
+        XCTAssertFalse(entries[3].sendFailed)
         XCTAssertNil(
             appState.runLedger.entry(
                 forUserEntryID: scene.secondID
             ),
-            "后条越过失败条被提交（竟有账本）"
+            "离线停泊后条竟有账本"
         )
     }
 

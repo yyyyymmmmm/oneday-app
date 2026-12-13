@@ -104,10 +104,16 @@ final class GatewaySyncClient {
     var rpcResponderOverride:
         (@MainActor (String, [String: Any]) async -> RPCOutcome)?
 
-    func ingestFrameForTesting(_ root: [String: Any]) {
+    /// 测试注入镜像生产 socket 泵序：串行 await 同一
+    /// handleFrame（旧版 spawn 无序 Task，seq 门下
+    /// 1600 帧乱序停车、回放读空——382 定向红根因）。
+    /// 注入后让拍给信号多播消费端落账再返回。
+    func ingestFrameForTesting(_ root: [String: Any]) async {
         guard let data = try? JSONSerialization.data(
             withJSONObject: root) else { return }
-        Task { @MainActor in await handleFrame(data) }
+        await handleFrame(data)
+        await Task.yield()
+        await Task.yield()
     }
 
     struct AttachedSession: Equatable {
@@ -2107,8 +2113,22 @@ final class GatewaySyncClient {
         let connection = socket
         for verb in [CanonicalVerb.redirect, .steer] {
             if verb == .steer {
+                // 明确未投递才换路；换路前 resume 快照 latch
+                // 同代同 admission 仍在跑且未被停——目标已
+                // 换轮/代次已变/已停时不许 steer 误吸别轮
+                // （382 BusySend 红：直兜底丢了这道身份门；
+                // 快照只在罕见兜底路付，不拖 redirect 直发）
                 guard epoch == dialEpoch, socket === connection, !Task.isCancelled,
-                      currentTarget()?.userEntryID == target.userEntryID
+                      let current = currentTarget(),
+                      current.userEntryID == target.userEntryID,
+                      let fresh = await refreshSnapshot(
+                          storedSessionID: session.storedID),
+                      fresh.running, fresh.generation == generation,
+                      fresh.pending.contains(where: {
+                          $0.admissionID == target.runID
+                              && $0.status == .started && !$0.steering
+                      }),
+                      !current.stopRequested
                 else { return .notAbsorbed }
             }
             let result = await rpcOutcome(
@@ -2218,7 +2238,11 @@ final class GatewaySyncClient {
     func resumeQueue(storedSessionID: String) async -> Bool {
         guard let session = await refreshSnapshot(storedSessionID: storedSessionID) else { return false }
         // Another device or an accepted submit may already have released it.
-        guard session.supportsQueueHold else { return false }
+        // 服务端无 queue_held 字段＝不支持 hold，队列
+        // 无从被 hold——视为已放行（382 红：旧口径回
+        // false 把无 hold 形态误报未恢复）；已 hold 后
+        // 复查丢字段仍走下方歧义口径不放行。
+        guard session.supportsQueueHold else { return true }
         guard session.queueHeld else { return true }
         if let receipt = await rpcResult(.resumeQueue, params: CanonicalWire.params(
             .resumeQueue, sessionID: session.runtimeID)),

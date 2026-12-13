@@ -19,7 +19,7 @@ import XCTest
 /// 位/周期/幅度/静止档）不测像素。
 @MainActor
 final class ChatSendConfirmPinTests: XCTestCase {
-    func testPromptRoutingRejectsAmbiguousOwnershipAndProtectsOtherSessions() throws {
+    func testPromptRoutingRejectsAmbiguousOwnershipAndProtectsOtherSessions() async throws {
         let state = AppState(client: DemoHermesClient(), demoMode: .connected)
         state.installPromptHandlers()
         for (session, run, generation) in [("main", "r", 3), ("main", "other", 4), ("side", "r", 3)] {
@@ -28,34 +28,34 @@ final class ChatSendConfirmPinTests: XCTestCase {
             entry.executionGeneration = generation
             state.runLedger.upsert(entry)
         }
-        state.gatewaySync.ingestFrameForTesting(["method": "approval", "params": [
+        await state.gatewaySync.ingestFrameForTesting(["method": "approval", "params": [
             "session_id": "main", "request_id": "ambiguous", "command": "ls",
         ]])
         XCTAssertTrue(state.hubLiveToolApprovals.isEmpty)
-        @MainActor func event(_ session: String, _ type: String, _ seq: Int, _ generation: Int) {
-            state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+        @MainActor func event(_ session: String, _ type: String, _ seq: Int, _ generation: Int) async {
+            await state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
                 "session_id": session, "admission_id": "r", "seq": seq, "type": type,
                 "payload": ["prompt_id": "same", "execution_generation": generation, "choices": ["deny"]],
             ]])
         }
-        event("main", "approval.request", 2, 4)
+        await event("main", "approval.request", 2, 4)
         XCTAssertTrue(state.hubLiveToolApprovals.isEmpty)
-        event("side", "approval.request", 1, 3)
-        event("main", "approval.request", 3, 3)
+        await event("side", "approval.request", 1, 3)
+        await event("main", "approval.request", 3, 3)
         XCTAssertEqual(Set(state.hubLiveToolApprovals.map(\.runRequestKey)).count, 2)
-        event("main", "approval.settled", 4, 3)
-        event("main", "approval.request", 3, 3)
+        await event("main", "approval.settled", 4, 3)
+        await event("main", "approval.request", 3, 3)
         XCTAssertEqual(state.hubLiveToolApprovals.map(\.sessionID), ["side"])
         XCTAssertTrue(state.hubRecentToolDecisions.isEmpty)
     }
 
-    func testBareClarifyBatchWithdrawalAndStaleReplayCannotReplaceNextQuestion() throws {
+    func testBareClarifyBatchWithdrawalAndStaleReplayCannotReplaceNextQuestion() async throws {
         let state = AppState(client: DemoHermesClient(), demoMode: .connected)
         state.installPromptHandlers()
         let entry = RunLedgerEntry(threadID: "t", sessionID: "s", runID: "r",
             idempotencyKey: "k", userEntryID: UUID().uuidString, submittedAt: Date())
         state.runLedger.upsert(entry)
-        state.gatewaySync.ingestFrameForTesting(["id": "batch", "method": "clarify", "params": [
+        await state.gatewaySync.ingestFrameForTesting(["id": "batch", "method": "clarify", "params": [
             "session_id": "s", "questions": [
                 ["qid": "q1", "question": "One?"], ["qid": "q2", "question": "Two?"],
             ],
@@ -64,18 +64,18 @@ final class ChatSendConfirmPinTests: XCTestCase {
         state.runLedger.clearClarify(runID: "r", requestID: "q1", sessionID: "s", serverRequestID: "batch")
         state.runLedger.upsert(entry)
         XCTAssertEqual(state.runLedger.entries.first?.pendingClarify?.requestID, "q2")
-        @MainActor func frame(_ type: String, _ seq: Int, payload: [String: Any]) {
-            state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
+        @MainActor func frame(_ type: String, _ seq: Int, payload: [String: Any]) async {
+            await state.gatewaySync.ingestFrameForTesting(["method": "event", "params": [
                 "session_id": "s", "seq": seq, "type": type, "payload": payload,
             ]])
         }
-        frame("request.cancel", 3, payload: ["id": "other", "method": "clarify"])
+        await frame("request.cancel", 3, payload: ["id": "other", "method": "clarify"])
         XCTAssertEqual(state.runLedger.entries.first?.pendingClarify?.requestID, "q2")
-        frame("request.cancel", 4, payload: ["id": "batch", "method": "clarify"])
+        await frame("request.cancel", 4, payload: ["id": "batch", "method": "clarify"])
         XCTAssertNil(state.runLedger.entries.first?.pendingClarify)
-        frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
-        frame("clarify.settled", 6, payload: ["prompt_id": "modern"])
-        frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
+        await frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
+        await frame("clarify.settled", 6, payload: ["prompt_id": "modern"])
+        await frame("clarify.request", 5, payload: ["prompt_id": "modern", "question": "Modern?", "execution_generation": 7])
         XCTAssertNil(state.runLedger.entries.first?.pendingClarify)
     }
 
@@ -406,7 +406,7 @@ final class ChatSendConfirmPinTests: XCTestCase {
         state.runLedger.upsert(entry)
         state.watchBackgroundThreadRun(threadID: thread, runID: "r", sessionID: "s")
         try await Task.sleep(for: .milliseconds(100))
-        state.gatewaySync.ingestFrameForTesting([
+        await state.gatewaySync.ingestFrameForTesting([
             "method": "event",
             "params": [
                 "type": "tool.start", "session_id": "s", "seq": 1,
