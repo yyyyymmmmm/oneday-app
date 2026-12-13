@@ -22,6 +22,7 @@
 | 动态文章 | `oneday_feed_manage` 查看和管理当前档案已发布的动态。`oneday_feed_publish` 发布新文章。讨论和执行操作返回 `prompt.submit` 所需数据，另由客户端提交和核实受理结果。 |
 | 动态订阅 | `oneday_feed_brief` 读取选题偏好，`oneday_feed_brief_update` 在用户确认后替换订阅。保留用户原文，异步整理订阅。保存不会发布文章或创建任务。 |
 | 文件与卡片 | `oneday_files_list` 查询资料库，`oneday_deliver_file` 登记工作区或资料库中的普通交付文件。建议先放到 `workspace/deliverables/`。用返回的 sha256 和文件名调用 `oneday_post_card`，在回复中原样放置返回的 `oneday-card` 围栏。 |
+| 会话标题 | 首个实质轮后跳过问候，用自定提示词生成不超过 12 字的中文概括写回会话标题；手动改名不覆盖，存量问候/未命名标题在插件加载时批量回填。原生即时占位标题保留，其模型升级关闭防双写。 |
 | 推送 | `oneday_push_send` 只向一个明确的推送安装发送。登记、中继受理和手机收到是不同状态。个人签名构建不支持 APNs。 |
 | 手机 | `oneday_device_list` 核对设备和授权，`oneday_device_location`、`oneday_device_calendar`、`oneday_device_reminders`、`oneday_device_appearance` 发起授权范围内的请求，`oneday_device_status` 按请求 ID 核对结果。 |
 

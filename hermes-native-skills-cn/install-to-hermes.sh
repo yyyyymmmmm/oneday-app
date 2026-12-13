@@ -123,7 +123,7 @@ source, home = map(Path, sys.argv[1:3])
 preview = sys.argv[3] == "true"
 plugins, backups = home / "plugins", home / "plugin-backups"
 dest = plugins / "oneday"
-required = {"__init__.py", "core.py", "feed_ideas.py", "phase3.py", "ssh_storage.py",
+required = {"__init__.py", "core.py", "feed_ideas.py", "phase3.py", "ssh_storage.py", "title_hook.py",
             "dashboard/plugin_api.py", "dashboard/manifest.json", "plugin.yaml"}
 for path in (source.parent.parent, source.parent, source, home, plugins, backups, dest):
     if path.is_symlink() or (path.exists() and not path.is_dir()):

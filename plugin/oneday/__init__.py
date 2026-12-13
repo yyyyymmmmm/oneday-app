@@ -3,7 +3,7 @@ from contextlib import closing
 import json
 import logging
 
-from . import core, feed_ideas, phase3
+from . import core, feed_ideas, phase3, title_hook
 
 log = logging.getLogger(__name__)
 STRING = {"type": "string"}
@@ -181,4 +181,5 @@ def register(ctx) -> None:
     for hook, kind in (("on_session_start", "session_start"), ("on_session_end", "session_end"),
                        ("post_tool_call", "tool"), ("post_llm_call", "llm")):
         ctx.register_hook(hook, _activity(kind))
+    title_hook.register(ctx)
     # Optional daily feed generation belongs to the deployment flow, never to plugin import.
