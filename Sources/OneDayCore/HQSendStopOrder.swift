@@ -193,7 +193,11 @@ public enum HistoryMergePlanner {
                let hit = local.first(where: {
                    $0.serverRowID == nil
                        && $0.role == item.role
-                       && $0.isSteer == item.isSteer
+                       // 用户行 steer 分类两边漂移（本地
+                       // requeuedSteer/服务端 steer 行）不
+                       // 许挡认领：submission_id 已是身份
+                       && ($0.isSteer == item.isSteer
+                           || item.role == "user")
                        && $0.submissionID == submissionID
                        && !claimedLocal.contains($0.id)
                }) {
@@ -211,7 +215,11 @@ public enum HistoryMergePlanner {
                 guard candidate.serverRowID == nil,
                       !claimedLocal.contains(candidate.id),
                       candidate.role == item.role,
-                      candidate.isSteer == item.isSteer,
+                      // 同②：用户补充分类漂移不挡顺序
+                      // 文本认领，否则历史行新插孪生
+                      // 用户气泡（2026-12-13 截图双份）
+                      candidate.isSteer == item.isSteer
+                          || item.role == "user",
                       candidate.submissionID.map({ $0.isEmpty || !explicit.contains($0) }) ?? true,
                       item.submissionID?.isEmpty != false || candidate.submissionID?.isEmpty != false,
                       flat(candidate.content) == flat(item.content),
@@ -304,6 +312,36 @@ public enum HistoryMergePlanner {
                   let keeper = pinned.first else { continue }
             if let a = item.createdAt, let b = local[keeper].createdAt,
                abs(a.timeIntervalSince(b)) > 180 { continue }
+            claimedLocal.insert(item.id)
+            actions.append(.deleteDuplicate(localID: item.id))
+        }
+        // ⑦ 存量用户双份收敛：已钉用户行与未钉无
+        // submission_id 的同文用户条目（历史双插
+        // 副本，无本地发送身份）时刻相近且计数唯
+        // 一——删副本只留已钉份。带 submission_id
+        // 的未钉份是真待发/在飞，恒不碰（真连发
+        // 同文保命）。
+        for (index, item) in local.enumerated()
+        where item.role == "user" && item.serverRowID == nil
+            && (item.submissionID?.isEmpty ?? true)
+            && !claimedLocal.contains(item.id)
+            && !flat(item.content).isEmpty {
+            let pinned = local.indices.filter {
+                local[$0].role == "user"
+                    && local[$0].serverRowID != nil
+                    && flat(local[$0].content) == flat(item.content)
+            }
+            let unpinned = local.indices.filter {
+                local[$0].role == "user"
+                    && local[$0].serverRowID == nil
+                    && (local[$0].submissionID?.isEmpty ?? true)
+                    && flat(local[$0].content) == flat(item.content)
+            }
+            guard pinned.count == 1, unpinned.count == 1,
+                  let keeper = pinned.first else { continue }
+            if let a = item.createdAt, let b = local[keeper].createdAt,
+               abs(a.timeIntervalSince(b)) > 180 { continue }
+            _ = index
             claimedLocal.insert(item.id)
             actions.append(.deleteDuplicate(localID: item.id))
         }

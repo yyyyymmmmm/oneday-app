@@ -195,6 +195,44 @@ final class HQSendStopOrderTests: XCTestCase {
         XCTAssertFalse(actions.contains(.deleteDuplicate(localID: repeatReply)))
     }
 
+    /// 用户气泡双份（2026-12-13 截图）：忙时补充
+    /// 本地分类与服务端 steer 行漂移，顺序文本认
+    /// 领原气泡不新插；存量无身份副本删之；带
+    /// submission_id 的真连发同文不碰
+    func testUserBubbleSteerDriftClaimedAndStockCopyDeleted() {
+        let optimistic = UUID()
+        let claim = HistoryMergePlanner.plan(
+            local: [.init(id: optimistic, role: "user",
+                          content: "哈哈户", serverRowID: nil,
+                          submissionID: "sub-1", isSteer: false)],
+            server: [.init(role: "user", content: "哈哈户",
+                           serverRowID: 42, submissionID: nil,
+                           isSteer: true)])
+        XCTAssertEqual(claim, [
+            .claimByOrderedText(localID: optimistic, serverIndex: 0),
+        ])
+
+        let pinned = UUID(), copy = UUID(), resend = UUID()
+        let now = Date()
+        let converge = HistoryMergePlanner.plan(
+            local: [
+                .init(id: pinned, role: "user", content: "哈哈户",
+                      serverRowID: 42, submissionID: "sub-1",
+                      createdAt: now),
+                .init(id: copy, role: "user", content: "哈哈户",
+                      serverRowID: nil, submissionID: nil,
+                      createdAt: now),
+                .init(id: resend, role: "user", content: "哈哈户",
+                      serverRowID: nil, submissionID: "sub-2",
+                      createdAt: now),
+            ],
+            server: [.init(role: "user", content: "哈哈户",
+                           serverRowID: 42, submissionID: nil,
+                           date: now)])
+        XCTAssertTrue(converge.contains(.deleteDuplicate(localID: copy)))
+        XCTAssertFalse(converge.contains(.deleteDuplicate(localID: resend)))
+    }
+
     func testStopOrderEpochReceiptTerminalLateFrame() {
         var machine = StopOrderMachine()
         let sendEpoch = machine.stopEpoch
