@@ -272,6 +272,10 @@ final class GatewaySyncClient {
     /// 尾触发）与尾触发任务。
     private var pathRedialGate = GatewayPathRedialGate()
     private var pathRedialTask: Task<Void, Never>?
+    /// 尾触发已合并排期：窗末前循环停泊，lost
+    /// 唤醒的循环不许按 minRedial/退避在窗内
+    /// 自行重拨（门只挡触发入口挡不住循环）。
+    private var pathRedialDeferred = false
     /// 入站判死计数（静默 45 秒 + 连 miss 3 次才
     /// 判死；入站帧/pong 清零）。
     private var liveness = GatewayLivenessTracker()
@@ -353,6 +357,7 @@ final class GatewaySyncClient {
         lastCallerDialAt = nil
         pathRedialTask?.cancel()
         pathRedialTask = nil
+        pathRedialDeferred = false
         pathRedialGate.reset()
         liveness = GatewayLivenessTracker()
         foregroundGate = .init()
@@ -498,6 +503,9 @@ final class GatewaySyncClient {
         // Only AppState can start a loop with the active account. Network
         // callbacks may wake a parked loop but cannot revive a signed-out one.
         guard loopTask != nil else { return }
+        pathRedialTask?.cancel()
+        pathRedialTask = nil
+        pathRedialDeferred = false
         if forced, everReady { attempt = 0 }
         guard !backgroundClosed, networkUp else { return }
         if isReady, isConnected { return }
@@ -550,9 +558,11 @@ final class GatewaySyncClient {
     }
 
     private func schedulePathRedial() {
-        guard pathRedialTask == nil,
-              let fireAt = pathRedialGate.nextAdmissibleAt
+        guard let fireAt = pathRedialGate.nextAdmissibleAt
         else { return }
+        pathRedialDeferred = true
+        nextRetryAt = nil
+        guard pathRedialTask == nil else { return }
         pathRedialTask = Task { [weak self] in
             let delay = max(0, fireAt.timeIntervalSinceNow)
             try? await Task.sleep(for: .seconds(delay))
@@ -567,6 +577,7 @@ final class GatewaySyncClient {
     /// （下一次 restored 重新申请）。
     private func fireDeferredPathRedial() {
         pathRedialTask = nil
+        pathRedialDeferred = false
         guard loopTask != nil, networkUp, !backgroundClosed
         else { return }
         guard pathRedialGate.admit(now: Date()) else {
@@ -600,6 +611,7 @@ final class GatewaySyncClient {
             lastError = "与服务器的连接已断开，正在重连"
             pathRedialTask?.cancel()
             pathRedialTask = nil
+            pathRedialDeferred = false
             abandonDial(trigger: .pathLost)
             wakeReadyWaiters(false)
         case .restored:
@@ -754,7 +766,7 @@ final class GatewaySyncClient {
     /// mayDial 闸（抄 HQ）：后台已关/路径不可达时
     /// 循环停泊等唤醒，不拨号、不爬梯、不烧票据。
     private var mayDial: Bool {
-        !backgroundClosed && networkUp
+        !backgroundClosed && networkUp && !pathRedialDeferred
     }
 
     private func runLoop(
@@ -860,6 +872,7 @@ final class GatewaySyncClient {
     }
 
     private func parkLoop() async {
+        nextRetryAt = nil
         let token = UUID()
         await withCheckedContinuation { cont in
             loopWakeToken = token
