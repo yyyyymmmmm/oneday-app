@@ -1,10 +1,10 @@
-# 有天中文个人部署包 v4.3.1
+# 有天中文个人部署包 v4.3.2
 
 本包参考 [MuseAI-Skills](https://github.com/win4r/MuseAI-Skills) 的部分工作流，按 Hermes 的技能目录与有天客户端的实际显示能力整理。见[上手指南](./QUICKSTART-新用户5分钟上手.md)。
 
 ## 技能与安装范围
 
-共 35 项。精简档将 3 项放进当前档案的技能目录，另外 32 项放在工作区的 `skills-library/`。全量档将全部 35 项放进技能目录。App 和脚本使用同一份[核心清单](config-templates/core-skills.txt)。目录中的技能仍受实际工具、账号、网络、授权和 Hermes 配置约束。
+共 28 项。精简档将 3 项放进当前档案的技能目录，另外 25 项放在工作区的 `skills-library/`。全量档将全部 28 项放进技能目录。App 和脚本使用同一份[核心清单](config-templates/core-skills.txt)。目录中的技能仍受实际工具、账号、网络、授权和 Hermes 配置约束。
 
 | 核心技能 | 范围 |
 | --- | --- |

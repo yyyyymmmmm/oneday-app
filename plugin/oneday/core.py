@@ -9,7 +9,7 @@ import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, urllib.reque
 from urllib.parse import quote
 from pathlib import Path
 
-PLUGIN_VERSION = "4.3.1"
+PLUGIN_VERSION = "4.3.2"
 # Stable context field for existing clients. Installation uses the bundled plugin.
 PLUGIN_IDENTIFIER = "oneday"
 # Compatibility gate semantics (returned by context(), enforced client-side):

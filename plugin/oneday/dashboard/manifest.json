@@ -3,7 +3,7 @@
   "label": "有天 · Hodie",
   "description": "有天 · Hodie app services for Hermes",
   "icon": "Puzzle",
-  "version": "4.3.1",
+  "version": "4.3.2",
   "tab": { "path": "/oneday", "hidden": true },
   "slots": [],
   "api": "plugin_api.py"
