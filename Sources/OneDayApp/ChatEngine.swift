@@ -321,7 +321,7 @@ final class ChatEngine {
         lastAdmittedEntryIDs = admitted
         guard !admittedAdded.isEmpty || !removed.isEmpty,
               let thread = host?.currentThread() else { return }
-        if !removed.isEmpty { host?.drainPending(thread) }
+        if !removed.isEmpty { host.drainPending(thread) }
         driveHead(thread: thread)
     }
 
@@ -340,7 +340,7 @@ final class ChatEngine {
               appState.config != nil, appState.hasDashboardAuth,
               let thread = host?.currentThread() else { return }
         reinterruptPendingStops()
-        host?.drainPending(thread)
+        host.drainPending(thread)
         driveHead(thread: thread)
         recheckRecordedTurns()
     }
@@ -422,7 +422,7 @@ final class ChatEngine {
         }
     }
 
-    private func sendInterrupt(threadID: UUID, entry: RunLedgerEntry, owner: Int) async {
+    private func sendInterrupt(threadID: UUID, entry: RunLedgerEntry, owner: UUID) async {
         appState.startGatewaySyncIfNeeded()
         let outcome = await appState.gatewaySync.interruptOutcome(
             storedSessionID: entry.sessionID, generation: entry.executionGeneration,
@@ -445,7 +445,7 @@ final class ChatEngine {
 
     private func handleInterruptFailure(
         _ failure: StopOrderMachine.InterruptFailure,
-        threadID: UUID, entry: RunLedgerEntry, owner: Int
+        threadID: UUID, entry: RunLedgerEntry, owner: UUID
     ) async {
         switch failure {
         case .profileGone:
@@ -559,7 +559,7 @@ final class ChatEngine {
         focusThread(thread.id)
         guard !isDrivingRun else { return }
         recheckRecordedTurns()
-        host?.drainPending(thread)
+        host.drainPending(thread)
         guard appState.runLedger.entries(forThreadID: thread.id).first != nil else {
             appState.clearThreadRunning(thread.id)
             return
