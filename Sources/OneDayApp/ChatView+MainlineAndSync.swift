@@ -2024,8 +2024,6 @@ extension ChatView {
             thread: thread, userEntry: newEntry, text: baseOutgoingText,
             filePayloads: filePayloads, presetFilePaths: [],
             seedSnapshot: seedSnapshot, context: context)
-            }
-        } else { launchNow() }
     }
 
     /// 静默拉取常驻专家分身花名册，供对话内 `@` 召唤浮层与 `@全员` 编排使用
