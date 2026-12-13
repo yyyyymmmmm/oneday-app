@@ -1371,21 +1371,27 @@ final class SessionHistoryBackfiller {
         // 历史按 ID 合并唯一口（HQ graft，1.0.36/371）：
         // 行号 upsert → submission_id 认领 → 顺序文本
         // 认领（跨秒同文只认原气泡）→ 真漏收才新插。
-        // 指纹认领/指纹 unseen/段绑定整删出尾读（指纹
-        // 含秒取整跨秒失配新插孪生即旧病）；存量回补
+        // 指纹认领/指纹 unseen 整删出尾读（指纹
+        // 含秒取整跨秒失配新插孪生即旧病）；段认领
+        // 已收回规划器⑤（状态落定段与服务端全文不
+        // 等时绑原段，2026-12-13 双份根因），存量双
+        // 份由规划器⑥删未钉残留。存量回补
         // （backfill）仍走指纹一次性迁移，不进日常尾读。
         // 判定单点 Core HistoryMergePlanner，本处只执行
         let localFacts = thread.sortedEntries.map {
             HistoryMergePlanner.Local(
                 id: $0.id, role: $0.role, content: $0.historyDisplayContent,
                 serverRowID: $0.serverRowID,
-                submissionID: $0.clientMessageID, isSteer: $0.isHistorySteer)
+                submissionID: $0.clientMessageID, isSteer: $0.isHistorySteer,
+                createdAt: $0.createdAt,
+                isUnverified: unverifiedStore.contains($0.id))
         }
         let serverFacts = items.map {
             HistoryMergePlanner.Server(
                 role: $0.role, content: $0.content,
                 serverRowID: $0.serverRowID,
-                submissionID: $0.submissionID, isSteer: $0.isSteer)
+                submissionID: $0.submissionID, isSteer: $0.isSteer,
+                date: $0.date)
         }
         let actions = HistoryMergePlanner.plan(
             local: localFacts, server: serverFacts)
@@ -1397,9 +1403,18 @@ final class SessionHistoryBackfiller {
             switch action {
             case .insert(let serverIndex):
                 unseen.append(items[serverIndex])
+            case .deleteDuplicate(let localID):
+                // 存量双份未钉残留：删之只留已钉份，
+                // 同回复只出现一次（规划器⑥判定）
+                if let duplicate = entriesByID[localID] {
+                    unverifiedStore.clear(localID)
+                    context.delete(duplicate)
+                    healedCount += 1
+                }
             case .upsert(let localID, let serverIndex),
                  .claimBySubmission(let localID, let serverIndex),
-                 .claimByOrderedText(let localID, let serverIndex):
+                 .claimByOrderedText(let localID, let serverIndex),
+                 .claimBySegment(let localID, let serverIndex):
                 guard let existing = entriesByID[localID]
                 else { continue }
                 let item = items[serverIndex]

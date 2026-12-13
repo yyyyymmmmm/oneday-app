@@ -117,6 +117,84 @@ final class HQSendStopOrderTests: XCTestCase {
         ])
     }
 
+    /// 主线双份根因（2026-12-13）：状态落定段是
+    /// 服务端全文前缀（半截/分段），逐字认领失配
+    /// 不许新插——段认领绑原段，只出现一次
+    func testSegmentPrefixClaimsOriginalNotInsert() {
+        let user = UUID(), segment = UUID()
+        let now = Date()
+        let actions = HistoryMergePlanner.plan(
+            local: [
+                .init(id: user, role: "user", content: "问",
+                      serverRowID: 10, submissionID: "s-1"),
+                .init(id: segment, role: "assistant",
+                      content: "答复前半",
+                      serverRowID: nil, submissionID: nil,
+                      createdAt: now, isUnverified: true),
+            ],
+            server: [
+                .init(role: "user", content: "问",
+                      serverRowID: 10, submissionID: nil),
+                .init(role: "assistant", content: "答复前半与后半全文",
+                      serverRowID: 11, submissionID: nil,
+                      date: now),
+            ])
+        XCTAssertEqual(actions, [
+            .upsert(localID: user, serverIndex: 0),
+            .claimBySegment(localID: segment, serverIndex: 1),
+        ])
+    }
+
+    /// 单对待核验段与服务端行正文不等（围栏/格式
+    /// 差）时时间窗认领，不新插双份
+    func testSingleUnverifiedSegmentClaimsByWindow() {
+        let segment = UUID()
+        let now = Date()
+        let actions = HistoryMergePlanner.plan(
+            local: [.init(
+                id: segment, role: "assistant",
+                content: "答复\n```oneday-card\n{}",
+                serverRowID: nil, submissionID: nil,
+                createdAt: now, isUnverified: true)],
+            server: [.init(
+                role: "assistant", content: "答复",
+                serverRowID: 11, submissionID: nil, date: now)])
+        XCTAssertEqual(actions, [
+            .claimBySegment(localID: segment, serverIndex: 0),
+        ])
+    }
+
+    /// 存量双份：同轮已钉行＋未钉同文残留，删未
+    /// 钉份；不同轮真连发同文不碰
+    func testStockDuplicateDeletedButRepeatTurnKept() {
+        let u1 = UUID(), pinned = UUID(), residue = UUID()
+        let u2 = UUID(), repeatReply = UUID()
+        let now = Date()
+        let actions = HistoryMergePlanner.plan(
+            local: [
+                .init(id: u1, role: "user", content: "问一",
+                      serverRowID: 10, submissionID: nil),
+                .init(id: pinned, role: "assistant", content: "好的",
+                      serverRowID: 11, submissionID: nil,
+                      createdAt: now),
+                .init(id: residue, role: "assistant", content: "好的",
+                      serverRowID: nil, submissionID: nil,
+                      createdAt: now, isUnverified: true),
+                .init(id: u2, role: "user", content: "问二",
+                      serverRowID: 12, submissionID: nil),
+                .init(id: repeatReply, role: "assistant",
+                      content: "好的",
+                      serverRowID: nil, submissionID: nil,
+                      createdAt: now, isUnverified: true),
+            ],
+            server: [
+                .init(role: "assistant", content: "好的",
+                      serverRowID: 11, submissionID: nil, date: now),
+            ])
+        XCTAssertTrue(actions.contains(.deleteDuplicate(localID: residue)))
+        XCTAssertFalse(actions.contains(.deleteDuplicate(localID: repeatReply)))
+    }
+
     func testStopOrderEpochReceiptTerminalLateFrame() {
         var machine = StopOrderMachine()
         let sendEpoch = machine.stopEpoch

@@ -102,9 +102,14 @@ public enum HistoryMergePlanner {
         public let serverRowID: Int?
         public let submissionID: String?
         public let isSteer: Bool
+        /// 段认领/存量双份判定用：本地落盘时刻与
+        /// 待核验标（状态 output 兜底落定段）
+        public let createdAt: Date?
+        public let isUnverified: Bool
         public init(
             id: UUID, role: String, content: String,
-            serverRowID: Int?, submissionID: String?, isSteer: Bool = false
+            serverRowID: Int?, submissionID: String?, isSteer: Bool = false,
+            createdAt: Date? = nil, isUnverified: Bool = false
         ) {
             self.id = id
             self.role = role
@@ -112,6 +117,8 @@ public enum HistoryMergePlanner {
             self.serverRowID = serverRowID
             self.submissionID = submissionID
             self.isSteer = isSteer
+            self.createdAt = createdAt
+            self.isUnverified = isUnverified
         }
     }
 
@@ -121,15 +128,18 @@ public enum HistoryMergePlanner {
         public let serverRowID: Int?
         public let submissionID: String?
         public let isSteer: Bool
+        public let date: Date?
         public init(
             role: String, content: String,
-            serverRowID: Int?, submissionID: String?, isSteer: Bool = false
+            serverRowID: Int?, submissionID: String?, isSteer: Bool = false,
+            date: Date? = nil
         ) {
             self.role = role
             self.content = content
             self.serverRowID = serverRowID
             self.submissionID = submissionID
             self.isSteer = isSteer
+            self.date = date
         }
     }
 
@@ -140,6 +150,12 @@ public enum HistoryMergePlanner {
         case claimBySubmission(localID: UUID, serverIndex: Int)
         /// 顺序文本认领未钉条目并钉行号（跨秒同文走此）
         case claimByOrderedText(localID: UUID, serverIndex: Int)
+        /// 段认领：状态落定段与服务端全文不等（半截/
+        /// 前缀/单对时间窗）时绑回原段，不新插双份
+        case claimBySegment(localID: UUID, serverIndex: Int)
+        /// 存量双份：同轮内已钉行与未钉段逐字同文，
+        /// 未钉份是历史双插残留，删之只留已钉份
+        case deleteDuplicate(localID: UUID)
         /// 无本地对应：新插服务端行
         case insert(serverIndex: Int)
     }
@@ -211,8 +227,85 @@ public enum HistoryMergePlanner {
                     .claimByOrderedText(localID: claimed.id, serverIndex: index))
                 continue
             }
-            // ④ 新插
+            // ④ 新插（段认领后处理可改判认领）
             actions.append(.insert(serverIndex: index))
+        }
+        // ⑤ 段认领（2026-12-13 主线双份根因）：终局
+        // 帧状态落定的助手段未钉行号、正文与服务端
+        // 全文常不等（半截/分段/围栏差），③逐字认领
+        // 失配后旧口径直接新插，直播段＋历史行双份
+        // 并存。371 把段绑定整删出尾读即此回归；现
+        // 收回规划器单点：待新插的助手行与未认领未
+        // 钉助手段走 HistorySegmentBinder 三相（逐字
+        // →双向唯一前缀→单对待核验时间窗），绑上改
+        // 判认领原段并钉行号，只出现一次。
+        let insertIndices = actions.compactMap { action -> Int? in
+            if case .insert(let i) = action,
+               server[i].role == "assistant",
+               server[i].serverRowID != nil,
+               !flat(server[i].content).isEmpty { return i }
+            return nil
+        }
+        let freeLocal = local.filter {
+            $0.role == "assistant" && $0.serverRowID == nil
+                && !claimedLocal.contains($0.id)
+                && !flat($0.content).isEmpty
+        }
+        if !insertIndices.isEmpty, !freeLocal.isEmpty {
+            let bindings = HistorySegmentBinder.bindings(
+                local: freeLocal.map {
+                    .init(content: $0.content,
+                          createdAt: $0.createdAt ?? .distantPast,
+                          isUnverified: $0.isUnverified)
+                },
+                server: insertIndices.map {
+                    .init(rowID: server[$0].serverRowID!,
+                          content: server[$0].content,
+                          date: server[$0].date)
+                })
+            for binding in bindings {
+                let serverIndex = insertIndices[binding.serverIndex]
+                let localID = freeLocal[binding.localIndex].id
+                claimedLocal.insert(localID)
+                if let at = actions.firstIndex(of: .insert(serverIndex: serverIndex)) {
+                    actions[at] = .claimBySegment(
+                        localID: localID, serverIndex: serverIndex)
+                }
+            }
+        }
+        // ⑥ 存量双份收敛：同轮边界内（两条 user 之
+        // 间）已钉助手行与未认领未钉助手段逐字同文
+        // 且时刻相近——未钉份是双插残留，删之。真连
+        // 发同文在不同轮（user 边界隔开）不碰；同轮
+        // 多份同文计数不唯一时宁留不删。
+        var boundary = 0
+        var boundaries: [Int] = []
+        for item in local {
+            if item.role == "user" { boundary += 1 }
+            boundaries.append(boundary)
+        }
+        for (index, item) in local.enumerated()
+        where item.role == "assistant" && item.serverRowID == nil
+            && !claimedLocal.contains(item.id)
+            && !flat(item.content).isEmpty {
+            let pinned = local.indices.filter {
+                local[$0].role == "assistant"
+                    && local[$0].serverRowID != nil
+                    && boundaries[$0] == boundaries[index]
+                    && flat(local[$0].content) == flat(item.content)
+            }
+            let unpinned = local.indices.filter {
+                local[$0].role == "assistant"
+                    && local[$0].serverRowID == nil
+                    && boundaries[$0] == boundaries[index]
+                    && flat(local[$0].content) == flat(item.content)
+            }
+            guard pinned.count == 1, unpinned.count == 1,
+                  let keeper = pinned.first else { continue }
+            if let a = item.createdAt, let b = local[keeper].createdAt,
+               abs(a.timeIntervalSince(b)) > 180 { continue }
+            claimedLocal.insert(item.id)
+            actions.append(.deleteDuplicate(localID: item.id))
         }
         return actions
     }

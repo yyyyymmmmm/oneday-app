@@ -179,6 +179,59 @@ final class HistoryConvergeFixTests: XCTestCase {
         XCTAssertEqual(stored.count, 2)
     }
 
+    /// 主线双份全链（2026-12-13）：状态落定未钉
+    /// 段（半截）在位，尾读拉回服务端全文只认领
+    /// 原段钉行号、不新插——同回复只出现一次；
+    /// 存量已双份（已钉＋未钉同文）尾读删残留。
+    func testTailSegmentClaimAndStockDuplicateOnlyOnce() async throws {
+        let context = try makeContainer().mainContext
+        let thread = ChatThread(title: "主线")
+        thread.serverSessionID = "session-dedup-test"
+        context.insert(thread)
+        let user = ChatEntry(role: "user", content: "问", thread: thread)
+        user.serverRowID = 10
+        context.insert(user)
+        let segment = ChatEntry(
+            role: "assistant", content: "答复前半", thread: thread)
+        segment.turnOwnerID = user.id
+        segment.turnPartRole = "answer"
+        context.insert(segment)
+        UnverifiedEntryStore.shared.mark(segment.id)
+        defer { UnverifiedEntryStore.shared.clear(segment.id) }
+        try context.save()
+        let script = RunsScript()
+        script.messages = [
+            SessionMessage(id: 10, role: "user", content: "问"),
+            SessionMessage(
+                id: 11, role: "assistant", content: "答复前半与后半全文"),
+        ]
+        let state = AppState(
+            client: ScriptedRunsClient(
+                recorder: CatalogCallRecorder(), runs: script),
+            demoMode: .connected)
+        let sync = SessionHistoryBackfiller(appState: state)
+        _ = await sync.syncTail(thread: thread, context: context)
+        var assistants = thread.entries.filter { $0.role == "assistant" }
+        XCTAssertEqual(assistants.count, 1)
+        XCTAssertEqual(assistants.first?.id, segment.id)
+        XCTAssertEqual(assistants.first?.serverRowID, 11)
+        XCTAssertEqual(assistants.first?.content, "答复前半与后半全文")
+
+        // 存量双份残留再入：尾读删未钉份，只留已钉
+        let residue = ChatEntry(
+            role: "assistant", content: "答复前半与后半全文",
+            thread: thread)
+        residue.turnOwnerID = user.id
+        residue.turnPartRole = "answer"
+        residue.createdAt = segment.createdAt
+        context.insert(residue)
+        try context.save()
+        _ = await sync.syncTail(thread: thread, context: context)
+        assistants = thread.entries.filter { $0.role == "assistant" }
+        XCTAssertEqual(assistants.count, 1)
+        XCTAssertEqual(assistants.first?.id, segment.id)
+    }
+
     func testImageReplayRepairKeepsLocalOriginalAndDistinctServerRows() throws {
         let context = try makeContainer().mainContext
         let thread = ChatThread(title: "图片")

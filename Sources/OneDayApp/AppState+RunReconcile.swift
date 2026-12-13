@@ -723,6 +723,25 @@ extension AppState {
                }) {
                 continue
             }
+            // 双落定幂等（2026-12-13 主线双份）：状态
+            // output 落定段无行号，终局帧/回执/恢复三
+            // 路竞跑时旧守卫只认行号、无行号段会插第
+            // 二份。同轮 owner＋逐字同文已在账即跳过
+            // 并认领既有条目为落定份，只出现一次。
+            if settledRowID == nil, let ownerID,
+               let existing = thread.entries.first(where: {
+                   $0.role == "assistant"
+                       && $0.turnOwnerID == ownerID
+                       && $0.content.trimmingCharacters(
+                           in: .whitespacesAndNewlines)
+                           == text.trimmingCharacters(
+                               in: .whitespacesAndNewlines)
+               }) {
+                if landedAssistantEntry == nil {
+                    landedAssistantEntry = existing
+                }
+                continue
+            }
             let assistantEntry = ChatEntry(
                 role: "assistant", content: text,
                 thread: thread,
