@@ -9,7 +9,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - ChatView 发件箱、发送提交泵与 Run 驱动引擎（#33 模块化拆分）
+// MARK: - ChatView 发件箱、单投递点 deliver 与 Run 驱动（380 整层替换）
 
 
 private enum ConfirmedBusyInput {
@@ -50,7 +50,6 @@ extension ChatView {
             return appState.runLedger.entry(
                 forUserEntryID: entry.id
             ) == nil
-                && !pumpInFlightEntryIDs.contains(entry.id)
         case .accepted:
             // 发送失败机制包（双轴语义）：已受理条目
             // 恒有账本、对账链管辖，不进发件箱动作
@@ -87,8 +86,7 @@ extension ChatView {
             manualOnly: record?.manualOnly == true,
             hasLedgerEntry: appState.runLedger.entry(
                 forUserEntryID: entry.id) != nil,
-            pumpInFlight: pumpInFlightEntryIDs.contains(entry.id),
-            preparing: engine.preparingContext.contains(entry.id)
+            delivering: deliveringEntryIDs.contains(entry.id)
         ) != .blocked
     }
 
@@ -125,7 +123,6 @@ extension ChatView {
                   Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entry.id)?.lastFailureKind),
                   canManuallyRetryOutboxEntry(entry),
                   !BusyModeStore.hasUnverifiedPreviousDelivery(entry.id),
-                  !BusyModeStore.isSteerUnknown(entry.id),
                   !isStreaming, !isDrivingRun, visibleClarify == nil,
                   !engine.rewindingThreads.contains(thread.id),
                   appState.runLedger.entry(forThreadID: thread.id) == nil else {
@@ -203,7 +200,7 @@ extension ChatView {
     func forceRetryOutboxEntry(_ entry: ChatEntry, fromComposer: Bool = false) {
         guard !entry.isVaultReceipt else { return }
         let entryID = entry.id
-        guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
+        guard !deliveringEntryIDs.contains(entryID), let thread = entry.thread else { return }
         if Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entryID)?.lastFailureKind),
            appState.turnState.record(for: entryID)?.manualOnly != true {
             retryFailedRun(entry, in: thread)
@@ -217,8 +214,7 @@ extension ChatView {
             state: entry.sendState,
             manualOnly: appState.turnState.record(for: entryID)?.manualOnly == true,
             hasLedgerEntry: appState.runLedger.entry(forUserEntryID: entryID) != nil,
-            pumpInFlight: pumpInFlightEntryIDs.contains(entryID),
-            preparing: engine.preparingContext.contains(entryID)
+            delivering: deliveringEntryIDs.contains(entryID)
         ) == .asNewMessage {
             resendManualOnlyAsNewMessage(entry, in: thread)
             return
@@ -227,7 +223,6 @@ extension ChatView {
         let generation = appState.accountGeneration
         appState.runLedger.remove(userEntryID: entryID)
         BusyModeStore.clearPreviousDeliveryMarker(entryID)
-        submitJobs[entryID] = nil
         appState.turnState.clear(entryID: entryID)
         entry.sendFailed = false
         // 手点重发与 resendFailedEntry 同口径：清掉旧的全局横幅、重开
@@ -246,10 +241,10 @@ extension ChatView {
         Task { @MainActor in
             guard appState.config != nil else { return }
             guard generation == appState.accountGeneration,
-                  entry.thread?.id == thread.id, entry.isPendingSend,
-                  !pumpInFlightEntryIDs.contains(entryID) else { return }
-            let parts = resendJobParts(thread: thread, entry: entry)
-            launchTurn(
+                  entry.thread?.id == thread.id, entry.isPendingSend
+            else { return }
+            let parts = resendParts(thread: thread, entry: entry)
+            deliverEntry(
                 thread: thread, userEntry: entry,
                 text: entry.content,
                 filePayloads: failedFilePayloads[entryID] ?? [],
@@ -257,7 +252,6 @@ extension ChatView {
                 seedSnapshot: parts.seedSnapshot,
                 context: [parts.outgoing]
             )
-            engine.kickPump(thread: thread)
         }
     }
 
@@ -270,13 +264,10 @@ extension ChatView {
     func forceCancelOutboxEntry(_ entry: ChatEntry, announce: Bool = true) {
         guard isOutboxEntry(entry) else { return }
         if announce { Haptics.selection() }
-        engine.preparingContext.remove(entry.id)
         optimisticAttachments[entry.id] = nil
         ensureChatUndoManager()
         let entryID = entry.id
         appState.runLedger.remove(userEntryID: entryID)
-        pumpInFlightEntryIDs.remove(entryID)
-        submitJobs[entryID] = nil
         if unsentEditTargetID == entryID {
             unsentEditTargetID = nil
             unsentEditFilesRepresented = false
@@ -293,7 +284,6 @@ extension ChatView {
             let query = FetchDescriptor<ChatEntry>(predicate: #Predicate { $0.id == entryID })
             guard (try? modelContext.fetchCount(query)) == 0 else { return }
             BusyModeStore.clearEntryMode(entryID)
-            BusyModeStore.setSteerUnknown(false, for: entryID)
             Task.detached { try? store.remove(entryID: entryID) }
         }
         appState.turnState.clear(entryID: entryID)
@@ -307,9 +297,7 @@ extension ChatView {
             Self.withdrawUndoActionName
         )
         modelContext.undoManager?.endUndoGrouping()
-        if let thread {
-            engine.kickPump(thread: thread)
-        }
+        if let thread { drainPendingDeliveries(in: thread) }
         if announce { showNotice(L10n.string("已取消发送"), action: .undo) }
     }
 
@@ -330,11 +318,7 @@ extension ChatView {
         guard isOutboxEntry(entry),
               let thread = entry.thread,
               thread.id == currentThreadID else { return }
-        // §451：账本在飞不再挡编辑（本条未受理、编
-        // 辑后由 send() 写回原位再入泵）；只挡泵正
-        // 在提交本条的瞬时窗（写回会与提交段相撞）
-        guard !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id)
-        else {
+        guard !deliveringEntryIDs.contains(entry.id) else {
             showNotice(L10n.string("这条正在发送中，稍等一下再编辑。"))
             return
         }
@@ -372,7 +356,6 @@ extension ChatView {
             guard owner == appState.accountGeneration, threadID == currentThreadID,
                   version == attachmentIntakeVersion, pendingAttachmentLoads == 0,
                   entry.modelContext != nil, entry.thread?.id == threadID,
-                  isOutboxEntry(entry), !pumpInFlightEntryIDs.contains(id),
                   input.isEmpty, attachments.isEmpty, pendingQuote == nil,
                   pendingFeedQuote == nil, pendingSourceQuote == nil else { return }
             guard !readFailed, expected == 0 || expected == files.count else {
@@ -479,7 +462,6 @@ extension ChatView {
             // 重发恒冲突钉死。原提交若其实已受理，
             // 其轮次仍会完成并由同步呈现——编辑
             // 是用户显式新尝试，按新条投递
-            BusyModeStore.setSteerUnknown(false, for: target.id)
             target.clientMessageID = UUID().uuidString
             try? modelContext.save()
         }
@@ -487,13 +469,13 @@ extension ChatView {
         forceRetryOutboxEntry(target, fromComposer: true)
     }
 
-    // MARK: - §451 发送机制换代（提交泵＋消费环）
+    // MARK: - 单投递点 deliver（HQ 形态）
 
-    /// 泵的无工单重组共用）：种子按非待发序位摘除
+    /// 重发组装共用口：种子按非待发序位摘除
     /// 本条自身（本条只以尾条身份经 run 投递、不许
     /// 在种子里先落一份）、出站只喂本条（引用拼装
     /// ＋本地图多模态，与 send() 尾条同口径）
-    func resendJobParts(
+    func resendParts(
         thread: ChatThread, entry: ChatEntry
     ) -> (seedSnapshot: [SeedEntry], outgoing: ChatMessage) {
         let seedSnapshot = Self.seedEntries(of: thread, excluding: entry.id)
@@ -503,49 +485,52 @@ extension ChatView {
         return (seedSnapshot, outgoing)
     }
 
-    /// 泵的无工单重组（进程重启后的存量待发/失败条
-    /// 目）：与手点重发同一组装口＋载荷回暂存重建
-    func rebuiltSubmitJob(
-        thread: ChatThread, entry: ChatEntry
-    ) -> SubmitJob {
-        let parts = resendJobParts(thread: thread, entry: entry)
-        return SubmitJob(
-            thread: thread, userEntry: entry,
-            text: entry.content,
-            filePayloads: failedFilePayloads[entry.id] ?? [],
-            presetFilePaths: entry.remoteFilePaths,
-            seedSnapshot: parts.seedSnapshot,
-            context: [parts.outgoing],
-            frameStartedAt: nil,
-            busyMode: BusyModeStore.entryMode(entry.id)
-                ?? BusyInputMode.default,
-            restoreStagedFiles: true
-        )
+    /// 以持久条目为 backing 的 FIFO drain：按落盘序直投待发条目。
+    /// 触发点＝轮次结束（账本摘账）/连接恢复/新发/进线程。
+    func drainPendingDeliveries(in thread: ChatThread) {
+        guard !appState.isDemo, appState.gatewaySync.isReady else { return }
+        for entry in thread.sortedEntries where entry.role == "user" && !entry.isVaultReceipt {
+            guard entry.isPendingSend || entry.sendState == .queued || entry.sendState == .pending,
+                  !deliveringEntryIDs.contains(entry.id),
+                  appState.runLedger.entry(forUserEntryID: entry.id)?.runID == nil,
+                  !entry.sendFailed else { continue }
+            deliverEntryFromEntry(thread: thread, entry: entry)
+        }
     }
 
+    /// 存量待发条目直投（重启恢复/离线 drain 与手点重发同口）
+    func deliverEntryFromEntry(thread: ChatThread, entry: ChatEntry) {
+        let parts = resendParts(thread: thread, entry: entry)
+        deliverEntry(
+            thread: thread, userEntry: entry, text: entry.content,
+            filePayloads: failedFilePayloads[entry.id] ?? [],
+            presetFilePaths: entry.remoteFilePaths,
+            seedSnapshot: parts.seedSnapshot, context: [parts.outgoing],
+            restoreStagedFiles: true)
+    }
 
-    /// 先上传附件并记录服务器回执，再提交对话。
-    func performSubmission(
-        job: SubmitJob
-    ) async -> SubmissionOutcome {
-        var job = job
-        let thread = job.thread
-        let userEntry = job.userEntry
+    /// 单投递点：一个 Task 直投。附件串行 attach、回执同点清标钉行号。
+    func deliver(
+        thread: ChatThread, userEntry: ChatEntry, text: String,
+        filePayloads: [(name: String, data: Data)], presetFilePaths: [String],
+        seedSnapshot: [SeedEntry], context: [ChatMessage],
+        deviceSnapshot: ClientDeviceContextInjector.Snapshot? = nil,
+        busyMode: BusyInputMode = .default, restoreStagedFiles: Bool = false
+    ) async -> DeliverOutcome {
         let id = userEntry.id
         let owner = appState.accountGeneration
-        pumpInFlightEntryIDs.insert(id)
-        defer {
-            if owner == appState.accountGeneration { pumpInFlightEntryIDs.remove(id) }
-        }
+        guard deliveringEntryIDs.insert(id).inserted else { return .stopped }
+        defer { if owner == appState.accountGeneration { deliveringEntryIDs.remove(id) } }
         func stillSubmitting() -> Bool {
             !Task.isCancelled && owner == appState.accountGeneration &&
-            pumpInFlightEntryIDs.contains(id) && userEntry.modelContext === modelContext &&
+            deliveringEntryIDs.contains(id) && userEntry.modelContext === modelContext &&
             !userEntry.isDeleted && thread.modelContext === modelContext && !thread.isDeleted &&
             userEntry.thread?.id == thread.id
         }
-        var fileServerPaths: [String] = job.presetFilePaths
+        var filePayloads = filePayloads
+        var fileServerPaths: [String] = presetFilePaths
         let expected = userEntry.pendingFileCount
-        if job.filePayloads.isEmpty && (expected > 0 || (job.restoreStagedFiles && fileServerPaths.isEmpty)) {
+        if filePayloads.isEmpty && (expected > 0 || (restoreStagedFiles && fileServerPaths.isEmpty)) {
             let store = stagedSendStore
             // 兼容没有数量标记的旧暂存。等待写盘与大文件读取都在后台完成。
             let payloads = await Task.detached(priority: .userInitiated) {
@@ -559,21 +544,20 @@ extension ChatView {
                 }
                 return .prepareFailed
             }
-            job.filePayloads = payloads.map { ($0.name, $0.data) }
+            filePayloads = payloads.map { ($0.name, $0.data) }
         }
-        if !job.filePayloads.isEmpty, fileServerPaths.isEmpty || expected > 0 {
-            rememberOutgoingFiles(job.filePayloads, for: userEntry.id)
-            userEntry.markSendState(.uploading, in: modelContext)
+        if !filePayloads.isEmpty, fileServerPaths.isEmpty || expected > 0 {
+            rememberOutgoingFiles(filePayloads, for: userEntry.id)
             do {
                 let uploaded = try await uploadPendingFiles(
-                    userEntry.id, job.filePayloads
+                    userEntry.id, filePayloads
                 )
                 fileServerPaths.append(contentsOf: uploaded)
             } catch let failure as FileUploadFailure {
                 guard stillSubmitting() else { return .stopped }
                 markTurnFailed(
                     entry: userEntry,
-                    filePayloads: job.filePayloads,
+                    filePayloads: filePayloads,
                     failureKind: .prepareFailed
                 )
                 // 拼接走收尾归一（P2-2）：reason 是服
@@ -602,11 +586,11 @@ extension ChatView {
                     SendFailureKind.classify(submit: $0)
                 } ?? .prepareFailed
                 if presentKind == .offlineNotSent {
-                    if !job.filePayloads.isEmpty {
-                        failedFilePayloads[userEntry.id] = job.filePayloads
+                    if !filePayloads.isEmpty {
+                        failedFilePayloads[userEntry.id] = filePayloads
                         stagedSendStore.stageDetached(
                             entryID: userEntry.id,
-                            payloads: job.filePayloads.map {
+                            payloads: filePayloads.map {
                                 StagedSendPayload(name: $0.name, data: $0.data)
                             }
                         )
@@ -616,7 +600,7 @@ extension ChatView {
                 }
                 markTurnFailed(
                     entry: userEntry,
-                    filePayloads: job.filePayloads,
+                    filePayloads: filePayloads,
                     failureKind: presentKind == .prepareFailed ? .prepareFailed : presentKind
                 )
                 presentSendFailure(kind: presentKind)
@@ -624,7 +608,6 @@ extension ChatView {
                 return .prepareFailed
             }
             guard stillSubmitting() else { return .stopped }
-            userEntry.markSendState(.linking, in: modelContext, save: false)
             if !fileServerPaths.isEmpty {
                 userEntry.remoteFilePathsData =
                     try? JSONEncoder().encode(fileServerPaths)
@@ -638,7 +621,7 @@ extension ChatView {
                 failedFilePayloads[userEntry.id] = nil
                 outgoingFileUploads[userEntry.id] = nil
                 for (path, payload) in zip(
-                    fileServerPaths.suffix(job.filePayloads.count), job.filePayloads
+                    fileServerPaths.suffix(filePayloads.count), filePayloads
                 ) {
                     FileMetadataStore.shared.record(
                         path: path,
@@ -652,11 +635,11 @@ extension ChatView {
         }
         let shape: (messages: [ChatMessage], sessionID: String?)
         do {
-            let context = job.context
+            let context = context
             try Task.checkCancellation()
             shape = try await prepareSendShapeWithRetry(
                 thread: thread, fullContext: context,
-                seedEntries: job.seedSnapshot
+                seedEntries: seedSnapshot
             )
         } catch is CancellationError {
             return .stopped
@@ -701,27 +684,14 @@ extension ChatView {
             return .prepareFailed
         }
         guard stillSubmitting() else { return .stopped }
-        // §135 D 案打点：落盘→链接一段（起点归工单
-        // 自带——泵内后条不许借前条的起点串账）
-        if let started = job.frameStartedAt {
-            ChatDiagTrace.record(
-                "发送打点 落盘→链接 "
-                    + "\(Int(Date().timeIntervalSince(started) * 1000))ms"
-            )
-        }
         let tail = shape.messages.last
-            ?? ChatMessage(role: "user", content: job.text)
-        userEntry.markSendState(.sending, in: modelContext)
-        // 本次投递开始记账（2026-12-12 362 复
-        // 查）：宽限按此起算，排队等泵/停泊/重发
-        // 的旧条目 createdAt 再旧也不零宽限
+            ?? ChatMessage(role: "user", content: text)
         sendDeliveryStartedAt[userEntry.id] = Date()
-        armSendingLabelWake(entry: userEntry)
         return await performSubmit(
             thread: thread, tail: tail,
             sessionID: shape.sessionID, userEntry: userEntry,
-            deviceSnapshot: job.deviceSnapshot,
-            busyMode: job.busyMode,
+            deviceSnapshot: deviceSnapshot,
+            busyMode: busyMode,
             images: userEntry.allImageDatas,
             filePaths: fileServerPaths
         )
@@ -730,7 +700,7 @@ extension ChatView {
 
 
     /// Upgrades must never replay an unverified delivery through a different service.
-    private func parkUnconfirmedDelivery(entry: ChatEntry, sessionID: String) -> SubmissionOutcome {
+    private func parkUnconfirmedDelivery(entry: ChatEntry, sessionID: String) -> DeliverOutcome {
         markTurnFailed(entry: entry, failureKind: .unknown)
         appState.runLedger.remove(userEntryID: entry.id)
         appState.gatewaySync.requestSnapshot(sessionID)
@@ -748,7 +718,7 @@ extension ChatView {
         images: [Data] = [],
         filePaths: [String] = [],
         mayReattach: Bool = true
-    ) async -> SubmissionOutcome {
+    ) async -> DeliverOutcome {
         guard appState.config != nil, let initialSessionID = sessionID,
               !initialSessionID.isEmpty else {
             markTurnFailed(
@@ -768,7 +738,7 @@ extension ChatView {
         // 先等新会话完成绑定，再固定本次投递的归属。切换前台对话不改变投递目标。
         let submissionID = ensureIdempotencyKey(for: userEntry)
         @MainActor func stillOwnsSubmission(allowUnregistered: Bool = false) -> Bool {
-            guard owner == appState.accountGeneration, pumpInFlightEntryIDs.contains(entryID),
+            guard owner == appState.accountGeneration, deliveringEntryIDs.contains(entryID),
                   appState.ownsRunSession(sessionID, thread: thread, context: modelContext),
                   userEntry.modelContext === modelContext, !userEntry.isDeleted,
                   userEntry.thread?.id == localThreadID, userEntry.clientMessageID == submissionID else { return false }
@@ -786,12 +756,6 @@ extension ChatView {
             }
             return true
         }
-        // 预算门单跑（2026-12-12 362 复查）：只
-        // 在 send 入口 withChatBudget 查一遍，旧
-        // 口径 submit 前再查一遍网络用量、串在
-        // .sending 内拉长发送中窗口，双跑整删。
-        // 重发/停泊续投不重查（入口已裁、用户明
-        // 示重试），与入口单口径一致
         guard canContinueSubmission(allowUnregistered: true) else { return .stopped }
         appState.bindDraftChoice(threadID: thread.id, to: sessionID)
         if BusyModeStore.hasUnverifiedPreviousDelivery(userEntry.id) {
@@ -829,14 +793,8 @@ extension ChatView {
             return .accepted
         }
         appState.startGatewaySyncIfNeeded()
-        // 发送在调用内等恢复即发（抄 HQ waitPublished
-        // ≤60 秒）：连接恢复 publish 即唤醒同一次
-        // 调用发出，删旧 8 秒干等→停泊→15 秒钟。
-        // 等满/已知必死才停泊，同键续投安全，恢复
-        // 信号踢泵续发。
-        let ready = await appState.gatewaySync.waitReady()
-        guard canContinueSubmission() else { return .stopped }
-        guard ready else {
+        // 点击分流离线 FIFO：未就绪不等待，条目留待发队列，连接恢复 drain。
+        guard appState.gatewaySync.isReady else {
             appState.runLedger.remove(userEntryID: userEntry.id)
             userEntry.markPendingSend(in: modelContext)
             if currentThreadID == thread.id, appState.gatewaySync.sendUnsupported {
@@ -846,10 +804,7 @@ extension ChatView {
             }
             return .offlineParked
         }
-        guard !Task.isCancelled, owner == appState.accountGeneration else {
-            engine.markLedgerStopRequested(userEntryID: userEntry.id)
-            return .stopped
-        }
+        guard canContinueSubmission() else { return .stopped }
         let attached: GatewaySyncClient.AttachedSession
         // 暖连接删强制快照往返（2026-12-12 发送慢
         // 专题⑥，HQ submit 前无快照这一记同口径）：
@@ -980,17 +935,7 @@ extension ChatView {
         let otherInFlight = appState.runLedger.entries(forThreadID: thread.id)
             .contains { $0.userEntryID != userEntry.id.uuidString && $0.sessionID == sessionID }
         var busy = attached.running || otherInFlight
-        let checkingSteer = BusyModeStore.isSteerUnknown(userEntry.id)
         let targetID = userEntry.steerTargetRunID
-        var snapshot: GatewaySyncClient.AttachedSession?
-        // 拆门10：忙时快照门降级——排队投递不刷
-        // 快照，缓存忙闲+queued 投递，服务端实忙
-        // 吃 4009 回执下方纠正；仅 steer 核验刷
-        if checkingSteer || (busyMode == .steer && targetID != nil) {
-            snapshot = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
-            guard canContinueSubmission() else { return .stopped }
-            if let snapshot { busy = snapshot.running || !snapshot.pending.isEmpty }
-        }
         guard canContinueSubmission() else { return .stopped }
         func currentTarget() -> RunLedgerEntry? {
             guard let targetID, targetID == userEntry.steerTargetRunID else { return nil }
@@ -1006,7 +951,7 @@ extension ChatView {
             guard currentThreadID == thread.id else { return }
             showNotice(L10n.string("这条消息将在当前回复结束后发送"), tier: .brief)
         }
-        func finishCorrection(_ disposition: ConfirmedBusyInput) -> SubmissionOutcome {
+        func finishCorrection(_ disposition: ConfirmedBusyInput) -> DeliverOutcome {
             if disposition == .currentTurn {
                 userEntry.turnPartRole = "steer"
                 if let target { userEntry.turnOwnerID = UUID(uuidString: target.userEntryID) }
@@ -1019,52 +964,17 @@ extension ChatView {
             }
             if disposition == .nextTurn { notifyNextTurn() }
             userEntry.markSendState(.delivered, in: modelContext)
-            BusyModeStore.setSteerUnknown(false, for: userEntry.id)
             appState.runLedger.remove(userEntryID: userEntry.id)
             appState.turnState.clear(entryID: userEntry.id)
             return .accepted
         }
-        if checkingSteer {
-            let messages = try? await appState.performAdmin { client, cfg in
-                try await client.sessionMessages(config: cfg, id: sessionID)
-            }
-            guard canContinueSubmission() else { return .stopped }
-            let targetBusy = snapshot.map { session in
-                session.running && (session.pending.isEmpty || session.pending.contains {
-                    $0.admissionID == targetID && $0.status == .started && !$0.steering
-                })
-            } ?? true
-            switch SteerUnknownReconcile.decision(
-                messages: messages, text: tail.content,
-                entryCreatedAt: userEntry.createdAt, targetBusy: targetBusy
-            ) {
-            case .absorbed:
-                return finishCorrection(.currentTurn)
-            case .park:
-                appState.runLedger.remove(userEntryID: userEntry.id)
-                userEntry.markPendingSend(in: modelContext)
-                return .steerUnknownParked
-            case .unconfirmed:
-                // 原轮已结束，历史中还不能证实送达。保留未知标记和手动核对入口，
-                // 让后续消息继续提交，不靠再次投递来探测上一条的结果。
-                appState.runLedger.remove(userEntryID: userEntry.id)
-                userEntry.markPendingSend(in: modelContext)
-                appState.turnState.holdUnconfirmedSteer(entryID: userEntry.id)
-                if currentThreadID == thread.id {
-                    showNotice(L10n.string("这条补充的送达情况暂时无法确认，已保留，未重复发送。"), tier: .extended)
-                }
-                return .rejected
-            }
-        }
         let requestedSteer = busyMode == .steer && targetID != nil
-        if requestedSteer, let snapshot, attachments.isEmpty, fileRefs.isEmpty,
-           deviceSnapshot?.authorizedText() == nil,
-           let verified = snapshot.redirectTarget(targetID, run: target) {
-            // 补全的是已经启动的原轮，不能把它的代次写给尚未提交的新消息。
-            if target?.executionGeneration == nil { appState.runLedger.upsert(verified) }
-            BusyModeStore.setSteerUnknown(true, for: userEntry.id)
+        // 忙时默认 steer（先生已拍）：session.redirect 直发不刷快照核验，
+        // 回执定性 rejected 且 delivered≠false 才兜底 session.steer（gateway 内）。
+        if requestedSteer, attachments.isEmpty, fileRefs.isEmpty,
+           deviceSnapshot?.authorizedText() == nil, let target {
             let outcome = await appState.gatewaySync.steer(
-                session: snapshot, text: tail.content, target: verified,
+                session: attached, text: tail.content, target: target,
                 currentTarget: { canContinueSubmission() ? currentTarget() : nil })
             guard stillOwnsSubmission() else { return .stopped }
             switch outcome {
@@ -1077,10 +987,9 @@ extension ChatView {
                 if currentThreadID == thread.id {
                     showNotice(L10n.string("正在确认这条消息是否已加入回复，请勿重复发送。"), tier: .brief)
                 }
-                return .steerUnknownParked
+                return .unconfirmed
             case .notAbsorbed:
-                BusyModeStore.setSteerUnknown(false, for: userEntry.id)
-                guard canContinueSubmission() else { return .stopped }
+                    guard canContinueSubmission() else { return .stopped }
             }
         }
         // 一旦改走有提交标识的正常请求，之后任何重试也必须沿用该路径。
@@ -1106,7 +1015,7 @@ extension ChatView {
         let choice = appState.chatOverride(serverSessionID: sessionID, threadID: thread.id)
             ?? appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id)
         // 回执丢失和同键冲突都可能已有副作用，只按本会话的提交标识核验，绝不重新执行。
-        @MainActor func confirmSubmission() async -> SubmissionOutcome {
+        @MainActor func confirmSubmission() async -> DeliverOutcome {
             let live = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
             guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
             if restoreRecordedTurn(thread: thread, user: userEntry, sessionID: sessionID,
@@ -1136,14 +1045,14 @@ extension ChatView {
         while true {
             // 重试休眠可被取消。停止后绝不再投，已经在途的回执交给对账。
             guard stillOwnsSubmission() else { return .stopped }
-            guard !Task.isCancelled, pumpInFlightEntryIDs.contains(userEntry.id),
+            guard !Task.isCancelled, deliveringEntryIDs.contains(userEntry.id),
                   !engine.stopOrders[thread.id, default: StopOrderMachine()].isVoided(sendEpoch: sendEpoch)
             else {
                 engine.markLedgerStopRequested(userEntryID: userEntry.id)
                 return .stopped
             }
             attempt += 1
-            let context = deviceSnapshot?.authorizedText() ?? guide
+            let context = (deviceSnapshot ?? engine.deviceContextByEntry[userEntry.id])?.authorizedText() ?? guide
             var apiTextOrNil = context.map { $0 + "\n\n" + tail.content }
             if !fileRefs.isEmpty {
                 let refs = fileRefs.joined(separator: "\n")
@@ -1302,39 +1211,6 @@ extension ChatView {
         return minted
     }
 
-    /// 「发送中」标宽限复查武装（HQ 2.05s 定时
-    /// 复查同口径）：本次投递开始满 wakeSeconds
-    /// 时 epoch 自增强制呈现重算——仍未受理才
-    /// 亮标，已受理则重算无变化。2026-12-12
-    /// 362 复查：起算改本次投递开始（旧按
-    /// createdAt，旧条目零宽限且不武装）；多条
-    /// 在飞各武装各的，不再单槽互取消
-    func armSendingLabelWake(entry: ChatEntry) {
-        // 同条只武装一次（闪屏节流）：重复武装不新起
-        // 唤醒、不重置起算——状态翻转不许靠唤醒放大
-        guard sendingLabelWakeArmed.insert(entry.id).inserted
-        else { return }
-        let started = sendDeliveryStartedAt[entry.id] ?? Date()
-        let delay = started
-            .addingTimeInterval(SendingLabelPolicy.wakeSeconds)
-            .timeIntervalSinceNow
-        guard delay > 0 else {
-            sendingLabelWakeArmed.remove(entry.id)
-            return
-        }
-        let entryID = entry.id
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            sendingLabelWakeArmed.remove(entryID)
-            // 到期仍未受理才敲 epoch 重算呈现；已受理
-            // 恒不敲（同值发布不重建，Presentation-
-            // FlipGate 同义），防整页无谓重算闪屏
-            if sendDeliveryStartedAt[entryID] != nil {
-                sendingLabelWakeEpoch += 1
-            }
-        }
-    }
-
     /// 受理同点清待发标记（非失败
     /// 出口 pending 清零，条目出待发巷）。
     /// 已受理/已送达条目恒不动——旧口径无条件
@@ -1346,9 +1222,7 @@ extension ChatView {
         if entry.isPendingSend,
            entry.sendState != .accepted,
            entry.sendState != .delivered {
-            entry.sendStateRaw = ChatSendState.sending.rawValue
-            sendDeliveryStartedAt[entry.id] = Date()
-            armSendingLabelWake(entry: entry)
+            entry.sendStateRaw = ChatSendState.queued.rawValue
             try? modelContext.save()
         }
     }
@@ -1424,7 +1298,7 @@ extension ChatView {
         // 活动，落定即收。置位即挂 defer 统一复位：
         // 旧口径两条 early return（取消/线程不符、
         // 对账后已取消）裸 return 不复位，isDrivingRun
-        // 占死、kickConsumer/resumeRunIfNeeded 永久被
+        // 占死、driveHead/resumeRunIfNeeded 永久被
         // 挡。代次令牌防旧驱动迟到收尾清新驱动的位
         let driveToken = UUID()
         drivingRunToken = driveToken
@@ -1525,7 +1399,6 @@ extension ChatView {
                     "withdraw_cancel_failed: admission \(admissionID) "
                         + "entry \(entryID.uuidString)")
                 if currentThreadID == thread.id { showNotice(L10n.string("未能确认撤回，请检查消息状态。")) }
-                engine.kickConsumer()
                 return
             }
             appState.runLedger.remove(userEntryID: entryID)
@@ -1548,8 +1421,6 @@ extension ChatView {
                 modelContext.delete(live)
                 try? modelContext.save()
             }
-            engine.kickPump(thread: thread)
-            engine.kickConsumer()
         }
     }
 
@@ -1562,49 +1433,8 @@ extension ChatView {
     /// 见内核设计 §1.3）。重试账只随条目落定/撤回/
     /// 编辑按条清，无名单清扫。
     func outboxHousekeeping(in thread: ChatThread) {
-        // 补1：旧条目移出队列的标记清理不得误清新入
-        // 队消息——已登记提交工单（用户显式新投递）
-        // 与仍在队列态的条目进保护集，清理只清保护
-        // 集外的终局条目标记（QueueMarkerPolicy）
-        let protectedIDs = Set(thread.entries.compactMap {
-            entry -> UUID? in
-            guard submitJobs[entry.id] != nil
-                    || entry.sendState == .pending
-                    || entry.sendState == .queued
-                    || entry.sendState == .uploading
-                    || entry.sendState == .linking
-                    || entry.sendState == .sending
-            else { return nil }
-            return entry.id
-        })
-        // 本会话已终局（送达/受理/失败）条目的工单摘除
-        let jobTerminalIDs = QueueMarkerPolicy.clearable(
-            removing: Set(thread.entries.compactMap {
-                entry -> UUID? in
-                guard entry.sendFailed
-                        || entry.sendState == .delivered
-                        || entry.sendState == .accepted
-                        || entry.sendState == .failed
-                else { return nil }
-                return entry.id
-            }),
-            protected: protectedIDs)
-        for id in jobTerminalIDs {
-            submitJobs[id] = nil
-        }
-        // 泵标记只摘本会话已终局条目（accepted 在飞
-        // 收尾不摘，防提交段守卫误判停止）
-        let pumpTerminalIDs = QueueMarkerPolicy.clearable(
-            removing: Set(thread.entries.compactMap {
-                entry -> UUID? in
-                guard entry.sendFailed
-                        || entry.sendState == .delivered
-                        || entry.sendState == .failed
-                else { return nil }
-                return entry.id
-            }),
-            protected: protectedIDs)
-        pumpInFlightEntryIDs.subtract(pumpTerminalIDs)
+        // 380：工单/泵标记整删后无 housekeeping 对象，保留入口供 drain 调用序。
+        _ = thread
     }
 
     /// 已钉服务端行号的发送只读回查。没有受理证据的孤儿才走同键续投。
@@ -1612,7 +1442,7 @@ extension ChatView {
         let owner = appState.accountGeneration
         var recorded: [(ChatEntry, String)] = []
         for entry in thread.sortedEntries
-        where entry.role == "user" && !entry.isVaultReceipt && !pumpInFlightEntryIDs.contains(entry.id) {
+        where entry.role == "user" && !entry.isVaultReceipt && !deliveringEntryIDs.contains(entry.id) {
             let run = appState.runLedger.entry(forUserEntryID: entry.id)
             if let run, run.awaitingSubmitReceipt, run.runID == nil, !run.stopRequested,
                run.threadID == thread.id.uuidString, run.idempotencyKey == entry.clientMessageID,
@@ -1644,7 +1474,7 @@ extension ChatView {
                   ? appState.sessionLedger.mainServerSessionID : nil),
               appState.ownsRunSession(session, thread: thread, context: modelContext) else { return }
         func needsCheck(_ user: ChatEntry, key: String) -> Bool {
-            !user.isDeleted && user.clientMessageID == key && !pumpInFlightEntryIDs.contains(user.id)
+            !user.isDeleted && user.clientMessageID == key && !deliveringEntryIDs.contains(user.id)
                 && appState.runLedger.entry(forUserEntryID: user.id)?.runID == nil
                 && ChatEngine.requiresRecordedTurnCheck(
                     state: user.sendState, rowID: user.serverRowID,
@@ -1736,7 +1566,6 @@ extension ChatView {
         var paths: [String] = []
         for (index, payload) in payloads.enumerated() {
             try Task.checkCancellation()
-            guard pumpInFlightEntryIDs.contains(entryID) else { throw CancellationError() }
             upload?.begin(index)
             let receipt: ManagedFileUploadReceipt
             do {
@@ -1915,7 +1744,7 @@ extension ChatView {
                                 && thread.serverSessionID == expectedSessionID && store.mainThreadID != thread.id
                         }
                         appState.startGatewaySyncIfNeeded()
-                        guard await appState.gatewaySync.waitReady(seconds: 8), mayCreate() else {
+                        guard appState.gatewaySync.isReady, mayCreate() else {
                             throw HermesError.unreachable("建会话失败：连接未就绪，请稍后重试")
                         }
                         guard let created = await appState
@@ -2644,7 +2473,6 @@ extension ChatView {
             runMachine.apply(.foregrounded)
         }
         appState.startGatewaySyncIfNeeded()
-        _ = await appState.gatewaySync.waitReady(seconds: 5)
         // 单入口投递（HQ 表一第 7 步）：消费环/对账
         // 不再对 runID=nil 账本再调 performSubmit——
         // 泵是唯一投递者。未受理账本在此停环并踢泵
@@ -2656,7 +2484,6 @@ extension ChatView {
             // 不误判终局，等重连按原 submission_id 核
             // 对确认在跑才发停止（补3）
             if entry.stopRequested { return }
-            engine.kickPump(thread: thread)
             return
         }
         if entry.stopRequested {
@@ -3287,7 +3114,6 @@ extension ChatView {
         liveTurnStore = liveTurnStore.successorAfterSettlement()
         resetStreamPresentation()
         reasoningStartedAt = nil
-        sendTask = nil
         let finishedThreadID = activeRunThreadID
         activeRunUserEntryID = nil
         activeRunThreadID = nil
@@ -3327,7 +3153,6 @@ extension ChatView {
                 return
             }
             appState.runLedger.releaseQueue(threadID: threadID, sessionID: sessionID)
-            if currentThreadID == threadID { engine.kickConsumer() }
         }
     }
 
@@ -3374,7 +3199,7 @@ extension ChatView {
             }
             guard isCurrent() else { return }
             appState.startGatewaySyncIfNeeded()
-            let ready = await appState.gatewaySync.waitReady(seconds: 5)
+            let ready = appState.gatewaySync.isReady
             guard isCurrent() else { return }
             let outcome: GatewaySyncClient.RPCOutcome = ready ? await appState.gatewaySync.clarifyOutcome(
                 storedSessionID: entry.sessionID,
@@ -3459,23 +3284,15 @@ extension ChatView {
             threadByID: { [self] id in
                 threadByLocalID(id)
             },
-            isOutboxEntry: { [self] entry in isOutboxEntry(entry) },
-            rebuiltJob: { [self] thread, entry in
-                rebuiltSubmitJob(thread: thread, entry: entry)
-            },
-            performSubmission: { [self] job in
-                await performSubmission(job: job)
+            drive: { [self] thread, entry in
+                await driveAcceptedTurn(thread: thread, entry: entry)
             },
             surfaceOrphans: { [self] thread in
                 await surfaceSendingOrphans(in: thread)
             },
-            drive: { [self] thread, entry in
-                await driveAcceptedTurn(thread: thread, entry: entry)
-            },
-            drainHousekeeping: { [self] in
-                if let thread = currentThread {
-                    outboxHousekeeping(in: thread)
-                }
+            drainPending: { [self] thread in
+                outboxHousekeeping(in: thread)
+                drainPendingDeliveries(in: thread)
             },
             showNotice: { [self] text in
                 showNotice(text, tier: .brief)

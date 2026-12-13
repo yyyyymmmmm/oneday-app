@@ -4,7 +4,6 @@ import OneDayCore
 /// 记录每条消息提交时的发送方式和待核对状态，重连时沿用原决定。
 enum BusyModeStore {
     private static let entryModesKey = "busyMode.entryModes"
-    private static let steerUnknownKey = "busyMode.steerUnknown"
 
     static func entryMode(_ entryID: UUID, defaults: UserDefaults = .standard) -> BusyInputMode? {
         let map = defaults.dictionary(forKey: entryModesKey) as? [String: String] ?? [:]
@@ -43,20 +42,4 @@ enum BusyModeStore {
         else { defaults.set(map, forKey: entryModesKey) }
     }
 
-    /// 跨进程保留引导结果未知标记。模式清理或其它消息积压均不得跳过对账。
-    static func isSteerUnknown(_ entryID: UUID, defaults: UserDefaults = .standard) -> Bool {
-        defaults.stringArray(forKey: steerUnknownKey)?.contains(entryID.uuidString) == true
-    }
-
-    static func setSteerUnknown(
-        _ unknown: Bool, for entryID: UUID, defaults: UserDefaults = .standard
-    ) {
-        var list = defaults.stringArray(forKey: steerUnknownKey) ?? []
-        let id = entryID.uuidString
-        guard list.contains(id) != unknown else { return }
-        if unknown { list.append(id) }
-        else { list.removeAll { $0 == id } }
-        if list.isEmpty { defaults.removeObject(forKey: steerUnknownKey) }
-        else { defaults.set(list, forKey: steerUnknownKey) }
-    }
 }

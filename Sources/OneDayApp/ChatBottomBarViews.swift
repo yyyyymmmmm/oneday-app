@@ -340,7 +340,6 @@ enum ComposerQueueNotice: Equatable {
         let count = entries().reduce(into: 0) { count, entry in
             guard entry.role == "user", !entry.sendFailed,
                   entry.sendState == .queued || entry.sendState == .pending,
-                  !BusyModeStore.isSteerUnknown(entry.id),
                   !BusyModeStore.hasUnverifiedPreviousDelivery(entry.id) else { return }
             count += 1
         }

@@ -88,7 +88,7 @@ extension AppState {
         // require a separate API key, even on a cold launch.
         guard !runLedger.entries.isEmpty else { return }
         startGatewaySyncIfNeeded()
-        guard await gatewaySync.waitReady(seconds: 5), !Task.isCancelled,
+        guard await gatewaySync.awaitConnectionReady(seconds: 5), !Task.isCancelled,
               accountGeneration == generation else { return }
         let snapshot = runLedger.entries
         guard !snapshot.isEmpty else { return }
@@ -135,7 +135,7 @@ extension AppState {
                 chatEngine.endDrive(entryID: entry.userEntryID)
                 if chatEngine.host?.currentThread()?.id == threadID,
                    chatEngine.sceneIsActive {
-                    chatEngine.kickConsumer()
+                    chatEngine.driveHead(thread: thread)
                 }
                 if outcome == .settled {
                     threadSettled = true
@@ -184,7 +184,7 @@ extension AppState {
               let live = runLedger.entry(forUserEntryID: uid),
               live.sessionID == entry.sessionID, live.runID == entry.runID,
               live.idempotencyKey == entry.idempotencyKey, live.threadID == entry.threadID,
-              !chatEngine.pumpInFlightEntryIDs.contains(uid),
+              !chatEngine.deliveringEntryIDs.contains(uid),
               !BusyModeStore.hasUnverifiedPreviousDelivery(uid) else { return .deferred }
         // session.resume snapshot is the pending/queue-held
         // authority (receipt carries no queue_held on the real
@@ -207,7 +207,7 @@ extension AppState {
                   let latest = runLedger.entry(forUserEntryID: uid), latest.threadID == entry.threadID,
                   latest.sessionID == entry.sessionID,
                   latest.runID == entry.runID, latest.idempotencyKey == entry.idempotencyKey,
-                  !chatEngine.pumpInFlightEntryIDs.contains(uid) else { return .deferred }
+                  !chatEngine.deliveringEntryIDs.contains(uid) else { return .deferred }
             entry = latest
             var changed = false
             if entry.runID == nil {
@@ -1057,7 +1057,7 @@ extension AppState {
         })
         guard !sessions.isEmpty else { return true }
         if !isDemo { startGatewaySyncIfNeeded() }
-        guard await gatewaySync.waitReady(seconds: 5), !Task.isCancelled,
+        guard await gatewaySync.awaitConnectionReady(seconds: 5), !Task.isCancelled,
               owner == accountGeneration, ledger === runLedger else { return false }
         var complete = true
         for id in sessions.sorted() {
@@ -1105,7 +1105,7 @@ extension AppState {
                 }
             }
             startGatewaySyncIfNeeded()
-            guard await gatewaySync.waitReady(seconds: 5), isCurrent() else {
+            guard await gatewaySync.awaitConnectionReady(seconds: 5), isCurrent() else {
                 return .unconfirmed(originalError: CancellationError())
             }
             switch await gatewaySync.approveOutcome(

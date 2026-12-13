@@ -727,7 +727,7 @@ final class BusySendGatewayTests: XCTestCase {
             XCTAssertTrue(gateway.sendUnsupported)
             XCTAssertFalse(gateway.isConnected)
             XCTAssertFalse(gateway.isReady)
-            let readyForSend = await gateway.waitReady(seconds: 0.01)
+            let readyForSend = await gateway.awaitConnectionReady(seconds: 0.01)
             XCTAssertFalse(readyForSend)
             let outcome = await gateway.submit(storedSessionID: "s", submissionID: "k", text: "你好")
             guard case .unknown = outcome else { return XCTFail() }

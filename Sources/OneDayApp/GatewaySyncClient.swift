@@ -96,7 +96,7 @@ final class GatewaySyncClient {
     var onPromptSnapshot: ((String, CanonicalSessionSnapshot) -> Void)?
     var onOpenRequests: ((String, [GatewayOpenRequest], Int?) -> Void)?
     /// Test-only scripted canonical RPC responder. Production
-    /// never sets it; when set, waitReady/rpcOutcome use it
+    /// never sets it; when set, awaitConnectionReady/rpcOutcome use it
     /// instead of a socket so pump/approval tests exercise
     /// the real canonical verb layer without a server.
     var rpcResponderOverride:
@@ -322,7 +322,7 @@ final class GatewaySyncClient {
     /// 在跑（就绪/拨号中/退避中）一律复用，绝不
     /// stop/start 硬重启——2026-12-12 回前台 9 次铸
     /// 票 8 条 WS 的风暴源就是各触发点各起一条。
-    /// 退避中想提前拨走 waitReady 的 callerWantsSocket
+    /// 退避中想提前拨走 awaitConnectionReady 的 callerWantsSocket
     /// （5 秒节流，抄 HQ），不在 start 里乱踢。
     func start(
         config: ServerConfig,
@@ -405,7 +405,7 @@ final class GatewaySyncClient {
     /// 同一次调用里发出——删旧 8 秒轮询干等→停泊→
     /// 固定 15 秒钟主路径。已知必死（后台已关/路径
     /// 不可达）立即返回 false 不干等。
-    func waitReady(seconds: Double = 60) async -> Bool {
+    func awaitConnectionReady(seconds: Double = 60) async -> Bool {
         if sendUnsupported { return false }
         if rpcResponderOverride != nil { return true }
         if isReady { return true }
@@ -456,7 +456,7 @@ final class GatewaySyncClient {
         callerWantsSocket()
         guard let storedSessionID else { return }
         Task { [weak self] in
-            guard let self, await self.waitReady(seconds: 30)
+            guard let self, await self.awaitConnectionReady(seconds: 30)
             else { return }
             _ = await self.attachOutcome(
                 storedSessionID: storedSessionID)
@@ -2031,20 +2031,15 @@ final class GatewaySyncClient {
         session: AttachedSession, text: String, target: RunLedgerEntry,
         currentTarget: @MainActor () -> RunLedgerEntry?
     ) async -> SteerOutcome {
-        guard let generation = session.generation, generation == target.executionGeneration,
-              session.redirectTarget(target.runID, run: target) != nil, !Task.isCancelled
+        guard let generation = target.executionGeneration ?? session.generation,
+              !Task.isCancelled
         else { return .notAbsorbed }
         let epoch = dialEpoch
         let connection = socket
         for verb in [CanonicalVerb.redirect, .steer] {
             if verb == .steer {
                 guard epoch == dialEpoch, socket === connection, !Task.isCancelled,
-                      let fresh = await refreshSnapshot(storedSessionID: session.storedID),
-                      epoch == dialEpoch, socket === connection, !Task.isCancelled,
-                      fresh.runtimeID == session.runtimeID, fresh.generation == generation,
-                      let current = fresh.redirectTarget(target.runID, run: currentTarget()),
-                      current.userEntryID == target.userEntryID,
-                      current.idempotencyKey == target.idempotencyKey
+                      currentTarget()?.userEntryID == target.userEntryID
                 else { return .notAbsorbed }
             }
             let result = await rpcOutcome(

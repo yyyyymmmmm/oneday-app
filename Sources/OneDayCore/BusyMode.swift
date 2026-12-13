@@ -59,32 +59,3 @@ public enum BusySendPolicy {
     }
 }
 
-/// 没有拿到引导回执时，空闲和历史暂时为空都不能证明未送达。
-/// 仅凭对应的用户引导行确认成功，不从未知状态换路重发。
-public enum SteerUnknownReconcile {
-    public enum Decision: Equatable, Sendable {
-        case absorbed
-        case park
-        case unconfirmed
-    }
-
-    public static func decision(
-        messages: [SessionMessage]?,
-        text: String,
-        entryCreatedAt: Date,
-        targetBusy: Bool
-    ) -> Decision {
-        let needle = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let floor = entryCreatedAt.timeIntervalSince1970.rounded(.down)
-        if !needle.isEmpty, let messages {
-            let matches = messages.filter { message in
-                guard SessionHistoryImport.isSteerRow(message),
-                      let date = message.date, date.timeIntervalSince1970 >= floor else { return false }
-                let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                return content == needle || content == "[steer] " + needle
-            }
-            if matches.count == 1 { return .absorbed }
-        }
-        return targetBusy ? .park : .unconfirmed
-    }
-}

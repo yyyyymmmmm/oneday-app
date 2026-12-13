@@ -497,7 +497,7 @@ extension ChatView {
             if SideChatLink.seedTranscript(from: coldSeed)
                 .isEmpty {
                 appState.startGatewaySyncIfNeeded()
-                guard await appState.gatewaySync.waitReady(seconds: 8), ownsMainLink(),
+                guard appState.gatewaySync.isReady, ownsMainLink(),
                       store.mainServerSessionID == nil else {
                     return ownsMainLink() && store.mainServerSessionID != nil
                 }
@@ -1645,9 +1645,11 @@ extension ChatView {
         appState.sessionLedger.clearFeedDiscuss(forThreadID: threadID)
     }
 
+    /// 预算移出投递链并行核查：动作立即执行，超额事后提示（380 定版）。
     func withChatBudget(_ action: @escaping @MainActor () -> Void) {
-        guard TokenBudgetPolicy.enabled(scope: TokenBudgetPolicy.scope(appState)) else { action(); return }
-        guard !checkingBudget else { return }
+        action()
+        guard TokenBudgetPolicy.enabled(scope: TokenBudgetPolicy.scope(appState)),
+              !checkingBudget else { return }
         checkingBudget = true
         let thread = currentThreadID
         let owner = appState.accountGeneration
@@ -1658,7 +1660,7 @@ extension ChatView {
             }
             let message = await TokenBudgetPolicy.check(appState)
             guard thread == currentThreadID, owner == appState.accountGeneration else { return }
-            if let message { budgetNotice = message } else { action() }
+            if let message { budgetNotice = message }
         }
     }
 
@@ -1825,7 +1827,7 @@ extension ChatView {
             if let target = thread.entries.first(
                 where: { $0.id == targetID }
             ) {
-                guard !engine.preparingContext.contains(targetID), !pumpInFlightEntryIDs.contains(targetID),
+                guard !deliveringEntryIDs.contains(targetID),
                       isOutboxEntry(target) else {
                     unsentEditTargetID = nil
                     unsentEditFilesRepresented = false
@@ -1880,6 +1882,10 @@ extension ChatView {
         ChatLagProbe.trackSend(id: newEntry.id, start: tapTime)
         #endif
         modelContext.insert(newEntry)
+        // 落泡同点铸持久幂等键（钩子①）：跨重试/重启恒同键
+        if newEntry.clientMessageID?.isEmpty != false {
+            newEntry.clientMessageID = UUID().uuidString
+        }
         newEntry.turnOwnerID = newEntry.id
         if firstGreeting { newEntry.turnPartRole = FirstConversation.greetingRole }
         newEntry.setPendingFiles(filePayloads.count)
@@ -1964,13 +1970,13 @@ extension ChatView {
         // 换与半截回填的候选界保护、不陪葬，种子口
         // 径亦排除待发、不双账），先触发旧轮对账；
         // 旧轮落定后由发件箱 drain 按落盘序自动真
-        // 发（派发钩子在 launchTurn/resendPending 的
+        // 发（派发钩子在 deliverEntry/resendPending 的
         // 消费环收尾与 resumeRunIfNeeded 出口）。
         // 0.31.0「同会话同时至多一轮在飞」的互斥不
         // 变——改的是投递面（落位排队），不是取消
         // 互斥
         // §451（发送机制换代）：账本停车分支退役——
-        // 本条不再等上一轮落定：下方 launchTurn 登
+        // 本条不再等上一轮落定：下方 deliverEntry 登
         // 记工单入提交泵，本条立即提交、服务端 FIFO
         // 排班（§419 的客户端排队形态就此作废）；变
         // 色只挂受理回执（markAcceptedEntryAccepted
@@ -1988,61 +1994,36 @@ extension ChatView {
         ))]
         // 仅从原始输入识别设备意图，避免角色描述或引用内容触发读取。
         let injectionExclusions: Set<DeviceSourceID> = []
-        // 拆门8：气泡已上屏落账，预算异步核查在此
-        // 挡投递；超额条目落失败态不投递不双投
-        let launchNow: @MainActor () -> Void = { [self] in
-        if usesDraft, !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
+        // 预算/设备上下文移出投递链并行核查（380）：投递不等，超额事后提示；
+        // 设备注入结果若在写帧前就绪则随投递带上，未就绪不挡首投。
+        if usesDraft, !appState.isDemo,
+           ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
             let owner = appState.accountGeneration
-            let id = newEntry.id
-            engine.preparingContext.insert(id)
+            let entryID = newEntry.id
             Task { @MainActor in
                 let outcome = await ClientDeviceContextInjector.enrichOutgoingText(
-                    text,
-                    excluding: injectionExclusions
-                )
-                guard owner == appState.accountGeneration,
-                      engine.preparingContext.remove(id) != nil, thread.modelContext != nil else { return }
-                guard newEntry.modelContext != nil, newEntry.thread?.id == thread.id,
-                      newEntry.sendState == .queued else {
-                    engine.kickPump(thread: thread)
-                    return
-                }
+                    text, excluding: injectionExclusions)
+                guard owner == appState.accountGeneration else { return }
                 if let hint = outcome.deniedPermissionHint, currentThreadID == thread.id {
                     showNotice(hint, tier: .brief)
                 }
-                launchTurn(
-                    thread: thread, userEntry: newEntry, text: baseOutgoingText,
-                    filePayloads: filePayloads, presetFilePaths: [],
-                    seedSnapshot: seedSnapshot, context: context,
-                    deviceSnapshot: outcome.contextBlock
-                )
+                if let block = outcome.contextBlock {
+                    engine.deviceContextByEntry[entryID] = block
+                }
             }
-        } else {
-            // 文件真发送（0.36.29，契约实测冻结后开放）：
-            // 待发文件在轮次起手逐个上传到服务端
-            // attachments/，回执路径拼进尾条 input 的
-            // @file 引用（见 launchTurn 内）；原「尚未开
-            // 放」notice 随本版退役
-            launchTurn(
-                thread: thread, userEntry: newEntry, text: baseOutgoingText,
-                filePayloads: filePayloads, presetFilePaths: [],
-                seedSnapshot: seedSnapshot, context: context
-            )
-        }
         }
         if budgetAsync, TokenBudgetPolicy.enabled(scope: TokenBudgetPolicy.scope(appState)) {
-            // 核查期泵隔离：条目在 preparing 集内泵跳过
-            engine.preparingContext.insert(newEntry.id)
             let owner = appState.accountGeneration
             Task { @MainActor in
                 let message = await TokenBudgetPolicy.check(appState)
-                engine.preparingContext.remove(newEntry.id)
-                guard owner == appState.accountGeneration,
-                      newEntry.modelContext != nil, newEntry.sendState == .queued else { return }
-                if let message {
-                    budgetNotice = message
-                    markTurnFailed(entry: newEntry, failureKind: .prepareFailed)
-                } else { launchNow() }
+                guard owner == appState.accountGeneration else { return }
+                if let message { budgetNotice = message }
+            }
+        }
+        deliverEntry(
+            thread: thread, userEntry: newEntry, text: baseOutgoingText,
+            filePayloads: filePayloads, presetFilePaths: [],
+            seedSnapshot: seedSnapshot, context: context)
             }
         } else { launchNow() }
     }
@@ -2116,44 +2097,34 @@ extension ChatView {
         return context
     }
 
-    /// 一轮的投递登记（send 与失败重发共用）：§451
-    /// 起只登记提交工单＋踢提交泵——上传/定形/POST
-    /// 由泵按线程内序串行执行（performSubmission/
-    /// performSubmit），受理后的事件消费与对账由消
-    /// 费环按提交序逐轮接（kickConsumer）。旧形态
-    /// （本函数内联「上传→定形→驱动一条龙＋
-    /// sendTask 承载」）退役：它把投递与消费焊死，
-    /// 是「同会话至多一轮在飞」客户端排队的结构根
-    /// 源。回滚路见 DESIGN §451（不设旗开关、
-    /// revert 本包提交、无数据迁移）
-    func launchTurn(
+    /// 单投递点入口（send 与失败重发共用）：一个 Task 直投 deliver，
+    /// 受理后事件常驻直驱队首，离线条目留 FIFO 待 drain。
+    func deliverEntry(
         thread: ChatThread, userEntry: ChatEntry, text: String,
         filePayloads: [(name: String, data: Data)],
         presetFilePaths: [String],
         seedSnapshot: [SeedEntry], context: [ChatMessage],
-        deviceSnapshot: ClientDeviceContextInjector.Snapshot? = nil
+        deviceSnapshot: ClientDeviceContextInjector.Snapshot? = nil,
+        restoreStagedFiles: Bool? = nil
     ) {
-        // 忙时模式在发送时捕获并落账：重发沿用本条
-        // 原模式，新发取输入区当前选择
         let busyMode = BusyModeStore.entryMode(userEntry.id)
             ?? BusyInputMode.default
-        // Demo conversations are local-only. The persistent
-        // submission pump and canonical gateway deliberately skip them.
         if appState.isDemo {
             userEntry.markSendState(.delivered, in: modelContext)
             return
         }
-        submitJobs[userEntry.id] = SubmitJob(
-            thread: thread, userEntry: userEntry, text: text,
-            filePayloads: filePayloads,
-            presetFilePaths: presetFilePaths,
-            seedSnapshot: seedSnapshot, context: context,
-            frameStartedAt: sendFrameStartedAt,
-            deviceSnapshot: deviceSnapshot,
-            busyMode: busyMode,
-            restoreStagedFiles: !sessionSentEntryIDs.contains(userEntry.id)
-        )
-        engine.kickPump(thread: thread)
+        guard !deliveringEntryIDs.contains(userEntry.id) else { return }
+        let restore = restoreStagedFiles ?? !sessionSentEntryIDs.contains(userEntry.id)
+        Task { @MainActor in
+            let outcome = await deliver(
+                thread: thread, userEntry: userEntry, text: text,
+                filePayloads: filePayloads, presetFilePaths: presetFilePaths,
+                seedSnapshot: seedSnapshot, context: context,
+                deviceSnapshot: deviceSnapshot, busyMode: busyMode,
+                restoreStagedFiles: restore)
+            if outcome == .accepted { engine.driveHead(thread: thread) }
+            drainPendingDeliveries(in: thread)
+        }
     }
 
     /// 本轮失败的统一落点（基础止血包 P1/P2）：条目
@@ -2243,11 +2214,11 @@ extension ChatView {
         entry.markSendState(.queued, in: modelContext)
         thread.updatedAt = Date()
         try? modelContext.save()
-        // 种子与出站组装走 resendJobParts 共用口
+        // 种子与出站组装走 resendParts 共用口
         // （种子按非待发序位摘除本条自身、出站只喂
         // 本条；与泵的无工单重组同一份，不许分叉）
-        let parts = resendJobParts(thread: thread, entry: entry)
-        launchTurn(
+        let parts = resendParts(thread: thread, entry: entry)
+        deliverEntry(
             thread: thread, userEntry: entry,
             text: entry.content,
             // §237 P1：载荷取数走统一口——内存未命中
@@ -2263,7 +2234,7 @@ extension ChatView {
     /// 待发条目重发（聊天可靠性包，2026-11-13）：
     /// 用户点按气泡旁待发时钟标记（§407）触发——
     /// 不新建条目，用同一条目再投一次。§451 起只组
-    /// 装工单入泵（launchTurn）：旧「本页复刻上传＋
+    /// 装工单入泵（deliverEntry）：旧「本页复刻上传＋
     /// 定形＋驱动一条龙」退役，上传/定形/提交
     /// 由泵按同口径执行（上传回填远端路径、暂存清
     /// 理、大小记账都在泵的提交段同点处理）；与
@@ -2278,8 +2249,8 @@ extension ChatView {
         dismissNotice()
         let stashed = pendingResendAttachments[entry.id] ?? []
         let filePayloads = stashed.compactMap(\.filePayload)
-        let parts = resendJobParts(thread: thread, entry: entry)
-        launchTurn(
+        let parts = resendParts(thread: thread, entry: entry)
+        deliverEntry(
             thread: thread, userEntry: entry,
             text: entry.content,
             filePayloads: filePayloads,

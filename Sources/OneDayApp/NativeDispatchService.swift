@@ -84,7 +84,7 @@ enum NativeDispatchService {
             throw DispatchError.budgetBlocked(notice)
         }
         appState.startGatewaySyncIfNeeded()
-        guard await appState.gatewaySync.waitReady(),
+        guard await appState.gatewaySync.awaitConnectionReady(),
               owner == appState.accountGeneration, !Task.isCancelled else {
             throw DispatchError.gatewayUnavailable
         }

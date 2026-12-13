@@ -211,39 +211,12 @@ struct ChatView: View {
     /// 唯一主人，AppState 持有、跨页面存活；本页
     /// 只读投影＋注入 Host 呈现叶子，不持有调度状态
     var engine: ChatEngine { appState.chatEngine }
-    var sendTask: Task<Void, Never>? {
-        get { engine.sendTask } nonmutating set { engine.sendTask = newValue }
-    }
-    var submitPumpThreads: Set<UUID> {
-        get { engine.submitPumpThreads } nonmutating set { engine.submitPumpThreads = newValue }
-    }
-    var submitPumpTasks: [UUID: Task<Void, Never>] {
-        get { engine.submitPumpTasks } nonmutating set { engine.submitPumpTasks = newValue }
-    }
-    var submitPumpGenerations: [UUID: UUID] {
-        get { engine.submitPumpGenerations } nonmutating set { engine.submitPumpGenerations = newValue }
-    }
-    var submitPumpRecheckThreads: Set<UUID> {
-        get { engine.submitPumpRecheckThreads } nonmutating set { engine.submitPumpRecheckThreads = newValue }
-    }
-    var consumeTask: Task<Void, Never>? {
-        get { engine.consumeTask } nonmutating set { engine.consumeTask = newValue }
-    }
-    var pumpInFlightEntryIDs: Set<UUID> {
-        get { engine.pumpInFlightEntryIDs } nonmutating set { engine.pumpInFlightEntryIDs = newValue }
+    var deliveringEntryIDs: Set<UUID> {
+        get { engine.deliveringEntryIDs } nonmutating set { engine.deliveringEntryIDs = newValue }
     }
     @State var sendingLabelWakeEpoch = 0
-    /// 宽限唤醒已武装条目集（闪屏节流）：同条只武
-    /// 装一次，到期只敲一次 epoch——旧口径每次清标/
-    /// 重投都新起一记唤醒，epoch 高频自增整页重算、
-    /// 行戳翻转即闪。ChangeSet 只重建触碰行是第一
-    /// 道闸，本集是唤醒源头节流
-    @State var sendingLabelWakeArmed: Set<UUID> = []
     var sendDeliveryStartedAt: [UUID: Date] {
         get { engine.sendDeliveryStartedAt } nonmutating set { engine.sendDeliveryStartedAt = newValue }
-    }
-    var submitJobs: [UUID: SubmitJob] {
-        get { engine.submitJobs } nonmutating set { engine.submitJobs = newValue }
     }
     /// 本轮 run 的状态机（0.31.0）：相位与终态证据的
     /// 单一出处（Core RunTurnStateMachine），驱动见
@@ -583,12 +556,6 @@ struct ChatView: View {
     /// 按线程分槽（同线程只留最早一记）：旧单槽全
     /// 局只记一记，多会话同时停泊时其余线程的钟被
     /// 丢弃、无限「等待发送」
-    var outboxWakeTasks: [UUID: Task<Void, Never>] {
-        get { engine.outboxWakeTasks } nonmutating set { engine.outboxWakeTasks = newValue }
-    }
-    var outboxWakeAts: [UUID: Date] {
-        get { engine.outboxWakeAts } nonmutating set { engine.outboxWakeAts = newValue }
-    }
     /// 发送失败机制包：App 启动排空发件箱的一次性
     /// 标记——触发源正确集合（语义 4）里「进/切线
     /// 程」只许对账、不许触发提交轴重投，drain 只
@@ -4003,7 +3970,7 @@ struct ChatView: View {
 
     /// D3 发送段（DESIGN §352）：待发条目落盘→乐
     /// 观隐藏 target 起条目→rewind→成功真删旧段
-    /// 并汇入既有发送管线（launchTurn，幂等键由
+    /// 并汇入既有发送管线（deliverEntry，幂等键由
     /// performSubmit 现铸）；失败全回滚——服务端未动
     /// （rewind 未成）、用户改过的字回填发送舱一
     /// 字不丢。rewind 成功后禁止回滚：其后失败走
@@ -4027,7 +3994,7 @@ struct ChatView: View {
               pendingSourceQuote == draft.sourceQuote,
               pendingAttachmentLoads == 0,
               appState.runLedger.entry(forThreadID: thread.id) == nil,
-              !engine.submitPumpThreads.contains(thread.id),
+              engine.deliveringEntryIDs.isEmpty,
               engine.rewindingThreads.insert(thread.id).inserted else {
             showNotice(L10n.string("会话或草稿有变化，请确认后再发。"))
             return
@@ -4063,7 +4030,7 @@ struct ChatView: View {
             defer {
                 engine.rewindingThreads.remove(threadID)
                 if owner == appState.accountGeneration, thread.modelContext != nil {
-                    engine.kickPump(thread: thread)
+                    drainPendingDeliveries(in: thread)
                 }
             }
             do {
@@ -4162,7 +4129,7 @@ struct ChatView: View {
                 text: draft.text, quote: draft.quote,
                 sourceQuote: combinedSourceQuote
             )
-            launchTurn(
+            deliverEntry(
                 thread: thread, userEntry: newEntry,
                 text: draft.text,
                 filePayloads: filePayloads,
@@ -4229,7 +4196,7 @@ struct ChatView: View {
         dismissNotice()
         sendFrameStartedAt = Date()
         sendFrameRestickLogged = false
-        guard !engine.submitPumpThreads.contains(thread.id),
+        guard engine.deliveringEntryIDs.isEmpty,
               engine.rewindingThreads.insert(thread.id).inserted else {
             showNotice(L10n.string("正在更新这段对话，请稍后再试。"))
             return
@@ -4241,7 +4208,7 @@ struct ChatView: View {
             defer {
                 engine.rewindingThreads.remove(threadID)
                 if owner == appState.accountGeneration, thread.modelContext != nil {
-                    engine.kickPump(thread: thread)
+                    drainPendingDeliveries(in: thread)
                 }
             }
             do {
@@ -4272,7 +4239,7 @@ struct ChatView: View {
             // 重发链、.queued 走发件箱自动接管，两
             // 路都不重复 rewind），随即按 resend-
             // FailedEntry 同式清标记进队列态、由
-            // launchTurn 接管推进
+            // deliverEntry 接管推进
             guard owner == appState.accountGeneration, thread.modelContext != nil,
                   thread.serverSessionID == sessionID else { return }
             for entry in segment {
@@ -4286,7 +4253,7 @@ struct ChatView: View {
             if currentThreadID == threadID { rewindHiddenEntryIDs = [] }
             let filePayloads = failedFilePayloads[userEntry.id] ?? []
             let seedSnapshot = Self.seedEntries(of: thread, excluding: userEntry.id)
-            launchTurn(
+            deliverEntry(
                 thread: thread, userEntry: userEntry,
                 text: userEntry.content,
                 filePayloads: filePayloads,
@@ -5236,7 +5203,7 @@ struct ChatView: View {
     ) -> String? {
         _ = sendingLabelWakeEpoch
         let elapsed: TimeInterval
-        if entry.sendState == .sending {
+        if entry.sendState == .sending || deliveringEntryIDs.contains(entry.id) {
             elapsed = sendDeliveryStartedAt[entry.id].map {
                 Date().timeIntervalSince($0)
             } ?? SendingLabelPolicy.graceSeconds
@@ -6496,17 +6463,7 @@ struct ChatView: View {
     /// 钉死头已被泵跳过、不再报等待
     func outboxActivityLabel(for entry: ChatEntry) -> String {
         let heldByFailed = currentThread?.entries.contains { other in
-            guard other.role == "user", other.sendFailed,
-                  other.createdAt < entry.createdAt else {
-                return false
-            }
-            let record = appState.turnState.record(for: other.id)
-            if case .backoff = TurnRetryPolicy.decision(
-                state: other.sendState, record: record, now: Date()
-            ) {
-                return true
-            }
-            return false
+            other.role == "user" && other.sendFailed && other.createdAt < entry.createdAt
         } ?? false
         return heldByFailed
             ? "等待上一条失败消息处理"

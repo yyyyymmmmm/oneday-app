@@ -972,7 +972,7 @@ final class AppState {
                     return
                 }
                 self.startGatewaySyncIfNeeded()
-                guard await self.gatewaySync.waitReady(seconds: 8), stillWatching(),
+                guard await self.gatewaySync.awaitConnectionReady(seconds: 8), stillWatching(),
                       await self.gatewaySync.attach(storedSessionID: storedSessionID) != nil else {
                     guard stillWatching() else { return }
                     try? await Task.sleep(for: .seconds(3))
@@ -2401,7 +2401,7 @@ extension AppState {
         // Let the ticket and hello go first after a long suspension. Secondary
         // refreshes must not compete with the first send on a newly opened connection.
         if trigger == "sceneActive", gatewaySync.resumingAfterPause {
-            _ = await gatewaySync.waitReady(seconds: 5)
+            _ = await gatewaySync.awaitConnectionReady(seconds: 5)
             guard generation == accountGeneration, !Task.isCancelled, phase == .connected else { return }
         }
         renewSessionAlongsideIfNeeded()

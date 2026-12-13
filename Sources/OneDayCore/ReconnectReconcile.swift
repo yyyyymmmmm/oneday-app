@@ -217,10 +217,9 @@ public enum ManualResendPolicy {
         state: ChatSendState?,
         manualOnly: Bool,
         hasLedgerEntry: Bool,
-        pumpInFlight: Bool,
-        preparing: Bool
+        delivering: Bool
     ) -> ManualResendVerdict {
-        guard !pumpInFlight, !preparing else { return .blocked }
+        guard !delivering else { return .blocked }
         guard let state, state.remainsInQueue else { return .blocked }
         // 已受理在飞（sending/accepted 且账本在席）归
         // 对账链，手动重发会重复投递——挡住
@@ -256,13 +255,11 @@ public enum QueueMarkerPolicy {
         removing.subtracting(protected)
     }
 
-    /// 补充未确认标记（steerUnknown/manualOnly）不
-    /// 许被泵的存量解除逻辑清掉：清了等于把不确定
-    /// 投递放回自动链，且会堵住新消息先走
+    /// 未核验投递标记不许被存量解除逻辑清掉：清了
+    /// 等于把不确定投递放回自动链。
     public static func mayClearManualOnly(
-        steerUnknown: Bool,
         unverifiedPreviousDelivery: Bool
     ) -> Bool {
-        !steerUnknown && !unverifiedPreviousDelivery
+        !unverifiedPreviousDelivery
     }
 }

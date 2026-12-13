@@ -270,8 +270,7 @@ extension ChatView {
         // Wait for the existing send feedback grace period before showing a pending send.
         let submitting = currentThread.map { thread in
             thread.entries.contains { entry in
-                (submitJobs[entry.id] != nil
-                    || pumpInFlightEntryIDs.contains(entry.id))
+                deliveringEntryIDs.contains(entry.id)
                     && !entry.sendFailed
                     && sendPresentationLabel(for: entry)
                         == "发送中"

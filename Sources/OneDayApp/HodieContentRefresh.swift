@@ -135,7 +135,7 @@ final class HodieContentRefresh {
                 }
             }
         }
-        guard await gateway.waitReady(seconds: 10), current() else {
+        guard await gateway.awaitConnectionReady(seconds: 10), current() else {
             return .failed("已同步，网关暂时无法生成新内容。")
         }
         let attached: GatewaySyncClient.AttachedSession
