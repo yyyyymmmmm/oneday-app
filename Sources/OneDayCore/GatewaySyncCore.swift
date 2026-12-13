@@ -607,10 +607,18 @@ public enum GatewayHandshake {
         ]
     }
 
+    /// 每次连接（每次拨号）铸一个唯一实例 ID：进
+    /// hello 帧与本地日志，风暴时按 ID 数清到底起了
+    /// 几条连接、每条死于哪个触发点。不复用、不落盘。
+    public static func newConnectionInstanceID() -> String {
+        UUID().uuidString
+    }
+
     public static func helloParams(
         appVersion: String,
         book: GatewayWatermarkBook,
-        replayEpoch: String
+        replayEpoch: String,
+        connectionInstanceID: String = ""
     ) -> [String: Any] {
         var params: [String: Any] = [
             "capabilities": capabilitiesParams(appVersion: appVersion),
@@ -619,6 +627,11 @@ public enum GatewayHandshake {
         ]
         if !replayEpoch.isEmpty {
             params["replay_epoch"] = replayEpoch
+        }
+        // 实例 ID 随 hello 帧上行：服务端日志与本地
+        // 关闭记录同 ID 对账，定位重连风暴的源头连接。
+        if !connectionInstanceID.isEmpty {
+            params["connection_instance_id"] = connectionInstanceID
         }
         return params
     }
@@ -659,6 +672,110 @@ public enum GatewayHandshake {
             params["replay_epoch"] = epoch
         }
         return params
+    }
+}
+
+// MARK: - 连接可观测性（关闭/重连记录）
+
+/// 谁触发了关闭或重连。关闭侧与重连侧共用一张表，
+/// 日志里 trigger 一眼分清风暴源（路径抖动/心跳判死/
+/// 回前台/显式停机……），不许再靠猜。
+public enum GatewayConnectionTrigger: String, Equatable, Sendable {
+    // 关闭触发
+    case explicitStop          // stop()（含切号/登出）
+    case pathLost              // 网络路径丢失
+    case pathReplaced          // 网络路径全换
+    case backgroundPause       // 后台 grace 到期休眠
+    case frozenDial            // 拨号冻结超 40 秒被放弃
+    case verifyFailed          // 路径/回前台验活 ping 失败
+    case heartbeatStreamingDead // 流式静默 3 miss 判死
+    case heartbeatIdleDead     // 空闲静默 ping 无 pong 判死
+    case readyTimeout          // 首帧 gateway.ready 超时
+    case receiveTimeout        // 有界收帧超时 cancel
+    case connectEnded          // connectOnce 收尾 defer
+    case peerOrTransportClose  // 对端 close 帧/传输层断开（泵退出）
+    // 重连触发
+    case reconnectNow          // 显式立即重拨
+    case pathRestored          // 网络路径恢复
+    case pathVerify            // 路径 verify 时无活连接
+    case enterForeground       // 回前台重拨
+    case callerWantsSocket     // 有调用方在等 socket 提前拨
+    case runLoopBackoff        // 退避梯到点自动重拨
+}
+
+/// 一条连接事件记录：实例 ID＋（关闭时）closeCode＋
+/// 触发点。closeCode 为 nil 表示本地 cancel 时对端
+/// 尚未发 close 帧（URLSession closeCode=.invalid）。
+public struct GatewayConnectionRecord: Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        case close
+        case reconnect
+    }
+
+    public let kind: Kind
+    public let instanceID: String
+    public let closeCode: Int?
+    public let trigger: GatewayConnectionTrigger
+    public let at: Date
+
+    public init(
+        kind: Kind, instanceID: String, closeCode: Int?,
+        trigger: GatewayConnectionTrigger, at: Date = Date()
+    ) {
+        self.kind = kind
+        self.instanceID = instanceID
+        self.closeCode = closeCode
+        self.trigger = trigger
+        self.at = at
+    }
+
+    /// 日志单行口径（os.Logger 与诊断面共用）：
+    /// gateway.close instance=<id> code=<1001|none> trigger=<...>
+    public var logLine: String {
+        let code = closeCode.map(String.init) ?? "none"
+        return "gateway.\(kind.rawValue) instance=\(instanceID) "
+            + "code=\(code) trigger=\(trigger.rawValue)"
+    }
+}
+
+/// 连接记录簿：只留最近 cap 条；同一实例的关闭只记
+/// 第一笔（根因触发点），后续收尾 cancel（connectOnce
+/// defer、stop 补刀）不许覆盖根因。重连记录不去重。
+public struct GatewayConnectionRecordBook: Equatable, Sendable {
+    public static let cap = 20
+    public private(set) var records: [GatewayConnectionRecord] = []
+
+    public init() {}
+
+    public var lastClose: GatewayConnectionRecord? {
+        records.last { $0.kind == .close }
+    }
+
+    /// 返回是否真记下了（同实例重复关闭返回 false；
+    /// 但后到记录带 closeCode 而首笔没有时回填
+    /// code、保留首笔触发点——本地判死 cancel 在先、
+    /// 对端 close 帧在后，两半证据拼成一条）。
+    @discardableResult
+    public mutating func append(_ record: GatewayConnectionRecord) -> Bool {
+        if record.kind == .close,
+           let index = records.firstIndex(where: {
+               $0.kind == .close && $0.instanceID == record.instanceID
+           }) {
+            if records[index].closeCode == nil, record.closeCode != nil {
+                let first = records[index]
+                records[index] = GatewayConnectionRecord(
+                    kind: .close, instanceID: first.instanceID,
+                    closeCode: record.closeCode,
+                    trigger: first.trigger, at: first.at)
+                return true
+            }
+            return false
+        }
+        records.append(record)
+        if records.count > Self.cap {
+            records.removeFirst(records.count - Self.cap)
+        }
+        return true
     }
 }
 

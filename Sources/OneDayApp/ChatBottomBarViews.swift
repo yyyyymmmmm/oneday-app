@@ -151,6 +151,11 @@ struct ChatStandardComposerRowView: View {
         }
         // 为右上航线留出屏内空间，三个操作沿用同一槽位，发送后不会横跳。
         .padding(.trailing, 20)
+        // 容器高硬钳：输入行容器不许越过胶囊硬上限
+        // （与量测层内容封顶构成双钳；引用/附件条在
+        // 卡层另计，不在此钳内）。
+        .frame(maxHeight: ComposerLayout.maxCapsuleHeight(
+            for: dynamicTypeSize.contentSizeCategory))
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: composerStore.text) { _, newValue in
             linkPreviewDebounceTask?.cancel()

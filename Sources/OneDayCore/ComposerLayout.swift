@@ -120,7 +120,12 @@ public enum ComposerLayout {
     public static func cappedTextHeight(
         measured: CGFloat, category: UIContentSizeCategory
     ) -> CGFloat {
-        min(
+        // 内容高钳制：非有限量测按触顶（内滚），不许
+        // NaN 透传进布局把胶囊高毒成 NaN。
+        if measured.isNaN || measured == .infinity {
+            return maxTextHeight(for: category)
+        }
+        return min(
             effectiveTextHeight(measured: measured, category: category),
             maxTextHeight(for: category)
         )
@@ -158,6 +163,43 @@ public enum ComposerLayout {
             > multilineThreshold(for: category)
     }
 
+    /// 胶囊高度硬上限（当前档）：6 行文本封顶＋全部
+    /// 纵向 chrome。内容高与容器高双钳都认这一个值，
+    /// 不许各处另算一份上限。
+    public static var maxCapsuleHeight: CGFloat {
+        maxCapsuleHeight(for: ComposerTextMetrics.currentCategory)
+    }
+
+    /// 胶囊高度硬上限（按档）：.large 档＝122.22＋60
+    /// ＝182.22。大字档随行高同源放大，仍是硬上限——
+    /// 超出部分文本内滚，不许胶囊继续长。
+    public static func maxCapsuleHeight(
+        for category: UIContentSizeCategory
+    ) -> CGFloat {
+        maxTextHeight(for: category)
+            + textVerticalInsets + buttonRowSpacing
+            + buttonHeight + rowVerticalInsets
+    }
+
+    /// 容器高钳制：任意来源的容器/实测高一律钳进
+    /// [0, 硬上限]。非有限值（NaN/＋inf）按触顶处置、
+    /// −inf 按 0——量测异常不许把胶囊撑爆或撑没。
+    public static func clampedCapsuleHeight(_ height: CGFloat) -> CGFloat {
+        clampedCapsuleHeight(
+            height, category: ComposerTextMetrics.currentCategory
+        )
+    }
+
+    /// 容器高钳制（按档）。
+    public static func clampedCapsuleHeight(
+        _ height: CGFloat, category: UIContentSizeCategory
+    ) -> CGFloat {
+        if height.isNaN || height == .infinity {
+            return maxCapsuleHeight(for: category)
+        }
+        return min(max(height, 0), maxCapsuleHeight(for: category))
+    }
+
     /// 按当前文本高度与控件布局计算输入卡高度。
     public static func capsuleHeight(
         narrowMeasured: CGFloat, fullMeasured: CGFloat
@@ -169,21 +211,27 @@ public enum ComposerLayout {
     }
 
     /// 胶囊总高（按档）：公式与无参口逐字同构，行高
-    /// 系数按档派生——单行规格在 .large 档仍为 46
+    /// 系数按档派生——单行规格在 .large 档仍为 46。
+    /// 内容高先经 cappedTextHeight 封顶（第一钳），
+    /// 总高再经 clampedCapsuleHeight 硬钳（第二钳）：
+    /// 常数日后漂移也不许越过硬上限。
     public static func capsuleHeight(
         narrowMeasured: CGFloat, fullMeasured: CGFloat,
         category: UIContentSizeCategory
     ) -> CGFloat {
+        let raw: CGFloat
         if isMultiline(measured: narrowMeasured, category: category) {
-            return cappedTextHeight(measured: fullMeasured, category: category)
+            raw = cappedTextHeight(measured: fullMeasured, category: category)
                 + textVerticalInsets + buttonRowSpacing
                 + buttonHeight + rowVerticalInsets
+        } else {
+            raw = max(
+                cappedTextHeight(measured: narrowMeasured, category: category)
+                    + textVerticalInsets,
+                buttonHeight
+            ) + rowVerticalInsets
         }
-        return max(
-            cappedTextHeight(measured: narrowMeasured, category: category)
-                + textVerticalInsets,
-            buttonHeight
-        ) + rowVerticalInsets
+        return clampedCapsuleHeight(raw, category: category)
     }
 
     /// 行数→文本高（规格推导与测试用）；行数下限 1

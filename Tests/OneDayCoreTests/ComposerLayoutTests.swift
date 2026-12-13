@@ -156,4 +156,58 @@ final class ComposerLayoutTests: XCTestCase {
         )
         XCTAssertLessThan(delta, 1)
     }
+
+    /// 硬上限双钳（七件之7）：内容高钳 6 行、容器高
+    /// 钳 maxCapsuleHeight，钳制值偏差 ≤0.5pt——
+    /// 超量输入（100 行/万 pt/非有限）钳后与硬上限
+    /// 之差钉死在 0.5 内（实测应为 0）。
+    func testCapsuleHardCapDualClampWithinHalfPoint() {
+        let cap = ComposerLayout.maxCapsuleHeight(for: .large)
+        XCTAssertEqual(cap, 182.22, accuracy: 0.01)
+        // 内容钳：100 行实测 → 文本高钳在 6 行封顶。
+        let hundredLines = ComposerLayout.textHeight(forLineCount: 100)
+        let content = ComposerLayout.cappedTextHeight(
+            measured: hundredLines, category: .large)
+        XCTAssertLessThanOrEqual(
+            abs(content - ComposerLayout.maxTextHeight(for: .large)), 0.5)
+        // 总高钳：胶囊高与硬上限偏差 ≤0.5pt。
+        for measured in [hundredLines, 10_000, CGFloat.infinity] {
+            let capsule = ComposerLayout.capsuleHeight(
+                narrowMeasured: measured, fullMeasured: measured,
+                category: .large)
+            XCTAssertLessThanOrEqual(
+                abs(capsule - cap), 0.5,
+                "measured=\(measured) 胶囊高 \(capsule) 越硬上限 \(cap)")
+        }
+        // 容器钳：任意容器高钳进 [0, 硬上限]，偏差 ≤0.5。
+        for container in [cap + 0.4, cap + 500, 10_000, CGFloat.infinity] {
+            let clamped = ComposerLayout.clampedCapsuleHeight(
+                container, category: .large)
+            XCTAssertLessThanOrEqual(abs(clamped - cap), 0.5)
+        }
+        XCTAssertEqual(
+            ComposerLayout.clampedCapsuleHeight(.nan, category: .large),
+            cap, accuracy: 0.5)
+        XCTAssertEqual(
+            ComposerLayout.clampedCapsuleHeight(-50, category: .large),
+            0, accuracy: 0.5)
+        // 上限内不误钳：3 行胶囊与容器高原样通过。
+        let threeLines = ComposerLayout.textHeight(forLineCount: 3)
+        XCTAssertEqual(
+            ComposerLayout.capsuleHeight(
+                narrowMeasured: threeLines, fullMeasured: threeLines,
+                category: .large),
+            121.11, accuracy: 0.5)
+        XCTAssertEqual(
+            ComposerLayout.clampedCapsuleHeight(121.11, category: .large),
+            121.11, accuracy: 0.5)
+        // 大字档：硬上限随行高放大，钳制仍偏差 ≤0.5。
+        let axCap = ComposerLayout.maxCapsuleHeight(
+            for: .accessibilityExtraExtraExtraLarge)
+        XCTAssertGreaterThan(axCap, cap)
+        let axCapsule = ComposerLayout.capsuleHeight(
+            narrowMeasured: 10_000, fullMeasured: 10_000,
+            category: .accessibilityExtraExtraExtraLarge)
+        XCTAssertLessThanOrEqual(abs(axCapsule - axCap), 0.5)
+    }
 }

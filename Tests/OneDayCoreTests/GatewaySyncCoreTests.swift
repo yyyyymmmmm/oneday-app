@@ -488,4 +488,101 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertEqual(live.admissionID, "adm-1")
         XCTAssertEqual(live.seq, 7)
     }
+
+    // MARK: - 可观测性：hello 实例 ID＋关闭/重连记录
+
+    /// hello 帧带每次连接唯一实例 ID：参数与帧内
+    /// connection_instance_id 逐字一致；两次铸 ID 不重。
+    func testHelloCarriesConnectionInstanceID() throws {
+        let first = GatewayHandshake.newConnectionInstanceID()
+        let second = GatewayHandshake.newConnectionInstanceID()
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertNotEqual(first, second)
+        let hello = GatewayHandshake.helloParams(
+            appVersion: "1.0.8", book: GatewayWatermarkBook(),
+            replayEpoch: "r1", connectionInstanceID: first)
+        XCTAssertEqual(
+            hello["connection_instance_id"] as? String, first)
+        let frame = try XCTUnwrap(GatewayHandshake.requestFrame(
+            id: 3, method: "client.hello", params: hello))
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: Data(frame.utf8)) as? [String: Any])
+        let params = try XCTUnwrap(obj["params"] as? [String: Any])
+        XCTAssertEqual(
+            params["connection_instance_id"] as? String, first)
+        // 未传 ID 时不许塞空串污染帧。
+        let bare = GatewayHandshake.helloParams(
+            appVersion: "1.0.8", book: GatewayWatermarkBook(),
+            replayEpoch: "")
+        XCTAssertNil(bare["connection_instance_id"])
+    }
+
+    /// 关闭记录：closeCode＋触发点＋实例 ID 三件齐，
+    /// 日志单行逐字可查。
+    func testCloseRecordLogLine() {
+        let record = GatewayConnectionRecord(
+            kind: .close, instanceID: "inst-1", closeCode: 4001,
+            trigger: .peerOrTransportClose,
+            at: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(
+            record.logLine,
+            "gateway.close instance=inst-1 code=4001 "
+                + "trigger=peerOrTransportClose")
+        let local = GatewayConnectionRecord(
+            kind: .close, instanceID: "inst-2", closeCode: nil,
+            trigger: .heartbeatIdleDead)
+        XCTAssertEqual(
+            local.logLine,
+            "gateway.close instance=inst-2 code=none "
+                + "trigger=heartbeatIdleDead")
+        let reconnect = GatewayConnectionRecord(
+            kind: .reconnect, instanceID: "inst-2", closeCode: nil,
+            trigger: .pathRestored)
+        XCTAssertEqual(
+            reconnect.logLine,
+            "gateway.reconnect instance=inst-2 code=none "
+                + "trigger=pathRestored")
+    }
+
+    /// 记录簿：同实例关闭只记首笔根因，后到 closeCode
+    /// 回填不覆盖触发点；重连不去重；上限 20 条。
+    func testConnectionRecordBookDedupesClosePerInstance() {
+        var book = GatewayConnectionRecordBook()
+        XCTAssertTrue(book.append(GatewayConnectionRecord(
+            kind: .close, instanceID: "a", closeCode: nil,
+            trigger: .heartbeatStreamingDead)))
+        // 泵退出后到：带 code=1001，只回填不覆盖根因。
+        XCTAssertTrue(book.append(GatewayConnectionRecord(
+            kind: .close, instanceID: "a", closeCode: 1001,
+            trigger: .peerOrTransportClose)))
+        XCTAssertEqual(book.records.count, 1)
+        XCTAssertEqual(book.lastClose?.closeCode, 1001)
+        XCTAssertEqual(book.lastClose?.trigger, .heartbeatStreamingDead)
+        // 收尾补刀（connectEnded）同实例不再记。
+        XCTAssertFalse(book.append(GatewayConnectionRecord(
+            kind: .close, instanceID: "a", closeCode: 1001,
+            trigger: .connectEnded)))
+        XCTAssertEqual(book.records.count, 1)
+        // 另一实例关闭照记；重连记录不去重。
+        XCTAssertTrue(book.append(GatewayConnectionRecord(
+            kind: .close, instanceID: "b", closeCode: 1000,
+            trigger: .explicitStop)))
+        XCTAssertTrue(book.append(GatewayConnectionRecord(
+            kind: .reconnect, instanceID: "b", closeCode: nil,
+            trigger: .enterForeground)))
+        XCTAssertTrue(book.append(GatewayConnectionRecord(
+            kind: .reconnect, instanceID: "b", closeCode: nil,
+            trigger: .enterForeground)))
+        XCTAssertEqual(book.records.count, 4)
+        // 上限：灌满后只留最近 cap 条。
+        for i in 0..<30 {
+            book.append(GatewayConnectionRecord(
+                kind: .reconnect, instanceID: "x\(i)",
+                closeCode: nil, trigger: .runLoopBackoff))
+        }
+        XCTAssertEqual(
+            book.records.count, GatewayConnectionRecordBook.cap)
+        XCTAssertEqual(book.records.last?.instanceID, "x29")
+    }
 }
