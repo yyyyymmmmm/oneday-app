@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 import OneDayCore
 import OneDayDesign
@@ -12,18 +11,15 @@ import OneDayDesign
 /// 程序图形）；大小复用 FileSizeText 紧凑文案。
 ///
 /// PDF 审计结论落在此卡：PDF 不走图片内嵌／base64／
-/// 缩略图，只按引用渲染（名＋大小＋下载），点开走系
-/// 统 QuickLook——42×42 真缩略图只留在交付物列表，
+/// 缩略图，只按引用渲染（名＋大小＋下载），点开走
+/// 共用文件页。42×42 真缩略图只留在交付物列表，
 /// 不进聊天卡。
 struct FilePartCardView: View {
     let part: FilePart
-    /// 已下载文件点按后的预览入口（父级接 ChatView 的
-    /// QuickLook 呈示；不提供时退分享表）
-    var onPreview: ((URL) -> Void)? = nil
+    let onOpen: () -> Void
 
     @Environment(AppState.self) private var appState
 
-    @State private var shareItem: FileShareItem?
     /// Follow the current connection, including capability changes after the card appeared.
     private var degraded: Bool {
         appState.connectedDashboardCapabilities?.supportsFileSend == false
@@ -51,7 +47,7 @@ struct FilePartCardView: View {
     }
 
     private var label: FilePartCardLabel {
-        FilePartCardLabel(part: part, phase: phase)
+        FilePartCardLabel(part: part, phase: phase, opensFilePage: onOpen != nil)
     }
 
     private var subtitle: String { label.subtitle }
@@ -59,7 +55,7 @@ struct FilePartCardView: View {
     private var accessibilityLabelText: String {
         switch phase {
         case .idle:
-            return "\(part.fileName)，\(subtitle)，\(L10n.string("下载"))"
+            return "\(part.fileName)，\(subtitle)"
         case .downloading(let received, let expected):
             if expected > 0 {
                 return "\(part.fileName)，\(FileSizeText.compact(received)) / \(FileSizeText.compact(expected))"
@@ -78,26 +74,21 @@ struct FilePartCardView: View {
                 downloadCard
             }
         }
-        .sheet(item: $shareItem) { item in
-            FileShareSheet(url: item.url)
-        }
     }
 
     // MARK: - 下载卡（新服）
 
     private var downloadCard: some View {
-        Button(action: tap) {
+        Button(action: onOpen) {
             label
         }
         .buttonStyle(.odPressable)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabelText)
-        .accessibilityHint(tapHint)
+        .accessibilityHint("查看文件")
         .contextMenu {
             if case .downloaded = phase {
-                Button(L10n.string("保存到文件")) {
-                    openShareSheet()
-                }
+                Button("查看文件", action: onOpen)
             }
             if case .failed = phase {
                 Button(L10n.string("重试")) {
@@ -105,45 +96,6 @@ struct FilePartCardView: View {
                 }
             }
         }
-    }
-
-    private var tapHint: String {
-        switch phase {
-        case .idle: return L10n.string("下载")
-        case .downloading: return L10n.string("正在下载…")
-        case .downloaded: return L10n.string("用其他应用打开")
-        case .failed: return L10n.string("重试")
-        }
-    }
-
-    private func tap() {
-        switch phase {
-        case .idle, .failed:
-            store.start(part, appState: appState)
-        case .downloading:
-            // 点按暂停（续传数据落盘，下次点按续传）
-            store.pause(part.fileID)
-        case .downloaded:
-            guard let url = store.localURL(for: resolvedPart) else { return }
-            if QLPreviewController.canPreview(url as NSURL) {
-                if let onPreview {
-                    onPreview(url)
-                } else {
-                    openShareSheet()
-                }
-            } else {
-                // 不可预览（IPA／压缩包等）：直达系统
-                // 分享表→存到 Files／发给别人；IPA 的系
-                // 统装机入口在分享后由系统承接（库内无
-                // itms-services 直装路，见交卷说明）
-                openShareSheet()
-            }
-        }
-    }
-
-    private func openShareSheet() {
-        guard let url = store.localURL(for: resolvedPart) else { return }
-        shareItem = FileShareItem(url: url)
     }
 
     // MARK: - 文字链接卡（旧服降级／非票据地址）
@@ -197,6 +149,11 @@ struct FilePartCardView: View {
 struct FilePartCardLabel: View {
     let part: FilePart
     let phase: FileDownloadStore.Phase
+    var opensFilePage = false
+    private var inProgress: Bool {
+        if case .downloading = phase { return true }
+        return false
+    }
 
     var subtitle: String {
         switch phase {
@@ -244,6 +201,17 @@ struct FilePartCardLabel: View {
 
     @ViewBuilder
     private var trailingIcon: some View {
+        if opensFilePage, !inProgress {
+            Image(systemName: "chevron.forward")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryText)
+        } else {
+            downloadStateIcon
+        }
+    }
+
+    @ViewBuilder
+    private var downloadStateIcon: some View {
         switch phase {
         case .idle:
             Image(systemName: "arrow.down.circle")
@@ -257,7 +225,7 @@ struct FilePartCardLabel: View {
                         .trim(from: 0, to: min(1, max(0, CGFloat(received) / CGFloat(expected))))
                         .stroke(DesignTokens.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: "pause.fill")
+                    Image(systemName: opensFilePage ? "arrow.down" : "pause.fill")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DesignTokens.accent)
                 }

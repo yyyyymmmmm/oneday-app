@@ -15,7 +15,6 @@ struct CardFenceStack: View {
     var onOpenImage: ((BridgeDelivery) -> Void)? = nil
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
-    var onPreviewFile: ((URL, String) -> Void)? = nil
     var onChoose: ((String) -> Void)? = nil
 
     var body: some View {
@@ -26,7 +25,6 @@ struct CardFenceStack: View {
                     onOpenImage: onOpenImage,
                     onOpenFile: onOpenFile,
                     onOpenURL: onOpenURL,
-                    onPreviewFile: onPreviewFile,
                     onChoose: onChoose
                 )
             }
@@ -92,7 +90,6 @@ struct CardFenceView: View {
     var onOpenImage: ((BridgeDelivery) -> Void)? = nil
     var onOpenFile: ((BridgeDelivery) -> Void)? = nil
     var onOpenURL: ((URL) -> Void)? = nil
-    var onPreviewFile: ((URL, String) -> Void)? = nil
     var onChoose: ((String) -> Void)? = nil
 
     private var data: [String: Any] {
@@ -125,8 +122,7 @@ struct CardFenceView: View {
             AssistantDeliveryItem(
                 id: deliveryID,
                 onOpenImage: onOpenImage,
-                onOpenFile: onOpenFile,
-                onPreviewFile: onPreviewFile
+                onOpenFile: onOpenFile
             )
         } else if CardFence.documentKinds.contains(card.kind) {
             if let document = card.document {

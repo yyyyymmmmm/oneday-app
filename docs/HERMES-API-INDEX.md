@@ -29,7 +29,7 @@
 | `session.events.since` | `eventsSince` |
 | `session.interrupt` | `interrupt` |
 | `session.redirect` | `steer` |
-| `session.resume` | `attachOutcome`、`refreshSnapshotOutcome` |
+| `session.resume` | `refreshSnapshotOutcome` |
 | `session.steer` | `steer` |
 | `tools.show` | `hodieChatTools` |
 
@@ -183,6 +183,8 @@
 | `GET` | `/api/tools/computer-use/status` | `computerUseStatus` |
 | `PUT` | `/api/tools/terminal/backend` | `selectTerminalBackend` |
 | `GET` | `/api/tools/terminal/backends` | `terminalBackends` |
+| `GET` | `/api/tools/toolsets` | `toolsets` |
+| `PUT` | `/api/tools/toolsets/{name}` | `setToolsetEnabled` |
 | `GET` | `/api/tools/toolsets/{name}/config` | `toolsetConfig` |
 | `PUT` | `/api/tools/toolsets/{name}/model` | `selectToolsetModel` |
 | `GET` | `/api/tools/toolsets/{name}/models` | `toolsetModels` |
@@ -196,8 +198,6 @@
 | `POST` | `/v1/room-members/grants/refresh` | `refreshRoomGrant` |
 | `POST` | `/v1/room-members/grants/revoke` | `revokeRoomGrant` |
 | `POST` | `/v1/room-members/invitations` | `createRoomInvitation` |
-| `GET` | `/v1/toolsets` | `toolsets` |
-| `PUT` | `/v1/toolsets/{name}` | `setToolsetEnabled` |
 
 ### [HermesClient+FilesAndKanban.swift](../Sources/OneDayApp/HermesClient+FilesAndKanban.swift)
 

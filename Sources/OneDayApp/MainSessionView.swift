@@ -21,8 +21,8 @@ struct MainSessionView: View {
                 symbol: "link.circle.fill",
                 tint: DesignTokens.systemTeal,
                 title: appState.agentDisplayName,
-                subtitle: "主线对话，跨设备延续。",
-                statusText: isLinked ? "已链接" : "未链接",
+                subtitle: L10n.string("主线对话，跨设备延续。"),
+                statusText: L10n.string(isLinked ? "已链接" : "未链接"),
                 statusTone: isLinked ? .healthy : .warning
             )
 
@@ -64,14 +64,14 @@ struct MainSessionView: View {
                 SettingsValueRow(
                     symbol: "person.crop.circle",
                     tint: DesignTokens.accent,
-                    title: "智能体",
+                    title: L10n.string("智能体"),
                     value: appState.agentDisplayName
                 )
                 if let sessionID = appState.sessionLedger.mainServerSessionID {
                     SettingsValueRow(
                         symbol: "number",
                         tint: DesignTokens.systemIndigo,
-                        title: "会话 ID",
+                        title: L10n.string("会话 ID"),
                         value: sessionID,
                         monospaced: true,
                         copyable: true
@@ -81,7 +81,7 @@ struct MainSessionView: View {
                     SettingsValueRow(
                         symbol: "arrow.triangle.2.circlepath",
                         tint: DesignTokens.systemTeal,
-                        title: "历史同步",
+                        title: L10n.string("历史同步"),
                         value: syncStatusText(sync)
                     )
                 }
@@ -89,15 +89,15 @@ struct MainSessionView: View {
                     SettingsValueRow(
                         symbol: "exclamationmark.triangle",
                         tint: DesignTokens.warning,
-                        title: "本地状态",
-                        value: note
+                        title: L10n.string("本地状态"),
+                        value: L10n.string(note)
                     )
                 }
             } header: {
-                SettingsSectionHeader("会话信息")
+                SettingsSectionHeader(L10n.string("会话信息"))
             } footer: {
                 if !isLinked, let error = appState.sessionLedger.mainLinkLastError {
-                    Text(error)
+                    Text(L10n.string(error))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -110,7 +110,7 @@ struct MainSessionView: View {
                     SettingsValueRow(
                         symbol: "doc.text",
                         tint: DesignTokens.tertiaryText,
-                        title: "认领会话",
+                        title: L10n.string("认领会话"),
                         value: record.sessionID,
                         monospaced: true,
                         copyable: true
@@ -118,14 +118,14 @@ struct MainSessionView: View {
                     SettingsValueRow(
                         symbol: "bubble.left.and.bubble.right",
                         tint: DesignTokens.accent,
-                        title: "消息数",
-                        value: record.messageCount.map { "\($0) 条" } ?? "未知"
+                        title: L10n.string("消息数"),
+                        value: record.messageCount.map { L10n.format("%lld 条", Int64($0)) } ?? L10n.string("未知")
                     )
                     if let activity = record.lastActivityAt {
                         SettingsValueRow(
                             symbol: "clock",
                             tint: DesignTokens.systemIndigo,
-                            title: "最近活动",
+                            title: L10n.string("最近活动"),
                             value: Self.activityText(activity)
                         )
                     }
@@ -133,26 +133,26 @@ struct MainSessionView: View {
                         SettingsValueRow(
                             symbol: "list.number",
                             tint: DesignTokens.warning,
-                            title: "同名候选",
-                            value: "\(record.candidateCount) 条（已自动选定）"
+                            title: L10n.string("同名候选"),
+                            value: L10n.format("%lld 条（已自动选定）", Int64(record.candidateCount))
                         )
                     }
                     if record.isArchived {
                         SettingsValueRow(
                             symbol: "archivebox",
                             tint: .secondary,
-                            title: "归档态",
-                            value: "已归档（打开时自动解档）"
+                            title: L10n.string("归档态"),
+                            value: L10n.string("已归档（打开时自动解档）")
                         )
                     }
                     SettingsValueRow(
                         symbol: "checkmark.seal",
                         tint: DesignTokens.success,
-                        title: "认领时间",
+                        title: L10n.string("认领时间"),
                         value: Self.activityText(record.claimedAt)
                     )
                 } header: {
-                    SettingsSectionHeader("认领记录")
+                    SettingsSectionHeader(L10n.string("认领记录"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -166,28 +166,29 @@ struct MainSessionView: View {
 
     private func syncStatusText(_ sync: MainSyncStatus) -> String {
         if sync.historyUnsynced {
-            return "补齐中 · "
-                + SessionHistorySync.progressText(
+            return L10n.format(
+                "补齐中 · %@",
+                SessionHistorySync.progressText(
                     loaded: sync.historyLoaded,
                     serverTotal: sync.historyTotal
                 )
+            )
         }
         switch sync.seedState {
         case .syncedTextOnly:
-            return "已同步（本地仅文本）"
+            return L10n.string("已同步（本地仅文本）")
         case .localOnly:
-            return "部分仅保存在本机"
+            return L10n.string("部分仅保存在本机")
         case .failed:
-            return "同步失败，稍后重试"
+            return L10n.string("同步失败，稍后重试")
         case .pending, .importing:
-            return "正在同步…"
+            return L10n.string("正在同步…")
         case .notOwed, .serverHeld:
-            return "已同步"
+            return L10n.string("已同步")
         }
     }
 
     private static func activityText(_ epoch: TimeInterval) -> String {
-        Date(timeIntervalSince1970: epoch)
-            .formatted(date: .abbreviated, time: .shortened)
+        DisplayDate.dateTime(Date(timeIntervalSince1970: epoch))
     }
 }

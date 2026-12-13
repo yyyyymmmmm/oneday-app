@@ -20,11 +20,8 @@ enum OneDayVersionLabel {
     }
 }
 
-/// App 图标位图（§188）：优先走桌面图标同源通道
-/// （CFBundleIcons → AppIcon60x60），Xcode 27 单尺寸
-/// AppIcon 在模拟器常不再落 loose 文件——再回落
-/// 到 Assets 的 `BrandOneDay` 品牌图集（与母版同源），
-/// 保证关于页／设置页脚不会静默缺图标。
+/// 关于页展示主图标。构建产物中没有独立位图时，
+/// 使用从同一母版生成的品牌图集。
 enum AppIconBitmap {
     /// 与桌面图标同源的品牌图集名（普通 imageset，
     /// UIImage(named:) 稳定可取）
@@ -83,12 +80,7 @@ enum AppIconBitmap {
     }
 }
 
-/// App 图标视图（§188）：真实位图＋连续圆角裁切。
-/// 消费点＝关于页 hero（68pt/角 17）。设置页脚签名行
-/// 的 logo 已按 Apple 设计审计 M5 去掉（品牌让位于内容）。
-/// 身自带底色，深浅色同图、不另加框；无障碍恒隐藏
-/// （相邻名称文字已达意）。位图通道全失败时仍用
-/// `BrandOneDay` 资产名兜底，避免只剩光晕空圈。
+/// 主图标带底色，按展示尺寸裁切连续圆角。相邻的应用名由 VoiceOver 朗读。
 struct AppIconView: View {
     let size: CGFloat
     let cornerRadius: CGFloat
@@ -435,7 +427,7 @@ struct HelpView: View {
                     Circle()
                         .fill(DesignTokens.danger)
                         .frame(width: 7, height: 7)
-                    Text("\(unseenStatusChanges.count) 条状态更新")
+                    Text(L10n.format("%@ 条状态更新", unseenStatusChanges.count.formatted(.number.locale(AppLocale.uiLocale))))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(DesignTokens.danger)
                         .textCase(nil)
@@ -448,59 +440,128 @@ struct HelpView: View {
     }
 }
 
-private struct SupportFAQView: View {
-    @Environment(\.settingsRowSurface) private var settingsRowSurface
-    @State private var faqQuery = ""
-
-    private enum Topic: String, CaseIterable {
+/// The help screen and chat read the same articles. Localize at the point of use
+/// so changing the app language also updates previously opened articles.
+enum AppUsageGuide {
+    enum Topic: String, CaseIterable {
         case connection = "连接与登录"
         case chat = "对话与模型"
+        case files = "文件与附件"
         case privacy = "隐私与数据"
     }
 
-    private struct FAQItem: Identifiable {
+    struct Article: Identifiable {
         let id: String
         let topic: Topic
         let icon: String
         let question: String
-        let answer: String
+        let answerKey: String
+        var answer: String { L10n.string(answerKey) }
     }
 
-    private static let faqItems: [FAQItem] = [
-        FAQItem(
+    static let articles: [Article] = [
+        Article(
+            id: "add-server",
+            topic: .connection,
+            icon: "plus.circle",
+            question: "怎么添加服务器？",
+            answerKey: "打开「设置」→「服务器」，在「已保存的服务器」下点「添加服务器」。填写 Dashboard 地址并保存，再从列表选择这台服务器，用 Dashboard 账号和密码登录。"
+        ),
+        Article(
             id: "server-url",
             topic: .connection,
             icon: "server.rack",
             question: "服务器地址应该怎么填？",
-            answer: L10n.string("请填写手机可直接访问的 Hermes 地址（如 https://hermes.example.com），不要带结尾斜杠，也不要填 localhost 或 127.0.0.1。")
+            answerKey: "填写手机能访问的域名或 IP，例如 hermes.example.com 或 192.168.1.8:9119。默认使用 HTTPS。仅支持 HTTP 的服务器需写明 http://。"
         ),
-        FAQItem(
+        Article(
             id: "auth-mode",
             topic: .connection,
             icon: "person.crop.circle",
             question: "登录后还要填密钥吗？",
-            answer: L10n.string("不用。使用 Hermes Dashboard 的账号和密码登录后即可聊天。")
+            answerKey: "不用。使用 Hermes Dashboard 的账号和密码登录后即可聊天。"
         ),
-        FAQItem(
+        Article(
             id: "no-reply",
             topic: .chat,
             icon: "sparkles",
             question: "连接成功了，但发消息没有回复怎么办？",
-            answer: L10n.string("先在「设置 → 模型与服务商」检查默认模型和服务商配置。然后前往「设置 → 服务器」测试连接。如果仍无回复，可在「支持」报告问题并附上诊断。")
+            answerKey: "先在「设置 → 模型与服务商」检查默认模型和服务商配置。然后前往「设置 → 服务器」测试连接。如果仍无回复，可在「支持」报告问题并附上诊断。"
         ),
-        FAQItem(
+        Article(
+            id: "save-file",
+            topic: .files,
+            icon: "folder",
+            question: "下载的文件保存在哪里？",
+            answerKey: "在聊天或资源库打开文件，点「保存到“文件”」，选择文件夹并保存。之后可在 iPhone 的「文件」App 里打开该文件夹，或按文件名搜索。"
+        ),
+        Article(
+            id: "device-access",
+            topic: .privacy,
+            icon: "hand.raised",
+            question: "怎么开启设备权限？",
+            answerKey: "打开「设置」→「设备权限」，选择定位、日历或提醒事项。点「系统权限」允许访问，再为天天开启读取。需要修改日历或提醒事项时，单独开启修改权限。"
+        ),
+        Article(
             id: "privacy-safe",
             topic: .privacy,
             icon: "lock.shield",
             question: "我的聊天记录和本机权限数据会被上传吗？",
-            answer: L10n.string("不会。有天 没有账号体系，你的对话与凭据只存在于本机和你自己的 Hermes 服务器之间；日历、提醒事项等本机权限也仅在你逐项授权后按需读取。")
+            answerKey: "你发送的消息会传到当前连接的 Hermes 服务器。只有在你授权并开启读取后，询问日程、提醒或位置时，相关数据才可能随消息发送。你可以在「设置」→「设备权限」关闭读取。"
         ),
     ]
 
-    private var filteredFAQItems: [FAQItem] {
+    /// Match a short, direct question only. Quoted material and attached
+    /// documents are never used as search terms.
+    static func article(for input: String) -> Article? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 320, !text.contains(where: \.isNewline),
+              !text.hasPrefix("/"), !text.contains("://") else { return nil }
+        let query = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                                 locale: Locale(identifier: "en_US_POSIX"))
+        if let exact = articles.first(where: {
+            text == $0.question || text == L10n.string($0.question)
+        }) { return exact }
+        func contains(_ terms: [String]) -> Bool {
+            terms.contains(where: query.contains)
+        }
+        guard !contains(["翻译", "翻譯", "代码", "程式碼", "示例", "脚本", "代码块", "写一个", "python",
+                         "javascript", "curl ", "using ", "via ", "linux", "android", "windows"]) else { return nil }
+        guard contains(["怎么", "如何", "哪里", "哪儿", "在哪", "怎样", "咋", "哪裡", "哪兒", "怎麼", "怎樣",
+                        "哪了", "存哪", "哪找"])
+            || ["how ", "where ", "comment ", "ou "].contains(where: query.hasPrefix)
+        else { return nil }
+        let id: String
+        if query.range(of: #"(?:添加|新增|加)(?:一[个個台部])?新?(?:服务器|伺服器)|\badd (?:a |another |the )?(?:new )?server\b|\bajouter (?:un |le )?(?:nouveau )?serveur\b"#,
+                       options: .regularExpression) != nil {
+            id = "add-server"
+        } else if contains(["权限", "權限", "授权", "授權", "permission", "autorisation", "access to"]),
+                  contains(["设备", "設備", "裝置", "定位", "日历", "日曆", "行事曆", "提醒", "device", "location", "calendar",
+                            "reminder", "appareil", "localisation", "calendrier", "rappels"]) {
+            id = "device-access"
+        } else if contains(["文件", "檔案", "附件", "file", "attachment", "fichier", "piece jointe"]),
+                  contains(["保存", "下载", "下載", "儲存", "存到", "存哪", "save", "download", "enregistr", "telecharg"]) {
+            id = "save-file"
+        } else {
+            return nil
+        }
+        return articles.first { $0.id == id }
+    }
+
+    static func modelContext(for question: String) -> String? {
+        guard let article = article(for: question) else { return nil }
+        return "[\(OneDayVersionLabel.productName) iOS · \(L10n.string("使用指南"))]\n\(article.answer)"
+    }
+}
+
+private struct SupportFAQView: View {
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
+    @State private var faqQuery = ""
+
+    private var filteredFAQItems: [AppUsageGuide.Article] {
         let query = faqQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return Self.faqItems }
-        return Self.faqItems.filter {
+        guard !query.isEmpty else { return AppUsageGuide.articles }
+        return AppUsageGuide.articles.filter {
             L10n.string($0.question).localizedCaseInsensitiveContains(query)
                 || $0.answer.localizedCaseInsensitiveContains(query)
                 || L10n.string($0.topic.rawValue).localizedCaseInsensitiveContains(query)
@@ -514,7 +575,7 @@ private struct SupportFAQView: View {
                 ContentUnavailableView.search(text: faqQuery)
                     .listRowBackground(Color.clear)
             }
-            ForEach(Topic.allCases, id: \.self) { topic in
+            ForEach(AppUsageGuide.Topic.allCases, id: \.self) { topic in
                 let articles = results.filter { $0.topic == topic }
                 if !articles.isEmpty {
                     Section {
@@ -550,7 +611,7 @@ private struct SupportFAQView: View {
         .modifier(SettingsDetailTitle())
     }
 
-    private func articlePage(_ article: FAQItem) -> some View {
+    private func articlePage(_ article: AppUsageGuide.Article) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
                 Text(L10n.string(article.question))
@@ -642,7 +703,7 @@ struct AboutView: View {
         List {
             Section {
                 VStack(spacing: OneDayMetrics.spacingS) {
-                    AppIconView(size: 64, cornerRadius: 16)
+                    AppIconView(size: 64, cornerRadius: OneDayMetrics.radiusPreview)
                     Text(OneDayVersionLabel.productName)
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
@@ -721,15 +782,7 @@ struct AboutView: View {
 
 // MARK: - 法律文档页
 
-/// 隐私政策／用户协议正式全文（设置页重塑 §164；
-/// 用户 2026-11-11 亲口授权「隐私和协议你自己给咱
-/// 们写好」——由开发方自拟全文，替代原型亲递的草
-/// 稿结构稿，草稿标记随之撤销）：正文与仓内
-/// docs/PRIVACY-POLICY.md／docs/USER-AGREEMENT.md
-/// 同文，简体中文为正文，繁体与英文经本地化词条同
-/// 文跟随。条款只述已成立的真实数据流（无账号体系、
-/// 无中转服务器、凭据只存本机钥匙串、设备数据副本
-/// 只在用户自己的服务器），生效日期 2026-11-11
+/// 隐私政策与用户协议的章节和段落与 docs 中的中文文本对应。各语言从字符串目录读取。
 struct LegalDocumentView: View {
     enum Kind: String, Identifiable {
         case privacy, terms
@@ -752,10 +805,10 @@ struct LegalDocumentView: View {
             }
         }
 
-        private static let privacySections: [(heading: String, body: String)] = [
+        private static var privacySections: [(heading: String, body: String)] { [
             (
                 L10n.string("运营方与联系方式"),
-                L10n.string("有天 由知和数智（下称「我们」）开发并维护。本政策说明 有天 在你使用过程中如何处理、存储与保护信息。如有疑问或建议，可通过 App 内「设置 → 帮助与反馈 → 提交意见反馈」、发送邮件至 inkroot001@gmail.com，或访问官网 oneday.didichou.site/support 联系我们。")
+                L10n.string("有天 由知和数智（下称「我们」）开发并维护。本政策说明 有天 在你使用过程中如何处理、存储与保护信息。如有疑问或建议，可通过 App 内「设置 → 支持 → 报告问题」、发送邮件至 inkroot001@gmail.com，或访问官网 oneday.didichou.site/support 联系我们。")
             ),
             (
                 L10n.string("核心原则：无账号、无追踪、数据归你所有"),
@@ -783,7 +836,7 @@ struct LegalDocumentView: View {
             ),
             (
                 L10n.string("你的权利与数据管理"),
-                L10n.string("你的数据完全保存在你的设备与你自己的 Hermes 服务器上。你可随时在「设置 → 账户与服务 → 当前服务器」断开连接以清除本机凭据，在「设置 → 设备权限」关闭天天对本机数据的访问，或卸载 App 以清除本机全部本地记录。如需删除已主动提交的意见反馈，请凭反馈编号发邮件至 inkroot001@gmail.com 联系我们。")
+                L10n.string("你的数据完全保存在你的设备与你自己的 Hermes 服务器上。你可随时在「设置 → 服务器」断开连接以清除本机凭据，在「设置 → 设备权限」关闭天天对本机数据的访问，或卸载 App 以清除本机全部本地记录。如需删除已主动提交的意见反馈，请凭反馈编号发邮件至 inkroot001@gmail.com 联系我们。")
             ),
             (
                 L10n.string("未成年人保护"),
@@ -793,9 +846,9 @@ struct LegalDocumentView: View {
                 L10n.string("政策变更与生效"),
                 L10n.string("本政策自 2026 年 11 月 30 日起生效，并与官网 oneday.didichou.site/privacy 保持同步。如我们变更信息处理方式，会先更新本页并注明新的生效日期；涉及重大变化时会在 App 内显著提示，更新后继续使用即视为接受变更后的政策。")
             ),
-        ]
+        ] }
 
-        private static let termsSections: [(heading: String, body: String)] = [
+        private static var termsSections: [(heading: String, body: String)] { [
             (
                 L10n.string("服务定位与范围"),
                 L10n.string("有天 是由知和数智开发的原生客户端软件，用于连接你自己部署或合法授权访问的 Hermes 服务（由 Nous Research 维护的开源项目）。有天 本身不提供托管云服务或模型算力：没有我们的服务器承接你的日常对话、文件或设备数据。")
@@ -828,7 +881,7 @@ struct LegalDocumentView: View {
                 L10n.string("适用法律与联系方式"),
                 L10n.string("本协议适用中华人民共和国法律（如你所在地法律对消费者享有不可放弃的强制性保护，从其规定），自 2026 年 11 月 30 日起生效。如有疑问，可发送邮件至 inkroot001@gmail.com 或访问 oneday.didichou.site/support 联系我们。")
             ),
-        ]
+        ] }
     }
 
     let kind: Kind
@@ -840,8 +893,8 @@ struct LegalDocumentView: View {
                     .font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
                 ForEach(Array(kind.sections.enumerated()), id: \.offset) { _, section in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L10n.string(section.heading)).font(.headline).accessibilityAddTraits(.isHeader)
-                        Text(L10n.string(section.body)).font(.body).textSelection(.enabled)
+                        Text(section.heading).font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(section.body).font(.body).textSelection(.enabled)
                     }
                 }
             }

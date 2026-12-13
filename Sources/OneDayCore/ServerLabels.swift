@@ -1,11 +1,6 @@
 import Foundation
 
-/// 服务端原始命名的屏上翻译层（0.3.7，DESIGN-V4 §22.3
-/// 红线「数据先翻译」＋0.3.7 待裁 4 已裁口径）：平台名/
-/// 状态词/类别名先经本表译成人话再上屏，原始标识不许
-/// 直出。本表是全部翻译的单一事实源（总览/网关/设置/
-/// 密钥/技能各页共用），单测把守：已知值逐项对表、未
-/// 知类别回落「其他」、未知状态回落「未知」。
+/// 把服务端的平台、状态与类别标识转成可读的本地化文案。
 public enum ServerLabels {
     // MARK: - 平台
 
@@ -44,42 +39,68 @@ public enum ServerLabels {
         }
     }
 
-    /// 网关状态 → 人话词（总览/网关/设置三处同口径）
+    /// Dashboard 网关守护进程。聊天握手、时间戳和渠道数量都不能证明它存活。
+    public struct GatewayPresentation: Equatable, Sendable {
+        public let text: String
+        /// 仅在能据以启停时赋值。不能把 nil 当作可以启动。
+        public let controlRunning: Bool?
+        public let accepting: Bool
+        public let draining: Bool
+    }
+
+    public static func gatewayPresentation(
+        for status: ServerStatus, locale: Locale = AppLocale.uiLocale
+    ) -> GatewayPresentation {
+        gatewayPresentation(state: status.gatewayState, running: GatewayActionReadback.runningState(of: status),
+                            component: status.components?.gateway?.state?.lowercased(), locale: locale)
+    }
+
     public static func gatewayState(
-        _ state: String?, running: Bool?,
-        locale: Locale = AppLocale.uiLocale
+        _ state: String?, running: Bool?, locale: Locale = AppLocale.uiLocale
     ) -> String {
-        switch state?.lowercased() {
-        case "draining": return L10n.string("暂停接收中", locale: locale)
-        case "running": return L10n.string("运行中", locale: locale)
-        case "stopped": return L10n.string("已停止", locale: locale)
-        case "error", "failed": return L10n.string("异常", locale: locale)
-        default: return running == true
-            ? L10n.string("运行中", locale: locale)
-            : L10n.string("未运行", locale: locale)
+        gatewayPresentation(state: state, running: running, component: nil, locale: locale).text
+    }
+
+    private static func gatewayPresentation(
+        state: String?, running: Bool?, component: String?, locale: Locale
+    ) -> GatewayPresentation {
+        let state = state?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func result(_ key: String, control: Bool? = nil, accepting: Bool = false,
+                    draining: Bool = false) -> GatewayPresentation {
+            GatewayPresentation(text: L10n.string(key, locale: locale), controlRunning: control,
+                                accepting: accepting, draining: draining)
+        }
+        // 进程探测与残留状态文件可能不一致。不要让文字与启停按钮各信一边。
+        if [state, component].contains(where: { word in
+            switch word {
+            case "running", "draining": return running == false
+            case "stopped", "startup_failed": return running == true
+            default: return false
+            }
+        }) { return result("待确认") }
+        switch state {
+        case "draining": return result("暂停接收中", control: running, draining: true)
+        case "starting": return result("启动中")
+        case "stopping": return result("停止中")
+        case "restarting": return result("重启中")
+        case "degraded": return result(running == true ? "降级运行" : "降级", control: running)
+        case "startup_failed": return result("启动失败", control: running)
+        case "error", "failed": return result("异常", control: running)
+        case "stopped": return result("已停止", control: running)
+        case "running": return result("运行中", control: running, accepting: true)
+        case nil, "":
+            if running == true { return result("运行中", control: true, accepting: true) }
+            if running == false { return result("未运行", control: false) }
+            return result("未知")
+        default: return result("未知")
         }
     }
 
-    /// 网关状态词（设置根页口径，台账 198 收敛 B6）：
-    /// 入参是整份状态的可选——状态没读到（nil）显
-    /// 「—」、读到了但状态值未知显「未知」，与
-    /// gatewayState 的「未运行」回落分工不同（那边是
-    /// 状态屏的运行判定、本函数是设置行的如实留白）。
-    /// 原 SettingsView.gatewayStateWord 与已退役的
-    /// RestartGatewayView.gatewayStatusText 两份复制
-    /// 自此收敛到本处单源，单测把守逐值口径。
     public static func gatewayStateWord(
-        for status: ServerStatus?,
-        locale: Locale = AppLocale.uiLocale
+        for status: ServerStatus?, locale: Locale = AppLocale.uiLocale
     ) -> String {
         guard let status else { return "—" }
-        switch status.gatewayState?.lowercased() {
-        case "draining": return L10n.string("暂停接收中", locale: locale)
-        case "running": return L10n.string("运行中", locale: locale)
-        case "stopped": return L10n.string("已停止", locale: locale)
-        case "error", "failed": return L10n.string("异常", locale: locale)
-        default: return L10n.string("未知", locale: locale)
-        }
+        return gatewayPresentation(for: status, locale: locale).text
     }
 
     // MARK: - 类别（密钥/技能分组，待裁 4 已裁）

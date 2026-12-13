@@ -87,9 +87,7 @@ struct SelectableInlineText: View {
     /// 级字阶、且实测行距连其规格行高都没到）
     var textStyle: UIFont.TextStyle = .body
     var foreground: Color = DesignTokens.primaryText
-    /// 气泡内链接色：nil＝强调色 primary（助手泡/其余面
-    /// 旧口径）；用户泡调用点传 DesignTokens.userBubbleText。
-    var linkColor: Color? = nil
+    var linkColor: Color = DesignTokens.linkText
     /// §168：次级墨色解析源（dimmed 段与列表标记
     /// 用）；默认与引用块前景同档
     var dimmedForeground: Color = DesignTokens.secondaryText
@@ -130,7 +128,7 @@ struct SelectableInlineText: View {
         SelectableTextRepresentable(
             attributed: presentedAttributed,
             linkColor: UIColor(
-                cgColor: (linkColor ?? DesignTokens.accent).resolve(in: environment).cgColor
+                cgColor: linkColor.resolve(in: environment).cgColor
             ),
             onSelectionChange: onSelectionChange,
             openURL: openURL,

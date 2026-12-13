@@ -138,7 +138,7 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
             let host = UIHostingController(rootView: AssistantProseLayout(maxWidth: cap) {
                 Group {
                     if streaming {
-                        StreamingLiveText(text: text, entrancePlan: .instant, publishGeneration: 1)
+                        StreamingLiveText(text: text)
                     } else {
                         MarkdownText(text)
                     }

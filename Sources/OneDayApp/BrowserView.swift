@@ -33,6 +33,13 @@ struct BrowserFaceView: View {
         self.showsStatusCard = showsStatusCard
     }
 
+    private var hubStatusText: String {
+        if case .ready(let status) = store.hubState {
+            return L10n.format("云电脑%@", L10n.string(status.stateText))
+        }
+        return L10n.string(store.hubState.statusLine)
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: OneDayMetrics.spacingM) {
@@ -79,7 +86,7 @@ struct BrowserFaceView: View {
                             ? DesignTokens.success : DesignTokens.tertiaryText
                     )
                     .frame(width: 9, height: 9)
-                Text(store.hubState.statusLine)
+                Text(hubStatusText)
                     .font(.headline)
                     .foregroundStyle(DesignTokens.primaryText)
                 Spacer()
@@ -156,7 +163,7 @@ struct BrowserFaceView: View {
             screenPreview
             HStack(spacing: OneDayMetrics.spacingS) {
                 if let captured = store.screenshot?.capturedAt {
-                    Text("截于 \(BoxTimeText.hhmmss(captured))")
+                    Text(L10n.format("截于 %@", BoxTimeText.hhmmss(captured)))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }

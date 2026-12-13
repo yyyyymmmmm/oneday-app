@@ -292,6 +292,7 @@ struct ImageViewerView: View {
                             height: ImageViewerSpec.closeButtonDiameter
                         )
                         .glassEffect(.regular, in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.odPressable)
                 .accessibilityLabel("关闭")
@@ -388,7 +389,7 @@ struct ImageViewerView: View {
     private func saveCurrent() async {
         guard let image = currentImage else {
             notice = ViewerNotice(
-                text: "图片还没加载完，请稍后再试。", isFailure: true
+                text: L10n.string("图片还没加载完，请稍后再试。"), isFailure: true
             )
             return
         }
@@ -397,7 +398,7 @@ struct ImageViewerView: View {
         )
         guard status == .authorized || status == .limited else {
             notice = ViewerNotice(
-                text: "没有相册保存权限，请在系统设置里允许后再试。",
+                text: L10n.string("没有相册保存权限，请在系统设置里允许后再试。"),
                 isFailure: true
             )
             Haptics.error()
@@ -410,12 +411,12 @@ struct ImageViewerView: View {
                 )
             }
             notice = ViewerNotice(
-                text: "已保存到相册。", isFailure: false
+                text: L10n.string("已保存到相册。"), isFailure: false
             )
             Haptics.success()
         } catch {
             notice = ViewerNotice(
-                text: "保存失败，请稍后再试。", isFailure: true
+                text: L10n.string("保存失败，请稍后再试。"), isFailure: true
             )
             Haptics.error()
         }
@@ -424,13 +425,13 @@ struct ImageViewerView: View {
     private func copyCurrent() {
         guard let image = currentImage else {
             notice = ViewerNotice(
-                text: "图片还没加载完，请稍后再试。", isFailure: true
+                text: L10n.string("图片还没加载完，请稍后再试。"), isFailure: true
             )
             return
         }
         UIPasteboard.general.image = image
         notice = ViewerNotice(
-            text: "已复制。", isFailure: false
+            text: L10n.string("已复制。"), isFailure: false
         )
         Haptics.success()
     }
@@ -439,7 +440,7 @@ struct ImageViewerView: View {
         guard let image = currentImage,
               let data = image.pngData() else {
             notice = ViewerNotice(
-                text: "图片还没加载完，请稍后再试。", isFailure: true
+                text: L10n.string("图片还没加载完，请稍后再试。"), isFailure: true
             )
             return
         }
@@ -456,7 +457,7 @@ struct ImageViewerView: View {
             shareItem = item
         } else {
             notice = ViewerNotice(
-                text: "分享准备失败，请稍后再试。", isFailure: true
+                text: L10n.string("分享准备失败，请稍后再试。"), isFailure: true
             )
             Haptics.error()
         }

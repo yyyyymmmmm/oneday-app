@@ -62,7 +62,7 @@ struct PairingManagementView: View {
         if !resp.pending.isEmpty {
             return (L10n.format("待批 %lld", resp.pending.count), .warning)
         }
-        return ("已批 \(resp.approved.count)", resp.approved.isEmpty ? .neutral : .healthy)
+        return (L10n.format("已批 %lld", Int64(resp.approved.count)), resp.approved.isEmpty ? .neutral : .healthy)
     }
 
     var body: some View {
@@ -70,8 +70,8 @@ struct PairingManagementView: View {
             SettingsHeroCard(
                 symbol: "person.badge.key.fill",
                 tint: DesignTokens.accent,
-                title: "配对",
-                subtitle: "审批外部平台的访问。",
+                title: L10n.string("配对"),
+                subtitle: L10n.string("审批外部平台的访问。"),
                 statusText: pairingStatusSummary?.text,
                 statusTone: pairingStatusSummary?.tone ?? .neutral
             )
@@ -110,11 +110,14 @@ struct PairingManagementView: View {
                 get: { revokeTarget != nil },
                 set: { if !$0 { revokeTarget = nil } }
             ),
-            title: "撤销这个用户的批准？",
+            title: L10n.string("撤销这个用户的批准？"),
             message: revokeTarget.map {
-                "撤销后，\($0.userName.isEmpty ? $0.userID : $0.userName) 将不能再和网关对话，需要重新申请配对。"
+                L10n.format(
+                    "撤销后，%@ 将不能再和网关对话，需要重新申请配对。",
+                    $0.userName.isEmpty ? $0.userID : $0.userName
+                )
             },
-            actionTitle: "撤销"
+            actionTitle: L10n.string("撤销")
         ) {
             if let entry = revokeTarget {
                 Task {
@@ -128,9 +131,9 @@ struct PairingManagementView: View {
         }
         .confirmAlert(
             isPresented: $showClearConfirm,
-            title: "清空全部待批申请？",
-            message: "会清掉所有平台的待批申请（不分平台），已批准的用户不受影响。",
-            actionTitle: "清空"
+            title: L10n.string("清空全部待批申请？"),
+            message: L10n.string("会清掉所有平台的待批申请（不分平台），已批准的用户不受影响。"),
+            actionTitle: L10n.string("清空")
         ) {
             Task {
                 await store.clearPending(
@@ -147,7 +150,7 @@ struct PairingManagementView: View {
         switch store.state {
         case .idle, .loading:
             Section {
-                SettingsInlineLoadingRow(message: "正在读取配对清单…")
+                SettingsInlineLoadingRow(message: L10n.string("正在读取配对清单…"))
             }
             .listRowBackground(settingsRowSurface)
             .listRowInsets(settingsRowInsets)
@@ -155,9 +158,9 @@ struct PairingManagementView: View {
             Section {
                 SettingsEmptyStateCard(
                     symbol: "person.crop.circle.badge.exclamationmark",
-                    title: "登录已过期",
-                    message: "回到连接页重新登录后，再回来管理配对。",
-                    actionTitle: "重试"
+                    title: L10n.string("登录已过期"),
+                    message: L10n.string("回到连接页重新登录后，再回来管理配对。"),
+                    actionTitle: L10n.string("重试")
                 ) {
                     Task { await store.load(operations: operations, serverBase: serverBase) }
                 }
@@ -168,9 +171,9 @@ struct PairingManagementView: View {
             Section {
                 SettingsEmptyStateCard(
                     symbol: "exclamationmark.triangle",
-                    title: "读取失败",
+                    title: L10n.string("读取失败"),
                     message: message,
-                    actionTitle: "重新加载"
+                    actionTitle: L10n.string("重新加载")
                 ) {
                     Task { await store.load(operations: operations, serverBase: serverBase) }
                 }
@@ -199,8 +202,8 @@ struct PairingManagementView: View {
         Section {
             DisclosureGroup("统计") {
                 SettingsKPIRow(items: [
-                    .init(title: "待批准", value: "\(response.pending.count)", valueColor: response.pending.isEmpty ? DesignTokens.settingsText : DesignTokens.warningText),
-                    .init(title: "已批准", value: "\(response.approved.count)", valueColor: DesignTokens.successText),
+                    .init(title: L10n.string("待批准"), value: "\(response.pending.count)", valueColor: response.pending.isEmpty ? DesignTokens.settingsText : DesignTokens.warningText),
+                    .init(title: L10n.string("已批准"), value: "\(response.approved.count)", valueColor: DesignTokens.successText),
                 ])
             }
         }
@@ -211,8 +214,8 @@ struct PairingManagementView: View {
             Section {
                 SettingsEmptyStateCard(
                     symbol: "person.badge.key",
-                    title: "暂无消息平台配对记录",
-                    message: "在「消息渠道」接入 Telegram、WhatsApp 或飞书后，陌生用户首次私聊的申请会出现在这里。"
+                    title: L10n.string("暂无消息平台配对记录"),
+                    message: L10n.string("在「消息渠道」接入 Telegram、WhatsApp 或飞书后，陌生用户首次私聊的申请会出现在这里。")
                 )
             }
             .listRowBackground(settingsRowSurface)
@@ -358,10 +361,10 @@ struct PairingManagementView: View {
         case "discord": return "Discord"
         case "slack": return "Slack"
         case "matrix": return "Matrix"
-        case "feishu": return "飞书"
-        case "dingtalk": return "钉钉"
-        case "wecom": return "企业微信"
-        case "email": return "邮件"
+        case "feishu": return L10n.string("飞书")
+        case "dingtalk": return L10n.string("钉钉")
+        case "wecom": return L10n.string("企业微信")
+        case "email": return L10n.string("邮件")
         case "api_server": return "API"
         default: return platform
         }
@@ -370,25 +373,25 @@ struct PairingManagementView: View {
     /// 等待时长人话（服务端 age_minutes 现算值，只做
     /// 量级呈现、不编造精确时刻）
     static func ageText(_ minutes: Double) -> String {
-        if minutes < 1 { return "刚刚申请" }
+        if minutes < 1 { return L10n.string("刚刚申请") }
         if minutes < 60 {
-            return "等待约 \(Int(minutes.rounded())) 分钟"
+            return L10n.format("等待约 %lld 分钟", Int64(minutes.rounded()))
         }
         let hours = minutes / 60
         if hours < 24 {
-            return "等待约 \(Int(hours.rounded())) 小时"
+            return L10n.format("等待约 %lld 小时", Int64(hours.rounded()))
         }
-        return "等待约 \(Int((hours / 24).rounded())) 天"
+        return L10n.format("等待约 %lld 天", Int64((hours / 24).rounded()))
     }
 
     /// 批准时刻呈现：服务端原样字符串——能按 ISO
     /// 解析就格式化，解析不了原样显，缺失显「未记录」
     static func approvedAtText(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "批准时间未记录" }
+        guard let raw, !raw.isEmpty else { return L10n.string("批准时间未记录") }
         if let date = parseISODate(raw) {
-            return "批准于 \(date.formatted(date: .abbreviated, time: .shortened))"
+            return L10n.format("批准于 %@", DisplayDate.dateTime(date))
         }
-        return "批准于 \(raw)"
+        return L10n.format("批准于 %@", raw)
     }
 
     private static func parseISODate(_ raw: String) -> Date? {
@@ -405,7 +408,7 @@ struct PairingManagementView: View {
     // MARK: - 共用件（与设置域叶子页同式）
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title)
+        Text(L10n.string(title))
             .font(.sectionLabel)
             .foregroundStyle(DesignTokens.pageHint)
             .textCase(nil)

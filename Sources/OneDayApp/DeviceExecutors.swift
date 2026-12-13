@@ -247,29 +247,4 @@ final class DeviceToolDispatcher: @unchecked Sendable {
         ))
         return (result, nil)
     }
-
-
-}
-
-/// 统一权限请求口（同步引擎用；按件分发，已决定直
-/// 接回读现态、不发请求——授权铁律：先同步读当前
-/// 状态，只有真未决定才发那一次请求）
-extension DevicePermissions {
-    static func requestAccess(
-        for source: DeviceSourceID
-    ) async -> DevicePermissionState {
-        switch source {
-        case .calendar:
-            let engine = EventKitEngine()
-            return await engine.requestCalendarAccess()
-        case .reminders:
-            let engine = EventKitEngine()
-            return await engine.requestRemindersAccess()
-        case .location:
-            // 定位授权走引擎的过门落法（同步读现
-            // 态、只有未决定才发那一次请求）
-            let engine = LocationEngine()
-            return await engine.requestAccess()
-        }
-    }
 }

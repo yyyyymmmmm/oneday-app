@@ -91,14 +91,25 @@ final class SchemaFoundationAppTests: XCTestCase {
         let threadID = UUID()
         let path = "shared/receipt.txt"
         let payload = Data("first account".utf8)
-        defer { state.disconnect() }
+        let previousScope = ServerStorageScope.shared.activeHash
+        defer {
+            state.disconnect()
+            ServerStorageScope.shared.activate(namespace: previousScope)
+            FileDownloadStore.shared.activateCurrentAccount()
+        }
 
         try await state.connect(config: first, password: "fixture", apiKey: "fixture")
         let owner = try XCTUnwrap(state.chatAccountID)
+        suites.append("oneday.chat." + owner)
         let store = try XCTUnwrap(containers.open(accountID: owner).container)
         store.mainContext.insert(ChatThread(title: "Only Alice"))
         try store.mainContext.save()
         state.sideChats.setDraft("draft A", for: threadID)
+        let picked = ChatModelChoice(model: "picked", providerField: "custom:provider")
+        let other = ChatModelChoice(model: "other", providerField: "custom:provider")
+        let catalog = [ChatModelGroup(title: "Provider", choices: [picked, other])]
+        state.chatModelGroups = catalog
+        state.selectSessionModel(picked, serverSessionID: nil, threadID: threadID)
         state.turnState.noteAutoAttempt(entryID: threadID, at: Date(), jitterUnit: 0)
         state.agentProfileStore.applyName("Profile A", serverUpdatedAt: nil)
         ChatFileStore.shared.seedLocal(path: path, data: payload)
@@ -116,6 +127,9 @@ final class SchemaFoundationAppTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         try await state.connect(config: second, password: "fixture", apiKey: "fixture")
         XCTAssertNotEqual(owner, state.chatAccountID)
+        suites.append("oneday.chat." + (try XCTUnwrap(state.chatAccountID)))
+        state.chatModelGroups = catalog
+        XCTAssertTrue(state.recentChatModels(excluding: other).isEmpty)
         let b = try XCTUnwrap(containers.open(accountID: state.chatAccountID).container)
         XCTAssertTrue(try b.mainContext.fetch(FetchDescriptor<ChatThread>()).isEmpty)
         XCTAssertNil(state.sideChats.draft(for: threadID))
@@ -127,11 +141,16 @@ final class SchemaFoundationAppTests: XCTestCase {
         var otherServer = try XCTUnwrap(ServerConfig(rawInput: "https://another-\(UUID().uuidString).invalid"))
         otherServer.username = first.username
         try await state.connect(config: otherServer, password: "fixture", apiKey: "fixture")
+        suites.append("oneday.chat." + (try XCTUnwrap(state.chatAccountID)))
         let third = try XCTUnwrap(containers.open(accountID: state.chatAccountID).container)
+        state.chatModelGroups = catalog
+        XCTAssertTrue(state.recentChatModels(excluding: other).isEmpty)
         XCTAssertTrue(try third.mainContext.fetch(FetchDescriptor<ChatThread>()).isEmpty)
         XCTAssertNil(state.sideChats.draft(for: threadID))
         try await state.connect(config: first, password: "new fixture", apiKey: "rotated")
         XCTAssertEqual(owner, state.chatAccountID)
+        state.chatModelGroups = catalog
+        XCTAssertEqual(state.recentChatModels(excluding: other), [picked])
         let reopened = try XCTUnwrap(containers.open(accountID: owner).container)
         XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<ChatThread>()).map(\.title), ["Only Alice"])
         XCTAssertEqual(state.sideChats.draft(for: threadID), "draft A")

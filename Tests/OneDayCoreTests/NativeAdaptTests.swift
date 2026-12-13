@@ -7,7 +7,10 @@ final class NativeAdaptTests: XCTestCase {
     func testSplitPortRouting() {
         let config = ServerConfig(rawInput: "http://192.168.31.173:19119")!
         XCTAssertEqual(
-            config.endpoint("/v1/toolsets").port, 18642
+            config.endpoint("/v1/models").port, 18642
+        )
+        XCTAssertEqual(
+            config.endpoint("/api/tools/toolsets").port, 19119
         )
         XCTAssertEqual(
             config.endpoint("/api/feed/units").port, 19119
@@ -24,14 +27,75 @@ final class NativeAdaptTests: XCTestCase {
         XCTAssertEqual(
             gatewaySide.canonicalAddress, config.canonicalAddress
         )
-        for path in ["/api/status", "/api/model/options", "/api/auth/me", "/api/auth/ws-ticket", "/api/sessions/import"] {
+        for path in ["/api/status", "/api/model/options", "/api/auth/me", "/api/auth/ws-ticket", "/api/sessions/import", "/api/tools/toolsets", "/api/tools/toolsets/web"] {
             XCTAssertEqual(gatewaySide.endpoint(path).port, 19119, path)
         }
         let prod = ServerConfig(rawInput: "https://hermes.example.com")!
         XCTAssertEqual(
-            prod.endpoint("/v1/toolsets").absoluteString,
-            "https://hermes.example.com/v1/toolsets"
+            prod.endpoint("/api/tools/toolsets").absoluteString,
+            "https://hermes.example.com/api/tools/toolsets"
         )
+    }
+
+    func testNativeBriefSeparatesOriginalFromAppliedPolishAndOlderText() throws {
+        let json = #"""
+        {"changed":true,"brief":{"raw_text":"# 原文","text":"整理稿","polished":true,
+          "polish_state":"done","updated_at":"2026-12-13T08:30:00Z"}}
+        """#
+        let decoded = try JSONDecoder().decode(NativeFeedBriefSaveResponse.self, from: Data(json.utf8))
+        let doc = try XCTUnwrap(decoded.brief?.bridgeDoc())
+        XCTAssertEqual(doc.rawText, "# 原文")
+        XCTAssertEqual(FeedBriefBoard.effectiveText(doc), "整理稿")
+        XCTAssertEqual(doc.polishState, .done)
+        XCTAssertTrue(doc.polished)
+        XCTAssertTrue(doc.supportsPolish)
+        XCTAssertNotNil(doc.interestUpdatedAt)
+
+        let old = try JSONDecoder().decode(NativeFeedBrief.self, from: Data(#"{"text":"旧订阅"}"#.utf8)).bridgeDoc()
+        XCTAssertEqual(old.rawText, "旧订阅")
+        XCTAssertEqual(old.text, "旧订阅")
+        XCTAssertEqual(old.polishState, .idle)
+        XCTAssertFalse(old.polished)
+        XCTAssertFalse(old.supportsPolish)
+        XCTAssertNil(FeedBriefBoard.polishHint(old))
+
+        let migrated = #"{"text":"旧订阅","raw_text":"旧订阅","polished":false,"polish_state":"idle"}"#
+        let available = try JSONDecoder().decode(NativeFeedBrief.self, from: Data(migrated.utf8)).bridgeDoc()
+        XCTAssertTrue(available.supportsPolish)
+        XCTAssertEqual(available.rawText, old.rawText)
+        XCTAssertEqual(available.polishState, .idle)
+    }
+
+    func testNativeBriefPendingOrFailedKeepsOriginalAndRejectsMissingOriginal() throws {
+        for state in ["pending", "error"] {
+            let input = """
+            {"text":"过期整理稿","raw_text":"原文","polished":false,"polish_state":"\(state)","polish_hint":"暂时无法整理"}
+            """
+            let doc = try JSONDecoder().decode(NativeFeedBrief.self, from: Data(input.utf8)).bridgeDoc()
+            XCTAssertEqual(doc.text, "原文")
+            XCTAssertEqual(doc.rawText, "原文")
+            XCTAssertEqual(doc.polishState.rawValue, state)
+            XCTAssertFalse(doc.polished)
+            if state == "error" { XCTAssertEqual(FeedBriefBoard.polishHint(doc), "暂时无法整理") }
+        }
+        let invalid = #"{"text":"整理稿","polished":true,"polish_state":"done"}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeFeedBrief.self, from: Data(invalid.utf8)))
+    }
+
+    func testNativeFeedImagesTolerateMixedSourceSpellingAndMalformedItems() throws {
+        let input = #"""
+        {"units":[{"id":1,"body_md":"仍可阅读","images":[null,42,{"url":false},{"broken":true},
+         {"url":"https://img.example.com/1.jpg","source_url":"https://example.com/a"},
+         {"url":"https://img.example.com/2.jpg","sourceUrl":"https://example.com/b"},
+         {"url":"https://user:pass@example.com/private.png"},{"url":"https://img.oneday.invalid/path"},
+         {"url":"https://127.0.0.1/1.jpg"},{"url":"https://img.example.com/3?token=private"}]},
+         {"id":2,"images":"invalid"},{"id":3}]}
+        """#
+        let rows = try JSONDecoder().decode(NativeFeedUnitsResponse.self, from: Data(input.utf8)).units
+        XCTAssertEqual(rows.map(\.id), [1, 2, 3])
+        XCTAssertEqual(rows.first?.bridgePost.body, "仍可阅读")
+        XCTAssertEqual(rows.first?.images.map(\.sourceUrl), ["https://example.com/a", "https://example.com/b"])
+        XCTAssertTrue(rows.dropFirst().allSatisfy { $0.images.isEmpty })
     }
 
     func testNativeFeedUnitMapping() throws {

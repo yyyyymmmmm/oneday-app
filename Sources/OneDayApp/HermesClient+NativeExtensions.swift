@@ -652,7 +652,7 @@ struct GitGHAuthStatus: Decodable, Sendable {
 
 extension HermesClient {
 
-    private func nativeEncodedSegment(_ raw: String) -> String {
+    func nativeEncodedSegment(_ raw: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw

@@ -27,16 +27,16 @@ struct LogsView: View {
             SettingsHeroCard(
                 symbol: "doc.text.fill",
                 tint: DesignTokens.secondaryText,
-                title: "日志",
-                subtitle: "服务端运行日志。",
-                statusText: lines.isEmpty ? nil : "共 \(lines.count) 条",
+                title: L10n.string("日志"),
+                subtitle: L10n.string("服务端运行日志。"),
+                statusText: lines.isEmpty ? nil : L10n.format("共 %lld 条", Int64(lines.count)),
                 statusTone: errorCount > 0 ? .warning : .healthy
             )
 
             Section {
                 Picker("级别", selection: $level) {
                     ForEach(levels, id: \.value) { item in
-                        Text(item.label).tag(item.value)
+                        Text(L10n.string(item.label)).tag(item.value)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -55,16 +55,16 @@ struct LogsView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             } else if isLoading && lines.isEmpty {
                 Section {
-                    SettingsInlineLoadingRow(message: "正在读取系统日志…")
+                    SettingsInlineLoadingRow(message: L10n.string("正在读取系统日志…"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
             } else if lines.isEmpty {
                 Section {
                     SettingsEmptyStateCard(
                         symbol: "doc.text.magnifyingglass",
-                        title: "没有匹配的日志行",
-                        message: "可切换上方日志级别或清除搜索关键词后下拉刷新。",
-                        actionTitle: (level.isEmpty && search.isEmpty) ? nil : "重置筛选"
+                        title: L10n.string("没有匹配的日志行"),
+                        message: L10n.string("可切换上方日志级别或清除搜索关键词后下拉刷新。"),
+                        actionTitle: (level.isEmpty && search.isEmpty) ? nil : L10n.string("重置筛选")
                     ) {
                         level = ""
                         search = ""
@@ -106,7 +106,7 @@ struct LogsView: View {
                         .padding(.vertical, 6)
                     }
                 } header: {
-                    SettingsSectionHeader("最新日志（最近 \(lines.count) 条）")
+                    SettingsSectionHeader(L10n.format("最新日志（最近 %lld 条）", Int64(lines.count)))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -173,7 +173,7 @@ struct LogsView: View {
             lines = Array(response.lines.reversed())
             errorMessage = nil
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "日志没读出来，可能是网络或服务暂时没响应"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("日志没读出来，可能是网络或服务暂时没响应")
         }
     }
 }

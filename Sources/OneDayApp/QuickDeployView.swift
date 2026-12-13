@@ -53,10 +53,10 @@ struct QuickDeployLocation: Equatable {
 
         var errorDescription: String? {
             switch self {
-            case .ambiguous: return "未能确认当前 Hermes 档案目录，请检查服务连接与档案信息。"
-            case .outside: return "服务器授权的文件范围未包含当前档案或其工作区。"
-            case .redirected: return "目标目录指向其他位置，已停止写入。请检查工作区与技能目录。"
-            case .changed: return "当前档案或部署目录已改变，请重新检查后再部署。"
+            case .ambiguous: return L10n.string("未能确认当前 Hermes 档案目录，请检查服务连接与档案信息。")
+            case .outside: return L10n.string("服务器授权的文件范围未包含当前档案或其工作区。")
+            case .redirected: return L10n.string("目标目录指向其他位置，已停止写入。请检查工作区与技能目录。")
+            case .changed: return L10n.string("当前档案或部署目录已改变，请重新检查后再部署。")
             }
         }
     }
@@ -407,26 +407,26 @@ final class QuickDeployStore {
             if case .installed(let version, _) = pluginStatus, let target = kit.pluginVersion,
                OneDayPluginSetupStore.compareVersion(version, to: target) >= 0 {
                 // Already installed. No plugin installation request will be sent.
-            } else { parts.append("有天插件") }
+            } else { parts.append(L10n.string("有天插件")) }
         }
         if includeSkills {
             let library = Self.joinPath(workspace, "skills-library")
             let changed = kit.skills.filter {
                 !$0.filesToUpdate(root: installMode == .full || $0.isCore ? root : library, marker: marker).isEmpty
             }
-            if !changed.isEmpty { parts.append("\(changed.count) 个技能") }
+            if !changed.isEmpty { parts.append(L10n.format("%lld 个技能", Int64(changed.count))) }
         }
         if includeTemplates {
             let templates = templateChanges(kit, marker: marker).count
             let settings = configChanges(kit, marker: marker).count
-            if templates > 0 { parts.append("\(templates) 份提示词或模板") }
-            if settings > 0 { parts.append("\(settings) 项设置") }
+            if templates > 0 { parts.append(L10n.format("%lld 份提示词或模板", Int64(templates))) }
+            if settings > 0 { parts.append(L10n.format("%lld 项设置", Int64(settings))) }
         }
         if includeCron {
             let count = selectedJobs.subtracting(probeSnapshot?.existingCronNames ?? []).count
-            if count > 0 { parts.append("\(count) 个定时任务") }
+            if count > 0 { parts.append(L10n.format("%lld 个定时任务", Int64(count))) }
         }
-        return parts.isEmpty ? "" : parts.joined(separator: "、")
+        return parts.isEmpty ? "" : parts.formatted(.list(type: .and).locale(AppLocale.uiLocale))
     }
     private(set) var pluginStatus = HodiePluginAvailability.unknown
     private(set) var pluginEndpointsReady = false
@@ -2259,7 +2259,7 @@ struct QuickDeployView: View {
         .modifier(SettingsDetailTitle())
         .navigationBarBackButtonHidden(store.isDeploying)
         .interactiveDismissDisabled(store.isDeploying)
-        .confirmationDialog(pendingUpgrade == nil ? "确认部署到当前档案？" : "确认更新有天插件？",
+        .confirmationDialog(L10n.string(pendingUpgrade == nil ? "确认部署到当前档案？" : "确认更新有天插件？"),
                             isPresented: $confirmDeploy, titleVisibility: .visible) {
             if let upgrade = pendingUpgrade {
                 Button("确认更新并部署") { startDeployment(upgrade: upgrade) }
@@ -2304,11 +2304,11 @@ struct QuickDeployView: View {
 
     private var selectedItems: String {
         var names: [String] = []
-        if store.includePlugin { names.append("有天插件") }
-        if store.includeSkills { names.append(store.installMode == .core ? "常用技能" : "全部技能") }
-        if store.includeTemplates { names.append("提示词与模板") }
-        if store.includeCron { names.append("\(store.selectedJobs.count) 个定时任务") }
-        return names.joined(separator: "、")
+        if store.includePlugin { names.append(L10n.string("有天插件")) }
+        if store.includeSkills { names.append(L10n.string(store.installMode == .core ? "常用技能" : "全部技能")) }
+        if store.includeTemplates { names.append(L10n.string("提示词与模板")) }
+        if store.includeCron { names.append(L10n.format("%lld 个定时任务", Int64(store.selectedJobs.count))) }
+        return names.formatted(.list(type: .and).locale(AppLocale.uiLocale))
     }
 
     private var directWorkspaceUpdate: Bool {
@@ -2331,15 +2331,15 @@ struct QuickDeployView: View {
 
     private var confirmationMessage: String {
         var lines = [target, selectedItems]
-        if let summary = store.updateSummary, !summary.isEmpty { lines.append("只更新" + summary + "。") }
-        if !store.includeCron { lines.append("不会新增定时任务。") }
+        if let summary = store.updateSummary, !summary.isEmpty { lines.append(L10n.format("只更新%@。", summary)) }
+        if !store.includeCron { lines.append(L10n.string("不会新增定时任务。")) }
         if let upgrade = pendingUpgrade {
-            lines.append("将从 v\(HodieReleaseInstall.Upgrade.previousVersion) 更新至 v\(upgrade.version)，替换插件代码。Hermes 可能重新加载，聊天可能短暂中断。")
-            lines.append("插件目录内的自定义文件有被覆盖的风险。检测到文件修改或扫描警告时将停止更新。")
+            lines.append(L10n.format("将从 v%@ 更新至 v%@，替换插件代码。Hermes 可能重新加载，聊天可能短暂中断。", HodieReleaseInstall.Upgrade.previousVersion, upgrade.version))
+            lines.append(L10n.string("插件目录内的自定义文件有被覆盖的风险。检测到文件修改或扫描警告时将停止更新。"))
         }
-        if store.includeTemplates { lines.append("保留你改过的模板和设置，替换前会单独询问。") }
-        if store.includePlugin { lines.append("有天插件可访问当前档案，并使用已授权的设备功能。") }
-        if store.isCustomPackage { lines.append("本地文件未经官方校验，请确认来源可信。") }
+        if store.includeTemplates { lines.append(L10n.string("保留你改过的模板和设置，替换前会单独询问。")) }
+        if store.includePlugin { lines.append(L10n.string("有天插件可访问当前档案，并使用已授权的设备功能。")) }
+        if store.isCustomPackage { lines.append(L10n.string("本地文件未经官方校验，请确认来源可信。")) }
         return lines.joined(separator: "\n")
     }
 
@@ -2386,20 +2386,20 @@ struct QuickDeployView: View {
     }
 
     private var pluginSummary: String {
-        if store.isProbing && store.targetProfile == nil { return "正在检查…" }
+        if store.isProbing && store.targetProfile == nil { return L10n.string("正在检查…") }
         switch store.pluginStatus {
-        case .absent: return "未安装"
-        case .unknown: return "待检查"
-        case .disabled: return "已安装，未启用"
-        case .unavailable: return "暂时无法确认"
+        case .absent: return L10n.string("未安装")
+        case .unknown: return L10n.string("待检查")
+        case .disabled: return L10n.string("已安装，未启用")
+        case .unavailable: return L10n.string("暂时无法确认")
         case .installed(_, let verified):
             if !store.pluginEndpointsReady {
-                return store.gatewayReady == false ? "已安装 · 网关未加载" : "已启用 · 服务待确认"
+                return L10n.string(store.gatewayReady == false ? "已安装 · 网关未加载" : "已启用 · 服务待确认")
             }
-            if !hasCurrentPlugin { return "有更新" }
-            if store.gatewayReady == false { return "已安装 · 网关未加载" }
-            if store.chatToolsReady == false { return "已启用 · 当前聊天工具未加载" }
-            return verified ? "已启用" : "已启用 · 工具待验证"
+            if !hasCurrentPlugin { return L10n.string("有更新") }
+            if store.gatewayReady == false { return L10n.string("已安装 · 网关未加载") }
+            if store.chatToolsReady == false { return L10n.string("已启用 · 当前聊天工具未加载") }
+            return L10n.string(verified ? "已启用" : "已启用 · 工具待验证")
         }
     }
 
@@ -2429,14 +2429,14 @@ struct QuickDeployView: View {
                             .accessibilityValue(target)
                             .accessibilityIdentifier("hodie.deployment.profile")
                     } else {
-                        Text(appState.config?.host ?? "请先连接服务器").font(.footnote)
+                        Text(appState.config?.host ?? L10n.string("请先连接服务器")).font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
                 }
                 Spacer(minLength: 0)
-                SettingsStatusPill(text: status.title, tone: status.tone)
+                SettingsStatusPill(text: L10n.string(status.title), tone: status.tone)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(status.title)
+                    .accessibilityLabel(L10n.string(status.title))
                     .accessibilityIdentifier("hodie.deployment.status")
             }
             .padding(.vertical, 7)
@@ -2454,7 +2454,7 @@ struct QuickDeployView: View {
                     .accessibilityValue(pluginSummary)
                     .accessibilityIdentifier("hodie.deployment.plugin.status")
                 if let upgrade = store.availableUpgrade {
-                    Text("可从 v\(HodieReleaseInstall.Upgrade.previousVersion) 更新至 v\(upgrade.version)")
+                    Text(L10n.format("可从 v%@ 更新至 v%@", HodieReleaseInstall.Upgrade.previousVersion, upgrade.version))
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                         .accessibilityIdentifier("hodie.deployment.plugin.upgrade")
                 } else if case .installed(let version, _) = store.pluginStatus, store.pluginEndpointsReady {
@@ -2470,13 +2470,13 @@ struct QuickDeployView: View {
                     }
                 }
                 if let summary = store.updateSummary, !summary.isEmpty, !store.hasCompletedRun {
-                    Text("只更新" + summary + "，保留你改过的内容。")
+                    Text(L10n.format("只更新%@，保留你改过的内容。", summary))
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                         .accessibilityIdentifier("hodie.deployment.changes")
                 }
                 if case .installed(let version, _) = store.pluginStatus,
                    let mounted = store.dashboardVersion, mounted != version {
-                    Text("管理服务仍在运行 v\(mounted)，重启 Dashboard 后会加载 v\(version)。无需重新安装插件。")
+                    Text(L10n.format("管理服务仍在运行 v%@，重启 Dashboard 后会加载 v%@。无需重新安装插件。", mounted, version))
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                         .accessibilityIdentifier("hodie.deployment.dashboard.pendingRestart")
                 }
@@ -2497,7 +2497,7 @@ struct QuickDeployView: View {
                     problem("未能确认服务器上的安装情况。请检查连接和当前档案的权限。")
                 } else if let installed = store.installedVersion, let latest = store.package?.versionLabel,
                           installed != latest, !latest.isEmpty {
-                    Text("已安装 \(installed)，本次可部署 \(latest)。")
+                    Text(L10n.format("已安装 %@，本次可部署 %@。", installed, latest))
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                 }
             }
@@ -2507,7 +2507,7 @@ struct QuickDeployView: View {
 
     private func problem(_ message: String) -> some View {
         Label {
-            Text(message).font(.footnote).foregroundStyle(DesignTokens.primaryText)
+            Text(L10n.string(message)).font(.footnote).foregroundStyle(DesignTokens.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning)
@@ -2554,7 +2554,7 @@ struct QuickDeployView: View {
             }
             if let jobs = store.package?.cronPresets, !jobs.isEmpty {
                 expansion("定时任务", symbol: "calendar.badge.clock",
-                          value: store.selectedJobs.isEmpty ? "不新增" : "已选 \(store.selectedJobs.count) 项",
+                          value: store.selectedJobs.isEmpty ? L10n.string("不新增") : L10n.format("已选 %lld 项", Int64(store.selectedJobs.count)),
                           id: "jobs", open: $showJobs)
                 if showJobs {
                     ForEach(jobs) { job in
@@ -2562,7 +2562,7 @@ struct QuickDeployView: View {
                             if enabled { store.selectedJobs.insert(job.id) } else { store.selectedJobs.remove(job.id) }
                         })) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(job.name == "oneday-feed-daily" ? "工作日早报" : job.name)
+                                Text(job.name == "oneday-feed-daily" ? L10n.string("工作日早报") : job.name)
                                 Text(scheduleLabel(job)).font(.caption).foregroundStyle(DesignTokens.secondaryText)
                             }
                             .padding(.vertical, 3)
@@ -2576,7 +2576,7 @@ struct QuickDeployView: View {
             if selectedItems.isEmpty {
                 Text("请至少选择一项。")
             } else {
-                Text("本次部署包括\(selectedItems)。")
+                Text(L10n.format("本次部署包括%@。", selectedItems))
             }
         }
         .tint(DesignTokens.accent)
@@ -2587,7 +2587,8 @@ struct QuickDeployView: View {
     private func scheduleLabel(_ job: QuickDeployCronPreset) -> String {
         let times = ["30 8 * * 1-5": "工作日 08:30", "30 21 * * *": "每日 21:30",
                      "30 23 * * *": "每日 23:30", "30 20 * * 0": "周日 20:30"]
-        return (times[job.schedule] ?? job.schedule) + " · " + (job.timezone ?? "服务器时区")
+        let time = times[job.schedule].map { L10n.string($0) } ?? job.schedule
+        return time + " · " + (job.timezone ?? L10n.string("服务器时区"))
     }
 
     private func expansion(_ title: String, symbol: String, value: String = "", id: String,
@@ -2597,10 +2598,10 @@ struct QuickDeployView: View {
         } label: {
             HStack(spacing: 10) {
                 SettingsRowIcon(symbol: symbol)
-                Text(title).foregroundStyle(DesignTokens.primaryText)
+                Text(L10n.string(title)).foregroundStyle(DesignTokens.primaryText)
                 Spacer(minLength: 4)
                 if !value.isEmpty {
-                    Text(value).font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
+                    Text(L10n.string(value)).font(.subheadline).foregroundStyle(DesignTokens.secondaryText)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -2611,9 +2612,9 @@ struct QuickDeployView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
-        .accessibilityHint(open.wrappedValue ? "轻点收起" : "轻点展开")
+        .accessibilityLabel(L10n.string(title))
+        .accessibilityValue(L10n.string(value))
+        .accessibilityHint(L10n.string(open.wrappedValue ? "轻点收起" : "轻点展开"))
         .accessibilityIdentifier("hodie.deployment." + id)
     }
 
@@ -2622,14 +2623,14 @@ struct QuickDeployView: View {
             expansion("更多选项", symbol: "ellipsis.circle", id: "more", open: $showMore)
             if showMore {
                 if let kit = store.package {
-                    Text((store.isCustomPackage ? "本地文件 · " : "GitHub · ") + kit.versionLabel)
+                    Text(store.isCustomPackage ? L10n.format("本地文件 · %@", kit.versionLabel) : "GitHub · " + kit.versionLabel)
                         .font(.subheadline.weight(.medium))
                         .accessibilityIdentifier("hodie.deployment.release")
                     expansion("文件与校验", symbol: "checkmark.shield", id: "checksum", open: $showPackageDetails)
                     if showPackageDetails {
                         Text(kit.sourceName).font(.footnote).textSelection(.enabled)
-                        Text((store.isCustomPackage ? "本地文件未经官方校验。" : "已核对清单、大小与 SHA-256。") +
-                             " \(kit.archiveData.count.formatted()) 字节")
+                        Text(L10n.string(store.isCustomPackage ? "本地文件未经官方校验。" : "已核对清单、大小与 SHA-256。")
+                             + " " + L10n.format("%@ 字节", kit.archiveData.count.formatted(.number.locale(AppLocale.uiLocale))))
                             .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                         Text(kit.sha256).font(.caption.monospaced()).textSelection(.enabled)
                             .accessibilityIdentifier("hodie.deployment.digest")
@@ -2659,7 +2660,7 @@ struct QuickDeployView: View {
                 if let error = store.loadError ?? store.probeError {
                     Text(FeedbackDiagnosticSnapshot.scrub(error)).font(.footnote).textSelection(.enabled)
                 }
-                Button(store.isCustomPackage ? "切回官方版本" : "检查新版") {
+                Button(L10n.string(store.isCustomPackage ? "切回官方版本" : "检查新版")) {
                     Task { await fetchRelease() }
                 }
                 .disabled(!canReplacePackage)
@@ -2672,7 +2673,7 @@ struct QuickDeployView: View {
     }
 
     private func inventoryRow(_ name: String, _ installed: Int, _ total: Int) -> some View {
-        LabeledContent { Text("\(installed) / \(total)").monospacedDigit() } label: { Text(name) }
+        LabeledContent { Text("\(installed) / \(total)").monospacedDigit() } label: { Text(L10n.string(name)) }
     }
 
     private var canReplacePackage: Bool {
@@ -2694,13 +2695,13 @@ struct QuickDeployView: View {
 
     private func stepTitle(_ step: QuickDeployStepID) -> String {
         switch step {
-        case .prepare: return "确认服务器和档案"
-        case .plugin: return "安装有天插件"
-        case .skills: return "准备技能"
-        case .templates: return "整理提示词与模板"
-        case .cron: return "添加定时任务"
-        case .config: return "应用设置"
-        case .verify: return "核对安装结果"
+        case .prepare: return L10n.string("确认服务器和档案")
+        case .plugin: return L10n.string("安装有天插件")
+        case .skills: return L10n.string("准备技能")
+        case .templates: return L10n.string("整理提示词与模板")
+        case .cron: return L10n.string("添加定时任务")
+        case .config: return L10n.string("应用设置")
+        case .verify: return L10n.string("核对安装结果")
         }
     }
 
@@ -2713,22 +2714,22 @@ struct QuickDeployView: View {
     }
 
     private var summary: String {
-        var counts = ["成功 \(store.succeededCount) 项", "失败 \(store.failedCount) 项"]
-        if pendingCount > 0 { counts.append("待处理 \(pendingCount) 项") }
-        if store.skippedCount > 0 { counts.append("跳过 \(store.skippedCount) 项") }
+        var counts = [L10n.format("成功 %lld 项", Int64(store.succeededCount)), L10n.format("失败 %lld 项", Int64(store.failedCount))]
+        if pendingCount > 0 { counts.append(L10n.format("待处理 %lld 项", Int64(pendingCount))) }
+        if store.skippedCount > 0 { counts.append(L10n.format("跳过 %lld 项", Int64(store.skippedCount))) }
         return counts.joined(separator: " · ")
     }
 
     private var resultTitle: String {
         if store.failedCount > 0 || store.runOutcome == .allFailed {
-            return store.succeededCount > 0 ? "部分项目未成功" : "部署未成功"
+            return L10n.string(store.succeededCount > 0 ? "部分项目未成功" : "部署未成功")
         }
-        if needsCommand { return "还需在服务器上安装" }
-        if !store.pendingChanges.isEmpty { return "已保留你修改过的内容" }
+        if needsCommand { return L10n.string("还需在服务器上安装") }
+        if !store.pendingChanges.isEmpty { return L10n.string("已保留你修改过的内容") }
         if store.includePlugin, case .installed(_, false) = store.pluginStatus {
-            return store.pluginEndpointsReady ? "插件已启用，工具待验证" : "插件已启用，服务待确认"
+            return L10n.string(store.pluginEndpointsReady ? "插件已启用，工具待验证" : "插件已启用，服务待确认")
         }
-        return verifiedRun ? "已核对安装结果" : "仍有项目待核对"
+        return L10n.string(verifiedRun ? "已核对安装结果" : "仍有项目待核对")
     }
 
     private var reportSection: some View {
@@ -2736,7 +2737,7 @@ struct QuickDeployView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if store.isDeploying {
                     HStack {
-                        Text(currentStep.map(stepTitle) ?? "正在处理…").font(.headline)
+                        Text(currentStep.map(stepTitle) ?? L10n.string("正在处理…")).font(.headline)
                         Spacer()
                         Text(store.progressFraction, format: .percent.precision(.fractionLength(0)))
                             .font(.subheadline.monospacedDigit())
@@ -2752,7 +2753,7 @@ struct QuickDeployView: View {
             }
             .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(store.isDeploying ? (currentStep.map(stepTitle) ?? "部署中") : resultTitle)
+            .accessibilityLabel(store.isDeploying ? (currentStep.map(stepTitle) ?? L10n.string("部署中")) : resultTitle)
             .accessibilityValue(summary)
             .accessibilityIdentifier(store.isDeploying ? "hodie.deployment.running" : "hodie.deployment.result")
 
@@ -2812,17 +2813,17 @@ struct QuickDeployView: View {
     }
 
     private var buttonTitle: String {
-        if store.isDeploying { return "正在部署…" }
-        if store.isLoading { return "正在准备…" }
-        if store.isProbing { return "正在检查…" }
-        if store.loadError != nil || store.package == nil { return "重新获取部署包" }
-        if store.invalidDomain { return "检查公网域名" }
-        if needsProbe { return "重新检查服务器" }
-        if !store.pendingChanges.isEmpty { return "查看待确认的内容" }
-        if shouldRecheck { return "重新检查安装状态" }
-        if store.failedCount > 0 { return "重试部署" }
-        if directWorkspaceUpdate { return "更新变更项" }
-        return store.installedVersion == nil ? "部署到当前档案" : "检查并更新"
+        if store.isDeploying { return L10n.string("正在部署…") }
+        if store.isLoading { return L10n.string("正在准备…") }
+        if store.isProbing { return L10n.string("正在检查…") }
+        if store.loadError != nil || store.package == nil { return L10n.string("重新获取部署包") }
+        if store.invalidDomain { return L10n.string("检查公网域名") }
+        if needsProbe { return L10n.string("重新检查服务器") }
+        if !store.pendingChanges.isEmpty { return L10n.string("查看待确认的内容") }
+        if shouldRecheck { return L10n.string("重新检查安装状态") }
+        if store.failedCount > 0 { return L10n.string("重试部署") }
+        if directWorkspaceUpdate { return L10n.string("更新变更项") }
+        return L10n.string(store.installedVersion == nil ? "部署到当前档案" : "检查并更新")
     }
 
     private var actionEnabled: Bool {
@@ -2949,13 +2950,13 @@ struct QuickDeployView: View {
                     }
                 } header: {
                     HStack(spacing: 12) {
-                        Text("共 \(store.logs.count) 条")
+                        Text(L10n.format("共 %lld 条", Int64(store.logs.count)))
                         Spacer()
-                        Text("成功 \(store.succeededCount)")
+                        Text(L10n.format("成功 %lld", Int64(store.succeededCount)))
                             .foregroundStyle(DesignTokens.successText)
-                        Text("跳过 \(store.skippedCount)")
+                        Text(L10n.format("跳过 %lld", Int64(store.skippedCount)))
                         if store.failedCount > 0 {
-                            Text("失败 \(store.failedCount)")
+                            Text(L10n.format("失败 %lld", Int64(store.failedCount)))
                                 .foregroundStyle(DesignTokens.danger)
                         }
                     }
@@ -3066,7 +3067,7 @@ struct QuickDeployView: View {
         switch status {
         case .succeeded(let detail): return detail
         case .skipped(let reason): return reason
-        case .failed: return "失败"
+        case .failed: return L10n.string("失败")
         }
     }
 
@@ -3082,7 +3083,7 @@ struct QuickDeployView: View {
             }
             Button("复制安装命令") {
                 UIPasteboard.general.string = store.manualTerminalCommand
-                toast = .info("已复制安装命令")
+                toast = .info(L10n.string("已复制安装命令"))
             }
             .disabled(store.isBusy || store.manualTerminalCommand.isEmpty)
         } header: {

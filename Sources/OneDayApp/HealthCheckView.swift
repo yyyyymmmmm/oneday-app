@@ -905,12 +905,7 @@ struct HealthCheckView: View {
                         }
                         Text(
                             "共 \(checkpoints.sessions.count) 个会话 · "
-                                + ByteCountFormatter.string(
-                                    fromByteCount: Int64(
-                                        checkpoints.totalBytes
-                                    ),
-                                    countStyle: .file
-                                )
+                                + L10n.fileSize(Int64(checkpoints.totalBytes))
                         )
                         .font(.rowSubtitle)
                         .foregroundStyle(DesignTokens.secondaryText)
@@ -977,10 +972,7 @@ struct HealthCheckView: View {
             }
             Spacer(minLength: OneDayMetrics.spacingS)
             Text(
-                ByteCountFormatter.string(
-                    fromByteCount: Int64(session.bytes),
-                    countStyle: .file
-                )
+                L10n.fileSize(Int64(session.bytes))
             )
             .font(.rowSubtitle)
             .foregroundStyle(DesignTokens.secondaryText)
@@ -1133,7 +1125,7 @@ struct HealthCheckView: View {
             try data.write(to: tmpURL, options: .atomic)
             downloadedBackupURL = tmpURL
             Haptics.success()
-            opsFeedback = "备份包已下载（\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))），可点击上方导出。"
+            opsFeedback = "备份包已下载（\(L10n.fileSize(Int64(data.count)))），可点击上方导出。"
         } catch {
             opsFeedback = "下载失败：\(error.localizedDescription)"
         }

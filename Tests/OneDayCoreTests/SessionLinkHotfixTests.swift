@@ -1,10 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 0.27.0 串话热修的纯判定闸：合并桶识别与解绑
-/// 计划、删除归档闸、种子转录过滤、建会话/import
-/// 请求体形态、当前线程显式解析。网络与服务端行
-/// 为不在此验（生产联调证据在 DESIGN-V4 §54）。
+/// 检查会话标识的合并和隔离规则。在线联调需要独立验证。
 final class SessionLinkHotfixTests: XCTestCase {
 
     // MARK: - 合并桶

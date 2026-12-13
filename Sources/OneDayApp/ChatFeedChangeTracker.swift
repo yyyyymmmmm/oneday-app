@@ -103,6 +103,7 @@ struct ChatFeedEntryBasis {
     var joins = ChatBubbleJoins()
     let feedHeight: CGFloat
     let heightIsProvisional: Bool
+    var flightStamp: String? = nil
 }
 
 // MARK: - 行值缓存（步骤 1）
@@ -131,6 +132,7 @@ final class ChatNativeRowValueCache {
         var highlighted: Bool
         var styleKey: String
         let joins: ChatBubbleJoins
+        let flightStamp: String?
         var feedHeight: CGFloat
         var heightIsProvisional: Bool
 
@@ -144,6 +146,7 @@ final class ChatNativeRowValueCache {
             sources = basis.sources
             highlighted = basis.highlighted
             joins = basis.joins
+            flightStamp = basis.flightStamp
             styleKey = basis.styleKey
             feedHeight = basis.feedHeight
             heightIsProvisional = basis.heightIsProvisional
@@ -161,6 +164,7 @@ final class ChatNativeRowValueCache {
                 && sources == basis.sources
                 && highlighted == basis.highlighted
                 && joins == basis.joins
+                && flightStamp == basis.flightStamp
                 && styleKey == basis.styleKey
         }
 

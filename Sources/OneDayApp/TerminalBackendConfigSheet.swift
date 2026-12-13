@@ -37,7 +37,7 @@ struct TerminalBackendConfigSheet: View {
             List {
                 if normalizedKind.contains("docker") {
                     Section {
-                        LabeledContent("容器镜像") {
+                        LabeledContent("容器映像") {
                             TextField("python:3.12-slim", text: $dockerImage)
                                 .multilineTextAlignment(.trailing)
                                 .font(.metaMonospaced)
@@ -93,7 +93,7 @@ struct TerminalBackendConfigSheet: View {
                     || normalizedKind.contains("daytona")
                     || normalizedKind.contains("vercel") {
                     Section {
-                        LabeledContent("沙箱镜像 / 工作区") {
+                        LabeledContent("沙箱映像 / 工作区") {
                             TextField("默认云沙箱环境", text: $sandboxWorkspace)
                                 .multilineTextAlignment(.trailing)
                                 .font(.metaMonospaced)

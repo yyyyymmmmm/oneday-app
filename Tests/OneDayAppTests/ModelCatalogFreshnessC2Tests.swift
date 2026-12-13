@@ -108,6 +108,31 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         assertCounts(recorder, oneRound)
     }
 
+    func testFirstColdLoadAfterScopeResetSkipsOldRequestAndSharesNewOne() async throws {
+        let recorder = CatalogCallRecorder()
+        let state = makeState(recorder: recorder, delay: 0.25)
+        let oldLoad = Task { await state.refreshModelCatalog() }
+        for _ in 0..<100 where recorder.count("rawConfig") == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(recorder.count("rawConfig"), 1)
+        XCTAssertNotNil(state.modelCatalogLoadTask)
+
+        // 同一服务器切号时 baseString 不变。首个新入口也须拿到新目录。
+        state.resetSessionScope()
+        let firstOpen = Task {
+            await state.refreshModelCatalog()
+            return state.availableModels
+        }
+        await oldLoad.value
+        // 旧轮收尾后又一个入口加入，应复用正在加载的新轮。
+        await state.refreshModelCatalog()
+        let modelsAtFirstOpen = await firstOpen.value
+        XCTAssertEqual(modelsAtFirstOpen, ["m-a", "m-b"])
+        XCTAssertEqual(state.modelCatalogLoadedEpoch, state.modelCatalogEpoch)
+        assertCounts(recorder, ["rawConfig": 2, "modelOptionsRaw": 1])
+    }
+
     /// TTL 内 0 请求；拨过 TTL 后再触发＝第二轮
     func testTTLExpiryFetchesAgain() async {
         let recorder = CatalogCallRecorder()

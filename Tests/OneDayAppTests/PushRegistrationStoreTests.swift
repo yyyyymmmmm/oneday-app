@@ -249,4 +249,49 @@ final class PushRegistrationStoreTests: XCTestCase {
             store.pendingRoute, .session(sessionID: "s1")
         )
     }
+
+    func testColdReplyWaitsForBoundUnlockedAccountAndRejectsStaleTaps() async throws {
+        let previousScope = ServerStorageScope.shared.activeHash
+        let state = AppState(client: CountingCatalogClient(recorder: CatalogCallRecorder()), demoMode: .off)
+        var config = try XCTUnwrap(ServerConfig(rawInput: "https://reply-\(UUID().uuidString).invalid"))
+        var suites: [String] = []
+        defer {
+            state.disconnect()
+            for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+            ServerStorageScope.shared.activate(namespace: previousScope)
+            FileDownloadStore.shared.activateCurrentAccount()
+        }
+
+        config.username = "one"
+        try await state.connect(config: config, password: "fixture", apiKey: "fixture")
+        suites.append("oneday.chat." + (try XCTUnwrap(state.chatAccountID)))
+        let firstScope = ServerStorageScope.shared.activeHash
+        let store = state.pushRegistration
+        let route = PushNotificationRoute.session(sessionID: "reply")
+        store.handleRoute(route, replyScope: firstScope)
+        XCTAssertNil(state.router.pendingChatSessionID)
+        store.bindRoutes(appState: state, isLocked: true)
+        XCTAssertEqual(store.pendingRoute, route)
+        XCTAssertNil(state.router.pendingChatSessionID)
+        store.bindRoutes(appState: state, isLocked: false)
+        XCTAssertNil(store.pendingRoute)
+        XCTAssertEqual(state.router.pendingChatSessionID, "reply")
+        XCTAssertEqual(state.router.mainTabSwitchRequest, .chat)
+        state.router.pendingChatSessionID = nil
+        store.bindRoutes(appState: state, isLocked: false)
+        XCTAssertNil(state.router.pendingChatSessionID)
+
+        config.username = "two"
+        try await state.connect(config: config, password: "fixture", apiKey: "fixture")
+        suites.append("oneday.chat." + (try XCTUnwrap(state.chatAccountID)))
+        XCTAssertNotEqual(firstScope, ServerStorageScope.shared.activeHash)
+        // 系统先交来的旧通知，以及切号完成后才到达的旧回调都不得打开同名会话。
+        store.handleRoute(route, replyScope: firstScope)
+        store.bindRoutes(appState: state, isLocked: false)
+        XCTAssertNil(store.pendingRoute)
+        XCTAssertNil(state.router.pendingChatSessionID)
+        store.handleRoute(route, replyScope: firstScope)
+        XCTAssertNil(store.pendingRoute)
+        XCTAssertNil(state.router.pendingChatSessionID)
+    }
 }

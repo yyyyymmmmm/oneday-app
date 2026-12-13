@@ -35,8 +35,8 @@ struct SecurityGuardrailsView: View {
             SettingsHeroCard(
                 symbol: "shield.checkered",
                 tint: DesignTokens.success,
-                title: "护栏",
-                subtitle: "风险审批和访问边界。",
+                title: L10n.string("护栏"),
+                subtitle: L10n.string("风险审批和访问边界。"),
                 statusText: modeLabel(for: approvalMode),
                 statusTone: approvalMode == "off" ? .warning : .healthy
             )
@@ -54,7 +54,7 @@ struct SecurityGuardrailsView: View {
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.secondaryText)
             } header: {
-                SettingsSectionHeader("Smart 风险审批模式")
+                SettingsSectionHeader(L10n.string("Smart 风险审批模式"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -135,7 +135,7 @@ struct SecurityGuardrailsView: View {
                     }
                 }
             } header: {
-                SettingsSectionHeader("命令黑名单（Deny Glob）")
+                SettingsSectionHeader(L10n.string("命令黑名单（Deny Glob）"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -157,7 +157,7 @@ struct SecurityGuardrailsView: View {
 
                 if websitePolicy != "allow_all" {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(websitePolicy == "allowlist" ? "允许访问的域名（逗号分隔）" : "禁止访问的域名（逗号分隔）")
+                        Text(L10n.string(websitePolicy == "allowlist" ? "允许访问的域名（逗号分隔）" : "禁止访问的域名（逗号分隔）"))
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                         TextField("例如：github.com,docs.python.org", text: $websiteDomainsText)
@@ -169,7 +169,7 @@ struct SecurityGuardrailsView: View {
                 }
 
             } header: {
-                SettingsSectionHeader("网站访问策略")
+                SettingsSectionHeader(L10n.string("网站访问策略"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -191,7 +191,7 @@ struct SecurityGuardrailsView: View {
                 .tint(DesignTokens.accent)
                 .frame(minHeight: OneDayMetrics.settingsRowHeight)
             } header: {
-                SettingsSectionHeader("依赖安全")
+                SettingsSectionHeader(L10n.string("依赖安全"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -210,7 +210,7 @@ struct SecurityGuardrailsView: View {
         .modifier(SettingsDetailTitle())
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "正在保存…" : "保存") { Task { await saveGuardrails() } }
+                Button(L10n.string(isSaving ? "正在保存…" : "保存")) { Task { await saveGuardrails() } }
                     .disabled(isSaving || isLoading)
             }
         }
@@ -219,21 +219,21 @@ struct SecurityGuardrailsView: View {
 
     private func modeLabel(for mode: String) -> String {
         switch mode {
-        case "manual": return "严格手动"
-        case "smart": return "智能分级"
-        case "off": return "自动放行"
-        default: return "智能分级"
+        case "manual": return L10n.string("严格手动")
+        case "smart": return L10n.string("智能分级")
+        case "off": return L10n.string("自动放行")
+        default: return L10n.string("智能分级")
         }
     }
 
     private var modeDescription: String {
         switch approvalMode {
         case "manual":
-            return "所有写入、终端命令和外部调用都需要人工确认，适合高敏感生产环境。"
+            return L10n.string("所有写入、终端命令和外部调用都需要人工确认，适合高敏感生产环境。")
         case "smart":
-            return "只读检索与低风险动作自动放行，删除、外发、提权与命中黑名单的操作触发确认。"
+            return L10n.string("只读检索与低风险动作自动放行，删除、外发、提权与命中黑名单的操作触发确认。")
         default:
-            return "除明确写入下方命令黑名单的规则外全部自动放行（YOLO 模式），请谨慎开启。"
+            return L10n.string("除明确写入下方命令黑名单的规则外全部自动放行（YOLO 模式），请谨慎开启。")
         }
     }
 
@@ -297,7 +297,7 @@ struct SecurityGuardrailsView: View {
             isError = false
             Haptics.success()
         } catch {
-            statusMessage = (error as? HermesError)?.userMessage ?? "保存失败：\(error.localizedDescription)"
+            statusMessage = (error as? HermesError)?.userMessage ?? L10n.format("保存失败：%@", error.localizedDescription)
             isError = true
             Haptics.error()
         }

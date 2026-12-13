@@ -3,7 +3,7 @@ import OneDayCore
 import OSLog
 import SwiftUI
 
-/// 设置 sheet 使用原生导航栈和分组列表。首页按智能体、应用偏好、连接与扩展、
+/// 设置 sheet 使用原生导航栈和分组列表。首页按用量、应用偏好、连接与扩展、智能体、
 /// 服务与安全、支持划分；搜索与深链共享 SettingsRoute。
 struct SettingsView: View {
     @Environment(\.settingsRowSurface) private var settingsRowSurface
@@ -82,9 +82,9 @@ struct SettingsView: View {
                     searchSection
                 } else {
                     overviewSection
+                    preferencesSection
                     connectionsSection
                     agentCapabilitiesSection
-                    preferencesSection
                     advancedAndSupportSection
                     versionFooter
                 }
@@ -423,7 +423,7 @@ struct SettingsView: View {
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
-    // MARK: - 4. 服务 + 更多
+    // MARK: - 服务与安全、支持
 
     private var advancedAndSupportSection: some View {
         Group {
@@ -459,7 +459,6 @@ struct SettingsView: View {
         let title: String
         let symbol: String
         let route: SettingsRoute
-        var value: String? = nil
         var id: SettingsRoute { route }
     }
 
@@ -467,8 +466,6 @@ struct SettingsView: View {
         switch group {
         case .diagnostics:
             [
-                .init(title: L10n.string("连接"), symbol: "antenna.radiowaves.left.and.right", route: .connectionSelfCheck, value: lastSelfCheckWord ?? L10n.string("未检")),
-                .init(title: L10n.string("体检"), symbol: "stethoscope", route: .healthCheck, value: lastHealthWord ?? L10n.string("未检")),
                 .init(title: L10n.string("日志"), symbol: "doc.text", route: .logs),
                 .init(title: L10n.string("诊断"), symbol: "doc.text.magnifyingglass", route: .chatDiagnostics)
             ]
@@ -476,7 +473,6 @@ struct SettingsView: View {
             [
                 .init(title: L10n.string("工具集"), symbol: "wrench.and.screwdriver", route: .agent(.toolsets)),
                 .init(title: L10n.string("定时任务"), symbol: "clock.arrow.2.circlepath", route: .agent(.cron)),
-                .init(title: L10n.string("主会话"), symbol: "link", route: .mainSession),
                 .init(title: L10n.string("Hermes 插件"), symbol: "puzzlepiece.extension", route: .agent(.plugins)),
                 .init(title: L10n.string("导入"), symbol: "square.and.arrow.down.on.square", route: .externalSessionImport)
             ]
@@ -491,11 +487,7 @@ struct SettingsView: View {
             [
                 .init(title: L10n.string("终端"), symbol: "terminal", route: .agent(.hostPTY)),
                 .init(title: L10n.string("多智能体"), symbol: "person.3.sequence", route: .agent(.botRoster)),
-                .init(title: L10n.string("委派"), symbol: "arrow.triangle.branch", route: .agent(.delegation)),
-                .init(title: L10n.string("本地模型"), symbol: "cpu", route: .agent(.localModels)),
-                .init(title: "Git", symbol: "arrow.triangle.pull", route: .agent(.gitWorkbench)),
-                .init(title: L10n.string("工作区"), symbol: "folder", route: .agent(.workspaceFiles)),
-                .init(title: L10n.string("实时桌面"), symbol: "display", route: .agent(.nativeDisplayEvents))
+                .init(title: L10n.string("委派"), symbol: "arrow.triangle.branch", route: .agent(.delegation))
             ]
         }
     }
@@ -519,7 +511,6 @@ struct SettingsView: View {
                         settingsNavRow(
                             icon: item.symbol,
                             title: L10n.string(item.title),
-                            value: item.value,
                             route: item.route
                         )
                     }
@@ -547,7 +538,6 @@ struct SettingsView: View {
                     settingsNavRow(
                         icon: item.symbol,
                         title: L10n.string(item.title),
-                        value: item.value,
                         route: item.route
                     )
                 }
@@ -562,33 +552,6 @@ struct SettingsView: View {
     /// 兼容路由：运维与诊断（由搜索或旧深链进入时与开发者选项保持一致）
     private var advancedDiagnosticsView: some View {
         agentWorkspaceView
-    }
-
-    @State private var healthSummaryStore = HealthSummaryStore.shared
-    @State private var pairingSummaryStore = PairingSummaryStore.shared
-    @State private var selfCheckSummaryStore = SelfCheckSummaryStore.shared
-
-    private var pendingPairingCount: Int {
-        pairingSummaryStore.pendingCount(
-            for: appState.config?.baseString
-        ) ?? 0
-    }
-
-    private var lastHealthWord: String? {
-        healthSummaryStore
-            .summary(for: appState.config?.baseString)?
-            .overall.word
-    }
-
-    private var lastSelfCheckWord: String? {
-        selfCheckSummaryStore
-            .summary(for: appState.config?.baseString)?
-            .word
-    }
-
-    private var voiceAvailabilityWord: String? {
-        let availability = SpeechPlayer.shared.availability
-        return availability == .unknown ? nil : availability.word
     }
 
     // MARK: - 搜索（§164）
@@ -609,7 +572,7 @@ struct SettingsView: View {
                         .font(.system(size: FrameworkIcon.tabGlyphSize))
                         .foregroundStyle(DesignTokens.secondaryText)
                         .accessibilityHidden(true)
-                    Text("没有找到「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」")
+                    Text(L10n.format("没有找到「%@」", searchText.trimmingCharacters(in: .whitespacesAndNewlines)))
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
                         .multilineTextAlignment(.center)
@@ -779,42 +742,6 @@ struct SettingsView: View {
         case "customEndpoints": return "point.3.connected.trianglepath.dotted"
         case "plugins": return "shippingbox"
         default: return "gearshape"
-        }
-    }
-
-    /// 目录驱动导航行：图标/题自条目、去向自 route
-    /// 映射。有栈内路由的走 navRow；无路由的是动作行
-    /// （全部对话＝根级全屏页、工作区三件＝sheet 呈
-    /// 现，route 恒 nil）——渲动作 Button 行，点按走
-    /// activate 与搜索点达同一分发。动作行行貌与
-    /// navRow 同构（图标＋标题、行高与分隔口径同），
-    /// chevron 显式补（普通 Button 在 List 里没有系
-    /// 统自带的揭示箭头，与 searchRow 同式）
-    @ViewBuilder
-    private func catalogNavRow(_ entry: SettingsCatalogEntry) -> some View {
-        if route(for: entry.destination) == nil {
-            Button {
-                Haptics.impact(.soft)
-                activate(entry)
-            } label: {
-                HStack(spacing: OneDayMetrics.spacingSM) {
-                    rowIcon(iconName(for: entry))
-                    Text(L10n.string(entry.title))
-                        .font(.rowTitleL)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer(minLength: OneDayMetrics.spacingS)
-                    DisclosureChevron(font: .system(size: FrameworkIcon.composerGlyphSize))
-                }
-                .frame(minHeight: OneDayMetrics.settingsRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.settingsRow)
-            .settingsSeparatorToIconEdge()
-        } else if let route = route(for: entry.destination) {
-            navRow(
-                icon: iconName(for: entry), title: L10n.string(entry.title),
-                route: route
-            )
         }
     }
 
@@ -2060,36 +1987,22 @@ struct SettingsPrimaryCapsuleButton: View {
     var isDisabled: Bool = false
     let action: () -> Void
 
-    private var effectiveDisabled: Bool { isLoading || isDisabled }
-
     var body: some View {
         Button {
             Haptics.impact(.soft)
             action()
         } label: {
-            HStack(spacing: 8) {
-                if isLoading {
-                    ProgressView()
-                        .tint(DesignTokens.onAccent)
-                        .controlSize(.small)
-                } else if let symbol {
+            HStack(spacing: OneDayMetrics.spacingS) {
+                if !isLoading, let symbol {
                     Image(systemName: SettingsRowIcon.outlineSymbol(for: symbol))
                         .font(DesignTokens.calloutText.weight(.medium))
+                        .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.body.weight(.semibold))
             }
-            .foregroundStyle(DesignTokens.onAccent)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background(
-                effectiveDisabled ? DesignTokens.tertiaryText.opacity(0.55) : DesignTokens.accent,
-                in: Capsule()
-            )
-            .animation(.snappy(duration: 0.2), value: effectiveDisabled)
         }
-        .buttonStyle(.odPressable)
-        .disabled(effectiveDisabled)
+        .primaryAction(isLoading: isLoading, compact: true)
+        .disabled(isDisabled)
     }
 }
 
@@ -2148,6 +2061,6 @@ struct SettingsInlineBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(tone.pillBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(tone.pillBackground, in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard, style: .continuous))
     }
 }

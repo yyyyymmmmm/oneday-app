@@ -22,6 +22,54 @@ final class DrawerSearchPolicyTests: XCTestCase {
         XCTAssertEqual(DrawerSearchPolicy.normalizedQuery(""), "")
     }
 
+    func testShortQueryOnlyFiltersLocalRows() throws {
+        let owner = UUID()
+        XCTAssertTrue(DrawerSearchPolicy.isSearching(query: " 云 "))
+        for query in ["", "  ", " 云 ", "🇨🇳"] {
+            XCTAssertNil(DrawerFullTextSearch(query: query, owner: owner))
+        }
+        let search = try XCTUnwrap(DrawerFullTextSearch(query: " 云端 ", owner: owner))
+        XCTAssertEqual(search.query, "云端")
+        guard case .loading = search.phase else { return XCTFail("等待请求时不应显示空结果") }
+    }
+
+    func testFailedSearchIsDistinctFromEmptyResultsAndCanRetry() throws {
+        let owner = UUID()
+        var search = try XCTUnwrap(DrawerFullTextSearch(query: "聊天", owner: owner))
+        let firstID = search.id
+        search.finish(.failure(URLError(.notConnectedToInternet)), requestID: firstID)
+        guard case .failed = search.phase else { return XCTFail("请求失败应允许重试") }
+
+        search = try XCTUnwrap(DrawerFullTextSearch(query: "聊天", owner: owner))
+        search.finish(.failure(URLError(.timedOut)), requestID: firstID)
+        guard case .loading = search.phase else { return XCTFail("重试被旧错误覆盖") }
+        let retryID = search.id
+        search.finish(.success([]), requestID: retryID)
+        guard case .results(let hits) = search.phase else { return XCTFail("成功返回空结果") }
+        XCTAssertTrue(hits.isEmpty)
+    }
+
+    func testSearchDropsOldHitsOnQueryOrAccountChange() throws {
+        let owner = UUID()
+        var search = try XCTUnwrap(DrawerFullTextSearch(query: "历史", owner: owner))
+        let oldID = search.id
+        let oldHits = [SessionSearchHit(sessionID: "old")]
+        search.finish(.success(oldHits), requestID: oldID)
+        XCTAssertTrue(search.matches(query: "  历史 ", owner: owner))
+        XCTAssertFalse(search.matches(query: "计划", owner: owner))
+        XCTAssertFalse(search.matches(query: "历史", owner: UUID()))
+
+        search = try XCTUnwrap(DrawerFullTextSearch(query: "计划", owner: owner))
+        guard case .loading = search.phase else { return XCTFail("改词后仍有旧结果") }
+        search = try XCTUnwrap(DrawerFullTextSearch(query: "历史", owner: owner))
+        search.finish(.success(oldHits), requestID: oldID)
+        guard case .loading = search.phase else { return XCTFail("同词旧请求覆盖新请求") }
+        let currentID = search.id
+        search.finish(.success([SessionSearchHit(sessionID: "new")]), requestID: currentID)
+        guard case .results(let hits) = search.phase else { return XCTFail("新请求结果被丢弃") }
+        XCTAssertEqual(hits.map(\.sessionID), ["new"])
+    }
+
     // 复位沿：只开→关触发；关→开、同态保持不触发
     func testShouldResetQueryOnlyOnDismissEdge() {
         XCTAssertTrue(DrawerSearchPolicy.shouldResetQuery(

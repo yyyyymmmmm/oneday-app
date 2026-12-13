@@ -60,7 +60,7 @@ enum ExternalSessionParser {
                 return [
                     ParsedExternalThread(
                         id: UUID().uuidString,
-                        title: "导入的 JSONL 会话",
+                        title: L10n.string("导入的 JSONL 会话"),
                         sourceLabel: "Codex / JSONL",
                         messages: jsonlMessages
                     )
@@ -73,8 +73,8 @@ enum ExternalSessionParser {
                 return [
                     ParsedExternalThread(
                         id: UUID().uuidString,
-                        title: "导入的文本记录",
-                        sourceLabel: hint == .markdown ? "Markdown" : "纯文本",
+                        title: L10n.string("导入的文本记录"),
+                        sourceLabel: hint == .markdown ? "Markdown" : L10n.string("纯文本"),
                         messages: [.init(role: "user", content: trimmed)]
                     )
                 ]
@@ -86,7 +86,7 @@ enum ExternalSessionParser {
     private static func parseConversationObject(_ dict: [String: Any], index: Int) -> ParsedExternalThread? {
         let title = (dict["name"] as? String)
             ?? (dict["title"] as? String)
-            ?? "外部会话 #\(index + 1)"
+            ?? L10n.format("外部会话 #%lld", Int64(index + 1))
 
         // Claude.ai format: chat_messages[{sender, text}]
         if let chatMessages = dict["chat_messages"] as? [[String: Any]] {
@@ -177,16 +177,18 @@ struct ExternalSessionImportView: View {
             SettingsHeroCard(
                 symbol: "square.and.arrow.down.on.square.fill",
                 tint: DesignTokens.systemPurple,
-                title: "导入",
-                subtitle: "导入其他产品的历史对话。",
-                statusText: parsedThreads.isEmpty ? "支持 JSON / JSONL / MD" : "已解析 \(parsedThreads.count) 条",
+                title: L10n.string("导入"),
+                subtitle: L10n.string("导入其他产品的历史对话。"),
+                statusText: parsedThreads.isEmpty
+                    ? L10n.string("支持 JSON / JSONL / MD")
+                    : L10n.format("已解析 %lld 条", Int64(parsedThreads.count)),
                 statusTone: parsedThreads.isEmpty ? .neutral : .healthy
             )
 
             Section {
                 Picker("来源格式", selection: $source) {
                     ForEach(ExternalImportSource.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                        Text(L10n.string(item.rawValue)).tag(item)
                     }
                 }
                 Button {
@@ -208,7 +210,7 @@ struct ExternalSessionImportView: View {
                 }
                 .buttonStyle(.odPressable)
             } header: {
-                SettingsSectionHeader("文件导入")
+                SettingsSectionHeader(L10n.string("文件导入"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -248,7 +250,10 @@ struct ExternalSessionImportView: View {
                                         .font(.rowTitleL)
                                         .foregroundStyle(DesignTokens.primaryText)
                                         .lineLimit(1)
-                                    Text("\(thread.sourceLabel) · \(thread.messages.count) 条消息")
+                                    Text(L10n.format(
+                                        "%@ · %@ 条消息", thread.sourceLabel,
+                                        thread.messages.count.formatted(.number.locale(AppLocale.uiLocale))
+                                    ))
                                         .font(.caption)
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
@@ -264,7 +269,10 @@ struct ExternalSessionImportView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Text("导入选中的 \(selectedIDs.count) 条会话到 有天")
+                            Text(L10n.format(
+                                "导入选中的 %@ 条会话到 有天",
+                                selectedIDs.count.formatted(.number.locale(AppLocale.uiLocale))
+                            ))
                                 .font(.rowTitleL.weight(.semibold))
                                 .foregroundStyle(DesignTokens.onAccent)
                             Spacer()
@@ -274,7 +282,7 @@ struct ExternalSessionImportView: View {
                     .disabled(selectedIDs.isEmpty)
                     .listRowBackground(DesignTokens.cardSurface)
                 } header: {
-                    SettingsSectionHeader("待导入会话预览（\(parsedThreads.count)）")
+                    SettingsSectionHeader(L10n.format("待导入会话预览（%lld）", Int64(parsedThreads.count)))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)

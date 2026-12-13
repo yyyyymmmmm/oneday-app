@@ -523,11 +523,11 @@ struct CountingKanbanLearningClient: HermesClientProtocol {
     func pairingClearPending(config: ServerConfig) async throws -> PairingClearPendingReceipt {
         throw HermesError.unreachable("离线桩")
     }
-    func toolsets(config: ServerConfig, apiKey: String) async throws -> ToolsetsListResponse {
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse {
         throw HermesError.unreachable("离线桩")
     }
 
-    func setToolsetEnabled(config: ServerConfig, apiKey: String, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
+    func setToolsetEnabled(config: ServerConfig, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
         throw HermesError.unreachable("离线桩")
     }
 

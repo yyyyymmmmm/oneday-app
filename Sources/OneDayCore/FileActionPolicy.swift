@@ -41,16 +41,16 @@ public enum FileItemAction: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .preview: return "预览"
-        case .copyText: return "复制文字"
-        case .exportPDF: return "导出 PDF"
-        case .share: return "分享"
-        case .download: return "下载到本地"
-        case .delete: return "删除"
-        case .pin: return "置顶"
-        case .unpin: return "取消置顶"
-        case .rename: return "重命名"
-        case .openInFiles: return "在资源库中打开"
+        case .preview: return L10n.string("预览")
+        case .copyText: return L10n.string("复制文字")
+        case .exportPDF: return L10n.string("导出 PDF")
+        case .share: return L10n.string("分享")
+        case .download: return L10n.string("下载到本地")
+        case .delete: return L10n.string("删除")
+        case .pin: return L10n.string("置顶")
+        case .unpin: return L10n.string("取消置顶")
+        case .rename: return L10n.string("重命名")
+        case .openInFiles: return L10n.string("在资源库中打开")
         }
     }
 
@@ -79,9 +79,9 @@ public enum FileFailureAction: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .retry: return "重试"
-        case .download: return "下载到本地"
-        case .dismiss: return "知道了"
+        case .retry: return L10n.string("重试")
+        case .download: return L10n.string("下载到本地")
+        case .dismiss: return L10n.string("知道了")
         }
     }
 
@@ -109,9 +109,9 @@ public enum FileLandingAction: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .preview: return "预览"
-        case .play: return "播放"
-        case .saveToFiles: return "保存到文件"
+        case .preview: return L10n.string("预览")
+        case .play: return L10n.string("播放")
+        case .saveToFiles: return L10n.string("保存到文件")
         }
     }
 

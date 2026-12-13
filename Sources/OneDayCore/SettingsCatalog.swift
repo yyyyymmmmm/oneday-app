@@ -694,20 +694,28 @@ public enum SettingsCatalog {
     /// 页、枢纽页「智能体配置」以副行含「记忆」随后），
     /// 同层内按清单序（清单序即 IA 序）；空查询返回
     /// 全部条目
-    public static func search(_ query: String) -> [SettingsCatalogEntry] {
-        let needle = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    public static func search(
+        _ query: String, locale: Locale = AppLocale.uiLocale
+    ) -> [SettingsCatalogEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return entries }
-        let titleHits = entries.filter {
-            $0.title.lowercased().contains(needle)
+
+        func contains(_ value: String) -> Bool {
+            value.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil
         }
-        let otherHits = entries.filter { entry in
-            !entry.title.lowercased().contains(needle)
-                && (entry.summary.lowercased().contains(needle)
-                    || entry.keywords.contains {
-                        $0.lowercased().contains(needle)
-                    })
+
+        func matches(_ key: String) -> Bool {
+            contains(key) || contains(L10n.string(key, locale: locale))
+        }
+
+        var titleHits: [SettingsCatalogEntry] = []
+        var otherHits: [SettingsCatalogEntry] = []
+        for entry in entries {
+            if matches(entry.title) {
+                titleHits.append(entry)
+            } else if matches(entry.summary) || entry.keywords.contains(where: contains) {
+                otherHits.append(entry)
+            }
         }
         return titleHits + otherHits
     }

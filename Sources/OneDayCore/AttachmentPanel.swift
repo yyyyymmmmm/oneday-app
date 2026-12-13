@@ -58,21 +58,21 @@ public enum AttachmentPanel {
     /// 不出声（P-18 有声口径管的是有事才报）
     public static func oversizedPhotosNotice(count: Int) -> String? {
         guard count > 0 else { return nil }
-        return "有 \(count) 张图片超过 20MB，未加入待发列表。"
+        return L10n.format("有 %lld 张图片超过 20MB，未加入待发列表。", count)
     }
 
     /// 读取失败汇总文案：取图失败（iCloud 未下载等）
     /// 不许静默吞（P-18 所有出口有声）
     public static func failedPhotosNotice(count: Int) -> String? {
         guard count > 0 else { return nil }
-        return "有 \(count) 张图片读取失败，未加入待发列表。"
+        return L10n.format("有 %lld 张图片读取失败，未加入待发列表。", count)
     }
 
     /// 相机单张超限文案：相机路与相册路同走
     /// maxPhotoBytes 一闸（相机图此前无闸、原图直
     /// 入待发列表），超限明示不静默吞
     public static var cameraOversizedNotice: String {
-        "这张照片超过 20MB，未加入待发列表。"
+        L10n.string("这张照片超过 20MB，未加入待发列表。")
     }
 
     // MARK: - 附件件数上限（对齐 HQ）
@@ -96,9 +96,7 @@ public enum AttachmentPanel {
     /// 件数超限汇总文案：0 件不出声
     public static func overLimitNotice(rejectedCount: Int) -> String? {
         guard rejectedCount > 0 else { return nil }
-        return "一次最多带 \(maxAttachments) 个附件，"
-            + "有 \(rejectedCount) 个没加入待发列表，"
-            + "先发掉或移除一些再加。"
+        return L10n.format("一次最多带 %lld 个附件，有 %lld 个没加入待发列表，先发掉或移除一些再加。", maxAttachments, rejectedCount)
     }
 
     // MARK: - 照片条多选（§152 修订二）
@@ -133,9 +131,14 @@ public enum AttachmentPanel {
     /// 任何照片回 nil（确认按钮不呈现、动作不可用
     /// 同源）；有选时逐字点数，文案随 §461 目标图
     /// 作「添加 N 个附件」
-    public static func addSelectedTitle(count: Int) -> String? {
+    public static func addSelectedTitle(
+        count: Int, locale: Locale = AppLocale.uiLocale
+    ) -> String? {
         guard count > 0 else { return nil }
-        return "添加 \(count) 个附件"
+        if count == 1 {
+            return L10n.string("添加 1 个附件", locale: locale)
+        }
+        return L10n.format("添加 %lld 个附件", locale: locale, count)
     }
 
     // MARK: - 视频接入命名
@@ -147,7 +150,7 @@ public enum AttachmentPanel {
         let cleaned = (preferredExtension ?? "")
             .lowercased()
             .filter { $0.isLetter || $0.isNumber }
-        return "视频.\(cleaned.isEmpty ? "mov" : cleaned)"
+        return L10n.format("视频.%@", cleaned.isEmpty ? "mov" : cleaned)
     }
 
     // MARK: - 面板尺寸
@@ -157,20 +160,17 @@ public enum AttachmentPanel {
         public static let sectionSpacing: CGFloat = 16
         public static let titleRowHeight: CGFloat = 44
         public static let photoSpacing: CGFloat = 8
-        public static let cellSize: CGFloat = 104
-        public static let actionHeight: CGFloat = 80
+        public static let cellSize: CGFloat = 80
+        public static let actionRowHeight: CGFloat = 50
+        public static let actionDividerHeight: CGFloat = 1
         public static let confirmButtonHeight: CGFloat = 56
     }
 
     /// 标准字阶的贴合高度。宿主另计底部安全区。
-    public static func fittedSheetHeight(
-        showsLibrary: Bool,
-        hasSelection: Bool
-    ) -> CGFloat {
-        let base = 2 * Layout.verticalInset + Layout.actionHeight
-        guard showsLibrary else { return base }
-        let library = Layout.titleRowHeight + Layout.photoSpacing + Layout.cellSize
+    public static func fittedSheetHeight(hasSelection: Bool) -> CGFloat {
+        let photos = Layout.titleRowHeight + Layout.photoSpacing + Layout.cellSize
+        let actions = 2 * Layout.actionRowHeight + Layout.actionDividerHeight
         let confirmation = hasSelection ? Layout.sectionSpacing + Layout.confirmButtonHeight : 0
-        return base + Layout.sectionSpacing + library + confirmation
+        return 2 * Layout.verticalInset + photos + Layout.sectionSpacing + actions + confirmation
     }
 }

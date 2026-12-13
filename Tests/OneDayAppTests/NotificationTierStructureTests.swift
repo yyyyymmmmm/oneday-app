@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import OneDayApp
 import OneDayCore
@@ -10,6 +12,105 @@ import OneDayCore
 /// 好口逐字同键、目录/路由/工程三处接线、ChatView
 /// 三沿挂钩、桥店提醒消费点）
 final class NotificationTierStructureTests: XCTestCase {
+
+    @MainActor
+    func testForegroundPreviewFitsBelowTheStatusBar() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ReplyNotificationPreferences.setMode(.always, defaults: defaults)
+        let state = AppState()
+        state.router.replyNotifications.notifyIfNeeded(
+            threadID: UUID(), title: "下周的旅行计划和需要提前预订的博物馆、车票与酒店", sessionID: "travel", runID: "answer",
+            finalText: "Private reply", appIsActive: true, defaults: defaults
+        )
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        var frame = CGRect.zero
+        let page = Color(uiColor: .systemBackground).ignoresSafeArea()
+            .overlay(alignment: .top) {
+                ReplyPreviewOverlay(chatSelected: false)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            }
+            .environment(state)
+            .defaultAppStorage(defaults)
+            .environment(\.scenePhase, .active)
+        window.rootViewController = UIHostingController(rootView: page)
+        window.isHidden = false
+        for _ in 0..<50 where frame.height == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(frame.height, 40)
+        XCTAssertGreaterThanOrEqual(frame.minY, window.safeAreaInsets.top)
+        XCTAssertLessThanOrEqual(frame.maxX, window.bounds.maxX)
+        let shot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let screenshot = XCTAttachment(image: shot)
+        screenshot.name = "reply-preview"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testReplyPreviewTracksVisibleWindowsAndRespectsNotificationMode() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifier = ReplyCompletedNotifier()
+        let thread = UUID(), viewerA = UUID(), viewerB = UUID()
+        func complete(_ run: String) {
+            notifier.notifyIfNeeded(
+                threadID: thread, title: "Project", sessionID: "s", runID: run,
+                finalText: "Private reply", appIsActive: true, defaults: defaults
+            )
+        }
+        for mode in [ReplyNotificationMode.backgroundOnly, .never] {
+            ReplyNotificationPreferences.setMode(mode, defaults: defaults)
+            complete(mode.rawValue)
+            XCTAssertNil(notifier.preview)
+        }
+        ReplyNotificationPreferences.setMode(.always, defaults: defaults)
+        notifier.view(thread, in: viewerA)
+        notifier.view(thread, in: viewerB)
+        notifier.view(nil, in: viewerA)
+        complete("still visible")
+        XCTAssertNil(notifier.preview)
+        notifier.view(nil, in: viewerB)
+        complete("hidden")
+        let preview = try XCTUnwrap(notifier.preview)
+        XCTAssertEqual(preview.threadID, thread)
+        XCTAssertTrue(preview.message.contains("Project"))
+        XCTAssertFalse(preview.message.contains("Private reply"))
+        notifier.view(thread, in: viewerA)
+        XCTAssertNil(notifier.preview)
+        notifier.view(nil, in: viewerA)
+        complete("hidden")
+        XCTAssertNil(notifier.preview)
+    }
+
+    @MainActor
+    func testReplyPreviewIsSessionScopedAndDroppedOnAccountChange() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ReplyNotificationPreferences.setMode(.always, defaults: defaults)
+        let router = AppRouter()
+        let notifier = router.replyNotifications
+        for session in ["first", "second"] {
+            notifier.notifyIfNeeded(
+                threadID: UUID(), title: "name@example.com", sessionID: session, runID: "same",
+                finalText: "reply", appIsActive: true, defaults: defaults
+            )
+            let preview = try XCTUnwrap(notifier.preview)
+            XCTAssertEqual(preview.sessionID, session)
+            XCTAssertFalse(preview.message.contains("name@example.com"))
+        }
+        router.resetForServerSwitch()
+        XCTAssertNil(notifier.preview)
+    }
 
     private func repoRoot() -> URL {
         URL(fileURLWithPath: #filePath)
@@ -35,9 +136,7 @@ final class NotificationTierStructureTests: XCTestCase {
         "Sources/OneDayWidgets/OneDayWidgets.swift",
     ]
 
-    /// 授权铁律：已决定状态绝不重走异步请求回调——
-    /// 本包不许新出现任何授权请求调用（提醒器只许
-    /// 出现 currentState 只读口）
+    /// 系统请求由通知引擎集中处理。提醒器只读取权限。
     func testNoNewAuthorizationRequestPath() throws {
         for file in newFiles {
             let text = try source(file)
@@ -55,6 +154,26 @@ final class NotificationTierStructureTests: XCTestCase {
             ),
             "提醒器投递前必须只读真状态过门"
         )
+    }
+
+    func testOnlyExplicitSettingsActionAsksForNotificationAccess() throws {
+        let files = try FileManager.default.contentsOfDirectory(
+            at: repoRoot().appendingPathComponent("Sources/OneDayApp"),
+            includingPropertiesForKeys: nil
+        )
+        let callers = try files.filter { file in
+            guard file.pathExtension == "swift" else { return false }
+            let source = try String(contentsOf: file, encoding: .utf8)
+            return source.range(
+                of: #"NotificationPermissionGate\s*\.\s*requestAccess\s*\("#,
+                options: .regularExpression
+            ) != nil
+        }
+        XCTAssertEqual(callers.map(\.lastPathComponent), ["NotificationSettingsView.swift"])
+        let settings = try source("Sources/OneDayApp/NotificationSettingsView.swift")
+        XCTAssertTrue(settings.contains("notifications.systemAccess"))
+        XCTAssertTrue(settings.contains("NotificationPermissionGate.openSystemSettings()"))
+        XCTAssertTrue(settings.contains("!appState.isDemo"))
     }
 
     /// 隐私型面：内容态只有阶段＋阶段起始时刻，属

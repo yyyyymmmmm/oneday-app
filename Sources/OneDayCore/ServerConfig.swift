@@ -18,13 +18,17 @@ public struct ServerConfig: Equatable, Sendable {
     public init?(rawInput: String) {
         var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if !text.contains("://") {
+        if text.hasPrefix("//") {
+            text = "https:" + text
+        } else if text.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*://"#, options: .regularExpression) == nil {
             text = "https://" + text
         }
         guard var components = URLComponents(string: text),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              let host = components.host, !host.isEmpty else {
+              components.user == nil, components.password == nil,
+              let host = components.host, !host.isEmpty,
+              (1...65535).contains(components.port ?? 443) else {
             return nil
         }
         components.query = nil

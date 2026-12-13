@@ -1,35 +1,50 @@
+import OneDayCore
 import OneDayDesign
 import SwiftUI
 import UIKit
 
-/// 备用图标选项（nil＝主图标）：iconName 须与
-/// appiconset 名、Project.swift 的
-/// ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES
-/// 清单逐字同名；thumbAsset 为目录内的缩略图
-/// imageset（2026-12-05 性能正掉：已换成 504px
-/// 静态 PNG @3x 的真缩略图——此前 Default 是
-/// 1024 PNG、其余 8 张是保矢量 SVG，首屏现场光
-/// 栅化＋大图层每帧模糊致卡顿与入口迟滞；备用图
-/// 标本体 appiconset 的 1024 原图不动）
+/// 图标和聊天共用主题名称与次序，桌面主图标（信息蓝）置顶。
+/// 轮播使用独立的缩略图，只有用户确认时才更换桌面图标。
 struct AppIconOption: Identifiable {
+    let id: String
     let iconName: String?
-    let displayName: String
     let thumbAsset: String
-    var id: String { iconName ?? "__default" }
+    private let nameKey: String
+    var displayName: String { L10n.string(nameKey) }
 
-    static let all: [AppIconOption] = [
-        .init(iconName: nil, displayName: "品牌蓝", thumbAsset: "IconThumb-Default"),
-        .init(iconName: "AppIcon-SunriseOrange", displayName: "旭橙", thumbAsset: "IconThumb-SunriseOrange"),
-        .init(iconName: "AppIcon-NightGold", displayName: "夜金", thumbAsset: "IconThumb-NightGold"),
-        .init(iconName: "AppIcon-InkBlack", displayName: "墨黑", thumbAsset: "IconThumb-InkBlack"),
-        .init(iconName: "AppIcon-PaperCream", displayName: "纸米", thumbAsset: "IconThumb-PaperCream"),
-        .init(iconName: "AppIcon-ForestGreen", displayName: "森绿", thumbAsset: "IconThumb-ForestGreen"),
-        .init(iconName: "AppIcon-DuskPurple", displayName: "暮紫", thumbAsset: "IconThumb-DuskPurple"),
-        .init(iconName: "AppIcon-SakuraPink", displayName: "樱粉", thumbAsset: "IconThumb-SakuraPink"),
+    private init(theme: ChatTheme) {
+        id = theme.id
+        nameKey = theme.displayName
+        let primary = theme.id == "messageBlue"
+        let suffix = theme.id.prefix(1).uppercased() + theme.id.dropFirst()
+        iconName = primary ? nil : "AppIcon-\(suffix)"
+        thumbAsset = primary ? "IconThumb-Default" : "IconThumb-\(suffix)"
+    }
+
+    static let all = ChatThemes.all.map(AppIconOption.init(theme:))
+        .sorted { $0.iconName == nil && $1.iconName != nil }
+
+    // 老版本的图标名仅用于定位最接近的预览，实际生效状态仍以 UIKit 为准。
+    private static let legacyThemeIDs = [
+        "AppIcon-SunriseOrange": "terracotta",
+        "AppIcon-NightGold": "wheat",
+        "AppIcon-InkBlack": "graphite",
+        "AppIcon-PaperCream": "linenBlue",
+        "AppIcon-ForestGreen": "pineInk",
+        "AppIcon-DuskPurple": "midnightIndigo",
+        "AppIcon-SakuraPink": "mauve"
     ]
 
+    static func index(forIconName name: String?) -> Int {
+        guard let name else { return 0 }
+        if let legacyID = legacyThemeIDs[name] {
+            return all.firstIndex { $0.id == legacyID } ?? 0
+        }
+        return all.firstIndex { $0.iconName == name } ?? 0
+    }
+
     static func option(forIconName name: String?) -> AppIconOption {
-        all.first(where: { $0.iconName == name }) ?? all[0]
+        all[index(forIconName: name)]
     }
 }
 
@@ -50,18 +65,7 @@ final class AppIconSelection {
     }
 }
 
-/// App 图标选择页（2026-12-05 轮播轮）：全屏轮播，
-/// 形态与参数照参照源码 app-icon-settings-screen
-/// .tsx 原实现——顶部滚动数字计数、图标沿斜率
-/// SLOPE 0.42 的斜行排布、按距变换（旋转 0.28rad/
-/// 缩放 0.34/模糊 5pt/1.5 距外渐隐）、拖拽橡皮筋
-/// 0.35、松手以速度预判落点（velocity×0.15）＋
-/// SNAP 弹簧（400ms／阻尼比 0.8）吸附、跨档发
-/// selection 震、底部按钮点按才真切换（impact
-/// soft；失败 notification error；当前项禁用显
-/// 「当前图标」）。图标本体换咱们 8 个真实图标
-/// （主图标＋7 备用），名字用咱们的。此前「轮播
-/// 不适配咱们」的判断经先生 2026-12-05 口径作废。
+/// 拖动或点按只更新轮播预览，和聊天主题的实际选择相互独立。
 struct AppIconPickerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -98,54 +102,46 @@ struct AppIconPickerView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            // 尺寸同时受屏宽与屏高约束：小屏（SE 类）上按宽度取的
-            // 0.4 会让整页（计数＋画布＋文案＋按钮）竖向撑爆
-            let size = min(width * 0.4, geo.size.height * 0.22, 168)
+            let size = min(width * 0.4, max(104, geo.size.height * 0.20), 168)
             let geometry = ArcFanGeometry(width: width, size: size)
-            VStack(spacing: OneDayMetrics.spacingL) {
-                counter
-                    .padding(.top, OneDayMetrics.spacingS)
-                carousel(width: width, size: size, geometry: geometry)
-                    .frame(height: geometry.canvasHeight)
-                VStack(spacing: OneDayMetrics.spacingS) {
+            ScrollView {
+                VStack(spacing: OneDayMetrics.spacingM) {
+                    counter
+                    carousel(width: width, size: size, geometry: geometry)
+                        .frame(height: geometry.canvasHeight)
                     Text(selectedOption.displayName)
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .id(index)
                         .transition(.opacity)
-                    Text("在主屏幕上以所选图标呈现 有天，点按下方按钮生效。")
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
                         .multilineTextAlignment(.center)
+                    thumbnails
                         .padding(.horizontal, OneDayMetrics.pageGutter)
-                }
-                .animation(
-                    .timingCurve(0.23, 1, 0.32, 1, duration: 0.2),
-                    value: index
-                )
-                applyButton
-                    .padding(.horizontal, OneDayMetrics.pageGutter)
-                if let errorText {
-                    Text(errorText)
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.danger)
-                        .multilineTextAlignment(.center)
+                    applyButton
+                        .frame(maxWidth: 360)
                         .padding(.horizontal, OneDayMetrics.pageGutter)
+                    if let errorText {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.danger)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, OneDayMetrics.pageGutter)
+                    }
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity)
+                .padding(.top, OneDayMetrics.spacingS)
+                .padding(.bottom, OneDayMetrics.spacingL)
             }
-            .frame(maxWidth: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .background(DesignTokens.pageBackground)
         .navigationTitle("App 图标")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            let start = AppIconOption.all.firstIndex(
-                where: { $0.iconName == selection.currentName }
-            ) ?? 0
-            progress = Double(start)
+            progress = Double(AppIconOption.index(forIconName: selection.currentName))
         }
         .onChange(of: index) { _, _ in
+            errorText = nil
             // 跨档即发 selection 震（源码 useAnimated-
             // Reaction → step 的 haptics.selection 同位）
             Haptics.selection()
@@ -169,7 +165,7 @@ struct AppIconPickerView: View {
                 .padding(.bottom, 4)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("第 \(index + 1) 个，共 \(AppIconOption.all.count) 个")
+        .accessibilityLabel(L10n.format("第 %lld 个，共 %lld 个", Int64(index + 1), Int64(AppIconOption.all.count)))
     }
 
     // MARK: 轮播
@@ -210,10 +206,13 @@ struct AppIconPickerView: View {
         .clipped()
         .contentShape(Rectangle())
         .gesture(dragGesture(spacing: geometry.stepWidth))
-        .simultaneousGesture(tapGesture(width: width, size: size, geometry: geometry))
+        .simultaneousGesture(tapGesture(geometry: geometry))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("App 图标")
-        .accessibilityValue("\(selectedOption.displayName)，第 \(index + 1) 个，共 \(AppIconOption.all.count) 个")
+        .accessibilityValue(L10n.format(
+            "%@，第 %lld 个，共 %lld 个", selectedOption.displayName,
+            Int64(index + 1), Int64(AppIconOption.all.count)
+        ))
         .accessibilityIdentifier("appearance.iconCarousel")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -225,14 +224,12 @@ struct AppIconPickerView: View {
     }
 
     /// 点按：命中哪张卡就把该档吸附到弧顶
-    private func tapGesture(
-        width: CGFloat, size: CGFloat, geometry: ArcFanGeometry
-    ) -> some Gesture {
+    private func tapGesture(geometry: ArcFanGeometry) -> some Gesture {
         SpatialTapGesture()
             .onEnded { value in
                 guard let hit = ArcFanGeometry.hitIndex(
                     at: value.location, progress: progress,
-                    geometry: geometry, size: size
+                    geometry: geometry, cardCount: AppIconOption.all.count, reduceMotion: reduceMotion
                 ) else { return }
                 moveTo(hit)
             }
@@ -275,33 +272,55 @@ struct AppIconPickerView: View {
         return value
     }
 
+    /// Jump straight to a theme without changing the installed home screen icon.
+    private var thumbnails: some View {
+        let column = GridItem(.flexible(minimum: OneDayMetrics.minTapTarget), spacing: OneDayMetrics.spacingSM)
+        return LazyVGrid(columns: Array(repeating: column, count: 5), spacing: OneDayMetrics.spacingS) {
+            ForEach(Array(AppIconOption.all.enumerated()), id: \.element.id) { offset, option in
+                let highlighted = offset == index
+                Button {
+                    moveTo(offset)
+                } label: {
+                    Image(option.thumbAsset)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard))
+                        .shadow(color: DesignTokens.shadowBase.opacity(0.12), radius: 3, y: 1)
+                        .padding(OneDayMetrics.spacingXS)
+                        .overlay {
+                            if highlighted {
+                                RoundedRectangle(cornerRadius: OneDayMetrics.radiusCard + OneDayMetrics.spacingXS)
+                                    .strokeBorder(DesignTokens.accent, lineWidth: 2)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.displayName)
+                .accessibilityAddTraits(highlighted ? .isSelected : [])
+                .accessibilityIdentifier("appearance.icon." + option.id)
+            }
+        }
+        .frame(maxWidth: 340)
+    }
+
     // MARK: 生效按钮
 
     private var applyButton: some View {
         Button {
             applySelected()
         } label: {
-            Text(isCurrentSelected ? "当前图标" : "使用此图标")
-                .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, OneDayMetrics.spacingSM + 2)
-                .background {
-                    Capsule().fill(
-                        isCurrentSelected ? DesignTokens.pageBackground : DesignTokens.accent
-                    )
-                }
-                .foregroundStyle(
-                    isCurrentSelected ? DesignTokens.secondaryText : DesignTokens.highlightWhite
-                )
+            Text(L10n.string(isCurrentSelected ? "当前图标" : "使用此图标"))
         }
-        .disabled(isCurrentSelected || selection.isApplying || !UIApplication.shared.supportsAlternateIcons)
+        .primaryAction(isLoading: selection.isApplying, compact: true)
+        .disabled(isCurrentSelected || !UIApplication.shared.supportsAlternateIcons)
         .accessibilityIdentifier("appearance.applyIcon")
         .animation(
             .timingCurve(0.23, 1, 0.32, 1, duration: 0.2),
             value: isCurrentSelected
         )
         .accessibilityLabel(
-            isCurrentSelected ? "当前图标" : "使用 \(selectedOption.displayName) 图标"
+            isCurrentSelected ? L10n.string("当前图标") : L10n.format("使用 %@ 图标", selectedOption.displayName)
         )
     }
 
@@ -317,7 +336,7 @@ struct AppIconPickerView: View {
                 try await selection.apply(option.iconName)
             } catch {
                 Haptics.error()
-                errorText = "更换失败，请稍后再试。"
+                errorText = L10n.string("更换失败，请稍后再试。")
             }
         }
     }
@@ -350,22 +369,5 @@ private struct RollingDigit: View {
         .offset(y: -CGFloat(digit) * 34)
         .clipped()
         .animation(.spring(duration: 0.35, bounce: 0.1), value: digit)
-    }
-}
-
-/// 轮播模糊（性能正掉，2026-12-05）：半径近零时不
-/// 挂模糊——居中图标免掉一遍全图离屏滤镜；半径为
-/// 正时才建滤镜。配合缩略图资产预缩放（IconThumb
-/// 已由 1024 原图换成 504px 静态 PNG），模糊只作
-/// 用于小图层
-private struct IconCarouselBlur: ViewModifier {
-    let radius: CGFloat
-
-    func body(content: Content) -> some View {
-        if radius > 0.05 {
-            content.blur(radius: radius)
-        } else {
-            content
-        }
     }
 }

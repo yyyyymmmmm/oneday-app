@@ -118,18 +118,22 @@ final class TextPipelineConvergenceTests: XCTestCase {
         )
     }
 
-    func testLinkRunCarriesURL() {
+    func testLinkRunCarriesURLColorAndUnderline() throws {
+        let color = Color.blue
         let attributed = MarkdownText.cellAttributed(
-            "[文档](https://example.com/a)",
-            strongFont: strongFont
+            "[文档](https://example.com/a)和正文",
+            strongFont: strongFont,
+            linkColor: color
         )
-        XCTAssertEqual(characters(of: attributed), "文档")
+        XCTAssertEqual(characters(of: attributed), "文档和正文")
         let runs = Array(attributed.runs)
-        XCTAssertEqual(runs.count, 1)
-        XCTAssertEqual(
-            attributed[runs[0].range].link,
-            URL(string: "https://example.com/a")
-        )
+        let linked = try XCTUnwrap(runs.first { $0.link != nil })
+        let body = try XCTUnwrap(runs.first { $0.link == nil })
+        XCTAssertEqual(linked.link, URL(string: "https://example.com/a"))
+        XCTAssertEqual(attributed[linked.range].foregroundColor, color)
+        XCTAssertEqual(attributed[linked.range].underlineStyle, .single)
+        XCTAssertNil(attributed[body.range].foregroundColor)
+        XCTAssertNil(attributed[body.range].underlineStyle)
     }
 
     func testUnclosedDelimiterStaysLiteral() {

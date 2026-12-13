@@ -1,59 +1,31 @@
 # Hodie documentation
 
-English is the default for the repository front door ([`README.md`](../README.md)). Product and ops docs below are written for the people who ship and run Hodie; several legal / brand pages are Chinese-first because that is the locale they ship in.
+[English overview](../README.md) · [简体中文](../README.zh-CN.md) · [Contributing](../CONTRIBUTING.md)
 
-**Start here**
+## Use the app
 
-| Audience | Document |
-| :--- | :--- |
-| New user | [Getting started](getting-started.md) |
-| Deploy Hermes + App + kit | [Deploy](deploy.md) |
-| Contributor | [Contributing](../CONTRIBUTING.md) |
-| 简体中文 | [README.zh-CN.md](../README.zh-CN.md) |
+| Task | Guide |
+| --- | --- |
+| Try the demo, sign in and send a message | [Getting started](getting-started.md) |
+| Connect Hermes, build the iOS app or install optional features | [Deployment](deploy.md) · [Sample server](../backend/README.md) |
+| Set up the optional Chinese skill kit | [部署包快速入门](../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) |
+| Check settings and interaction behavior | [Current interface](../DESIGN.md) · [Design review](DESIGN-PRINCIPLES.md) |
+| Review data handling and terms | [隐私政策](PRIVACY-POLICY.md) · [用户协议](USER-AGREEMENT.md) |
+| Find brand artwork or permitted uses | [Brand assets](../BRAND.md) · [Swallow mark](reference/oneday-mark.svg) · [Tiantian (天天)](brand/tiantian.md) |
 
-## User & product
+## Develop and verify
 
-| Doc | What it covers |
-| :--- | :--- |
-| [getting-started.md](getting-started.md) | Prerequisites, first connect, first chat, optional CN kit |
-| [deploy.md](deploy.md) | Hermes server, build the iOS app, Quick Deploy kit, installation options |
-| [PRIVACY-POLICY.md](PRIVACY-POLICY.md) | Privacy policy (Chinese) |
-| [USER-AGREEMENT.md](USER-AGREEMENT.md) | User agreement (Chinese) |
-| [brand/yiriban.md](brand/yiriban.md) | 一日伴 character IP spec |
-| [../BRAND.md](../BRAND.md) | Brand license boundary vs MIT source |
+| Area | Source of reference |
+| --- | --- |
+| Native Dashboard and optional plugin | [API surface](API-SURFACE.md) · [Generated Hermes API index](HERMES-API-INDEX.md) · [Compatibility](version-compatibility-contract.md) |
+| Connection and history | [WebSocket handshake](spec/01-ws-connection-handshake.md) · [Incremental sync](spec/02-incremental-sync.md) |
+| Message delivery | [Turn identity, queue and cancellation](chat-turn-contract.md) · [Rendering and segmentation](spec/03-segmentation.md) |
+| Plugin features | [Capabilities](spec/04-plugin-capabilities.md) · [Plugin source guide](../plugin/oneday/README.md) · [Device tools](device-tools-plugin-design.md) |
+| Work and activity | [Tasks](../backend/TASKS.md) · [Hub activity retention](hub-activity-retention.md) |
+| Localization | [Screen coverage and Traditional Chinese review](localization-review.md) · [Catalog merge fixtures](../Scripts/fixtures/xcstrings-merge/README.md) |
 
-## Engineering reference
+## Operate and release
 
-| Doc | What it covers |
-| :--- | :--- |
-| [API-SURFACE.md](API-SURFACE.md) | Hermes API surface this client targets |
-| [Chat turn contract](chat-turn-contract.md) | Message identity, redirects, queue, cancellation and receipts |
-| [Handshake](spec/01-ws-connection-handshake.md) · [Sync](spec/02-incremental-sync.md) · [Rendering](spec/03-segmentation.md) · [Plugin](spec/04-plugin-capabilities.md) | Wire protocol and UI behavior |
-| [Device tools](device-tools-plugin-design.md) · [Push](../backend/PUSH.md) | Permission checks, device requests and signing limits |
-| [version-compatibility-contract.md](version-compatibility-contract.md) | App / Hermes / plugin version gates |
-| [hub-activity-retention.md](hub-activity-retention.md) | Hub activity retention rules |
-
-## Operations
-
-| Doc | What it covers |
-| :--- | :--- |
-| [release-rollback-runbook.md](release-rollback-runbook.md) | Recovery, IPA rollback and server image-tag rollback |
-| [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md) | Release acceptance checklist |
-| [MAINTENANCE.md](MAINTENANCE.md) | Release cadence, real-device acceptance, build traps, branch discipline |
-
-## Hodie deployment kit
-
-| Doc | What it covers |
-| :--- | :--- |
-| [../hermes-native-skills-cn/README.md](../hermes-native-skills-cn/README.md) | Chinese native skills / workspace pack |
-| [../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md](../hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) | 5-minute kit bootstrap (Chinese) |
-
-Open **设置 → 部署中心** to download and verify the [Hodie deployment kit](../Distribution/Hodie/). See the [deployment guide](deploy.md).
-
-## Design principles (current)
-
-[Current design and implementation](../DESIGN.md) links to the shared tokens and components. [Design principles](DESIGN-PRINCIPLES.md) guide UI reviews.
-
-## Design records (archive)
-
-[Design history](DESIGN-V4.md) retains the numbered sections cited by source comments. [Sidebar research](reference/sidebar-research.md) records the original grouping and navigation decisions.
+- [Maintenance](MAINTENANCE.md), [acceptance checklist](lifecycle-acceptance-checklist.md) and [rollback](release-rollback-runbook.md).
+- [Push notifications](../backend/PUSH.md), [relay](../relay/README.md) and [feedback service](../Scripts/feedback-worker/README.md).
+- [Deployment Center](deploy.md#3-deployment-center) explains how the app downloads or imports a kit. The [distribution manifest](../Distribution/Hodie/hodie-kit.json) describes a built archive. The [kit source](../hermes-native-skills-cn/README.md) can change separately.

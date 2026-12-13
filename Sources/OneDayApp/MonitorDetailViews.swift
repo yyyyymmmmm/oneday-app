@@ -33,7 +33,7 @@ struct MonitorDetailView: View {
         }
         .tint(DesignTokens.accent)
         .background(DesignTokens.pageBackground)
-        .navigationTitle(store.monitor(id: monitorID)?.name ?? "监测")
+        .navigationTitle(store.monitor(id: monitorID)?.name ?? L10n.string("监测"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await store.loadChanges(appState: appState, monitorID: monitorID)
@@ -88,7 +88,7 @@ struct MonitorDetailView: View {
                 }
                 infoRow(
                     "状态",
-                    MonitorPresentation.statusText(of: monitor)
+                    L10n.string(MonitorPresentation.statusText(of: monitor))
                 )
                 if let checkedAt = monitor.lastCheckedAt {
                     infoRow(
@@ -293,7 +293,7 @@ struct MonitorDetailView: View {
 
     private func infoRow(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-            Text(label)
+            Text(L10n.string(label))
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.settingsHint)
             Text(value)

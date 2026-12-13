@@ -116,7 +116,7 @@ enum ServerSessionActions {
         }
     }
 
-    /// 删除：DELETE → GET 应取不到（报错才算删净）；
+    /// 删除后回查，只有同一账号明确返回 404 才算删净。
     /// 还能读到即未落定。真删不可恢复，二次确认在
     /// 调用方（行组件/管理页批量栏）。§232 起本函
     /// 数是乐观删除的后台执行口（SessionDeletion-
@@ -126,6 +126,7 @@ enum ServerSessionActions {
     static func delete(
         appState: AppState, id: String
     ) async -> Outcome {
+        let generation = appState.accountGeneration
         do {
             try await appState.performAdmin { client, config in
                 try await client.deleteServerSession(config: config, id: id)
@@ -143,13 +144,18 @@ enum ServerSessionActions {
         } catch {
             return .failed(humanReason(error))
         }
+        guard generation == appState.accountGeneration else { return .failed(humanReason(CancellationError())) }
         do {
             _ = try await appState.performAdmin { client, config in
                 try await client.serverSession(config: config, id: id)
             }
             return .failed(L10n.string("没删掉：这条会话在服务器上还在，稍后再试一次。"))
+        } catch let error as HermesError {
+            if generation == appState.accountGeneration,
+               case .unexpectedStatus(_, 404) = error { return .verified }
+            return .failed(humanReason(error))
         } catch {
-            return .verified
+            return .failed(humanReason(error))
         }
     }
 }
@@ -191,6 +197,8 @@ struct ServerSessionRow<Content: View>: View {
     /// 唯删除项停在中文）。默认「删除」，抽屉宿主传「删
     /// 除会话」与本地行同名
     var deleteMenuTitle: String = "删除"
+    /// 只标记打开会话的按钮，避免侧滑操作也继承相同的行标识。
+    var openButtonIdentifier: String? = nil
     @ViewBuilder var content: () -> Content
 
     @Environment(AppState.self) private var appState
@@ -241,6 +249,7 @@ struct ServerSessionRow<Content: View>: View {
         // 行面只有 pin 字形与段位区分、VO 读不到状
         // 态；值随态拼（两键已在目录），无态不挂空值
         .accessibilityValue(stateValue)
+        .accessibilityIdentifier(openButtonIdentifier ?? "", isEnabled: openButtonIdentifier != nil)
         .drawerRowContextMenu {
             managementActions
             deleteAction

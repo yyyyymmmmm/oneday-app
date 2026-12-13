@@ -25,6 +25,10 @@ Main and side chats use the same [Dashboard WebSocket handshake](spec/01-ws-conn
 
 `prompt.resolve_unknown` requires an admission and generation. An idle session signal can trigger a check. It cannot supply another admission's answer. See [replay and recovery](spec/02-incremental-sync.md).
 
+## Model selection
+
+A model choice belongs to the stored session. Before a draft receives a stored session ID, its local thread ID keeps the choice separate. An explicit choice preserves both the model and the provider. Following the server default clears the override for that conversation. The picker shows up to three other recent choices that uniquely match the current account's visible catalog. Hiding a provider changes the device's picker without changing the server configuration.
+
 ## Delivery feedback
 
 The animated double check appears after confirmation. VoiceOver announces delivery. The app does not store presentation badges or reserve an extra text row for successful steering. The message owner and part role establish the turn boundary. If a requested correction becomes a separate queued turn, notify the current conversation briefly. Background history reconciliation is quiet. Keep explicit retry controls, unresolved delivery notices and paused queue controls available.
@@ -50,6 +54,12 @@ Approval and clarification requests belong to one session and turn. Match the pr
 The chat engine reads the current scene state on mount and activation. The foreground consumer starts from the first admitted entry of the selected conversation. The outbox owns entries awaiting admission. A background reconciliation releases its claim before waking a visible conversation. A waiting row uses its own conversation and entry IDs before the first event arrives. Other conversations cannot borrow its progress.
 
 A silent foreground stream triggers a receipt lookup after three seconds. A receipt, an idle wake-up and a terminal event share one completion path. On the review screen, refresh running conversations with `session.resume` and fetch platform pairing separately. A pairing error cannot clear pending tool requests.
+
+## Reply completion
+
+A completed live turn with a landed answer or attachment may produce a light haptic after at least ten seconds of continuous foreground viewing on the same connection. Leaving the chat or losing foreground visibility invalidates that viewing interval. Receipt reconciliation and history imports never replay the completion haptic.
+
+A newly landed text reply with a completed status goes through [one notification decision](../Sources/OneDayApp/ReplyCompletedNotifier.swift). The default is background only. Always allows an in-app preview when no active window is showing that thread. A preview uses a screened conversation title and opens the original session only while the same account still owns it. An enabled app lock hides the response excerpt in background notifications. Long-running replies handled here never emit a second task-completion alert, including when the user has muted replies.
 
 ## Presentation and verification
 

@@ -19,38 +19,41 @@ public enum FeedSeedPosts {
 
     /// 五件介绍帖（顺序即呈现序）。createdAt 恒 0：种子帖
     /// 不是某个时刻的产出，行面与详情头对它们不显相对时间
-    public static let all: [BridgeFeedPost] = [
-        BridgeFeedPost(
-            id: idPrefix + "brief", kind: .seed,
-            title: "动态替你盯着感兴趣的事",
-            body: "在这一页右上角的滑杆里，用你自己的话写下你感兴趣什么——比如某个行业的新动作、某个项目的进展。之后我每天替你去看，有值得一提的新发现就发到这里；你点开简报改一句，我马上再去抓一轮。",
-            createdAt: 0, emoji: "📰"
-        ),
-        BridgeFeedPost(
-            id: idPrefix + "ideas", kind: .seed,
-            title: "点子页是替你想下一步的管家",
-            body: "点子页的卡片都是「我可以替你做这件事」：它结合你的目标、任务和日程来想，觉得值得做就点采纳，我去办；觉得太泛就标一下，我下次绕开这类。第一张卡要等你的素材攒起来后的早上出现。",
-            createdAt: 0, emoji: "💡"
-        ),
-        BridgeFeedPost(
-            id: idPrefix + "goals", kind: .seed,
-            title: "目标页盯着你要去哪",
-            body: "在目标页选一个方面，我先陪你聊定这个目标，再持续替你盯着：关联的任务在跑、卡住还是办完，都会记在目标下面。你随时能看它走到哪一步了。",
-            createdAt: 0, emoji: "🎯"
-        ),
-        BridgeFeedPost(
-            id: idPrefix + "files", kind: .seed,
-            title: "文件页收着给你的交付物",
-            body: "我做好的文档、表格、图片都会落到文件页，按来源会话归好类，不用回聊天里翻。点开就能看，要改就在原会话里接着说。",
-            createdAt: 0, emoji: "📁"
-        ),
-        BridgeFeedPost(
-            id: idPrefix + "chat", kind: .seed,
-            title: "旁聊是派活和深聊的地方",
-            body: "主线之外，每件正经事可以开一条旁聊慢慢聊：从动态、点子点「讨论」就会带着原文开一条。聊完不用管，会话都收在抽屉里，随时回来接着说。",
-            createdAt: 0, emoji: "💬"
-        ),
-    ]
+    public static var all: [BridgeFeedPost] {
+        let locale = AppLocale.uiLocale
+        return [
+            BridgeFeedPost(
+                id: idPrefix + "brief", kind: .seed,
+                title: L10n.string("动态替你盯着感兴趣的事", locale: locale),
+                body: L10n.string("在这一页右上角的滑杆里，用你自己的话写下你感兴趣什么——比如某个行业的新动作、某个项目的进展。之后我每天替你去看，有值得一提的新发现就发到这里；你点开简报改一句，我马上再去抓一轮。", locale: locale),
+                createdAt: 0, emoji: "📰"
+            ),
+            BridgeFeedPost(
+                id: idPrefix + "ideas", kind: .seed,
+                title: L10n.string("点子页是替你想下一步的管家", locale: locale),
+                body: L10n.string("点子页的卡片都是「我可以替你做这件事」：它结合你的目标、任务和日程来想，觉得值得做就点采纳，我去办；觉得太泛就标一下，我下次绕开这类。第一张卡要等你的素材攒起来后的早上出现。", locale: locale),
+                createdAt: 0, emoji: "💡"
+            ),
+            BridgeFeedPost(
+                id: idPrefix + "goals", kind: .seed,
+                title: L10n.string("目标页盯着你要去哪", locale: locale),
+                body: L10n.string("在目标页选一个方面，我先陪你聊定这个目标，再持续替你盯着：关联的任务在跑、卡住还是办完，都会记在目标下面。你随时能看它走到哪一步了。", locale: locale),
+                createdAt: 0, emoji: "🎯"
+            ),
+            BridgeFeedPost(
+                id: idPrefix + "files", kind: .seed,
+                title: L10n.string("文件页收着给你的交付物", locale: locale),
+                body: L10n.string("我做好的文档、表格、图片都会落到文件页，按来源会话归好类，不用回聊天里翻。点开就能看，要改就在原会话里接着说。", locale: locale),
+                createdAt: 0, emoji: "📁"
+            ),
+            BridgeFeedPost(
+                id: idPrefix + "chat", kind: .seed,
+                title: L10n.string("旁聊是派活和深聊的地方", locale: locale),
+                body: L10n.string("主线之外，每件正经事可以开一条旁聊慢慢聊：从动态、点子点「讨论」就会带着原文开一条。聊完不用管，会话都收在抽屉里，随时回来接着说。", locale: locale),
+                createdAt: 0, emoji: "💬"
+            ),
+        ]
+    }
 
     /// 可见性判定（纯函数，规格口径逐条对应）：有真帖 →
     /// 全退场；产过（不再是 neverProduced）→ 不垫底；

@@ -377,7 +377,7 @@ public enum SendFailureCopy {
         core = core.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
-        guard !core.isEmpty else { return head + tail }
-        return head + core + "。" + tail
+        guard !core.isEmpty else { return L10n.format("%@%@", head, tail) }
+        return L10n.format("%@%@。%@", head, core, tail)
     }
 }

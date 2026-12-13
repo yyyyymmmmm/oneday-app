@@ -17,6 +17,10 @@ final class FeedStore {
     /// 拉不到时为 nil，简报行与编辑器呈现降级
     private(set) var briefDoc: BridgeBriefDoc?
     private(set) var briefSaving = false
+    private(set) var briefPollID: UUID?
+    private(set) var briefReadFailed = false
+    @ObservationIgnored private var briefReadID: UUID?
+    @ObservationIgnored private var briefSaveID: UUID?
     /// 简报保存的就地错误（人话，呈现于编辑器内）
     private(set) var briefError: String?
     /// 未保存的简报草稿（§459）：编辑器关掉再打开不
@@ -182,6 +186,11 @@ final class FeedStore {
         loadRequest = nil
         posts = []
         generation = nil
+        briefReadID = nil
+        briefSaveID = nil
+        briefPollID = nil
+        briefSaving = false
+        briefReadFailed = false
         briefDoc = nil
         briefDraftText = nil
         briefError = nil
@@ -275,6 +284,8 @@ final class FeedStore {
         await load(appState: appState, now: now)
     }
 
+    /// A tool receipt can arrive while a pull started before the write is still in flight.
+    /// Supersede that read so it cannot reinstall the old feed over the new one.
     func refreshAfterChat(appState: AppState) {
         guard let config = appState.config, !appState.isDemo else { return }
         let owner = appState.accountGeneration
@@ -286,7 +297,9 @@ final class FeedStore {
         }
     }
 
-    func load(appState: AppState, now: Date = Date()) async {
+    func load(
+        appState: AppState, now: Date = Date(), onListRead: (@MainActor () -> Void)? = nil
+    ) async {
         #if DEBUG
         if appState.isDemo, ProcessInfo.processInfo.arguments.contains("-odFeedNavigationFixture") {
             installLoadedPosts([
@@ -295,8 +308,16 @@ final class FeedStore {
                     body: "这是一篇用于验证详情页返回手势的演示简报。",
                     createdAt: now.timeIntervalSince1970, emoji: nil
                 ),
+                BridgeFeedPost(
+                    id: "demo-about-second", kind: .digest, title: "第二条演示动态",
+                    body: "此内容用于验证展开关于时的阅读位置。",
+                    why: "这条演示动态有可展开的说明。",
+                    createdAt: now.timeIntervalSince1970 - 60
+                ),
             ])
             loadState = .ready
+            contentUpdatedAt = now
+            onListRead?()
             return
         }
         #endif
@@ -308,7 +329,7 @@ final class FeedStore {
         // .ready），网络结果回来再换新——弱网冷启不
         // 再整屏报错／空白
         seedFromCacheIfNeeded(configKey: config.baseString)
-        guard loadRequest == nil || loadingConfig != config else { return }
+        guard onListRead != nil || loadRequest == nil || loadingConfig != config else { return }
         let request = UUID()
         loadRequest = request
         loadingConfig = config
@@ -354,6 +375,7 @@ final class FeedStore {
             }
             loadState = .failed(L10n.string("动态没读出来，可能是网络或服务暂时没响应"))
         }
+        onListRead?()
         // 附带面：账面失败只降级胶囊/空态口径，帖子照常
         if let fetched = try? await client.feedGeneration(
             config: config
@@ -371,25 +393,95 @@ final class FeedStore {
 
     // MARK: - 简报单层（§459）
 
-    /// 简报单读（§473 件一）：只拉简报一面、不整表重
-    /// 载动态列表——编辑器打开必回读与 pending 期轻
-    /// 轮询共用本口；失败静默保留存量 briefDoc（编辑
-    /// 器见上次全文、不许空白冒充已同步）
+    /// 用户写入会使先前发起的读取失效。轮询只读这一项，不拉取列表或提交生成任务。
     func loadBrief(appState: AppState) async {
-        guard let config = appState.config else { return }
-        if let doc = try? await client.feedBrief(config: config), appState.config == config {
-            briefDoc = doc
-        }
+        guard let config = appState.config, !briefSaving, !Task.isCancelled else { return }
+        let owner = appState.accountGeneration
+        let scope = ServerStorageScope.shared.activeHash
+        let request = UUID()
+        briefReadID = request
+        let doc = try? await client.feedBrief(config: config)
+        guard !Task.isCancelled, briefReadID == request, !briefSaving,
+              owner == appState.accountGeneration, config == appState.config,
+              scope == ServerStorageScope.shared.activeHash else { return }
+        briefReadFailed = doc == nil
+        if let doc { acceptBrief(doc) }
     }
 
-    /// 保存用户原文，后台生成进度由动态列表读取。
+    private func acceptBrief(_ doc: BridgeBriefDoc) {
+        if doc.polishState != .pending {
+            briefPollID = nil
+        } else if briefPollID == nil || briefDoc?.rawText != doc.rawText {
+            briefPollID = UUID()
+        }
+        briefDoc = doc
+        briefReadFailed = false
+    }
+
+    /// 仅在动态页可见且前台时由视图任务驱动。耗尽后保留服务端状态，允许手动查询。
+    func pollBriefIfPending(
+        appState: AppState,
+        intervals: [Duration] = [.seconds(2), .seconds(3), .seconds(5), .seconds(8),
+                                 .seconds(12), .seconds(17)]
+    ) async {
+        guard let poll = briefPollID, let config = appState.config else { return }
+        let owner = appState.accountGeneration
+        let scope = ServerStorageScope.shared.activeHash
+        func current() -> Bool {
+            !Task.isCancelled && briefPollID == poll && !briefSaving &&
+                appState.accountGeneration == owner && appState.config == config &&
+                ServerStorageScope.shared.activeHash == scope
+        }
+        for delay in intervals {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard current() else { return }
+            await loadBrief(appState: appState)
+            guard current() else { return }
+        }
+        if current() { briefPollID = nil }
+    }
+
+    /// PUT 始终发送原文。只有收到相同原文的回执才能清理该版草稿。
     @discardableResult
     func saveBriefText(appState: AppState, _ text: String) async -> Bool {
-        let ok = await saveBrief(appState: appState) {
-            try await $0.saveFeedText(config: $1, text: text)
+        guard let config = appState.config, !briefSaving else { return false }
+        let owner = appState.accountGeneration
+        let scope = ServerStorageScope.shared.activeHash
+        let request = UUID()
+        briefReadID = nil
+        briefPollID = nil
+        briefSaveID = request
+        briefSaving = true
+        briefError = nil
+        defer {
+            if briefSaveID == request {
+                briefSaving = false
+                briefSaveID = nil
+            }
         }
-        if ok { briefDraftText = nil }
-        return ok
+        func current() -> Bool {
+            briefSaveID == request && owner == appState.accountGeneration &&
+                config == appState.config && scope == ServerStorageScope.shared.activeHash
+        }
+        do {
+            let doc = try await client.saveFeedText(config: config, text: text)
+            guard current() else { return false }
+            guard !FeedBriefBoard.textChanged(text, doc.rawText) else {
+                briefError = L10n.string("服务器上的原文与本次保存不一致，已保留你的修改。")
+                return false
+            }
+            acceptBrief(doc)
+            if briefDraftText == text { briefDraftText = nil }
+            return true
+        } catch {
+            guard current() else { return false }
+            if let error = error as? OneDayBridgeError {
+                briefError = GoalsStore.message(for: error)
+            } else {
+                briefError = L10n.string("保存失败，请稍后再试。")
+            }
+            return false
+        }
     }
 
     /// 编辑器每次改字留存草稿；改回与服务端一致即清
@@ -401,34 +493,6 @@ final class FeedStore {
     /// 用户在冲突询问里选了服务端版本：草稿作废
     func discardBriefDraft() {
         briefDraftText = nil
-    }
-
-    private func saveBrief(
-        appState: AppState,
-        _ call: (OneDayBridgeClientProtocol, ServerConfig) async throws
-            -> BridgeBriefDoc
-    ) async -> Bool {
-        guard let config = appState.config, !briefSaving else {
-            return false
-        }
-        let owner = appState.accountGeneration
-        briefSaving = true
-        defer { briefSaving = false }
-        do {
-            let doc = try await call(client, config)
-            guard appState.accountGeneration == owner, appState.config == config else { return false }
-            briefDoc = doc
-            briefError = nil
-            return true
-        } catch let error as OneDayBridgeError {
-            guard appState.accountGeneration == owner, appState.config == config else { return false }
-            briefError = GoalsStore.message(for: error)
-            return false
-        } catch {
-            guard appState.accountGeneration == owner, appState.config == config else { return false }
-            briefError = L10n.string("保存失败，请稍后再试。")
-            return false
-        }
     }
 
     let generationRefresh = HodieContentRefresh()
@@ -454,25 +518,25 @@ final class FeedStore {
 
     private func readLatestPosts(appState: AppState, token: UUID) async {
         guard let config = appState.config else {
-            refreshFeedback.update(.failed("尚未连接服务器"), token: token)
+            refreshFeedback.update(.failed(L10n.string("尚未连接服务器")), token: token)
             return
         }
         let initialIDs = Set(posts.map(\.id))
         let owner = appState.accountGeneration
         refreshFeedback.update(.reading, token: token)
         let readAt = Date()
-        await load(appState: appState, now: readAt)
-        guard appState.accountGeneration == owner, appState.config == config else {
-            // 切账号/换配置早退：复位本轮相位，不许把
-            // reading 残留成永久卡死（begin 恒 nil）
-            refreshFeedback.abandon(token: token)
-            return
+        @MainActor func finishReading() {
+            guard appState.accountGeneration == owner, appState.config == config else {
+                refreshFeedback.abandon(token: token)
+                return
+            }
+            let result: ContentRefreshFeedback.Phase = contentUpdatedAt == readAt
+                ? .finished(Set(posts.map(\.id)).subtracting(initialIDs).count)
+                : .failed(L10n.string("刷新失败，请稍后重试。"))
+            refreshFeedback.finishReading(result, token: token)
         }
-        if contentUpdatedAt == readAt {
-            refreshFeedback.update(.finished(Set(posts.map(\.id)).subtracting(initialIDs).count), token: token)
-        } else {
-            refreshFeedback.update(.failed("更新请求已结束，最新列表尚未确认，请刷新核对。"), token: token)
-        }
+        await load(appState: appState, now: readAt, onListRead: finishReading)
+        finishReading()
     }
 
     // MARK: - 点赞（§233 乐观时序：点即翻心，桥回执对账）

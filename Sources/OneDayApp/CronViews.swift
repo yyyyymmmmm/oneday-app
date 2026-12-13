@@ -104,9 +104,9 @@ struct CronJobsView: View {
                     Section {
                         SettingsEmptyStateCard(
                             symbol: "clock.arrow.2.circlepath",
-                            title: "还没有定时任务",
-                            message: "点右上角 + 新建，或从模板快速创建。",
-                            actionTitle: "新建任务"
+                            title: L10n.string("还没有定时任务"),
+                            message: L10n.string("点右上角 + 新建，或从模板快速创建。"),
+                            actionTitle: L10n.string("新建任务")
                         ) {
                             showCreate = true
                         }
@@ -223,7 +223,7 @@ struct CronJobsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.title).font(.body).foregroundStyle(DesignTokens.settingsText)
                 if job.enabled, let next = AdminFormat.iso(job.nextRunAt) {
-                    Text("下次 \(AdminFormat.short(next))").font(.subheadline).foregroundStyle(DesignTokens.settingsHint)
+                    Text(L10n.format("下次 %@", AdminFormat.short(next))).font(.subheadline).foregroundStyle(DesignTokens.settingsHint)
                 } else {
                     Text("暂无下次运行时间").font(.subheadline).foregroundStyle(DesignTokens.settingsHint)
                 }
@@ -259,7 +259,7 @@ struct CronJobsView: View {
                 }
             }
             await store.refreshAfterChange()
-            toast = .info(job.enabled ? "已暂停「\(job.title)」" : "已恢复「\(job.title)」")
+            toast = .info(L10n.format(job.enabled ? "已暂停「%@」" : "已恢复「%@」", job.title))
         } catch {
             // 回执不明先回读名单定性（审计 9d 同
             // 族）：开关已翻到目标值就是已生效，不
@@ -267,20 +267,20 @@ struct CronJobsView: View {
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await store.refreshAfterChange()
                 if store.loadFailed {
-                    toast = .error("操作回执未确认，名单也没刷新出来，请下拉刷新核对。")
+                    toast = .error(L10n.string("操作回执未确认，名单也没刷新出来，请下拉刷新核对。"))
                 } else if let fresh = store.jobs.first(where: { $0.id == job.id }) {
                     toast = fresh.enabled != job.enabled
-                        ? .info(job.enabled ? "已暂停「\(job.title)」" : "已恢复「\(job.title)」")
+                        ? .info(L10n.format(job.enabled ? "已暂停「%@」" : "已恢复「%@」", job.title))
                         : .error(
                             (error as? HermesError)?.userMessage
-                                ?? "操作失败，请稍后再试。"
+                                ?? L10n.string("操作失败，请稍后再试。")
                         )
                 } else {
-                    toast = .error("操作回执未确认，请下拉刷新核对。")
+                    toast = .error(L10n.string("操作回执未确认，请下拉刷新核对。"))
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "操作失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("操作失败，请稍后再试。")
                 )
             }
         }
@@ -292,26 +292,26 @@ struct CronJobsView: View {
                 try await client.triggerCronJob(config: config, id: job.id)
             }
             await store.refreshAfterChange()
-            toast = .info("已触发「\(job.title)」")
+            toast = .info(L10n.format("已触发「%@」", job.title))
         } catch {
             // 触发回执不明：回读 lastRunAt 变了即证
             // 明这一轮真跑过，按已触发收尾
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await store.refreshAfterChange()
                 if store.loadFailed {
-                    toast = .error("触发回执未确认，名单也没刷新出来，请下拉刷新核对。")
+                    toast = .error(L10n.string("触发回执未确认，名单也没刷新出来，请下拉刷新核对。"))
                 } else if let fresh = store.jobs.first(where: { $0.id == job.id }),
                           fresh.lastRunAt != job.lastRunAt {
-                    toast = .info("已触发「\(job.title)」")
+                    toast = .info(L10n.format("已触发「%@」", job.title))
                 } else {
                     toast = .error(
                         (error as? HermesError)?.userMessage
-                            ?? "触发失败，请稍后再试。"
+                            ?? L10n.string("触发失败，请稍后再试。")
                     )
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "触发失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("触发失败，请稍后再试。")
                 )
             }
         }
@@ -324,24 +324,24 @@ struct CronJobsView: View {
                 try await client.deleteCronJob(config: config, id: job.id)
             }
             await store.refreshAfterChange()
-            toast = .info("已删除「\(job.title)」")
+            toast = .info(L10n.format("已删除「%@」", job.title))
         } catch {
             // 删除回执不明：回读名单里已消失即已删
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await store.refreshAfterChange()
                 if store.loadFailed {
-                    toast = .error("删除回执未确认，名单也没刷新出来，请下拉刷新核对。")
+                    toast = .error(L10n.string("删除回执未确认，名单也没刷新出来，请下拉刷新核对。"))
                 } else if !store.jobs.contains(where: { $0.id == job.id }) {
-                    toast = .info("已删除「\(job.title)」")
+                    toast = .info(L10n.format("已删除「%@」", job.title))
                 } else {
                     toast = .error(
                         (error as? HermesError)?.userMessage
-                            ?? "删除失败，请稍后再试。"
+                            ?? L10n.string("删除失败，请稍后再试。")
                     )
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "删除失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("删除失败，请稍后再试。")
                 )
             }
         }
@@ -407,7 +407,7 @@ struct CronJobDetailView: View {
     /// （键值行走 KeyValueRow，台账 198 收敛 S5）
     private var summaryGroup: some View {
         Section {
-            keyValueRow("状态", value: current.enabled ? "启用" : "已暂停")
+            keyValueRow("状态", value: L10n.string(current.enabled ? "启用" : "已暂停"))
             keyValueRow("计划", value: current.scheduleText)
             if let next = AdminFormat.iso(current.nextRunAt) {
                 keyValueRow("下次运行", value: AdminFormat.short(next))
@@ -588,7 +588,7 @@ struct CronJobDetailView: View {
             Button {
                 UIPasteboard.general.string = "curl -X POST \"\(webhookURL)\" -H \"Authorization: Bearer <YOUR_API_KEY>\""
                 Haptics.success()
-                toast = .info("已复制 Webhook 触发 curl 命令到剪贴板。")
+                toast = .info(L10n.string("已复制 Webhook 触发 curl 命令到剪贴板。"))
             } label: {
                 HStack(spacing: OneDayMetrics.spacingSM) {
                     SettingsRowIcon(symbol: "link.badge.plus", color: DesignTokens.accent)
@@ -613,7 +613,7 @@ struct CronJobDetailView: View {
     private var runsGroup: some View {
         Section {
             if runs.isEmpty {
-                Text(runsError ?? "还没有运行记录")
+                Text(runsError ?? L10n.string("还没有运行记录"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.settingsHint)
                     .frame(minHeight: OneDayMetrics.settingsRowHeight)
@@ -666,15 +666,15 @@ struct CronJobDetailView: View {
             parts.append(reasonText)
         }
         if let count = run.messageCount {
-            parts.append("\(count) 条消息")
+            parts.append(L10n.format("%lld 条消息", Int64(count)))
         }
         if let start = run.startedDate, let end = run.endedDate {
             let seconds = Int(end.timeIntervalSince(start))
             if seconds >= 0 {
-                parts.append("耗时 \(seconds) 秒")
+                parts.append(L10n.format("耗时 %lld 秒", Int64(seconds)))
             }
         }
-        return parts.isEmpty ? "运行记录" : parts.joined(separator: " · ")
+        return parts.isEmpty ? L10n.string("运行记录") : parts.joined(separator: " · ")
     }
 
     private var dangerGroup: some View {
@@ -706,7 +706,7 @@ struct CronJobDetailView: View {
     /// Section 的 listRowInsets 统一管，不再自带横向 padding。
     private func keyValueRow(_ label: String, value: String) -> some View {
         HStack(spacing: OneDayMetrics.spacingSM) {
-            Text(label)
+            Text(L10n.string(label))
                 .font(.body)
                 .foregroundStyle(DesignTokens.settingsText)
                 .lineLimit(1)
@@ -751,7 +751,7 @@ struct CronJobDetailView: View {
                 try await client.cronRuns(config: config, id: current.id, limit: 20)
             }
         } catch {
-            runsError = "运行记录没读出来，可能是网络或服务暂时没响应"
+            runsError = L10n.string("运行记录没读出来，可能是网络或服务暂时没响应")
         }
     }
 
@@ -789,16 +789,16 @@ struct CronJobDetailView: View {
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await reloadJob()
                 if appState.sharedCronStore().loadFailed {
-                    toast = .error("操作回执未确认，任务也没刷新出来，请返回列表核对。")
+                    toast = .error(L10n.string("操作回执未确认，任务也没刷新出来，请返回列表核对。"))
                 } else if current.enabled == wasEnabled {
                     toast = .error(
                         (error as? HermesError)?.userMessage
-                            ?? "操作失败，请稍后再试。"
+                            ?? L10n.string("操作失败，请稍后再试。")
                     )
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "操作失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("操作失败，请稍后再试。")
                 )
             }
         }
@@ -812,7 +812,7 @@ struct CronJobDetailView: View {
             try await appState.performAdmin { client, config in
                 try await client.triggerCronJob(config: config, id: current.id)
             }
-            toast = .info("已触发并执行完成。")
+            toast = .info(L10n.string("已触发并执行完成。"))
             await loadRuns()
             await reloadJob()
         } catch {
@@ -821,19 +821,19 @@ struct CronJobDetailView: View {
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await reloadJob()
                 if appState.sharedCronStore().loadFailed {
-                    toast = .error("触发回执未确认，任务也没刷新出来，请返回列表核对。")
+                    toast = .error(L10n.string("触发回执未确认，任务也没刷新出来，请返回列表核对。"))
                 } else if current.lastRunAt != previousRunAt {
-                    toast = .info("已触发并执行完成。")
+                    toast = .info(L10n.string("已触发并执行完成。"))
                     await loadRuns()
                 } else {
                     toast = .error(
                         (error as? HermesError)?.userMessage
-                            ?? "触发失败，请稍后再试。"
+                            ?? L10n.string("触发失败，请稍后再试。")
                     )
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "触发失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("触发失败，请稍后再试。")
                 )
             }
         }
@@ -844,7 +844,7 @@ struct CronJobDetailView: View {
             try await appState.performAdmin { client, config in
                 try await client.cancelCronJob(config: config, id: current.id)
             }
-            toast = .info("已发送取消运行指令。")
+            toast = .info(L10n.string("已发送取消运行指令。"))
             await reloadJob()
         } catch {
             toast = .error(
@@ -868,18 +868,18 @@ struct CronJobDetailView: View {
                 let store = appState.sharedCronStore()
                 await store.refreshAfterChange()
                 if store.loadFailed {
-                    toast = .error("删除回执未确认，名单也没刷新出来，请返回列表核对。")
+                    toast = .error(L10n.string("删除回执未确认，名单也没刷新出来，请返回列表核对。"))
                 } else if !store.jobs.contains(where: { $0.id == current.id }) {
                     dismiss()
                 } else {
                     toast = .error(
                         (error as? HermesError)?.userMessage
-                            ?? "删除失败，请稍后再试。"
+                            ?? L10n.string("删除失败，请稍后再试。")
                     )
                 }
             } else {
                 toast = .error(
-                    (error as? HermesError)?.userMessage ?? "删除失败，请稍后再试。"
+                    (error as? HermesError)?.userMessage ?? L10n.string("删除失败，请稍后再试。")
                 )
             }
         }
@@ -980,7 +980,7 @@ struct CronJobFormView: View {
                     }
                     Picker("频率", selection: $scheduleMode) {
                         ForEach(CronScheduleMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(L10n.string(mode.title)).tag(mode)
                         }
                     }
                     .foregroundStyle(DesignTokens.settingsText)
@@ -1108,7 +1108,7 @@ struct CronJobFormView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.rowInnerGap) {
-            Text(label)
+            Text(L10n.string(label))
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.settingsHint)
             content()
@@ -1149,7 +1149,7 @@ struct CronJobFormView: View {
             onSaved()
             dismiss()
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "保存失败，请稍后再试。"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("保存失败，请稍后再试。")
         }
     }
 
@@ -1197,7 +1197,7 @@ struct CronJobFormView: View {
         if let updateError {
             guard ReceiptAmbiguity.isAmbiguous(updateError) else {
                 errorMessage = (updateError as? HermesError)?.userMessage
-                    ?? "保存失败，请稍后再试。"
+                    ?? L10n.string("保存失败，请稍后再试。")
                 return false
             }
             switch readback {
@@ -1205,12 +1205,12 @@ struct CronJobFormView: View {
                 // 回执丢了但值已落：按保存成功收尾
                 return true
             case .assessment(let assessment):
-                errorMessage = L10n.string("保存没确认成功：")
-                    + ((updateError as? HermesError)?.userMessage ?? "请求失败")
-                    + "；回读显示未更新的字段："
-                    + assessment.mismatched.map { cronFieldLabel($0) }
-                        .joined(separator: "、")
-                    + "，请核对后重试。"
+                errorMessage = L10n.format(
+                    "无法确认保存：%@。以下字段未更新：%@。请核对后重试。",
+                    (updateError as? HermesError)?.userMessage ?? L10n.string("请求失败"),
+                    assessment.mismatched.map { L10n.string(cronFieldLabel($0)) }
+                        .formatted(.list(type: .and).locale(AppLocale.uiLocale))
+                )
                 return false
             case .readFailed:
                 errorMessage = L10n.string("保存回执未确认，重新读取也没读到，请回列表核对任务是否已更新。")
@@ -1224,10 +1224,11 @@ struct CronJobFormView: View {
             // 拿回读断链拦保存结论；列表重进会再读
             return true
         case .assessment(let assessment):
-            errorMessage = L10n.string("已提交保存，但重新读取对不上（")
-                + assessment.mismatched.map { cronFieldLabel($0) }
-                    .joined(separator: "、")
-                + "），请回列表核对后再试。"
+            errorMessage = L10n.format(
+                "已提交保存，但以下字段的读取结果不一致：%@。请返回列表核对后重试。",
+                assessment.mismatched.map { L10n.string(cronFieldLabel($0)) }
+                    .formatted(.list(type: .and).locale(AppLocale.uiLocale))
+            )
             return false
         }
     }

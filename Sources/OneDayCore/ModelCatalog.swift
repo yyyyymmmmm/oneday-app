@@ -90,19 +90,7 @@ public enum ModelCatalog {
     }
 }
 
-/// 模型菜单「哪行带勾」的语义真源（0.36.13）：菜单
-/// 本体自本版改系统 Picker 承载、勾由系统绘制（诊
-/// 断 model-menu-checkmark-diagnosis：0.36.4 的等宽
-/// 对号槽＋.opacity 藏勾形态在 Menu→UIKit 转换时透
-/// 明度被剥掉、每行图标原样提取，双勾同显；苹果反
-/// 馈 FB16679936 与社区核查一致——菜单带勾正道只
-/// 有 Toggle/Picker）。本函数是勾的判定口径：选中
-/// 值在清单内才有勾且恒一勾；已下线/未知 id、空串、
-/// nil 一律零勾。视图层只消费它喂 Picker 的
-/// selection，渲染通道本身（系统画勾）单测钉不住、
-/// 验收靠真机展开菜单看一勾（见 DESIGN-V4 §78）。
-/// 0.36.4 的 ModelMenuSpec（对号槽宽/间距常数）随
-/// opacity 形态一并退役——槽已无消费者。
+/// 决定模型菜单中的勾选项。默认模型与用户手动选择同一模型时，菜单也只显示一个勾选标记。
 public enum ModelMenuSelection {
     /// 当前应带勾的模型 id：selected 命中清单才返
     /// 回它本身，否则 nil（零勾）

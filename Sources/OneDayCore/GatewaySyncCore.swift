@@ -141,7 +141,9 @@ public enum GatewayPathChange: Equatable, Sendable {
         wasSatisfied: Bool?, nowSatisfied: Bool,
         oldInterfaces: Set<String>, newInterfaces: Set<String>
     ) -> GatewayPathChange {
-        guard let wasSatisfied else { return .none }
+        // The socket starts optimistically. A cold start in airplane mode
+        // needs the same parking signal as a network loss after launch.
+        guard let wasSatisfied else { return nowSatisfied ? .none : .lost }
         if !nowSatisfied {
             return wasSatisfied ? .lost : .none
         }
@@ -207,8 +209,13 @@ public struct GatewaySessionEvent: Equatable, Sendable {
     /// （上游 _event_frame + _stamp_event）。无 seq 的
     /// 全局广播（sessions.changed 等）返回 nil，不进水位。
     public static func parseLiveFrame(_ data: Data) -> GatewaySessionEvent? {
-        guard let root = gatewayJSONObject(data),
-              root["method"] as? String == "event",
+        guard let root = gatewayJSONObject(data) else { return nil }
+        return parseLiveFrame(root: root, data: data)
+    }
+
+    /// 复用收包时解码的信封。data 必须是同一帧的原始字节，留给下游读取完整载荷。
+    public static func parseLiveFrame(root: [String: Any], data: Data) -> GatewaySessionEvent? {
+        guard root["method"] as? String == "event",
               let params = root["params"] as? [String: Any],
               let type = params["type"] as? String,
               let sessionID = params["session_id"] as? String,
@@ -400,8 +407,12 @@ public struct GatewaySessionsChanged: Equatable, Sendable {
     public var broadcastID: String?
 
     public static func parse(_ data: Data) -> GatewaySessionsChanged? {
-        guard let root = gatewayJSONObject(data),
-              root["method"] as? String == "event",
+        guard let root = gatewayJSONObject(data) else { return nil }
+        return parse(root: root)
+    }
+
+    public static func parse(root: [String: Any]) -> GatewaySessionsChanged? {
+        guard root["method"] as? String == "event",
               let params = root["params"] as? [String: Any],
               params["type"] as? String == "sessions.changed"
         else { return nil }
@@ -542,6 +553,22 @@ public struct GatewayRecoveryPlan: Equatable, Sendable {
 /// 回前台重挂重读、历史为准。
 public enum GatewayBackgroundPolicy {
     public static let graceSeconds: TimeInterval = 25
+    public static let retryBannerDelay: TimeInterval = 4
+
+    /// 只在确实进入后台之后消费一次。权限弹窗、控制中心和重复的 active 不刷新整页。
+    public struct ReturnGate: Sendable {
+        public private(set) var backgrounded = false
+        public init() {}
+        public mutating func enterBackground() { backgrounded = true }
+        public mutating func takeReturn() -> Bool {
+            defer { backgrounded = false }
+            return backgrounded
+        }
+    }
+
+    public static func connectionIsAlive(pong: Bool, before: Date?, after: Date?) -> Bool {
+        pong || (after != nil && after != before)
+    }
 
     public enum Action: Equatable, Sendable {
         case flushAndHoldConnection

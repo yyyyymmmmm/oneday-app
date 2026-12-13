@@ -182,7 +182,7 @@ public struct NativeFeedUnit: Decodable, Equatable, Sendable {
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
         bodyMD = try c.decodeIfPresent(String.self, forKey: .bodyMD)
         why = try c.decodeIfPresent(String.self, forKey: .why)
-        images = try c.decodeIfPresent([BridgeFeedImage].self, forKey: .images) ?? []
+        images = BridgeFeedImage.decodeImages(c, forKey: .images)
         sources = try c.decodeIfPresent(
             [NativeFeedSource].self, forKey: .sources
         ) ?? []
@@ -243,17 +243,42 @@ public struct NativeFeedUnitsResponse: Decodable, Sendable {
 
 public struct NativeFeedBrief: Decodable, Sendable {
     public let text: String
+    public let rawText: String
     public let edited: Bool
     public let updatedAt: String?
+    public let polished: Bool
+    public let polishState: BriefPolishState
+    public let supportsPolish: Bool
+    public let polishHint: String?
 
     private enum CodingKeys: String, CodingKey {
-        case text, edited
+        case text, edited, polished
+        case rawText = "raw_text"
+        case polishState = "polish_state"
+        case polishHint = "polish_hint"
         case updatedAt = "updated_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        let effective = try c.decode(String.self, forKey: .text)
+        let original = try c.decodeIfPresent(String.self, forKey: .rawText)
+        let reportedState = try c.decodeIfPresent(String.self, forKey: .polishState)
+            .flatMap(BriefPolishState.init(rawValue:))
+        let state = reportedState ?? .idle
+        let applied = try c.decodeIfPresent(Bool.self, forKey: .polished) ?? false
+        // Older plugins have just text. Never send a polished document back as the user's original.
+        if applied && original == nil {
+            throw DecodingError.dataCorruptedError(
+                forKey: .rawText, in: c, debugDescription: "Missing original subscription"
+            )
+        }
+        rawText = original ?? effective
+        supportsPolish = original != nil && reportedState != nil
+        polished = applied && state == .done && !effective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        polishState = original == nil ? .idle : state
+        polishHint = try c.decodeIfPresent(String.self, forKey: .polishHint)
+        text = polished ? effective : rawText
         edited = try c.decodeIfPresent(Bool.self, forKey: .edited) ?? false
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
     }
@@ -262,14 +287,16 @@ public struct NativeFeedBrief: Decodable, Sendable {
         let epoch = NativeFeedIdeasDate.epoch(updatedAt)
         return BridgeBriefDoc(
             brief: text,
-            interest: edited ? text : "",
+            interest: rawText,
             briefUpdatedAt: epoch,
             interestUpdatedAt: epoch,
             expanding: false,
             expandStarted: expandStarted,
             text: text,
-            polished: false,
-            polishStateRaw: "idle"
+            polished: polished,
+            polishStateRaw: polishState.rawValue,
+            polishHint: polishHint,
+            supportsPolish: supportsPolish
         )
     }
 }

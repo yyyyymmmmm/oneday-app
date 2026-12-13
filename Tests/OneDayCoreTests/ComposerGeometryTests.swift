@@ -1,16 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 发送舱几何同源（0.3.3，DESIGN-V4 §18；真机第 4/5
-/// 条：光标逃逸、换行不对齐）：视图经 ComposerText-
-/// Metrics.makeTextView 工厂以显式 TextKit-1 栈构造、
-/// 与量测栈同类同参后，断言——
-/// ①「规划」二字（真机原案）的插入点光标落在第一行、
-///    且 x 在文字左原点之后（不在下方行首、不出界）；
-/// ②空/单行/满行三态下文末光标矩形都落在视图帧界内；
-/// ③长句缠绕各行 lineFragment usedRect 的 x 原点全等
-///    textOriginX（换行左齐的直接证据）；
-/// ④视图侧 fragment 行数与量测侧 lineCount 同源相等。
+/// 核对输入卡与文本量测共用的几何参数。
 @MainActor final class ComposerGeometryTests: XCTestCase {
     /// 与布局同源的文本宽：容器 402 的单行窄宽 270
     private var width: CGFloat {

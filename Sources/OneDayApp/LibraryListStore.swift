@@ -345,7 +345,7 @@ final class LibraryListStore {
             }
             return .failed(
                 message: (error as? HermesError)?.userMessage
-                    ?? "删除失败，请稍后再试。"
+                    ?? L10n.string("删除失败，请稍后再试。")
             )
         }
     }

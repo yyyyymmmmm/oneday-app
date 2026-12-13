@@ -1,100 +1,112 @@
-# Hodie — an open-source Muse, running on your own Hermes
+<img src="docs/reference/oneday-mark.svg" width="88" alt="Hodie origami swallow">
 
-**English** · [简体中文](README.zh-CN.md)
+# Hodie
 
-![iOS 26](https://img.shields.io/badge/iOS-26-black)
-![Swift 6](https://img.shields.io/badge/Swift-6.0-orange)
-![SwiftUI](https://img.shields.io/badge/UI-SwiftUI-blue)
-![License: MIT](https://img.shields.io/badge/License-MIT-green)
-![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)
+**English** · [简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
-**Hodie is an open-source Muse: a personal AI companion that lives on your own [Hermes](https://github.com/NousResearch/hermes-agent) server.**
+Hodie is a native iPhone client for your own [Hermes](https://github.com/NousResearch/hermes-agent) server. Start a task in chat, follow its progress, approve actions and collect the results in your library. You can also take over a cloud desktop when a task needs your input.
 
-Hodie is a native iOS app that runs on **stock Hermes (see the pinned tag in [Compose](backend/compose.yaml)) plus the Hodie plugin** in this repo (`plugin/oneday`) — no Hermes patches, no custom image. The assistant inside is **Tiantian （天天）** — it remembers every “one day I will…” you have ever said, and helps you turn someday into today. **One Day is Today.**
+**iOS 26 or later** · English, Simplified Chinese, Traditional Chinese and French · [Set up the server](docs/deploy.md) · [Build from source](docs/deploy.md#2-build-the-ios-app)
 
-The brand mark is a blue geometric ring — a circle left open, like an unfinished “one day…”, with a single dot beside the gap: the full stop. The product character is **一日伴 (Day Companion)**, a felt character with a sun disk on the chest, used for avatars and empty states, not the app icon. Brand story and brand rights: [`BRAND.md`](BRAND.md).
+<table>
+  <tr>
+    <th>Chat</th>
+    <th>Feed</th>
+    <th>Library</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/chat.png"><img src="docs/screenshots/chat.png" width="224" alt="Chat home with Tiantian, a recent conversation and suggested prompts"></a></td>
+    <td><a href="docs/screenshots/feed.png"><img src="docs/screenshots/feed.png" width="224" alt="Feed with topic subscriptions and recent stories"></a></td>
+    <td><a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="224" alt="Library grid with filters for file type and source"></a></td>
+  </tr>
+</table>
 
-> App version and build are defined in [Project.swift](Project.swift). See the [Hodie plugin](plugin/oneday/README.md) for compatibility.
+<sub>Captured on iPhone with the app set to Simplified Chinese. Select an image to view it full size.</sub>
 
-## What it does
+<details>
+<summary>More screenshots</summary>
 
-- **Streaming chat** shows text, tool work and a collapsible process row. Expanded steps follow new content until you scroll up to read.
-- **Main and side chats** keep their own conversation history. Send eligible text during a reply to guide it. Long-press Send to queue the next turn instead.
-- **Hub** shows approvals and work with evidence such as tool calls or delivered files. Ordinary greetings stay in chat.
-- **Dashboard sign-in** uses the same HTTPS address and credentials as your Hermes Dashboard. Personal Team builds support chat without APNs remote notifications.
-- **Deployment Center** retrieves the [Hodie archive and manifest](Distribution/Hodie/) from GitHub. Choose plugins, skills, templates and schedules in the app.
-- BYO models & providers, voice dictation, on-device connectors with per-dataset privacy switches, alternate app icons, iOS 26 Liquid Glass, EN / 简 / 繁 / FR.
+<table>
+  <tr>
+    <th>Ideas</th>
+    <th>Goals</th>
+    <th>Hub</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/ideas.png"><img src="docs/screenshots/ideas.png" width="224" alt="Ideas grouped by topic with an option to view the reason for each suggestion"></a></td>
+    <td><a href="docs/screenshots/goals.png"><img src="docs/screenshots/goals.png" width="224" alt="Goals screen with an add-to-do action and a list of categories"></a></td>
+    <td><a href="docs/screenshots/hub.png"><img src="docs/screenshots/hub.png" width="224" alt="Tiantian’s Hub with connection status and scheduled tasks"></a></td>
+  </tr>
+</table>
 
-## Architecture
+<table>
+  <tr>
+    <th>Connection checks</th>
+    <th>Settings</th>
+    <th>About</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/connecting.png"><img src="docs/screenshots/connecting.png" width="224" alt="Connection progress for address format, reachability, credentials and service information"></a></td>
+    <td><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="224" alt="Settings with token usage, app preferences and connection options"></a></td>
+    <td><a href="docs/screenshots/about.png"><img src="docs/screenshots/about.png" width="224" alt="About screen with the Hodie version, release notes and project links"></a></td>
+  </tr>
+</table>
 
-| Component | Responsibility |
-|---|---|
-| `Sources/OneDayApp` | Login, outbox, chat, Hub, settings and native message layout |
-| `Sources/OneDayCore` | Session Authority events, receipts, busy-send policy and row projection |
-| `Sources/OneDayDesign` and `Sources/OneDayWidgets` | Shared UI and widgets |
-| `hermes-native-skills-cn` and `plugin/oneday` | Sources for the Hodie deployment kit |
+</details>
 
-## Server contract
+## Connect your Hermes server
 
-Sign in to the [Hermes Dashboard](backend/README.md). The app obtains a one-time ticket and opens `/api/ws`. After `gateway.ready` confirms Session Authority and `client.hello` succeeds, the app can create or resume a session. Ordinary sends use `prompt.submit` and recover with `prompt.receipt`. Eligible corrections use `session.redirect`.
+1. Make sure your iPhone can reach [Hermes Dashboard](backend/README.md) and that password sign-in and WebSockets are enabled. The [Compose example](backend/compose.yaml) pins the official image version.
+2. Enter a domain such as `hermes.example.com` or an IP address. You can include a port or paste a full URL. Hodie uses HTTPS by default. Enter your credentials and tap **Verify and connect**.
+3. On first sign-in, tap **Start chatting**. If a default model is unavailable, choose **Set up a model** or **Set up later**. Deferring skips the greeting. Subsequent sign-ins to the same server take you straight to the workspace.
 
-The Hodie plugin adds feed, ideas, inbox, activity, memory and other features under `/api/plugins/oneday/`. Its `context` route advertises availability. Core chat runs directly through the Dashboard.
+Chat uses the built-in Dashboard API. For Feed, Ideas and device requests, open **Settings → Deployment Center** and confirm the server and profile. Download the [release manifest](Distribution/Hodie/hodie-kit.json) and package from GitHub or import a trusted local package. See the [backend guide](backend/README.md) for read-only mounts.
 
-[Interface map](docs/API-SURFACE.md) · [Chat turn contract](docs/chat-turn-contract.md) · [Rendering](docs/spec/03-segmentation.md)
+[Getting started](docs/getting-started.md) · [Manual installation in Chinese](hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md)
 
-## Quick start
+## What you can do
 
-1. Deploy stock Hermes using the [backend setup guide](backend/README.md).
+- **Chat** in the main conversation or a side chat. Expand the process row to follow tool calls. During a reply, eligible text can guide the current turn. Long-press Send and choose **Add to queue** to send a separate turn.
+- **Open the Hub** to review approvals and activity, or switch the conversation model. The picker shows the server default, your current choice and up to three recent choices for this account.
+- **Follow replies** while viewing another page. In **Settings → Notifications → Reply completed notifications**, change **Background only** to **Always**. Tap an in-app alert to return to that conversation.
+- **Choose an avatar** in the Hub. Tap the avatar and select **Change avatar** to use [Tiantian](docs/brand/tiantian.md) or a photo of your own. Tiantian’s feathers follow your theme, and Reduce Motion keeps the character still. Your assistant uses its name from the server when available and defaults to Tiantian.
+- **Manage device permissions** when you need them. For calendar, reminder and location requests, Chat can offer a shortcut to the relevant controls. Review system permissions and assistant access separately in **Settings → Device permissions**.
+- **Use the Library** to browse files. Open a document directly from chat or the library. When a preview is unavailable, as with ZIP archives, choose **Save to Files** or **Share**.
+- **Connect a cloud computer** in Settings. Enter a Simular Box API key for the hosted desktop or add an SSH host. From a chat you can take over the hosted desktop and hand it back to Tiantian.
+- **Choose an app icon** in **Settings → Appearance → App icon**. Swipe the preview or tap a thumbnail in the three rows. All 15 colors share the same origami swallow. **Message blue** is the default. Tap **Use this icon** to apply the preview. Changing the chat theme keeps the current Home Screen icon.
 
-2. Build Hodie:
+<p>
+  <img src="App/Resources/Assets.xcassets/IconThumb-Default.imageset/thumb-504.png" width="56" alt="Message Blue">
+  <img src="App/Resources/Assets.xcassets/IconThumb-PineInk.imageset/thumb-504.png" width="56" alt="Pine Ink">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Wheat.imageset/thumb-504.png" width="56" alt="Wheat">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Mauve.imageset/thumb-504.png" width="56" alt="Mauve">
+  <img src="App/Resources/Assets.xcassets/IconThumb-MidnightIndigo.imageset/thumb-504.png" width="56" alt="Midnight Indigo">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Ebony.imageset/thumb-504.png" width="56" alt="Ebony">
+</p>
+
+## Server compatibility
+
+Core chat uses the Dashboard directly. Hodie obtains a one-time ticket for `/api/ws`, checks Session Authority in `gateway.ready` and completes `client.hello` before creating or resuming a session. Ordinary sends use `prompt.submit`. Eligible corrections use `session.redirect`. After a disconnect, the app checks `prompt.receipt` to recover delivery status. See the [handshake](docs/spec/01-ws-connection-handshake.md), [chat turn contract](docs/chat-turn-contract.md) and [message rendering](docs/spec/03-segmentation.md).
+
+The [Hodie plugin](plugin/oneday/README.md) reports available features through `/api/plugins/oneday/context`. Check [compatibility](docs/version-compatibility-contract.md) and the [API map](docs/API-SURFACE.md) when upgrading. Personal Team builds support chat without APNs. Remote push delivery requires a push-enabled build and the [push service](backend/PUSH.md).
+
+## Build from source
+
+Use Xcode 26 and [Tuist](https://github.com/tuist/tuist) on macOS. Run these commands at the repository root.
 
 ```sh
-tuist install && tuist generate   # Xcode 26 + Tuist; scheme OneDayApp
+tuist install
+tuist generate --no-open
+open OneDay.xcworkspace
 ```
 
-3. Enter the Dashboard HTTPS address and credentials. Choose the demo to explore without a server.
-4. Optional: **Settings → 部署中心** for the CN kit.
+Select the **OneDayApp** scheme and an iOS 26 iPhone simulator, then run. For a physical device, configure signing for the app and its Live Activity extension. [Project.swift](Project.swift) defines targets, the Swift version and build numbers.
 
-**Full path:** [Getting started](docs/getting-started.md) · [Deploy](docs/deploy.md)
+[Project layout and tests](CONTRIBUTING.md) · [Interface design](DESIGN.md) · [Maintenance](docs/MAINTENANCE.md) · [Device acceptance](docs/lifecycle-acceptance-checklist.md) · [Rollback](docs/release-rollback-runbook.md)
 
-## Building & releasing
+## License and policies
 
-- Verify the installed build against the [device checklist](docs/lifecycle-acceptance-checklist.md). Record the signing configuration when testing notifications.
-- Version lives in `Project.swift` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`, mirrored into Info.plist values) — bump in its own commit.
-- Release checklist, real-device acceptance, and checks for generated Info.plist metadata and test results are in [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md). Rollback: [`docs/release-rollback-runbook.md`](docs/release-rollback-runbook.md).
-
-## Branch discipline
-
-- `main` is the only long-lived branch; it always builds.
-- Work happens on short-lived `work/<topic>` branches in separate git worktrees — **one writer per branch**, parallel lines never share a worktree.
-- Merge to `main` only on green build; delete the branch and its worktree after merging. No branch outlives its package.
-- Hermes itself is never patched: server-side Hodie features land in the plugin (`plugin/oneday`); upgrades move the pinned stock tag and re-run the parity audit.
-
-## Documentation
-
-| Doc | For |
-| :--- | :--- |
-| [docs/](docs/README.md) | Index (user / eng / ops / archive) |
-| [Getting started](docs/getting-started.md) | First connect & first chat |
-| [Deploy](docs/deploy.md) | Hermes + App + Quick Deploy kit |
-| [API surface](docs/API-SURFACE.md) | Client ↔ Hermes contracts |
-| [Maintenance](docs/MAINTENANCE.md) | Release checklist, acceptance, build traps |
-| [Release / rollback](docs/release-rollback-runbook.md) | Recovery, IPA and server rollback |
-| [Privacy](docs/PRIVACY-POLICY.md) · [Agreement](docs/USER-AGREEMENT.md) | Legal (ZH) |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Build for contributors |
-| [hermes-native-skills-cn/](hermes-native-skills-cn/) | Kit source + [5-min ZH quickstart](hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) |
-
-## Requirements
-
-- Hermes server reachable from the device
-- iPhone **iOS 26+**
-- Build: **Xcode 26** + [Tuist](https://tuist.dev)
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Prefer issues labeled `good first issue` / `help wanted`.
-
-## License
-
-- **Source:** [MIT](LICENSE)
-- **Brand / 一日伴:** reserved — [BRAND.md](BRAND.md) (MIT does **not** relicense those assets)
+- The source code is available under the [MIT License](LICENSE).
+- See [Brand assets](BRAND.md) for the terms covering the origami swallow, Tiantian and the former character 一日伴 (Day Companion). The source code license does not grant rights to brand artwork.
+- For icons sourced from LobeHub, see the [third-party license](App/Resources/LobeHub-Icons-LICENSE.txt).
+- [Privacy policy](docs/PRIVACY-POLICY.md) · [User agreement](docs/USER-AGREEMENT.md)

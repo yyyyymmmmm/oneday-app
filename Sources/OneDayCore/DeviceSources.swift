@@ -98,8 +98,7 @@ public struct DeviceSourceDescriptor: Identifiable, Equatable, Sendable {
     public let name: String
     /// 一句说明（列表行副题与详情共用）
     public let blurb: String
-    /// 瓷砖字形：SF Symbol 名（六件有系统符号可用，
-    /// 与云服务字母瓷砖分开——设计档 §6.1 定版）
+    /// 权限总览和详情共用的 SF Symbol 名。
     public let tileSymbol: String
     public let tileColorHex: UInt32
     /// 施工批次：1＝本版已接线（执行器＋工具），
@@ -205,7 +204,7 @@ public enum DeviceSourceDirectory {
             sourceID: .reminders,
             name: "提醒事项",
             blurb: "读取未完成的提醒，可单独授权创建和完成",
-            tileSymbol: "list.bullet", tileColorHex: DeviceTileHex.reminders, batch: 1,
+            tileSymbol: "checklist", tileColorHex: DeviceTileHex.reminders, batch: 1,
             agentNote: "读取未完成的提醒。创建和标记完成需要单独授权，不支持删除。",
             capabilityLine: "查看未完成的提醒",
             footnote: "查询时会将未完成的提醒和今天已完成的数量发给你的 Hermes 服务。"

@@ -38,6 +38,12 @@ final class IdeasDeleteConfirmTests: XCTestCase {
         XCTAssertNil(store.notes[idea.id])
     }
 
+    func testSwipeDeleteDoesNotRepeatSuccessAfterUndoBar() {
+        let store = IdeasStore()
+        store.applyDeleteOutcome(idea: makeIdea(), stillPresent: false, showSuccessNotice: false)
+        XCTAssertNil(store.deleteNotice)
+    }
+
     func testUnverifiedDeleteOutcomeLeavesTraceOnly() {
         let store = IdeasStore()
         let idea = makeIdea()

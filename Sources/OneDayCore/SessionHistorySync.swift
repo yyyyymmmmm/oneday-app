@@ -181,9 +181,11 @@ public enum SessionHistorySync {
         loaded: Int, serverTotal: Int
     ) -> String {
         if serverTotal > 0 {
-            return "已载入 \(loaded) 条（服务端共 \(serverTotal) 条）"
+            return L10n.format(
+                "已载入 %lld 条（服务端共 %lld 条）", Int64(loaded), Int64(serverTotal)
+            )
         }
-        return "已载入 \(loaded) 条"
+        return L10n.format("已载入 %@ 条", loaded.formatted(.number.locale(AppLocale.uiLocale)))
     }
 }
 

@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// 云电脑全屏接管：实时流（厂商 WebView）＋免登直控
+/// 云电脑全屏接管：实时流（厂商 WebView）＋直接操作
 /// （截图／POST /act）双轨。纯原生重构误删 ComputerFaceView
 /// 后本能力断档，本文件自 e3fdbc11 恢复可操作闭环。
 
@@ -46,17 +46,17 @@ struct CloudComputerChatPreviewCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("浏览器")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                     Text(statusSubtitle)
                         .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Button { if matches { onTakeover() } } label: {
                     Text("接管")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryText)
+                        .foregroundStyle(DesignTokens.pageText)
                         .padding(.horizontal, 12)
                         .frame(height: 36)
                         .background(DesignTokens.pageBackground, in: Capsule())
@@ -67,7 +67,7 @@ struct CloudComputerChatPreviewCard: View {
                 Button { previewExpanded.toggle() } label: {
                     Image(systemName: previewExpanded ? "chevron.up" : "chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.secondaryText)
+                        .foregroundStyle(DesignTokens.pageHint)
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.plain)
@@ -111,13 +111,13 @@ struct CloudComputerChatPreviewCard: View {
         guard store.status != nil else { return L10n.string("暂时无法核实云电脑") }
         guard matches else { return L10n.string("与当前云电脑不匹配") }
         if store.status?.isRunning == false {
-            return "云电脑休眠中"
+            return L10n.string("云电脑休眠中")
         }
         if let page = store.status?.page,
            !page.titleText.isEmpty {
             return page.titleText
         }
-        return "实时画面"
+        return L10n.string("实时画面")
     }
 
     @ViewBuilder
@@ -132,19 +132,16 @@ struct CloudComputerChatPreviewCard: View {
         } else {
             VStack(spacing: 8) {
                 if store.screenshotLoading {
-                    ProgressView().tint(DesignTokens.onAccent)
+                    ProgressView().tint(DesignTokens.onMedia)
                 } else {
                     Image(systemName: "desktopcomputer")
                         .font(DesignTokens.titleText.weight(.light))
-                        .foregroundStyle(DesignTokens.onAccent.opacity(0.85))
+                        .foregroundStyle(DesignTokens.onMedia.opacity(0.85))
                 }
-                Text(
-                    store.status?.isRunning == false
-                        ? "休眠中 · 点接管唤醒"
-                        : "加载桌面预览…"
-                )
+                Text(L10n.string(store.status?.isRunning == false
+                    ? "休眠中 · 点接管唤醒" : "加载桌面预览…"))
                 .font(.caption)
-                .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
+                .foregroundStyle(DesignTokens.onMedia.opacity(0.75))
             }
         }
     }
@@ -156,7 +153,7 @@ struct CloudComputerPreviewPane<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Color(white: 0.09)
+            DesignTokens.scrimBlack
             content
         }
         .frame(height: 180)
@@ -168,7 +165,7 @@ struct CloudComputerPreviewPane<Content: View>: View {
     }
 }
 
-// MARK: - 全屏沉浸式云电脑接管页（实时流 + 免登直控双模 + 横屏 + 交还给 AI 闭环）
+// MARK: - 全屏沉浸式云电脑接管页（实时流 + 直接操作双模 + 横屏 + 交还给 AI 闭环）
 
 struct CloudComputerTakeoverSheet: View {
     let target: CloudComputerTarget
@@ -180,8 +177,8 @@ struct CloudComputerTakeoverSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     enum ControlMode: String, CaseIterable, Identifiable {
-        case liveStream = "实时流"
-        case directControl = "免登直控"
+        case liveStream = "实时画面"
+        case directControl = "直接操作"
         var id: String { rawValue }
     }
 
@@ -280,10 +277,14 @@ struct CloudComputerTakeoverSheet: View {
                     Button("关闭") { dismiss() }.buttonStyle(.bordered)
                 }
                 .padding()
-                .foregroundStyle(DesignTokens.onAccent)
-                .tint(DesignTokens.onAccent)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(DesignTokens.onMedia)
+                .tint(DesignTokens.onMedia)
             }
         }
+        // This full-screen canvas stays black in every theme. Keep system
+        // controls and the status bar readable on the same surface.
+        .preferredColorScheme(.dark)
         .interactiveDismissDisabled(true)
         .onChange(of: ConnectionsStore.account(appState)) { _, _ in dismiss() }
         .statusBarHidden(isLandscape)
@@ -303,7 +304,7 @@ struct CloudComputerTakeoverSheet: View {
         .task(id: target) { await verifyTarget() }
     }
 
-    // MARK: 实时流画布（带票据加载态、错误兜底与一键切免登直控）
+    // MARK: 实时流画布（带票据加载态、错误兜底与一键切直接操作）
 
     @ViewBuilder
     private var liveStreamSurface: some View {
@@ -319,34 +320,36 @@ struct CloudComputerTakeoverSheet: View {
                 .ignoresSafeArea(edges: .bottom)
             } else if store.liveStreamLoading {
                 VStack(spacing: 12) {
-                    ProgressView().tint(DesignTokens.onAccent)
-                    Text("正在获取实时桌面票据…")
+                    ProgressView().tint(DesignTokens.onMedia)
+                    Text("正在连接桌面…")
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.onAccent.opacity(0.8))
+                        .foregroundStyle(DesignTokens.onMedia.opacity(0.8))
                 }
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(DesignTokens.largeTitleBase)
-                        .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
-                    Text(store.liveStreamError ?? "当前未获取到实时流地址")
+                        .foregroundStyle(DesignTokens.onMedia.opacity(0.75))
+                    Text(store.liveStreamError ?? L10n.string("实时桌面加载失败。"))
                         .font(.footnote)
-                        .foregroundStyle(DesignTokens.onAccent.opacity(0.8))
+                        .foregroundStyle(DesignTokens.onMedia.opacity(0.8))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     HStack(spacing: 12) {
-                        Button("重试获取") {
+                        Button("重试") {
                             Task {
                                 guard canOperate else { return }
                                 await store.refreshLiveStreamURL(appState: appState)
                             }
                         }
                         .buttonStyle(.bordered)
-                        .tint(DesignTokens.onAccent)
-                        Button("切到免登直控") {
+                        .tint(DesignTokens.onMedia)
+                        Button("直接操作") {
                             mode = .directControl
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(DesignTokens.accent)
+                        .foregroundStyle(DesignTokens.onAccent)
                     }
                 }
             }
@@ -354,10 +357,10 @@ struct CloudComputerTakeoverSheet: View {
             if webViewLoading {
                 VStack {
                     HStack(spacing: 6) {
-                        ProgressView().tint(DesignTokens.onAccent).controlSize(.small)
+                        ProgressView().tint(DesignTokens.onMedia).controlSize(.small)
                         Text("正在加载实时画面…")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.onAccent)
+                            .foregroundStyle(DesignTokens.onMedia)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -375,10 +378,10 @@ struct CloudComputerTakeoverSheet: View {
                             .foregroundStyle(DesignTokens.warning)
                         Text(webViewError)
                             .font(.caption)
-                            .foregroundStyle(DesignTokens.onAccent)
-                            .lineLimit(2)
+                            .foregroundStyle(DesignTokens.onMedia)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Button("免登直控") {
+                        Button("直接操作") {
                             self.webViewError = nil
                             mode = .directControl
                         }
@@ -389,7 +392,7 @@ struct CloudComputerTakeoverSheet: View {
                         .background(DesignTokens.accent, in: Capsule())
                     }
                     .padding(12)
-                    .background(Color(white: 0.14).opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(DesignTokens.scrimBlack.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 12)
                     .padding(.bottom, 14)
                 }
@@ -406,7 +409,7 @@ struct CloudComputerTakeoverSheet: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(DesignTokens.listRowDetail.weight(.semibold))
-                    .foregroundStyle(DesignTokens.onAccent)
+                    .foregroundStyle(DesignTokens.onMedia)
                     .frame(width: 32, height: 32)
                     .background(DesignTokens.highlightWhite.opacity(0.16), in: Circle())
             }
@@ -414,12 +417,11 @@ struct CloudComputerTakeoverSheet: View {
 
             Picker("控制模式", selection: $mode) {
                 ForEach(ControlMode.allCases) { m in
-                    Text(m.rawValue).tag(m)
+                    Text(L10n.string(m.rawValue)).tag(m)
                 }
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 180)
-            .colorScheme(.dark)
             .onChange(of: mode) { _, newMode in
                 if newMode == .directControl {
                     Task { await refreshScreenshot() }
@@ -440,11 +442,11 @@ struct CloudComputerTakeoverSheet: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(DesignTokens.listRowDetail.weight(.semibold))
-                        .foregroundStyle(DesignTokens.onAccent)
+                        .foregroundStyle(DesignTokens.onMedia)
                         .frame(width: 32, height: 32)
                         .background(DesignTokens.highlightWhite.opacity(0.16), in: Circle())
                 }
-                .accessibilityLabel("刷新实时流")
+                .accessibilityLabel("刷新画面")
             }
 
             Button {
@@ -452,11 +454,11 @@ struct CloudComputerTakeoverSheet: View {
             } label: {
                 Image(systemName: isLandscape ? "rectangle.portrait" : "rectangle.landscape")
                     .font(DesignTokens.listRowDetail.weight(.semibold))
-                    .foregroundStyle(DesignTokens.onAccent)
+                    .foregroundStyle(DesignTokens.onMedia)
                     .frame(width: 32, height: 32)
                     .background(DesignTokens.highlightWhite.opacity(0.16), in: Circle())
             }
-            .accessibilityLabel(isLandscape ? "切回竖屏" : "切换横屏")
+            .accessibilityLabel(L10n.string(isLandscape ? "切回竖屏" : "切换横屏"))
 
             if onHandBackToAI != nil || onHandBackWithContext != nil {
                 Button {
@@ -469,13 +471,13 @@ struct CloudComputerTakeoverSheet: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption.weight(.bold))
                         }
-                        Text(handingBack ? "交还中" : "交还给天天")
+                        Text(L10n.string(handingBack ? "交还中" : "交还给天天"))
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(DesignTokens.onAccent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(DesignTokens.success, in: Capsule())
+                    .background(DesignTokens.accent, in: Capsule())
                 }
                 .disabled(handingBack)
             }
@@ -485,12 +487,12 @@ struct CloudComputerTakeoverSheet: View {
         .background(DesignTokens.scrimBlack.opacity(0.88))
     }
 
-    // MARK: 免登直控面（支持缩放/平移精准坐标映射、单击/双击/右键模式、滚轮、剪贴板粘贴、组合快捷键）
+    // MARK: 直接操作面（支持缩放/平移精准坐标映射、单击/双击/右键模式、滚轮、剪贴板粘贴、组合快捷键）
 
     private var directControlSurface: some View {
         VStack(spacing: 0) {
             ZStack {
-                Color(white: 0.08)
+                DesignTokens.scrimBlack
                 if let data = store.screenshot?.imageData,
                    let image = UIImage(data: data) {
                     GeometryReader { proxy in
@@ -544,18 +546,20 @@ struct CloudComputerTakeoverSheet: View {
                 } else {
                     VStack(spacing: 12) {
                         if store.screenshotLoading {
-                            ProgressView().tint(DesignTokens.onAccent)
-                            Text("正在连接云电脑画面…")
+                            ProgressView().tint(DesignTokens.onMedia)
+                            Text("正在连接桌面…")
                                 .font(.footnote)
-                                .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
+                                .foregroundStyle(DesignTokens.onMedia.opacity(0.75))
                         } else {
                             Image(systemName: "desktopcomputer")
                                 .font(DesignTokens.largeTitleBase)
-                                .foregroundStyle(DesignTokens.onAccent.opacity(0.6))
+                                .foregroundStyle(DesignTokens.onMedia.opacity(0.6))
                             Button("唤醒并获取画面") {
                                 Task { await refreshScreenshot() }
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(DesignTokens.accent)
+                            .foregroundStyle(DesignTokens.onAccent)
                         }
                     }
                 }
@@ -563,10 +567,10 @@ struct CloudComputerTakeoverSheet: View {
                 if store.acting {
                     VStack {
                         HStack(spacing: 6) {
-                            ProgressView().tint(DesignTokens.onAccent).controlSize(.small)
+                            ProgressView().tint(DesignTokens.onMedia).controlSize(.small)
                             Text("执行中…")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(DesignTokens.onAccent)
+                                .foregroundStyle(DesignTokens.onMedia)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -578,7 +582,7 @@ struct CloudComputerTakeoverSheet: View {
                     VStack {
                         Text(clipboardFeedback)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.onAccent)
+                            .foregroundStyle(DesignTokens.onMedia)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(DesignTokens.scrimBlack.opacity(0.72), in: Capsule())
@@ -597,15 +601,19 @@ struct CloudComputerTakeoverSheet: View {
     private var directControlDock: some View {
         VStack(spacing: 8) {
             if let note = store.actNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Label {
+                    Text(note).foregroundStyle(DesignTokens.onMedia)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(DesignTokens.danger)
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if showKeyboardBar {
                 HStack(spacing: 8) {
-                    TextField("输入要打到电脑上的文字或密码", text: $textInput)
+                    TextField("输入文字", text: $textInput)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -613,6 +621,8 @@ struct CloudComputerTakeoverSheet: View {
                         .onSubmit { sendTypedText() }
                     Button("发送") { sendTypedText() }
                         .buttonStyle(.borderedProminent)
+                        .tint(DesignTokens.accent)
+                        .foregroundStyle(DesignTokens.onAccent)
                         .disabled(store.acting || textInput.isEmpty)
                 }
                 HStack(spacing: 8) {
@@ -627,6 +637,7 @@ struct CloudComputerTakeoverSheet: View {
                         Task { await perform(.navigate(u)) }
                     }
                     .buttonStyle(.bordered)
+                    .tint(DesignTokens.onMedia)
                     .disabled(store.acting || urlInput.isEmpty)
                 }
             }
@@ -698,11 +709,11 @@ struct CloudComputerTakeoverSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(white: 0.12))
+        .background(DesignTokens.highlightWhite.opacity(0.12))
     }
 
     private func dockButton(
-        _ title: String,
+        _ title: LocalizedStringKey,
         icon: String,
         active: Bool = false,
         action: @escaping () -> Void
@@ -714,7 +725,7 @@ struct CloudComputerTakeoverSheet: View {
                 Text(title)
                     .font(.caption.weight(.medium))
             }
-            .foregroundStyle(DesignTokens.onAccent)
+            .foregroundStyle(active ? DesignTokens.onAccent : DesignTokens.onMedia)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
@@ -727,11 +738,11 @@ struct CloudComputerTakeoverSheet: View {
 
     private func pasteClipboard() {
         guard let clip = UIPasteboard.general.string, !clip.isEmpty else {
-            showTransientFeedback("手机剪贴板为空")
+            showTransientFeedback(L10n.string("手机剪贴板为空"))
             return
         }
         Haptics.impact(.light)
-        showTransientFeedback("已发送到云电脑")
+        showTransientFeedback(L10n.string("已发送到云电脑"))
         Task { await perform(.type(clip)) }
     }
 
@@ -880,7 +891,7 @@ private struct LiveStreamWebView: UIViewRepresentable {
             guard target.acceptsLiveURL(action.request.url) else {
                 if frame.isMainFrame {
                     isLoading = false
-                    errorMessage = L10n.string("实时流地址与当前云电脑不匹配，请切换到免登直控。")
+                    errorMessage = L10n.string("实时桌面地址与当前云电脑不符。")
                 }
                 return .cancel
             }
@@ -909,7 +920,7 @@ private struct LiveStreamWebView: UIViewRepresentable {
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
             DispatchQueue.main.async {
                 self.isLoading = false
-                self.errorMessage = L10n.string("实时流加载失败，可切到「免登直控」直接操作。")
+                self.errorMessage = L10n.string("实时桌面加载失败。")
             }
         }
 
@@ -922,7 +933,7 @@ private struct LiveStreamWebView: UIViewRepresentable {
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
             DispatchQueue.main.async {
                 self.isLoading = false
-                self.errorMessage = L10n.string("实时流连接中断，可重试或切到「免登直控」。")
+                self.errorMessage = L10n.string("实时桌面连接中断。")
             }
         }
     }

@@ -182,8 +182,7 @@ public enum FeedImageAspect {
     }
 }
 
-/// 调研帖配图：只来自来源页真图（桥侧深读抽取＋可达
-/// 性校验后才落库）；sourceUrl＝这张图出自哪篇来源
+/// 动态图片和来源页。旧帖子使用 sourceUrl，插件使用 source_url。
 public struct BridgeFeedImage: Decodable, Equatable, Sendable {
     public let url: String
     public let sourceUrl: String
@@ -195,17 +194,54 @@ public struct BridgeFeedImage: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case url, sourceUrl
+        case source = "source_url"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        url = try container.decodeIfPresent(
-            String.self, forKey: .url
-        ) ?? ""
-        sourceUrl = try container.decodeIfPresent(
-            String.self, forKey: .sourceUrl
-        ) ?? ""
+        url = try container.decode(String.self, forKey: .url)
+        sourceUrl = try container.decodeIfPresent(String.self, forKey: .source)
+            ?? container.decodeIfPresent(String.self, forKey: .sourceUrl) ?? ""
     }
+
+    /// 旧插件允许任意 JSON。损坏的图片不影响同帖的其他图片或相邻帖子。
+    static func decodeImages<Key: CodingKey>(
+        _ container: KeyedDecodingContainer<Key>, forKey key: Key
+    ) -> [Self] {
+        let items = try? container.decode([LossyDecodableElement<Self>].self, forKey: key)
+        return items?.compactMap(\.value).filter { publicURL($0.url) != nil } ?? []
+    }
+
+    /// 动态由服务端生成，会自动加载，不能把内网、鉴权链接或文件路径当公开图片。
+    public static func publicURL(_ raw: String) -> URL? {
+        guard raw.utf8.count <= 2048, raw.lowercased().hasPrefix("https://"),
+              !raw.contains("\\"), !raw.contains("#"),
+              raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              var parts = URLComponents(string: raw), let host = parts.host?.lowercased(),
+              parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              !parts.path.isEmpty, !parts.path.hasSuffix("/"),
+              host.contains("."), let last = host.split(separator: ".").last,
+              last.allSatisfy({ $0.isASCII && $0.isLetter }),
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                  !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+              }),
+              !blockedSuffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+              let once = raw.removingPercentEncoding else { return nil }
+        let decoded = once.removingPercentEncoding ?? once
+        guard !decoded.contains("\\"), decoded.rangeOfCharacter(from: .controlCharacters) == nil,
+              decoded.range(of: privateQuery, options: [.regularExpression, .caseInsensitive]) == nil
+        else { return nil }
+        parts.scheme = "https"
+        parts.host = host
+        parts.port = nil
+        return parts.url
+    }
+
+    private static let blockedSuffixes = [
+        "localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp",
+        "private", "arpa", "onion", "invalid", "test", "nip.io", "sslip.io", "localtest.me", "lvh.me"
+    ]
+    private static let privateQuery = #"[?&;](?:[^?&;=]*(?:password|passwd|token|credential|secret|signature|api[_-]?key|access[_-]?key|authorization|session|cookie|x-amz-|x-goog-)[^?&;=]*|user|username|pass|pwd|auth|bearer|key|sig|sid|jwt|code|policy)="#
 }
 
 /// 来源嵌入卡的一条事实（如仓库卡的星标数）
@@ -460,9 +496,7 @@ public struct BridgeFeedPost: Decodable, Equatable, Identifiable, Sendable {
             [BridgeFeedLink].self, forKey: .links
         ) ?? []
         why = try container.decodeIfPresent(String.self, forKey: .why)
-        images = try container.decodeIfPresent(
-            [BridgeFeedImage].self, forKey: .images
-        ) ?? []
+        images = BridgeFeedImage.decodeImages(container, forKey: .images)
         sourceCard = try container.decodeIfPresent(
             BridgeFeedSourceCard.self, forKey: .sourceCard
         )
@@ -911,47 +945,6 @@ public enum FeedBoard {
         _ body: String
     ) -> RowBodyPresentation {
         RowBodyPresentation(text: body, isTruncated: false)
-    }
-
-    /// 句界扫描：返回上限内最后一个句末的保留字符数
-    /// （句末标点及其后紧随的收尾引号/括号一并保留）；
-    /// ASCII 标点须后随空白/换行/收尾符才算句界（防
-    /// 0.47、域名里的小数点与点号误判，后随字符看到
-    /// 上限外一字）；换行本身作段落界（保留数止于其前）
-    private static func lastSentenceBoundary(
-        in body: String, limit: Int
-    ) -> Int? {
-        let closers: Set<Character> = [
-            "」", "』", "”", "’", "）", ")", "】", "]", "》",
-        ]
-        let chars = Array(body.prefix(limit + 1))
-        var boundary: Int?
-        var i = 0
-        while i < limit, i < chars.count {
-            let ch = chars[i]
-            if ch == "\n" {
-                boundary = i
-                i += 1
-                continue
-            }
-            let isCJKStop = "。！？；".contains(ch)
-            var isASCIIStop = false
-            if ".!?;".contains(ch), i + 1 < chars.count {
-                let nc = chars[i + 1]
-                isASCIIStop = nc == " " || nc == "\n"
-                    || nc == "\t" || closers.contains(nc)
-            }
-            if isCJKStop || isASCIIStop {
-                var end = i + 1
-                while end < limit, end < chars.count,
-                      closers.contains(chars[end]) {
-                    end += 1
-                }
-                boundary = end
-            }
-            i += 1
-        }
-        return boundary
     }
 
     /// 正文摘（0.47.0 起行内退役）：剥 Markdown 结构

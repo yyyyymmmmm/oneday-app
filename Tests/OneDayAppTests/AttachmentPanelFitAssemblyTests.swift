@@ -1,3 +1,4 @@
+import OneDayCore
 import SwiftUI
 import UIKit
 import XCTest
@@ -67,19 +68,14 @@ final class AttachmentPanelFitAssemblyTests: XCTestCase {
     // MARK: - ① 本体尺寸契约
 
     func testPanelSizingMatchesFittedHeight() throws {
-        // 无选态贴合高（Core 定版值 284）：独立托
-        // 管 sizeThatFits 逐值对账
+        let expectedHeight = AttachmentPanel.fittedSheetHeight(hasSelection: false)
         let probe = UIHostingController(rootView: makePanel())
         let ideal = probe.sizeThatFits(
             in: CGSize(
                 width: windowW, height: .greatestFiniteMagnitude
             )
         ).height
-        XCTAssertEqual(
-            ideal, 284, accuracy: 4,
-            "面板理想高 \(ideal) ≠ 无选态贴合高 284"
-                + "（fittedSheetHeight 定版值）"
-        )
+        XCTAssertEqual(ideal, expectedHeight, accuracy: 4)
         XCTAssertGreaterThan(
             ideal, 100, "面板高 \(ideal) 进塌陷带"
         )
@@ -95,11 +91,7 @@ final class AttachmentPanelFitAssemblyTests: XCTestCase {
                 width: windowW, height: .greatestFiniteMagnitude
             )
         ).height
-        XCTAssertEqual(
-            idealInset, 318, accuracy: 4,
-            "注入 bottomInset 34 后理想高 \(idealInset)"
-                + " ≠ 284＋34"
-        )
+        XCTAssertEqual(idealInset, expectedHeight + 34, accuracy: 4)
         print(
             "ATTACH-FIT-OVERLAY ideal=\(ideal) "
                 + "idealInset=\(idealInset)"
@@ -171,8 +163,7 @@ final class AttachmentPanelFitAssemblyTests: XCTestCase {
         @ObservedObject var model: HeightFollowModel
 
         private var fittedHeight: CGFloat {
-            // 有库未选 284、已选 356（＋确认行 72）
-            model.hasConfirmRow ? 356 : 284
+            AttachmentPanel.fittedSheetHeight(hasSelection: model.hasConfirmRow)
         }
 
         var body: some View {
@@ -212,10 +203,7 @@ final class AttachmentPanelFitAssemblyTests: XCTestCase {
         }
 
         let initial = idealHeight()
-        XCTAssertEqual(
-            initial, 284, accuracy: 4,
-            "探针初始高 \(initial) ≠ 284"
-        )
+        XCTAssertEqual(initial, AttachmentPanel.fittedSheetHeight(hasSelection: false), accuracy: 4)
 
         model.hasConfirmRow = true
         spinRunLoop(seconds: 0.5)

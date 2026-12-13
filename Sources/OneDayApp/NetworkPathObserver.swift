@@ -9,7 +9,7 @@ import os
 /// 全集），变化后沉降 2 秒才上报、抖动合并，四分类
 /// （lost/restored/replaced/verify，判定在 Core
 /// GatewayPathChange）直达 GatewaySyncClient 处置，
-/// 不再只催 HTTP 探活。首报只播种基线。
+/// 首报可达时只播种基线，首报无网络时停拨。
 ///
 /// 回调隔离（硬验收）：NWPathMonitor 在自家队列
 /// 投递 pathUpdateHandler——本类非隔离，handler

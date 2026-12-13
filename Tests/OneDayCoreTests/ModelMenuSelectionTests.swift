@@ -1,15 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 模型菜单带勾判定（0.36.13）：菜单改系统 Picker
-/// 承载后勾由系统画，本组钉的是勾的语义口径——
-/// 「哪行该带勾」恒由 ModelMenuSelection.checkedID
-/// 单点决定：清单内选中值有且仅有一勾、清单外零
-/// 勾、切换后勾逐次随动。渲染通道（Menu→UIKit 提
-/// 取时 .opacity 被剥掉、双勾同显的旧病）单测钉不
-/// 住，验收靠真机展开菜单看一勾（DESIGN-V4 §78）；
-/// 0.36.4 的对号槽常数钉测（ModelMenuSpecTests）随
-/// opacity 形态退役，由本组替代。
+/// 核对模型菜单的唯一选中项。
 final class ModelMenuSelectionTests: XCTestCase {
 
     private let itemIDs = ["deepseek-flash", "deepseek-v4-pro"]

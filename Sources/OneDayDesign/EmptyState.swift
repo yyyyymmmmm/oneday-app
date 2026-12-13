@@ -5,6 +5,7 @@ import SwiftUI
 /// `ContentUnavailableView`，保持所有业务页与设计
 /// 层空态视觉一致、字体与图标随 Dynamic Type 自动适配。
 public struct ODEmptyState<Actions: View>: View {
+    @Environment(\.locale) private var locale
     private let title: String
     private let systemImage: String
     private let description: String?
@@ -24,10 +25,10 @@ public struct ODEmptyState<Actions: View>: View {
 
     public var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: systemImage)
+            Label(L10n.string(title, locale: locale), systemImage: systemImage)
         } description: {
             if let description {
-                Text(description)
+                Text(L10n.string(description, locale: locale))
             }
         } actions: {
             actions

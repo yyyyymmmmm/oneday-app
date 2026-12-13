@@ -149,50 +149,11 @@ final class AttachmentPanelTests: XCTestCase {
         )
     }
 
-    // MARK: 布局常量与定高（D5，台账 11）
+    // MARK: 面板贴合高度
 
-    func testLayoutConstants() {
-        // 常量单源：与 AttachmentPanelView 引用同值
-        XCTAssertEqual(AttachmentPanel.Layout.cellSize, 104)
-        XCTAssertEqual(AttachmentPanel.Layout.actionHeight, 80)
-        XCTAssertEqual(AttachmentPanel.Layout.titleRowHeight, 44)
-        XCTAssertEqual(
-            AttachmentPanel.Layout.confirmButtonHeight, 56
-        )
-    }
-
-    func testFittedSheetHeightThreeStates() {
-        // 无库态：32（padding）＋ 80（附件入口）＝ 112
-        let noLibrary = AttachmentPanel.fittedSheetHeight(
-            showsLibrary: false,
-            hasSelection: false
-        )
-        XCTAssertEqual(noLibrary, 112)
-
-        // 有库未选：32 ＋ 156（照片区）＋ 16 ＋ 80 ＝ 284
-        let libraryNoSelection = AttachmentPanel.fittedSheetHeight(
-            showsLibrary: true,
-            hasSelection: false
-        )
-        XCTAssertEqual(libraryNoSelection, 284)
-
-        // 有库已选：284 ＋ 16 ＋ 56（确认按钮）＝ 356
-        let libraryWithSelection = AttachmentPanel.fittedSheetHeight(
-            showsLibrary: true,
-            hasSelection: true
-        )
-        XCTAssertEqual(libraryWithSelection, 356)
-    }
-
-    func testFittedSheetHeightExcludesSafeArea() {
-        // D5 根因口径：贴合高只算内容、安全区不入参——系统 sheet 的
-        // detent 解析值已含安全区处理，函数再加一层即多算 34.3pt
-        // （装配测 testAttachPanelPresentsAtFittedHeight 钉死此口径）
-        let height = AttachmentPanel.fittedSheetHeight(
-            showsLibrary: false,
-            hasSelection: false
-        )
-        XCTAssertEqual(height, 112)
+    func testFittedSheetHeight() {
+        XCTAssertEqual(AttachmentPanel.fittedSheetHeight(hasSelection: false), 281)
+        XCTAssertEqual(AttachmentPanel.fittedSheetHeight(hasSelection: true), 353)
     }
 
     // MARK: 件数上限与相机闸（文件专题④）

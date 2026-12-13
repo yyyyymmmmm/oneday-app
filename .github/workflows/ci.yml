@@ -27,6 +27,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Shared design tokens
+        run: python3 Scripts/ci/check_design_tokens.py
+
       - name: Symbol motion registry check
         run: |
           python3 Scripts/ci/check_symbol_motion.py --selftest

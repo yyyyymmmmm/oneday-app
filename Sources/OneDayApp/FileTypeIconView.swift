@@ -154,6 +154,30 @@ struct FileTypeIconView: View {
     }
 }
 
+/// A quiet folded sheet for content that has no inline preview.
+/// Use the same silhouette as the file list, without a colored type tile.
+struct TransferDocumentIcon: View {
+    var body: some View {
+        let paper = DocShape(fold: 12)
+        ZStack(alignment: .bottom) {
+            paper.fill(DesignTokens.filePaper)
+                .overlay(paper.stroke(DesignTokens.primaryText.opacity(0.09), lineWidth: 0.5))
+                .shadow(color: DesignTokens.shadowBase.opacity(0.13), radius: 0.8, y: 0.5)
+            DocFoldShape(fold: 12, radius: 4)
+                .fill(DesignTokens.fileFold)
+                .shadow(color: DesignTokens.shadowBase.opacity(0.16), radius: 1.4, y: 1.2)
+                .clipShape(paper)
+            Image(systemName: "questionmark")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .dynamicTypeSize(...DynamicTypeSize.large)
+                .padding(.bottom, 6)
+        }
+        .frame(width: 35, height: 42)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 文档形：圆角矩形＋右上折角切口
 private struct DocShape: Shape {
     let fold: CGFloat
@@ -190,12 +214,17 @@ private struct DocShape: Shape {
 /// 折角三角（深一档同色）
 private struct DocFoldShape: Shape {
     let fold: CGFloat
+    var radius: CGFloat = 0
 
     func path(in rect: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
-        p.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY + fold))
+        let corner = CGPoint(x: rect.maxX - fold, y: rect.minY + fold)
+        p.addLine(to: CGPoint(x: corner.x + radius, y: corner.y))
+        if radius > 0 {
+            p.addQuadCurve(to: CGPoint(x: corner.x, y: corner.y - radius), control: corner)
+        }
         p.closeSubpath()
         return p
     }

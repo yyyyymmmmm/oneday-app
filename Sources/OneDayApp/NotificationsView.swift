@@ -99,7 +99,7 @@ struct NotificationsView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isDemo && (editingNotifications || !visibleItems.isEmpty) {
-                        Button(editingNotifications ? "完成" : "编辑") {
+                        Button(L10n.string(editingNotifications ? "完成" : "编辑")) {
                             editingNotifications.toggle()
                         }
                     }
@@ -165,10 +165,10 @@ struct NotificationsView: View {
     private var filterBar: some View {
         Picker("筛选", selection: $filter) {
             Text(
-                "\(String(localized: "全部")) \(messages.count)"
+                L10n.format("全部 %lld", messages.count)
             )
             .tag(NotificationDetail.Filter.all)
-            Text("\(String(localized: "未读")) \(unreadCount)")
+            Text(L10n.format("未读 %lld", unreadCount))
                 .tag(NotificationDetail.Filter.unread)
         }
         .pickerStyle(.segmented)
@@ -382,7 +382,7 @@ struct NotificationsView: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel(
-            row.hasUnread ? "未读，\(item.title)" : item.title
+            row.hasUnread ? L10n.format("未读，%@", item.title) : item.title
         )
         .springSwipeActions(trailing: [
             .archive(row.isAggregate ? "本组已读" : "标已读", systemImage: "envelope.open",
@@ -453,7 +453,7 @@ struct NotificationsView: View {
         // 聚合行计数申报（§454）：行面以最新一条为
         // 准，组内总数在元信息行如实给出
         if row.isAggregate {
-            text += " · 共 \(row.items.count) 条"
+            text += L10n.format(" · 共 %lld 条", row.items.count)
         }
         return text
     }
@@ -576,11 +576,11 @@ private struct NotificationDetailView: View {
                     if let ticket = current.refId {
                         Text(verbatim: ticket).font(.caption)
                         if let entry = FeedbackHistoryStore.load().first(where: { $0.ticketID == ticket }) {
-                            sectionLabel("你的反馈")
+                            sectionLabel(L10n.string("你的反馈"))
                             Text(verbatim: entry.resendMessage ?? entry.excerpt)
                         }
                     }
-                    sectionLabel("团队回复")
+                    sectionLabel(L10n.string("团队回复"))
                     Text(verbatim: current.body).textSelection(.enabled)
                 } else if !presentation.summary.isEmpty {
                     Text(presentation.summary)

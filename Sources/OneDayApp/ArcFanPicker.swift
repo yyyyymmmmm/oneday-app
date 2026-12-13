@@ -1,19 +1,7 @@
 import Foundation
 import SwiftUI
 
-// MARK: - 弧形扇面抽牌（Arc Card Deck Fan Picker）几何与弹簧
-//
-// 参考实现：stringers.io「Arc Card Deck Fan Picker」
-// （arc-card-deck-fan-picker.swift，真机 60fps 实录）。
-// 取其「大圆弧扇面＋弧顶卡弹起、邻卡让缺口」的几何与逐卡
-// 弹簧，用于 App 图标选择页：图标即牌面，档位＝牌序。
-//
-// 参数纪律：stepAngle 0.100、part 1.0、弧半径 R＝unit·1.25、
-// 弹起距离 0.47·h、弹起缩放 +3%、邻卡 bump＝1−smooth(0.18,1,|d|)、
-// 逐卡弹簧 k=320 c=19（弹起）、整扇弹簧 k=210/c=22.5（自动）
-// 与 k=150/c=19（用户拖拽）、calm 系数 0.28、速度夹 ±40、投射 0.75。
-// 绝对尺寸按本页图标 size 换算（参考牌面 w＝0.32·unit）。
-
+// 图标扇形轮播的几何与命中测试。布局参考 stringers.io 的 Arc Card Deck Fan Picker。
 enum ArcFanMotion {
     /// 弧元素间角距（rad）
     static let stepAngle: Double = 0.100
@@ -21,23 +9,7 @@ enum ArcFanMotion {
     static let part: Double = 1.0
     /// 弹起距离占图标高的比例
     static let liftFraction: Double = 0.47
-    /// 逐卡弹起弹簧（参考 k=320 c=19，单位质量）
-    static let liftStiffness: Double = 320
-    static let liftDamping: Double = 19
-    /// 整扇吸附弹簧：用户拖拽 k=150/c=19；自动/吸附 k=210/c=22.5
-    static let dragStiffness: Double = 150
-    static let dragDamping: Double = 19
-    static let snapStiffness: Double = 210
-    static let snapDamping: Double = 22.5
-    /// 扇面快速滑动时弧上卡整体降低（参考 calm）
-    static let calmDrop: Double = 0.28
-    /// 拖拽橡皮筋系数（参考 rubber）
-    static let rubberScale: Double = 1.6
-    /// 速度夹（参考 ±40 槽/秒）与落点投射系数
-    static let velocityCap: Double = 40
     static let projectionFactor: Double = 0.75
-    /// 点中弧顶卡的小跳（参考 liftV += 5.5）
-    static let hopVelocity: Double = 5.5
 }
 
 /// 弧面几何（参考 Deck.layout）。图标 size 即参考里的牌面宽 cardW，
@@ -78,7 +50,6 @@ struct ArcFanPlacement {
     var center: CGPoint
     var angle: Double
     var scale: CGFloat
-    var lift: Double
     var opacity: Double
     var z: Double
 }
@@ -110,7 +81,6 @@ extension ArcFanGeometry {
             center: CGPoint(x: cx, y: cy),
             angle: ang,
             scale: CGFloat(1 + 0.03 * max(0, lift)),
-            lift: lift,
             opacity: visible ? 1 : 0,
             // 外层先画、弧顶最后盖上（参考 outside-in stacking）
             z: 10 - abs(d)
@@ -120,17 +90,18 @@ extension ArcFanGeometry {
     /// 点按命中：逆旋转到卡局部坐标后判断是否落在卡面内
     static func hitIndex(
         at point: CGPoint, progress: Double,
-        geometry g: ArcFanGeometry, size: CGFloat
+        geometry g: ArcFanGeometry, cardCount: Int, reduceMotion: Bool = false
     ) -> Int? {
         var best: (index: Int, z: Double)?
-        for i in 0..<ArcFanMotion.cardCount {
+        for i in 0..<cardCount {
             let p = placement(index: i, progress: progress, geometry: g)
             guard p.opacity > 0.5 else { continue }
             let dx = Double(point.x - p.center.x), dy = Double(point.y - p.center.y)
-            let ca = cos(-p.angle), sa = sin(-p.angle)
+            let angle = reduceMotion ? 0 : -p.angle
+            let ca = cos(angle), sa = sin(angle)
             let lx = (dx * ca - dy * sa) / Double(p.scale)
             let ly = (dx * sa + dy * ca) / Double(p.scale)
-            let half = Double(size) / 2
+            let half = Double(g.size) / 2
             if abs(lx) <= half, abs(ly) <= half,
                best == nil || p.z > best!.z {
                 best = (i, p.z)
@@ -138,9 +109,4 @@ extension ArcFanGeometry {
         }
         return best?.index
     }
-}
-
-extension ArcFanMotion {
-    /// 与 AppIconOption.all 同长（9 个图标）
-    static let cardCount = 9
 }

@@ -528,6 +528,36 @@ struct ChatLetterReader: View {
     private init() {}
 }
 
+/// A card supplies a destination, never an arbitrary URL or an origin.
+/// AMap determines the starting point after the user opens route planning.
+@MainActor
+enum ChatMapNavigation {
+    static func routeURL(for place: ChatMapPlace) -> URL? {
+        guard place.isValid else { return nil }
+        var route = URLComponents()
+        route.scheme = "iosamap"
+        route.host = "path"
+        route.queryItems = [
+            URLQueryItem(name: "sourceApplication", value: "Hodie"),
+            URLQueryItem(name: "dlat", value: String(place.lat)),
+            URLQueryItem(name: "dlon", value: String(place.lng)),
+            URLQueryItem(name: "dname", value: place.name.trimmingCharacters(in: .whitespacesAndNewlines)),
+            // Same WGS-84 coordinates as the MapKit preview. AMap applies its offset.
+            URLQueryItem(name: "dev", value: "1"),
+            URLQueryItem(name: "t", value: "0")
+        ]
+        route.percentEncodedQuery = route.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return route.url
+    }
+
+    static func open(_ place: ChatMapPlace, tryAMap: (URL) async -> Bool,
+                     appleMaps: (ChatMapPlace) -> Void) async {
+        guard place.isValid else { return }
+        if let url = routeURL(for: place), await tryAMap(url) { return }
+        appleMaps(place)
+    }
+}
+
 struct ChatMapCardView: View {
     let card: ChatMapCard
     @Environment(\.displayScale) private var displayScale
@@ -537,6 +567,7 @@ struct ChatMapCardView: View {
     @State private var loadedKey: String?
     @State private var failedKey: String?
     @State private var mapExpanded = false
+    @State private var openingRoute = false
 
     private var region: MKCoordinateRegion {
         let coords = card.places.map {
@@ -595,7 +626,17 @@ struct ChatMapCardView: View {
 
     @ViewBuilder private var navigationButton: some View {
         if let place = card.places.first {
-            Button { openMaps(place) } label: {
+            Button {
+                guard !openingRoute else { return }
+                openingRoute = true
+                Task { @MainActor in
+                    defer { openingRoute = false }
+                    await ChatMapNavigation.open(place, tryAMap: { url in
+                        guard UIApplication.shared.canOpenURL(url) else { return false }
+                        return await UIApplication.shared.open(url, options: [:])
+                    }, appleMaps: openAppleMaps)
+                }
+            } label: {
                 Text("打开导航")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.onAccent)
@@ -607,6 +648,7 @@ struct ChatMapCardView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(openingRoute || !place.isValid)
             .accessibilityIdentifier("chat.hodieCard.map.navigate")
         }
     }
@@ -752,7 +794,7 @@ struct ChatMapCardView: View {
         snapshotImage = composed
     }
 
-    private func openMaps(_ place: ChatMapPlace) {
+    private func openAppleMaps(_ place: ChatMapPlace) {
         let item = MKMapItem(location: CLLocation(latitude: place.lat, longitude: place.lng), address: nil)
         item.name = place.name
         item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDefault])

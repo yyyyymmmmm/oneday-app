@@ -71,4 +71,55 @@ final class TrioBriefLoadTests: XCTestCase {
             store.briefDoc.map(FeedBriefBoard.effectiveText), "原文"
         )
     }
+
+    func testBriefPollingStopsAtDoneAndKeepsUnsavedDraft() async {
+        let script = BridgeScript()
+        let store = FeedStore(client: ScriptedBridgeClient(script: script))
+        let state = makeAppState()
+        store.noteBriefDraft("原文", serverText: "")
+        script.feedBriefSaveResult = doc("原文", polishState: "pending")
+        let saved = await store.saveBriefText(appState: state, "原文")
+        XCTAssertTrue(saved)
+        XCTAssertNil(store.briefDraftText)
+        XCTAssertNotNil(store.briefPollID)
+        store.noteBriefDraft("正在修改的下一版", serverText: "原文")
+        script.feedBriefResult = BridgeBriefDoc(
+            brief: "整理稿", interest: "原文", text: "整理稿", polished: true, polishStateRaw: "done"
+        )
+        await store.pollBriefIfPending(appState: state, intervals: [.zero, .zero])
+        XCTAssertEqual(script.feedBriefCount, 1)
+        XCTAssertEqual(script.savedBriefTexts, ["原文"])
+        XCTAssertNil(store.briefPollID)
+        XCTAssertEqual(store.briefDoc?.text, "整理稿")
+        XCTAssertEqual(store.briefDoc?.rawText, "原文")
+        XCTAssertEqual(store.briefDraftText, "正在修改的下一版")
+    }
+
+    func testBriefPollBudgetNeverWritesAndMismatchedReceiptPreservesDraft() async {
+        let script = BridgeScript()
+        let store = FeedStore(client: ScriptedBridgeClient(script: script))
+        let state = makeAppState()
+        script.feedBriefResult = doc("原文", polishState: "pending")
+        await store.loadBrief(appState: state)
+        await store.pollBriefIfPending(appState: state, intervals: [.zero, .zero])
+        await store.pollBriefIfPending(appState: state, intervals: [.zero])
+        XCTAssertEqual(script.feedBriefCount, 3)
+        XCTAssertNil(store.briefPollID)
+        XCTAssertEqual(store.briefDoc?.polishState, .pending)
+        XCTAssertTrue(script.savedBriefTexts.isEmpty)
+        store.noteBriefDraft("新版", serverText: "原文")
+        script.feedBriefSaveResult = doc("不匹配", polishState: "idle")
+        let saved = await store.saveBriefText(appState: state, "新版")
+        XCTAssertFalse(saved)
+        XCTAssertEqual(store.briefDraftText, "新版")
+        XCTAssertEqual(store.briefDoc?.rawText, "原文")
+        XCTAssertNotNil(store.briefError)
+
+        script.feedBriefSaveResult = nil
+        let retried = await store.saveBriefText(appState: state, "新版")
+        XCTAssertFalse(retried)
+        XCTAssertFalse(store.briefSaving)
+        XCTAssertEqual(store.briefDraftText, "新版")
+        XCTAssertEqual(script.savedBriefTexts, ["新版", "新版"])
+    }
 }

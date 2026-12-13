@@ -1,10 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 查看器递进链状态机（§144，DESIGN-V4 §144）：白屏＋
-/// 二次点击的病根在状态呈现缺位——本组钉死：种子先到
-/// 即显、档位只升不降、有图失败不毁图、无图失败才进
-/// failed 且重试有门。宿主只按状态机呈现，不自拼状态
+/// 检查图片查看器从占位图到目标图像的切换。
 final class ViewerImageProgressionTests: XCTestCase {
 
     func testTierOrderingAndLongEdges() {

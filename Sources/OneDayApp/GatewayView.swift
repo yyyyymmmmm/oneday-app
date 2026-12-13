@@ -7,6 +7,18 @@ import SwiftUI
 struct GatewayView: View {
     @Environment(AppState.self) private var appState
 
+    var body: some View {
+        let owner = ServerStatusOwner(appState)
+        GatewayDetails(owner: owner).id(owner)
+    }
+}
+
+private struct GatewayDetails: View {
+    let owner: ServerStatusOwner
+    @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var loadID = UUID()
+    @State private var readingStatus = false
     @State private var status: ServerStatus?
     @State private var systemStats: SystemStats?
     @State private var systemStatsAttempted = false
@@ -20,17 +32,16 @@ struct GatewayView: View {
     var body: some View {
         List {
             if let status {
-                let running = status.gatewayRunning == true
-                    || status.gatewayState?.lowercased() == "running"
-
-                let draining = status.gatewayState?.lowercased() == "draining"
-                let accepting = running && !draining
+                let gateway = ServerLabels.gatewayPresentation(for: status)
+                let draining = gateway.draining
+                let accepting = gateway.accepting && !readingStatus
+                let label = readingStatus ? L10n.string("正在读取…") : gateway.text
                 SettingsHeroCard(
                     symbol: "network",
                     tint: accepting ? DesignTokens.success : DesignTokens.warning,
-                    title: "消息平台网关",
-                    subtitle: status.version.map { "服务端 v\($0) · \(status.platforms.count) 个接入平台" } ?? "管理外部消息平台及宿主机资源。",
-                    statusText: stateWord(status),
+                    title: L10n.string("消息平台网关"),
+                    subtitle: L10n.string("管理外部消息平台及宿主机资源。"),
+                    statusText: label,
                     statusTone: accepting ? .healthy : .warning
                 )
                 Text("这里显示外部消息平台的服务状态。应用内聊天的连接状态请查看中枢。")
@@ -58,7 +69,7 @@ struct GatewayView: View {
                             .foregroundStyle(DesignTokens.primaryText)
                         Spacer()
                         SettingsStatusPill(
-                            text: stateWord(status),
+                            text: label,
                             tone: accepting ? .healthy : .warning
                         )
                     }
@@ -88,8 +99,8 @@ struct GatewayView: View {
                     if status.platforms.isEmpty {
                         SettingsEmptyStateCard(
                             symbol: "antenna.radiowaves.left.and.right",
-                            title: "暂无平台连接",
-                            message: "尚未接入外部消息渠道，可在「消息渠道」中配置。"
+                            title: L10n.string("暂无平台状态"),
+                            message: L10n.string("网关里还没有渠道记录。")
                         )
                     } else {
                         ForEach(status.platforms.keys.sorted(), id: \.self) { name in
@@ -115,64 +126,66 @@ struct GatewayView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
 
                 Section {
-                    Button {
-                        Haptics.impact(.soft)
-                        pendingAction = "restart"
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: "arrow.clockwise")
-                            Text("重启网关")
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Spacer()
-                            if isActing { ProgressView().controlSize(.small) }
+                    if let running = gateway.controlRunning {
+                        Button {
+                            Haptics.impact(.soft)
+                            pendingAction = "restart"
+                        } label: {
+                            HStack(spacing: OneDayMetrics.spacingSM) {
+                                SettingsRowIcon(symbol: "arrow.clockwise")
+                                Text("重启网关")
+                                    .font(.rowTitleL)
+                                    .foregroundStyle(DesignTokens.primaryText)
+                                Spacer()
+                                if isActing { ProgressView().controlSize(.small) }
+                            }
+                            .frame(minHeight: 54)
                         }
-                        .frame(minHeight: 54)
-                    }
-                    .disabled(isActing)
+                        .disabled(isActing)
 
-                    Button(role: running ? .destructive : nil) {
-                        Haptics.impact(.soft)
-                        if running {
-                            pendingAction = "stop"
-                        } else {
-                            Task { await perform("start") }
+                        Button(role: running ? .destructive : nil) {
+                            Haptics.impact(.soft)
+                            if running {
+                                pendingAction = "stop"
+                            } else {
+                                Task { await perform("start") }
+                            }
+                        } label: {
+                            HStack(spacing: OneDayMetrics.spacingSM) {
+                                SettingsRowIcon(
+                                    symbol: running ? "stop.circle" : "play.circle",
+                                    color: running ? DesignTokens.danger : nil
+                                )
+                                Text(running ? "停止网关" : "启动网关")
+                                    .font(.rowTitleL)
+                                    .foregroundStyle(running ? DesignTokens.danger : DesignTokens.primaryText)
+                                Spacer()
+                                if isActing { ProgressView().controlSize(.small) }
+                            }
+                            .frame(minHeight: 54)
                         }
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(
-                                symbol: running ? "stop.circle" : "play.circle",
-                                color: running ? DesignTokens.danger : nil
-                            )
-                            Text(running ? "停止网关" : "启动网关")
-                                .font(.rowTitleL)
-                                .foregroundStyle(running ? DesignTokens.danger : DesignTokens.primaryText)
-                            Spacer()
-                            if isActing { ProgressView().controlSize(.small) }
-                        }
-                        .frame(minHeight: 54)
-                    }
-                    .disabled(isActing)
+                        .disabled(isActing)
 
-                    Button {
-                        Haptics.impact(.soft)
-                        if draining {
-                            Task { await performDrain(cancel: true) }
-                        } else {
-                            pendingAction = "drain"
+                        Button {
+                            Haptics.impact(.soft)
+                            if draining {
+                                Task { await performDrain(cancel: true) }
+                            } else {
+                                pendingAction = "drain"
+                            }
+                        } label: {
+                            HStack(spacing: OneDayMetrics.spacingSM) {
+                                SettingsRowIcon(symbol: "hourglass")
+                                Text(draining ? "恢复接收新消息" : "暂停接收新消息")
+                                    .font(.rowTitleL)
+                                    .foregroundStyle(DesignTokens.primaryText)
+                                Spacer()
+                                if isActing { ProgressView().controlSize(.small) }
+                            }
+                            .frame(minHeight: 54)
                         }
-                    } label: {
-                        HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: "hourglass")
-                            Text(draining ? "恢复接收新消息" : "暂停接收新消息")
-                                .font(.rowTitleL)
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Spacer()
-                            if isActing { ProgressView().controlSize(.small) }
-                        }
-                        .frame(minHeight: 54)
+                        .disabled(isActing || !running || (!draining && !accepting))
                     }
-                    .disabled(isActing)
 
                     Button {
                         Haptics.impact(.soft)
@@ -215,6 +228,7 @@ struct GatewayView: View {
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
                 }
+                .disabled(readingStatus || scenePhase != .active || gateway.controlRunning == nil)
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
 
@@ -229,7 +243,7 @@ struct GatewayView: View {
                 }
             } else {
                 Section {
-                    SettingsInlineLoadingRow(message: "正在读取网关状态…")
+                    SettingsInlineLoadingRow(message: L10n.string("正在读取网关状态…"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
             }
@@ -238,7 +252,13 @@ struct GatewayView: View {
         .navigationTitle("消息平台网关")
         .modifier(SettingsDetailTitle())
         .refreshable { await load() }
-        .task { await load() }
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else {
+                pendingAction = nil
+                return
+            }
+            if !isActing { await load(statusOnly: systemStatsAttempted) }
+        }
         // 287 件六：余下三态（重启/停止/清认证）走统
         // 一确认封装，标题/正文/动作词/红色都按当前
         // 动作现算（启动已摘确认、不会到这里）
@@ -406,33 +426,47 @@ struct GatewayView: View {
         return "\(hours) 小时 \(minutes) 分"
     }
 
-    private func stateWord(_ status: ServerStatus) -> String {
-        guard status.gatewayRunning != nil || status.gatewayState != nil else {
-            return L10n.string("未知")
-        }
-        return ServerLabels.gatewayState(status.gatewayState, running: status.gatewayRunning)
+    private var currentGateway: ServerLabels.GatewayPresentation? {
+        guard owner == ServerStatusOwner(appState), scenePhase == .active,
+              !readingStatus, !isActing, let status else { return nil }
+        return ServerLabels.gatewayPresentation(for: status)
     }
 
-    private func load() async {
-        guard appState.config != nil else { return }
+    private func load(statusOnly: Bool = false) async {
+        guard owner == ServerStatusOwner(appState) else { return }
+        let token = UUID()
+        loadID = token
+        readingStatus = true
+        pendingAction = nil
+        defer { if loadID == token { readingStatus = false } }
         do {
-            status = try await appState.performAdmin { client, config in
+            let fresh = try await appState.performAdmin { client, config in
                 try await client.status(config: config)
             }
+            guard !Task.isCancelled, loadID == token, owner == ServerStatusOwner(appState) else { return }
+            status = fresh
             errorMessage = nil
+            readingStatus = false
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "网关状态没读出来，可能是网络或服务暂时没响应"
+            guard !Task.isCancelled, loadID == token, owner == ServerStatusOwner(appState) else { return }
+            status = nil
+            migratePlan = nil
+            notice = nil
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("网关状态没读出来，可能是网络或服务暂时没响应")
+            return
         }
-        let loadedStats = try? await appState.performAdmin({ client, config in
+        guard !statusOnly else { return }
+        let loadedStats = try? await appState.performAdmin { client, config in
             try await client.systemStats(config: config)
-        })
-        if let loadedStats {
-            systemStats = loadedStats
         }
+        guard !Task.isCancelled, loadID == token, owner == ServerStatusOwner(appState) else { return }
+        systemStats = loadedStats
         systemStatsAttempted = true
     }
 
     private func perform(_ action: String) async {
+        guard let running = currentGateway?.controlRunning else { return }
+        if action == "start" && running || action == "stop" && !running { return }
         if action == "drain" {
             await performDrain(cancel: false)
             return
@@ -459,11 +493,12 @@ struct GatewayView: View {
                     try await client.gatewayStop(config: config)
                 }
                 notice = "停止指令已发送。"
-            default:
+            case "start":
                 try await appState.performAdmin { client, config in
                     try await client.gatewayStart(config: config)
                 }
                 notice = "启动指令已发送。"
+            default: return
             }
             Haptics.success()
             try? await Task.sleep(for: .seconds(3))
@@ -485,8 +520,10 @@ struct GatewayView: View {
     /// 回读网关真实状态（对账专用轻读，与 load()
     /// 同一状态口；读不到返回 nil＝未确认）
     private func readGatewayStatus() async -> ServerStatus? {
-        guard let config = appState.config else { return nil }
-        return try? await appState.client.status(config: config)
+        await load(statusOnly: true)
+        guard owner == ServerStatusOwner(appState), !readingStatus, let status,
+              ServerLabels.gatewayPresentation(for: status).controlRunning != nil else { return nil }
+        return status
     }
 
     /// 网关动作回执对账（审计 9b）：等动作落稳后
@@ -497,7 +534,6 @@ struct GatewayView: View {
     ) async {
         try? await Task.sleep(for: .seconds(3))
         let fresh = await readGatewayStatus()
-        if let fresh { status = fresh }
         let readbackAction: GatewayActionReadback.Action
         let label: String
         switch action {
@@ -525,10 +561,11 @@ struct GatewayView: View {
             notice = "\(label)指令回执未确认，网关状态也没读到，请稍后下拉刷新核对。"
             Haptics.error()
         }
-        await load()
     }
 
     private func performDrain(cancel: Bool) async {
+        guard let gateway = currentGateway, gateway.controlRunning == true,
+              cancel ? gateway.draining : gateway.accepting else { return }
         isActing = true
         defer { isActing = false }
         do {
@@ -545,7 +582,6 @@ struct GatewayView: View {
                 // 9b 同口径）——draining/stopped 为已
                 // 受理，running 为没生效，读不到未确认
                 let fresh = await readGatewayStatus()
-                if let fresh { status = fresh }
                 switch GatewayActionReadback.verdict(
                     action: cancel ? .cancelDrain : .drain, status: fresh
                 ) {
@@ -559,7 +595,6 @@ struct GatewayView: View {
                     notice = "操作结果待确认，请稍后下拉刷新网关状态。"
                     Haptics.error()
                 }
-                await load()
             } else {
                 notice = (error as? HermesError)?.userMessage ?? error.localizedDescription
                 Haptics.error()
@@ -568,6 +603,7 @@ struct GatewayView: View {
     }
 
     private func checkMigratePlan() async {
+        guard currentGateway?.controlRunning != nil else { return }
         checkingMigrate = true
         defer { checkingMigrate = false }
         do {
@@ -580,6 +616,7 @@ struct GatewayView: View {
     }
 
     private func runGatewayMigrate() async {
+        guard currentGateway?.controlRunning != nil else { return }
         isActing = true
         defer { isActing = false }
         do {
@@ -595,6 +632,7 @@ struct GatewayView: View {
                 // 迁移回执不明：回读计划定性（审计
                 // 9b 同口径）——needed 变 false 即迁
                 // 移已落，仍 true 是没落，读不到未确认
+                guard owner == ServerStatusOwner(appState) else { return }
                 let plan = try? await appState.performAdmin {
                     client, config in
                     try await client.gatewayMigratePlan(config: config)

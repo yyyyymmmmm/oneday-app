@@ -148,6 +148,11 @@ public enum LanguageStorageKeys {
 /// 时按该语言的 .lproj 取词（格式化器的相对日词
 /// 与注入语言一致靠这条）
 public enum L10n {
+    /// Keep file sizes in the app language even when iOS uses another language.
+    public static func fileSize(_ bytes: Int64, locale: Locale = AppLocale.uiLocale) -> String {
+        ByteCountFormatStyle(style: .file, locale: locale).format(bytes)
+    }
+
     public static func string(
         _ key: String, locale: Locale = AppLocale.uiLocale
     ) -> String {

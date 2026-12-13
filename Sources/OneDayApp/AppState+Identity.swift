@@ -153,7 +153,7 @@ extension AppState {
         _ = await (name, avatar)
     }
 
-    /// 露脸面显示名单一出口：名字缓存 → Hermes 回落
+    /// 露脸面显示名单一出口：名字缓存 → 天天回落
     /// （OneDayCore.AgentDisplayName，§253 收敛后只剩
     /// 这一级链）
     var agentDisplayName: String {
@@ -320,24 +320,16 @@ extension AppState {
         Task { await syncAgentAvatarFromBridge(force: true) }
     }
 
-    /// 露脸面头像单一出口：档案解析图（预置/符号盘/
+    /// 露脸面头像单一出口：档案解析图（天天/
     /// 自定义图已在存储层收敛成一张）
     var agentAvatarImage: Image {
         agentProfileStore.avatarImage
     }
 
-    /// 当前角色预设 id（一日伴衣橱 / 灵动形象）；相册自定义为 nil
+    /// 仅相册头像走个人照片，其余预设统一显示天天。
     var agentCharacterPresetID: String? {
-        switch agentProfileStore.currentAvatarSelection {
-        case .preset(let id):
-            let preset = AgentAvatarPreset.resolve(id: id)
-            return preset.usesLiveAvatar ? preset.id : nil
-        case .custom:
-            return nil
-        case nil:
-            // 未选过也走一日伴 Live，勿落成死静态图
-            return AgentAvatarPreset.defaultID
-        }
+        if case .custom = agentProfileStore.currentAvatarSelection { return nil }
+        return AgentAvatarPreset.defaultID
     }
 
 }

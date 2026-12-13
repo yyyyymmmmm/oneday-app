@@ -127,67 +127,26 @@ final class AgentProfileStore {
         cachedAvatarImage = loadedImage
         namePushPending = namePush
         avatarPushPending = avatarPush
-        // 冷启动先用零开销 Bundle 静态图占位，需要读盘或 ImageRenderer 离屏渲染的头像
-        // 延后到首帧之后异步完成，保证冷启动主线程 0ms 读盘、0ms 离屏渲染。
-        avatarUIImage = Self.fastPlaceholderAvatar(
-            cache: loadedAvatar, cachedImage: loadedImage
-        )
-        scheduleDeferredAvatarHydration()
+        avatarUIImage = Self.resolveAvatar(cache: loadedAvatar, cachedImage: loadedImage)
+        if case .image = loadedAvatar?.selection, loadedImage == nil {
+            scheduleDeferredAvatarHydration()
+        }
     }
 
     private func scheduleDeferredAvatarHydration() {
         let currentCache = avatarCache
-        let needsDiskLoad: Bool
-        if case .image(_) = currentCache?.selection, cachedAvatarImage == nil {
-            needsDiskLoad = true
-        } else {
-            needsDiskLoad = false
-        }
-        let needsOffscreenRender: Bool
-        if case .preset(let id) = currentCache?.selection {
-            let preset = AgentAvatarPreset.resolve(id: id)
-            needsOffscreenRender = preset.assetName == nil
-        } else {
-            needsOffscreenRender = false
-        }
-        guard needsDiskLoad || needsOffscreenRender else { return }
-
         let url = imageURL
         Task { @MainActor [weak self] in
-            if needsDiskLoad {
-                let loaded = await Task.detached(priority: .userInitiated) {
-                    Self.loadCachedAvatarFile(at: url)
-                }.value
-                guard let self else { return }
-                if self.avatarCache?.selection == currentCache?.selection, self.cachedAvatarImage == nil, let loaded {
-                    self.cachedAvatarImage = loaded
-                    self.avatarUIImage = loaded
-                    self.revision += 1
-                }
-            } else if needsOffscreenRender {
-                await Task.yield()
-                guard let self else { return }
-                let resolved = Self.resolveAvatar(
-                    cache: self.avatarCache, cachedImage: self.cachedAvatarImage
-                )
-                self.avatarUIImage = resolved
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Self.loadCachedAvatarFile(at: url)
+            }.value
+            if let self, self.avatarCache?.selection == currentCache?.selection,
+               self.cachedAvatarImage == nil, let loaded {
+                self.cachedAvatarImage = loaded
+                self.avatarUIImage = loaded
                 self.revision += 1
             }
         }
-    }
-
-    /// 零磁盘 I/O 冷启动占位头像解析（优先自定义缓存图，否则以流体光球离屏快照兜底）
-    private static func fastPlaceholderAvatar(
-        cache: IdentityAvatarCache?, cachedImage: UIImage?
-    ) -> UIImage {
-        if let cachedImage { return cachedImage }
-        let presetID: String
-        if case .preset(let id) = cache?.selection {
-            presetID = id
-        } else {
-            presetID = AgentAvatarPreset.defaultID
-        }
-        return renderOrbSnapshot(presetID: presetID, diameter: 120) ?? UIImage()
     }
 
     /// 对外头像（SwiftUI 图）：资产图与解析图同形，
@@ -204,7 +163,7 @@ final class AgentProfileStore {
     /// 勾，呈现回落缺省但那不是「已选」）
     var currentAvatarSelection: AgentAvatarSelection? {
         switch avatarCache?.selection {
-        case .preset(let id): return .preset(id: id)
+        case .preset: return .default
         case .image(_): return .custom
         case nil: return nil
         }
@@ -390,79 +349,8 @@ final class AgentProfileStore {
     private static func resolveAvatar(
         cache: IdentityAvatarCache?, cachedImage: UIImage?
     ) -> UIImage {
-        switch cache?.selection {
-        case .preset(let id):
-            return presetImage(AgentAvatarPreset.resolve(id: id))
-        case .image(_):
-            if let cachedImage { return cachedImage }
-            return presetImage(
-                AgentAvatarPreset.resolve(
-                    id: AgentAvatarPreset.defaultID
-                )
-            )
-        case nil:
-            return presetImage(
-                AgentAvatarPreset.resolve(
-                    id: AgentAvatarPreset.defaultID
-                )
-            )
-        }
-    }
-
-    private static func presetImage(_ preset: AgentAvatarPreset) -> UIImage {
-        if preset.isYiribanOutfit {
-            if let orb = renderOrbSnapshot(presetID: preset.id, diameter: 240) {
-                return orb
-            }
-        }
-        if let assetName = preset.assetName,
-           let image = UIImage(named: assetName) {
-            return image
-        }
-        if let symbolName = preset.symbolName {
-            let disc = AgentAvatarPresetDisc(
-                symbolName: symbolName, tint: presetTint(id: preset.id),
-                diameter: 240
-            )
-            let renderer = ImageRenderer(
-                content: disc.frame(width: 240, height: 240)
-            )
-            renderer.scale = 2
-            if let image = renderer.uiImage { return image }
-        }
-        if preset.isCharacter {
-            let character = BotCharacterAvatarView(
-                presetID: preset.id,
-                diameter: 240
-            )
-            let renderer = ImageRenderer(
-                content: character.frame(width: 240, height: 240)
-            )
-            renderer.scale = 2
-            if let image = renderer.uiImage { return image }
-        }
-        return UIImage()
-    }
-
-    private static func renderOrbSnapshot(presetID: String, diameter: CGFloat) -> UIImage? {
-        let orb = DynamicPresenceOrbView(
-            diameter: diameter,
-            motion: .idle,
-            palette: PresenceOrbPalette.resolve(presetID: presetID)
-        )
-        let renderer = ImageRenderer(
-            content: orb.frame(width: diameter, height: diameter)
-        )
-        renderer.scale = 2
-        return renderer.uiImage
-    }
-
-    /// 符号盘底色（App 层令牌映射，Core 目录只记 id）：
-    /// §224 起统一系统冷中性填充（secondarySystem-
-    /// Fill）；盘色不按预置分色，全目录同盘。编辑器
-    /// 预览与离屏渲染共用此口。
-    static func presetTint(id: String) -> Color {
-        DesignTokens.cardSurface
+        if case .image = cache?.selection, let cachedImage { return cachedImage }
+        return UIImage(named: AgentAvatarPreset.tiantian.assetName) ?? UIImage()
     }
 
     // MARK: - 迁移（§253 一次性）
@@ -710,41 +598,5 @@ final class AgentProfileStore {
     static func preparedAvatarJPEG(from data: Data) -> Data? {
         preparedCustomAvatar(from: data)?
             .jpegData(compressionQuality: 0.85)
-    }
-}
-
-/// 符号预置盘：系统冷中性填充底＋墨色 glyph（§224）。
-/// 供存储层离屏渲染与编辑器预览共用。字形占盘比
-/// glyphRatio＝字形字号/盘直径；提高符号视觉占比，
-/// 编辑预览与离屏渲染通过同一组件保持一致。
-struct AgentAvatarPresetDisc: View {
-    let symbolName: String
-    let tint: Color
-    /// 盘直径（pt）：字形字号按此乘 glyphRatio 推导，
-    /// 调用方须与实际渲染帧边长同值（离屏渲染 240、
-    /// 编辑器预览走列表行档）
-    let diameter: CGFloat
-
-    /// 字形字号比；SF Symbol 字框留白使视觉墨迹小于字号。
-    static let glyphRatio: CGFloat = 0.92
-
-    private var effectiveGlyphRatio: CGFloat {
-        if diameter <= OneDayMetrics.avatarListRow { return 0.72 }
-        if diameter <= OneDayMetrics.avatarSectionHead { return 0.80 }
-        return Self.glyphRatio
-    }
-
-    var body: some View {
-        ZStack {
-            Circle().fill(tint)
-            Image(systemName: symbolName)
-                .font(.system(
-                    size: diameter * effectiveGlyphRatio,
-                    weight: .regular
-                ))
-                .foregroundStyle(DesignTokens.primaryText)
-        }
-        .frame(width: diameter, height: diameter)
-        .clipShape(Circle())
     }
 }

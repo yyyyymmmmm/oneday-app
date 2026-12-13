@@ -421,6 +421,9 @@ final class SessionLedger {
     /// 两段全量刷新是否完成过（收养判定读账本名单
     /// 的凭据：未完成时收养路回落现拉 include）
     private(set) var hasLoadedFull = false
+    /// A stable short page can be complete for display while its total counts hidden sessions.
+    /// Only liveCompleteness can authorize any checks based on a missing ID.
+    private var finishedDisplayScan = false
     /// 主线行兜底：两段都没拉到钦定 id 时的单查结果
     /// （旧 AllConversationsStore.mainFallback 收编）
     private(set) var mainFallback: ServerSession?
@@ -1176,7 +1179,7 @@ final class SessionLedger {
                 modelContext: modelContext
             )
             guard generation == appState.accountGeneration else { return false }
-            guard case .complete = liveCompleteness else {
+            guard finishedDisplayScan else {
                 ChatDiagTrace.record(
                     "登录后名单刷新未完成：名单不完整，本轮不记账、下次触发重试"
                 )
@@ -1214,7 +1217,7 @@ final class SessionLedger {
         let visibleFetch = try await Self
             .fetchAll(appState: appState, archived: "exclude")
         guard generation == appState.accountGeneration else { throw CancellationError() }
-        let visible = visibleFetch.sessions
+        let visible = visibleFetch.sessions.filter { !$0.isHidden && $0.isArchived != true }
         // §232：待删集不进展示与目录（服务端此刻仍
         // 有其行，不过滤会被重拉带回）；名单集用未
         // 过滤全集（待删会话在服务端尚存活，不标待核验）
@@ -1227,7 +1230,7 @@ final class SessionLedger {
         // （代次未变才落，横跨写事件不冒充新鲜）；此
         // 后归档段若摘行失效，保守作废、下次读
         // 触发真拉
-        if epochAtStart == listFreshnessEpoch {
+        if epochAtStart == listFreshnessEpoch && visibleFetch.canReuseListing {
             listFreshness.stamp(
                 configKey: appState.config?.baseString,
                 now: Date()
@@ -1236,7 +1239,7 @@ final class SessionLedger {
         let archivedFetch = try await Self
             .fetchAll(appState: appState, archived: "only")
         guard generation == appState.accountGeneration else { throw CancellationError() }
-        let archived = archivedFetch.sessions
+        let archived = archivedFetch.sessions.filter { !$0.isHidden && $0.isArchived != false }
         archivedSessions = archived.filter {
             !pendingDeletions.contains($0.id)
         }
@@ -1278,7 +1281,9 @@ final class SessionLedger {
         } else {
             mainFallback = nil
         }
+        guard generation == appState.accountGeneration, !Task.isCancelled else { throw CancellationError() }
         hasLoadedFull = true
+        finishedDisplayScan = visibleFetch.canReuseListing && archivedFetch.canReuseListing
         // 标题回落素材：无服务端标题者才拉消息派生
         await appState.sessionTitles.ensureTitles(
             for: visible + archived, appState: appState,
@@ -1311,24 +1316,24 @@ final class SessionLedger {
         guard !isRefreshingVisible else { return false }
         isRefreshingVisible = true
         defer { isRefreshingVisible = false }
+        let generation = appState.accountGeneration
         let epochAtStart = listFreshnessEpoch
-        guard let result = try? await Self
-            .fetchAll(appState: appState, archived: "exclude")
-        else { return false }
+        guard let result = try? await Self.fetchAll(appState: appState, archived: "exclude"),
+              generation == appState.accountGeneration, !Task.isCancelled else { return false }
         let pending = deletions.queue.sessionIDs
         visibleSessions = result.sessions.filter {
-            !pending.contains($0.id)
+            !$0.isHidden && $0.isArchived != true && !pending.contains($0.id)
         }
         hasLoaded = true
         await appState.sessionTitles.ensureTitles(
-            for: result.sessions, appState: appState,
+            for: visibleSessions, appState: appState,
             budget: 12
         )
         // §370：名单＋标题补拉整轮成功才落账新鲜度
         // （失败不落账、不拿旧时刻冒充）；拉取横跨写
         // 事件（代次已变）不落账——下一读触发照旧真
         // 拉对账
-        if epochAtStart == listFreshnessEpoch {
+        if epochAtStart == listFreshnessEpoch && generation == appState.accountGeneration && result.canReuseListing {
             listFreshness.stamp(
                 configKey: appState.config?.baseString,
                 now: now
@@ -1542,6 +1547,7 @@ final class SessionLedger {
         archivedSessions = []
         hasLoaded = false
         hasLoadedFull = false
+        finishedDisplayScan = false
         mainFallback = nil
         liveSessionIDs = []
         liveCompleteness = .incomplete(reason: "尚未拉取")
@@ -1624,6 +1630,8 @@ final class SessionLedger {
         var sessions: [ServerSession]
         var incompleteReason: IncompleteReason?
         var isComplete: Bool { incompleteReason == nil }
+        var reachedVisibleEnd = false
+        var canReuseListing: Bool { isComplete || reachedVisibleEnd }
     }
 
     /// 分页拉全：limit 100 逐页至不足一页或达 total，
@@ -1647,7 +1655,7 @@ final class SessionLedger {
                 )
             }
         }
-        if let reason = result.incompleteReason {
+        if let reason = result.incompleteReason, !result.reachedVisibleEnd {
             ChatDiagTrace.record(
                 "会话名单不完整（archived=\(archived)）："
                     + reason.traceLabel
@@ -1711,8 +1719,13 @@ final class SessionLedger {
         } else {
             reason = nil
         }
+        // Hermes 1.0.2 counts hidden sessions in total but omits them from the list.
+        // A stable short page ends the display scan. Keep the strict count mismatch
+        // for absence-based reconciliation so no local binding is ever pruned on that basis.
+        let shortWithExtraCount = !ranOutOfPages && duplicateCount == 0 &&
+            reportedTotals.count == 1 && (lastReportedTotal ?? 0) > all.count
         return FetchResult(
-            sessions: all, incompleteReason: reason
+            sessions: all, incompleteReason: reason, reachedVisibleEnd: shortWithExtraCount
         )
     }
 }

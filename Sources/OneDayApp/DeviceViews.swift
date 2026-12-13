@@ -9,199 +9,93 @@ import UIKit
 
 // 设备权限总览按能力列出一次。系统访问、天天读取与修改授权分别在详情管理。
 
-// MARK: - 设备五件图标（0.36.5，宪法 §4 修订）
-// 0.36.0 的「白底＋SF 字形」瓷砖退役：宪法 §4 已
-// 于 2026-11-10 19:19 经用户批准修订——指称具体
-// 苹果系统应用时按官方构图自绘复刻（§4 第三源
-// (a)、禁仿绘的唯一例外）。五件全部代码矢量自
-// 绘，构图与色值以官方商店 artwork 设计期采样对
-// 版（采样值见调研报告 apple-app-icons-research
-// §5 与本轮像素实测）；商店原图只作对版、禁入
-// 包。台账 D 节按「自绘复刻」如实登记。
-// 健康一件与调研旧口径有出入：现行官方图为粉红
-// 渐变心、心内无白色心电折线（像素实测无折线、
-// 两条独立检索描述同此）——按现行官方图画渐变
-// 心、不画折线；旧口径「红心＋白折线」是经典款
-// 印象，若真机主屏幕为经典款再按实拍改。
+// MARK: - 权限图标
 
-struct DeviceAppIconView: View {
-    let source: DeviceSourceID
-    var size: CGFloat = 40
+private struct DevicePermissionIcon: View {
+    let descriptor: DeviceSourceDescriptor?
+    var size: CGFloat = 32
+
+    private var symbolColor: Color {
+        guard let descriptor else { return DesignTokens.settingsHint }
+        return Color(hex: WCAGContrast.automaticText(on: descriptor.tileColorHex))
+    }
+
+    private var backgroundColor: Color {
+        guard let descriptor else { return DesignTokens.settingsSurface }
+        return Color(hex: descriptor.tileColorHex)
+    }
 
     var body: some View {
-        ZStack {
-            baseColor
-            artwork
-        }
-        .frame(width: size, height: size)
-        .clipShape(iconShape)
-        .overlay {
-            iconShape.strokeBorder(DesignTokens.separator, lineWidth: 0.5)
-        }
-        .accessibilityHidden(true)
+        Image(systemName: descriptor?.tileSymbol ?? "circle.lefthalf.filled")
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size * 0.53, weight: .medium))
+            .foregroundStyle(symbolColor)
+            .frame(width: size, height: size)
+            .background(backgroundColor, in: RoundedRectangle(cornerRadius: size * 0.25))
+            .accessibilityHidden(true)
     }
+}
 
-    private var iconShape: RoundedRectangle {
-        RoundedRectangle(
-            cornerRadius: size * 0.26, style: .continuous
-        )
-    }
+/// 聊天里只引导到对应的系统访问和读取开关。用户可以关闭提示或照常发送。
+struct DeviceAccessSuggestion: View {
+    let appState: AppState
+    let source: DeviceSourceID
+    let dismiss: () -> Void
+    @State private var showingAccess = false
 
-    private var baseColor: Color {
-        // 三件皆白底（图标是固定 artwork、深浅模式
-        // 同值，与真实应用图标同理）
-        return DesignTokens.highlightWhite
-    }
-
-    @ViewBuilder
-    private var artwork: some View {
-        switch source {
-        case .calendar: calendarArtwork
-        case .reminders: remindersArtwork
-        case .location: locationArtwork
-        }
-    }
-
-
-
-
-
-
-    // 日常面五件（设备扩容批四）：同样无对应的系统
-    // 应用图标可复刻（定位/媒体库虽有系统应用，这
-    // 里的条目是「能力」不是那个应用本身），沿批三
-    // 自绘语汇——彩色圆角底＋白色 SF 字形
-    private var locationArtwork: some View {
-        glyphArtwork(
-            colorHex: DesignTokens.tileLocationHex, symbol: "location.fill",
-            scale: 0.42
-        )
-    }
-
-
-
-
-
-    /// 彩底白字形瓷砖（批二通知/打开目标同款构图，
-    /// 批三五件共用一个构造、不许各画一份走样）
-    private func glyphArtwork(
-        colorHex: UInt32, symbol: String, scale: CGFloat
-    ) -> some View {
-        ZStack {
-            RoundedRectangle(
-                cornerRadius: size * 0.22, style: .continuous
-            )
-            .fill(Color(hex: colorHex))
-            .frame(width: size * 0.78, height: size * 0.78)
-            Image(systemName: symbol)
-                .font(.system(size: size * scale))
-                .foregroundStyle(DesignTokens.onAccent)
-        }
-        .frame(width: size, height: size)
-    }
-
-
-
-
-    // 日历：白底＋红色星期（上部）＋黑色大日期，
-    // 且是动态真实日期——TimelineView 每日刷新，
-    // 星期/日期取渲染当日（与系统日历图标同理）
-    private var calendarArtwork: some View {
-        TimelineView(
-            .periodic(
-                from: Calendar.current.startOfDay(for: .now),
-                by: 24 * 60 * 60
-            )
-        ) { context in
-            VStack(spacing: 0) {
-                Text(weekdayText(context.date))
-                    .font(.system(size: size * 0.19, weight: .semibold))
-                    .foregroundStyle(DesignTokens.danger)
-                    .padding(.top, size * 0.08)
-                Text(dayText(context.date))
-                    .font(.system(size: size * 0.5, weight: .light))
-                    .foregroundStyle(DesignTokens.scrimBlack)
+    var body: some View {
+        let controller = appState.deviceSession
+        let available = controller.permissions[source]?.isUsable == true
+            && controller.agentCallEnabled[source] == true
+        if !appState.isDemo, appState.phase == .connected, showingAccess || !available {
+            let descriptor = DeviceSourceDirectory.descriptor(source)
+            HStack(spacing: OneDayMetrics.spacingXS) {
+                Button {
+                    showingAccess = true
+                } label: {
+                    HStack(spacing: OneDayMetrics.spacingS) {
+                        DevicePermissionIcon(descriptor: descriptor, size: 24)
+                        Text(L10n.format("管理%@访问权限", descriptor.name))
+                            .font(DesignTokens.listRowDetail.weight(.medium))
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                    }
+                    .padding(.leading, OneDayMetrics.spacingSM)
+                    .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("composer.device.\(source.rawValue)")
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(DesignTokens.meta.weight(.semibold))
+                        .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L10n.string("关闭"))
             }
-            .frame(width: size, height: size, alignment: .top)
-        }
-    }
-
-    private static let weekdayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        return formatter
-    }()
-
-    private func weekdayText(_ date: Date) -> String {
-        Self.weekdayFormatter.string(from: date)
-    }
-
-    private func dayText(_ date: Date) -> String {
-        let day = Calendar.current.component(.day, from: date)
-        return String(day)
-    }
-
-    // 提醒事项：白底三行——圆点自上而下蓝（采样
-    // ≈ #0195FF）/红 #FF3B30/橙 #FF9500＋浅灰
-    // 横线（圆点取实心，官方图的玻璃环光泽省）
-    private var remindersArtwork: some View {
-        let rows: [(y: CGFloat, color: Color)] = [
-            (0.28, DesignTokens.accent),
-            (0.50, DesignTokens.danger),
-            (0.72, DesignTokens.warning),
-        ]
-        return ZStack {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                Circle()
-                    .fill(row.color)
-                    .frame(width: size * 0.16, height: size * 0.16)
-                    .position(x: size * 0.24, y: size * row.y)
-                RoundedRectangle(cornerRadius: size * 0.04)
-                    .fill(DesignTokens.separator)
-                    .frame(width: size * 0.40, height: size * 0.075)
-                    .position(x: size * 0.61, y: size * row.y)
+            .buttonStyle(.odPressable)
+            .foregroundStyle(DesignTokens.settingsText)
+            .background(DesignTokens.settingsSurface,
+                        in: RoundedRectangle(cornerRadius: OneDayMetrics.radiusPreview))
+            .padding(.horizontal, OneDayMetrics.pageGutter)
+            .sheet(isPresented: $showingAccess) {
+                NavigationStack {
+                    List {
+                        DeviceAccessControls(source: source, showsWriteAccess: false)
+                    }
+                    .settingsListLayout()
+                    .navigationTitle(descriptor.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L10n.string("完成")) { showingAccess = false }
+                        }
+                    }
+                }
+                .environment(appState)
+                .presentationDetents([.medium, .large])
             }
         }
-        .frame(width: size, height: size)
-    }
-
-
-
-
-    /// 文件夹后板（100×100 设计盒：左上凸耳＋主体）
-    private func folderBackPath(in rect: CGRect) -> Path {
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(
-                x: rect.minX + x / 100 * rect.width,
-                y: rect.minY + y / 100 * rect.height
-            )
-        }
-        var path = Path()
-        path.move(to: pt(8, 80))
-        path.addLine(to: pt(8, 28))
-        path.addLine(to: pt(42, 28))
-        path.addLine(to: pt(50, 38))
-        path.addLine(to: pt(92, 38))
-        path.addLine(to: pt(92, 80))
-        path.closeSubpath()
-        return path
-    }
-
-    /// 文件夹前盖（100×100 设计盒：上宽下窄的梯形）
-    private func folderFrontPath(in rect: CGRect) -> Path {
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(
-                x: rect.minX + x / 100 * rect.width,
-                y: rect.minY + y / 100 * rect.height
-            )
-        }
-        var path = Path()
-        path.move(to: pt(4, 46))
-        path.addLine(to: pt(96, 46))
-        path.addLine(to: pt(89, 84))
-        path.addLine(to: pt(11, 84))
-        path.closeSubpath()
-        return path
     }
 }
 
@@ -218,8 +112,11 @@ private struct DeviceAccessControls: View {
     let source: DeviceSourceID?
     let tool: String
 
-    init(source: DeviceSourceID?) {
+    private let showsWriteAccess: Bool
+
+    init(source: DeviceSourceID?, showsWriteAccess: Bool = true) {
         self.source = source
+        self.showsWriteAccess = showsWriteAccess
         let key = source?.rawValue ?? "appearance"
         tool = key
         _readEnabled = AppStorage(wrappedValue: false, DevicePreferences.grantKey(key))
@@ -298,13 +195,13 @@ private struct DeviceAccessControls: View {
             Toggle(DeviceGrant.label(tool), isOn: binding(write: false))
                 .disabled(!permission.isUsable && !readEnabled)
                 .accessibilityIdentifier("settings.device.\(tool).read")
-            if readEnabled && DeviceGrant.writes.contains(tool + "_write") {
+            if showsWriteAccess && readEnabled && DeviceGrant.writes.contains(tool + "_write") {
                 Toggle(DeviceGrant.label(tool + "_write"), isOn: binding(write: true))
                     .disabled(!permission.isUsable && !writeEnabled)
                     .accessibilityIdentifier("settings.device.\(tool).write")
             }
         } header: {
-            headerText("天天可用的权限")
+            headerText(L10n.string("天天可用的权限"))
         } footer: {
             Text(explanation)
         }
@@ -325,7 +222,7 @@ struct DeviceStatusHeader: View {
         let descriptor = DeviceSourceDirectory.descriptor(source)
         Section {
             VStack(spacing: OneDayMetrics.spacingS) {
-                DeviceAppIconView(source: source, size: 64)
+                DevicePermissionIcon(descriptor: descriptor, size: 64)
                 Text(descriptor.name)
                     .font(.title2.weight(.bold))
                     .foregroundStyle(DesignTokens.primaryText)
@@ -342,7 +239,12 @@ struct DeviceStatusHeader: View {
             .id(appState.accountGeneration)
         if let entry = appState.deviceSession.lastCallEntries[source] {
             Section {
-                detailRow("最近调用", entry.summaryLine)
+                detailRow(
+                    "最近调用",
+                    entry.succeeded
+                        ? L10n.string("最近调用：成功")
+                        : L10n.format("最近调用：失败（%@）", entry.errorCode ?? "device_error")
+                )
                 detailRow("调用时刻", DisplayDate.dateTime(Date(timeIntervalSince1970: entry.at)))
                 detailRow("调用工具", entry.tool)
             }
@@ -353,7 +255,7 @@ struct DeviceStatusHeader: View {
 
     private func detailRow(_ title: String, _ value: String) -> some View {
         HStack(spacing: OneDayMetrics.spacingSM) {
-            Text(title)
+            Text(L10n.string(title))
                 .font(.rowTitleL)
                 .foregroundStyle(DesignTokens.primaryText)
             Spacer(minLength: OneDayMetrics.spacingS)
@@ -677,7 +579,9 @@ struct RemindersDetailView: View {
                     reminderRow(item)
                 }
             } header: {
-                headerText("\(listName) · \(group.count) 项未完成")
+                headerText(
+                    L10n.format("%@ · %lld 项未完成", listName, Int64(group.count))
+                )
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(deviceRowInsets)
@@ -694,7 +598,7 @@ struct RemindersDetailView: View {
                     .foregroundStyle(DesignTokens.secondaryText)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("勾完成：\(item.title)")
+            .accessibilityLabel(L10n.format("勾完成：%@", item.title))
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
                 Text(item.title)
                     .font(.rowTitleL)
@@ -737,9 +641,9 @@ struct RemindersDetailView: View {
             )
             actionError = nil
         } catch let error as DeviceToolError {
-            actionError = error.message
+            actionError = L10n.string(error.message)
         } catch {
-            actionError = "勾完成失败"
+            actionError = L10n.string("勾完成失败")
         }
         await load()
     }
@@ -810,9 +714,9 @@ private struct AddReminderView: View {
             onDone()
             dismiss()
         } catch let error as DeviceToolError {
-            errorLine = error.message
+            errorLine = L10n.string(error.message)
         } catch {
-            errorLine = "新建失败"
+            errorLine = L10n.string("新建失败")
         }
     }
 }
@@ -863,7 +767,7 @@ struct DevicePermissionsView: View {
                         }
                     } label: {
                         HStack(spacing: OneDayMetrics.spacingSM) {
-                            SettingsRowIcon(symbol: descriptor?.tileSymbol ?? "circle.lefthalf.filled")
+                            DevicePermissionIcon(descriptor: descriptor)
                             Text(descriptor?.name ?? L10n.string("外观"))
                                 .font(.rowTitleL)
                                 .foregroundStyle(DesignTokens.primaryText)
@@ -879,7 +783,7 @@ struct DevicePermissionsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
                     Text("仅对当前账号生效。开启后，天天可在聊天中读取对应数据。修改操作需单独开启，关闭读取会一并关闭修改。")
-                    Text("本机标识末尾 \(String(DevicePreferences.deviceID.suffix(8)))")
+                    Text(L10n.format("本机标识末尾 %@", String(DevicePreferences.deviceID.suffix(8))))
                         .monospacedDigit()
                 }
             }
@@ -926,7 +830,7 @@ struct LocationDetailView: View {
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
                 } header: {
-                    headerText("在这台手机上试一次")
+                    headerText(L10n.string("在这台手机上试一次"))
                 } footer: {
                     Text("只查询这一次，不在后台定位。")
                 }
@@ -954,18 +858,18 @@ struct LocationDetailView: View {
                             latitude: lat, longitude: lon, at: date
                         )
                     }
-                    let place = placeName ?? address
-                    var accuracyText = ""
-                    if case .number(let meters)? =
-                        object["accuracyMeters"] {
-                        accuracyText =
-                            "（精度约 \(Int(meters.rounded())) 米）"
+                    let place = placeName ?? address ?? L10n.string("已读到坐标，但没查到地名")
+                    if case .number(let meters)? = object["accuracyMeters"] {
+                        let rounded = meters.formatted(
+                            .number.precision(.fractionLength(0)).locale(AppLocale.uiLocale)
+                        )
+                        note = L10n.format("%@（精度约 %@ 米）", place, rounded)
+                    } else {
+                        note = place
                     }
-                    note = (place ?? "已读到坐标，但没查到地名")
-                        + accuracyText
                 }
             } catch let error as DeviceToolError {
-                note = error.message
+                note = L10n.string(error.message)
             } catch {
                 note = error.localizedDescription
             }

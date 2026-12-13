@@ -176,6 +176,23 @@ final class CacheFreshnessGateC1Tests: XCTestCase {
 @MainActor
 final class ContentRefreshFeedbackResidueTests: XCTestCase {
 
+    func testForegroundTimeoutAllowsRetryAndRejectsLateResult() async throws {
+        let feedback = ContentRefreshFeedback()
+        let first = try XCTUnwrap(feedback.begin())
+        feedback.update(.reading, token: first)
+
+        await feedback.waitUntilSettled(limit: .zero)
+
+        guard case .failed = feedback.phase else { return XCTFail("Expected a visible timeout") }
+        let retry = try XCTUnwrap(feedback.begin())
+        feedback.update(.reading, token: retry)
+        feedback.finishReading(.finished(1), token: first)
+        XCTAssertEqual(feedback.phase, .reading)
+        feedback.finishReading(.finished(0), token: retry)
+        feedback.finishReading(.finished(1), token: retry)
+        XCTAssertEqual(feedback.phase, .finished(0))
+    }
+
     func testAbandonResetsPhaseSoNextBeginWorks() {
         let feedback = ContentRefreshFeedback()
         let t0 = Date(timeIntervalSince1970: 1_000_000)

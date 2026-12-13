@@ -264,8 +264,6 @@ struct CheckpointHistorySheet: View {
     let onRollback: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedSnapshotID: String?
-
     private var snapshots: [FileCheckpointSnapshot] {
         var result: [FileCheckpointSnapshot] = []
         let fileTools = ["write_file", "patch", "edit_file", "replace_file_content", "multi_replace_file_content", "delete_file"]
@@ -704,5 +702,3 @@ struct SessionExportHandoffSheet: View {
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 }
-
-

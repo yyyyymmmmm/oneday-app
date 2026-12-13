@@ -1,8 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 视觉纪律纯逻辑（0.3.0，DESIGN-V4 §14 条 8）。
-/// （条 3 字重降档用例已于 0.4.0 随 VisualWeight 删除）
+/// 检查界面的视觉辅助规则。
 final class VisualRulesTests: XCTestCase {
     /// 条 8 沿革：尾行孤字绑定已于台账 200 件四
     /// 退役（2026-11-22，用户拍板）——整形往字间

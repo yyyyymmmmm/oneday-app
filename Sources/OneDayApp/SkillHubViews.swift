@@ -34,9 +34,11 @@ struct SkillHubView: View {
     }
 
     private var heroStatusText: String {
-        if isSearching { return "搜索中" }
-        if case .failed = phase { return "连接异常" }
-        return installedNames.isEmpty ? "可搜索" : "已装 \(installedNames.count) 项"
+        if isSearching { return L10n.string("搜索中") }
+        if case .failed = phase { return L10n.string("连接异常") }
+        return installedNames.isEmpty
+            ? L10n.string("可搜索")
+            : L10n.format("已装 %lld 项", Int64(installedNames.count))
     }
 
     var body: some View {
@@ -44,7 +46,7 @@ struct SkillHubView: View {
             SettingsHeroCard(
                 symbol: "bag.fill",
                 tint: DesignTokens.systemIndigo,
-                title: "技能商店",
+                title: L10n.string("技能商店"),
                 subtitle: "搜索并安装技能。",
                 statusText: heroStatusText,
                 statusTone: heroTone
@@ -133,7 +135,7 @@ struct SkillHubView: View {
         title: String, selected: Bool, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(title)
+            Text(L10n.string(title))
                 .font(.footnote.weight(selected ? .semibold : .regular))
                 .foregroundStyle(
                     selected ? DesignTokens.accent : DesignTokens.secondaryText
@@ -206,7 +208,7 @@ struct SkillHubView: View {
                     hubRow(skill)
                 }
             } header: {
-                SettingsSectionHeader(queryText.trimmingCharacters(in: .whitespaces).isEmpty ? "技能索引（\(skills.count)）" : "搜索结果（\(skills.count)）")
+                SettingsSectionHeader(queryText.trimmingCharacters(in: .whitespaces).isEmpty ? L10n.format("技能索引（%lld）", Int64(skills.count)) : L10n.format("搜索结果（%lld）", Int64(skills.count)))
             }
             .listRowBackground(DesignTokens.rowBackground)
         case .failed(let message):
@@ -239,7 +241,7 @@ struct SkillHubView: View {
                             .font(.rowTitleL)
                             .foregroundStyle(DesignTokens.primaryText)
                         if isInstalled {
-                            SettingsStatusPill(text: "已安装", tone: .healthy)
+                            SettingsStatusPill(text: L10n.string("已安装"), tone: .healthy)
                         }
                     }
                     if let description = skill.description,
@@ -249,7 +251,7 @@ struct SkillHubView: View {
                             .foregroundStyle(DesignTokens.secondaryText)
                             .lineLimit(2)
                     }
-                    Text(skill.sourceLabel)
+                    Text(L10n.string(skill.sourceLabel))
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -325,7 +327,7 @@ struct SkillHubView: View {
                 let fallback = filteredFallbackSkills(query: query, source: selectedSource)
                 phase = .results(fallback)
                 if !fallback.isEmpty {
-                    hubNotice = "服务端远程索引暂未返回匹配项，已展示官方精选技能目录（可直接一键安装）。"
+                    hubNotice = L10n.string("服务端远程索引暂未返回匹配项，已展示官方精选技能目录（可直接一键安装）。")
                 }
             } else {
                 phase = .results(results)
@@ -336,9 +338,9 @@ struct SkillHubView: View {
             let fallback = filteredFallbackSkills(query: query, source: selectedSource)
             if !fallback.isEmpty {
                 phase = .results(fallback)
-                hubNotice = "服务端远程索引暂不可达，已加载官方精选目录供检索与一键安装。"
+                hubNotice = L10n.string("服务端远程索引暂不可达，已加载官方精选目录供检索与一键安装。")
             } else {
-                phase = .failed("服务端连接外部技能库超时或出错，请稍后再试。")
+                phase = .failed(L10n.string("服务端连接外部技能库超时或出错，请稍后再试。"))
             }
         }
     }
@@ -353,12 +355,12 @@ struct SkillHubView: View {
             await refreshInstalled()
             if installedNames.contains(skill.installedName) {
                 Haptics.success()
-                hubNotice = "已安装技能「\(skill.displayName)」，服务端已同步生效。"
+                hubNotice = L10n.format("已安装技能「%@」，服务端已同步生效。", skill.displayName)
             } else {
-                hubNotice = "已提交「\(skill.displayName)」安装请求，后台正在拉取技能包，稍后下拉刷新即可查看。"
+                hubNotice = L10n.format("已提交「%@」安装请求，后台正在拉取技能包，稍后下拉刷新即可查看。", skill.displayName)
             }
         } catch {
-            hubNotice = (error as? HermesError)?.userMessage ?? "安装技能「\(skill.displayName)」失败，请稍后重试。"
+            hubNotice = (error as? HermesError)?.userMessage ?? L10n.format("安装技能「%@」失败，请稍后重试。", skill.displayName)
         }
     }
 
@@ -371,9 +373,9 @@ struct SkillHubView: View {
             }
             await refreshInstalled()
             Haptics.light()
-            hubNotice = "已卸载技能「\(skill.displayName)」。"
+            hubNotice = L10n.format("已卸载技能「%@」。", skill.displayName)
         } catch {
-            hubNotice = (error as? HermesError)?.userMessage ?? "卸载技能「\(skill.displayName)」失败。"
+            hubNotice = (error as? HermesError)?.userMessage ?? L10n.format("卸载技能「%@」失败。", skill.displayName)
         }
     }
 
@@ -421,8 +423,8 @@ struct HubSkillDetailView: View {
                 title: skill.displayName,
                 subtitle: skill.description?.isEmpty == false
                     ? (skill.description ?? "")
-                    : "来自 \(skill.sourceLabel) 的扩展技能包",
-                statusText: isInstalled ? "已安装" : "未安装",
+                    : L10n.format("来自 %@ 的扩展技能包", L10n.string(skill.sourceLabel)),
+                statusText: L10n.string(isInstalled ? "已安装" : "未安装"),
                 statusTone: isInstalled ? .healthy : .neutral
             )
 
@@ -530,7 +532,7 @@ struct HubSkillDetailView: View {
                             .foregroundStyle(DesignTokens.primaryText)
                     }
                 } header: {
-                    SettingsSectionHeader("包含文件（\(preview.files.count)）")
+                    SettingsSectionHeader(L10n.format("包含文件（%lld）", Int64(preview.files.count)))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
             }
@@ -547,7 +549,7 @@ struct HubSkillDetailView: View {
         } else if previewFailed {
             Section {
                 VStack(alignment: .leading, spacing: OneDayMetrics.spacingSM) {
-                    Text(previewFailureMessage ?? "预览读取失败：服务端连接外部技能库超时或出错。")
+                    Text(previewFailureMessage ?? L10n.string("预览读取失败：服务端连接外部技能库超时或出错。"))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.danger)
                     Button("重试读取预览") { Task { await loadPreview() } }
@@ -647,12 +649,12 @@ struct HubSkillDetailView: View {
             actionNote = HermesError.demoLimitReached.userMessage
             return
         } catch {
-            actionNote = "安装提交失败，请稍后再试。"
+            actionNote = L10n.string("安装提交失败，请稍后再试。")
             return
         }
         await refreshInstalled()
         if !isInstalled {
-            actionNote = "已提交安装，服务端后台处理中——稍后在技能列表里确认是否出现。"
+            actionNote = L10n.string("已提交安装，服务端后台处理中——稍后在技能列表里确认是否出现。")
         }
     }
 
@@ -671,12 +673,12 @@ struct HubSkillDetailView: View {
             actionNote = HermesError.demoLimitReached.userMessage
             return
         } catch {
-            actionNote = "卸载提交失败，请稍后再试。"
+            actionNote = L10n.string("卸载提交失败，请稍后再试。")
             return
         }
         await refreshInstalled()
         if isInstalled {
-            actionNote = "已提交卸载，服务端后台处理中——稍后在技能列表里确认。"
+            actionNote = L10n.string("已提交卸载，服务端后台处理中——稍后在技能列表里确认。")
         }
     }
 

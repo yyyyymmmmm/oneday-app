@@ -21,7 +21,9 @@ final class ServerVersionStore {
         case sessionExpired
     }
 
+    private var loadID = UUID()
     private(set) var isLoading = false
+    private(set) var readingStatus = false
     private(set) var hasLoaded = false
     /// 未连接（无配置）：整段如实不可用，不冒充空数据
     private(set) var unavailableMessage: String?
@@ -37,55 +39,74 @@ final class ServerVersionStore {
     }
 
     struct Fetchers {
-        var status: (ServerConfig) async throws -> ServerStatus
-        var updateCheck: () async throws -> UpdateCheckResponse
-        var updateReceipt: () async throws -> UpdateReceiptResponse
+        var status: @MainActor (ServerConfig) async throws -> ServerStatus
+        var updateCheck: @MainActor () async throws -> UpdateCheckResponse
+        var updateReceipt: @MainActor () async throws -> UpdateReceiptResponse
     }
 
-    func load(appState: AppState) async {
+    func load(appState: AppState, statusOnly: Bool = false) async {
         guard let config = appState.config else {
+            loadID = UUID()
+            isLoading = false
+            readingStatus = false
             status = nil
+            check = nil
+            receiptState = .pending
+            sessionExpired = false
             unavailableMessage =
                 "还没连上服务器，连上后这里会显示这台服务器的版本信息。"
             hasLoaded = true
             return
         }
+        let owner = ServerStatusOwner(appState)
         await load(
             config: config,
             fetchers: Fetchers(
                 status: { try await appState.client.status(config: $0) },
                 updateCheck: {
-                    try await appState.performAdmin { client, cfg in
+                    guard owner == ServerStatusOwner(appState) else { throw CancellationError() }
+                    return try await appState.performAdmin { client, cfg in
                         try await client.updateCheck(config: cfg)
                     }
                 },
                 updateReceipt: {
-                    try await appState.performAdmin { client, cfg in
+                    guard owner == ServerStatusOwner(appState) else { throw CancellationError() }
+                    return try await appState.performAdmin { client, cfg in
                         try await client.updateReceipt(config: cfg)
                     }
                 }
-            )
+            ),
+            statusOnly: statusOnly
         )
     }
 
-    func load(config: ServerConfig, fetchers: Fetchers) async {
-        guard !isLoading else { return }
+    func load(config: ServerConfig, fetchers: Fetchers, statusOnly: Bool = false) async {
+        let token = UUID()
+        loadID = token
         unavailableMessage = nil
         isLoading = true
+        readingStatus = true
         defer {
-            isLoading = false
-            hasLoaded = true
+            if loadID == token {
+                readingStatus = false
+                isLoading = false
+            }
         }
+        let fresh = try? await fetchers.status(config)
+        guard loadID == token, !Task.isCancelled else { return }
+        status = fresh
+        statusFailed = fresh == nil
+        readingStatus = false
+        if statusOnly && hasLoaded { return }
+        sessionExpired = false
+        checkFailed = false
         do {
-            status = try await fetchers.status(config)
-            statusFailed = false
+            let value = try await fetchers.updateCheck()
+            guard loadID == token, !Task.isCancelled else { return }
+            check = value
         } catch {
-            statusFailed = true
-        }
-        do {
-            check = try await fetchers.updateCheck()
-            checkFailed = false
-        } catch {
+            guard loadID == token, !Task.isCancelled else { return }
+            check = nil
             if Self.isSessionExpired(error) {
                 sessionExpired = true
             } else {
@@ -94,8 +115,10 @@ final class ServerVersionStore {
         }
         do {
             let value = try await fetchers.updateReceipt()
+            guard loadID == token, !Task.isCancelled else { return }
             receiptState = .present(value.displayText)
         } catch {
+            guard loadID == token, !Task.isCancelled else { return }
             if (error as? UpdateReceiptError) == .absent {
                 receiptState = .absent
             } else if Self.isSessionExpired(error) {
@@ -105,6 +128,7 @@ final class ServerVersionStore {
                 receiptState = .failed
             }
         }
+        hasLoaded = true
     }
 
     private nonisolated static func isSessionExpired(_ error: Error) -> Bool {
@@ -116,7 +140,27 @@ final class ServerVersionStore {
 
 // MARK: - 原生 Section 本体
 
+/// A different sign-in on the same host must also discard its predecessor’s snapshot.
+struct ServerStatusOwner: Hashable {
+    let account: UUID
+    let address: String?
+
+    @MainActor init(_ state: AppState) {
+        account = state.accountGeneration
+        address = state.config?.baseString
+    }
+}
+
 struct ServerVersionSection: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        ServerVersionContent().id(ServerStatusOwner(appState))
+    }
+}
+
+private struct ServerVersionContent: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppState.self) private var appState
     @Environment(\.settingsRowSurface) private var settingsRowSurface
     @State private var store = ServerVersionStore()
@@ -131,7 +175,7 @@ struct ServerVersionSection: View {
                             .font(.rowTitleL)
                             .foregroundStyle(DesignTokens.primaryText)
                         Spacer(minLength: OneDayMetrics.spacingS)
-                        if !store.hasLoaded && store.status == nil {
+                        if store.readingStatus || (!store.hasLoaded && store.status == nil) {
                             ProgressView().controlSize(.small)
                         } else {
                             Text(gatewayStatus)
@@ -151,8 +195,9 @@ struct ServerVersionSection: View {
         }
         .listRowBackground(settingsRowSurface)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
-        .task(id: appState.config?.baseString ?? "") {
-            await store.load(appState: appState)
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            await store.load(appState: appState, statusOnly: true)
         }
     }
 
@@ -160,10 +205,7 @@ struct ServerVersionSection: View {
         guard !store.statusFailed, let status = store.status else {
             return L10n.string("状态暂不可用")
         }
-        guard status.gatewayState != nil || status.gatewayRunning != nil else {
-            return L10n.string("未知")
-        }
-        return ServerLabels.gatewayState(status.gatewayState, running: status.gatewayRunning)
+        return ServerLabels.gatewayStateWord(for: status)
     }
 
     @ViewBuilder
@@ -237,6 +279,7 @@ struct ServerVersionSection: View {
     @ViewBuilder
     private var footerContent: some View {
         let notes: [String] = [
+            appState.config == nil ? nil : L10n.string("这里显示外部消息平台的服务状态。应用内聊天的连接状态请查看中枢。"),
             store.hasLoaded ? store.facts.managedNote : nil,
             store.sessionExpired
                 ? "面板会话已过期，重新登录后可读更新检查与回执。" : nil,
@@ -254,20 +297,5 @@ struct ServerVersionSection: View {
             return "拉取失败"
         }
         return store.facts.versionText
-    }
-
-    private var receiptText: String {
-        switch store.receiptState {
-        case .pending:
-            return "正在读取…"
-        case .absent:
-            return "暂无更新记录"
-        case .present(let text):
-            return text
-        case .failed:
-            return "拉取失败"
-        case .sessionExpired:
-            return "未读取"
-        }
     }
 }

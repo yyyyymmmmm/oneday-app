@@ -1,7 +1,22 @@
-# OneDay sealed push relay
-Stdlib-only service. `ONEDAY_PUSH_SEAL_KEY` (base64 32B), `ONEDAY_RELAY_DB`,
-`ONEDAY_RELAY_PORT` (8791), `ONEDAY_APNS_SENDER_CMD` (argv template
-`{token} {environment} {bundle_id}`, APNs payload JSON on stdin). Exit 0
-indicates sender success. Verify device delivery separately. Without the sender command, push returns 503
-`apns_sender_not_configured` — never fakes delivery. Real-device APNs
-verification requires a push-enabled signed build. Personal Team builds use foreground chat recovery without APNs. See [notification setup](../backend/PUSH.md).
+# OneDay push relay
+
+Use this service with a [push-enabled build](../backend/PUSH.md) and an external APNs sender. Personal Team builds rely on foreground chat recovery.
+
+## Configuration
+
+Run `python3 -B relay/relay.py` from the repository root. The [relay](relay.py) imports the envelope routines from [plugin/oneday/core.py](../plugin/oneday/core.py). It listens on `127.0.0.1`. A containerized plugin needs a route to the relay from its own network environment.
+
+| Variable | Purpose |
+| --- | --- |
+| `ONEDAY_PUSH_SEAL_KEY` | Base64-encoded 32-byte key shared with the plugin. |
+| `ONEDAY_RELAY_PORT` | Local port, default `8791`. |
+| `ONEDAY_RELAY_DB` | SQLite path, default `relay.db` in the working directory. Use a private persistent location outside the checkout. |
+| `ONEDAY_APNS_SENDER_CMD` | Sender command with `{token}`, `{environment}` and `{bundle_id}` placeholders. The relay splits it on whitespace and passes the APNs JSON payload on stdin. The subprocess timeout is 20 seconds. |
+
+Set `ONEDAY_PUSH_RELAY_URL` on the plugin side. The plugin posts `installation` and an encrypted `envelope` to `/v1/register` and `/v1/push`. The relay decrypts both with the installation identifier as associated data. SQLite stores the decrypted device token, environment and bundle ID. Limit access to the database, backups and sender process arguments. Revoking a device on the plugin leaves the relay record in place.
+
+## Verification
+
+- `GET /healthz` indicates whether a sender command is configured. Test sender credentials and device delivery separately.
+- `POST /v1/push` returns 404 for unknown installations, 503 for a missing sender and 502 for a nonzero sender exit. A zero exit produces `delivered`. Verify receipt on the device before recording a successful end-to-end test.
+- Run `python3 -B -m unittest discover -s relay/tests` with `ONEDAY_APNS_SENDER_CMD` unset to test registration and missing-sender handling locally.

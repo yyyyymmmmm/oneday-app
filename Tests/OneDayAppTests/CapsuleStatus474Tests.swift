@@ -30,21 +30,8 @@ final class CapsuleStatus474Tests: XCTestCase {
     /// 短语（资源库 §498 起经 ContentPageHeader 共同
     /// 簇同传）；胶囊本体状态词为可选（无活动不呈现）
     func testCapsuleStatusWordSingleSource() throws {
-        // #37 模块化拆分后 ChatView 分布在多个文件，合并读取
         let mainChat = try source("Sources/OneDayApp/ChatView.swift")
-        let overlaysChat = try source("Sources/OneDayApp/ChatView+OverlaysAndModifiers.swift")
-        let chat = mainChat + "\n" + overlaysChat
-        let capsule = try source(
-            "Sources/OneDayApp/HubIdentityCapsule.swift"
-        )
-        // 清扫改钉（2026-11-30 归因亲验）：聊天胶囊随 §434
-        // 页头身份区改造迁 ChatView+HeaderAndActions 的
-        // headerIdentityHero，入参改名 liveActivityPhrase、
-        // 值改在飞门控 activity（仅发送中一词，活
-        // 动状态归思考折叠行）；胶
-        // 囊属性同步改名 var liveActivityPhrase: String?；
-        // 共同簇改传 appState.capsuleActivityPhrase。第二
-        // 行只呈活动短语的 §474 实质不变，字面随之改钉
+        let capsule = try source("Sources/OneDayApp/HubIdentityCapsule.swift")
         let headerActions = try source(
             "Sources/OneDayApp/ChatView+HeaderAndActions.swift"
         )
@@ -59,8 +46,9 @@ final class CapsuleStatus474Tests: XCTestCase {
             "Sources/OneDayApp/DeliverablesView.swift"
         )
         XCTAssertTrue(
-            headerActions.contains("liveActivityPhrase: activity,"),
-            "§474：聊天胶囊第二行应只传活动短语单源（§434 改钉：在飞门控 activity）"
+            headerActions.contains("liveActivityPhrase: activity,")
+                && headerActions.contains("appState.capsuleActivityPhrase"),
+            "聊天胶囊应显示与其他页头相同的活动状态"
         )
         // 死面整删零残留（2026-12-12 362 复查）：
         // 旧活动状态计算属性全仓无调用点已删

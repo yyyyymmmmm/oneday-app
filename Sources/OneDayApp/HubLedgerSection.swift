@@ -321,7 +321,7 @@ struct HubLedgerSection: View {
                             }
                             .listRowBackground(Color.clear)
                         } label: {
-                            sectionTitle("\(cronTotalCount) 项预定任务")
+                            sectionTitle(L10n.format("%lld 项预定任务", cronTotalCount))
                                 .accessibilityIdentifier("hub.cron.loaded")
                         }
                         .listRowSeparator(.hidden)
@@ -343,7 +343,9 @@ struct HubLedgerSection: View {
                             Task { await cronStore.refresh() }
                         } label: {
                             HStack {
-                                Text(cronStore.hasLoaded ? "预定任务暂未更新" : "预定任务加载失败")
+                                Text(cronStore.hasLoaded
+                                     ? L10n.string("预定任务暂未更新")
+                                     : L10n.string("预定任务加载失败"))
                                 Spacer()
                                 Text("重试")
                             }
@@ -791,14 +793,14 @@ struct HubLedgerSection: View {
 
     private func iconAccessibilityLabel(_ item: LedgerItem) -> String {
         switch item.status {
-        case .running: return "进行中"
-        case .completed: return "已完成"
-        case .failed: return "失败"
-        case .blockedApproval: return "待确认"
-        case .stale: return "失联"
-        case .queued: return "排队中"
-        case .cancelled: return "已取消"
-        case .other: return "活动"
+        case .running: return L10n.string("进行中")
+        case .completed: return L10n.string("已完成")
+        case .failed: return L10n.string("失败")
+        case .blockedApproval: return L10n.string("待确认")
+        case .stale: return L10n.string("失联")
+        case .queued: return L10n.string("排队中")
+        case .cancelled: return L10n.string("已取消")
+        case .other: return L10n.string("活动")
         }
     }
 

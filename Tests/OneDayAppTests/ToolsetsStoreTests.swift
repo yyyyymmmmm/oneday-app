@@ -2,13 +2,7 @@ import XCTest
 import OneDayCore
 @testable import OneDayApp
 
-/// 工具集治理数据层钉测（DESIGN §358）：执行口注入
-/// ScriptedToolsetsClient 脚本盒，只验 Store 状态机
-/// 本身——装载三态、附带真源各自降级、stt 的 config
-/// 真值通路、启停写后回读确认/未确认、未知集良性、
-/// 密钥被拒、细调三写回读、详情分开成败、终端后端
-/// 确认与未就绪本地拦截。契约形态在 OneDayCoreTests
-/// .ToolsetsContractTests 钉。
+/// 验证 Dashboard 清单、开关写后回读、登录恢复、详情及终端后端的独立状态。
 @MainActor
 final class ToolsetsStoreTests: XCTestCase {
 
@@ -33,19 +27,10 @@ final class ToolsetsStoreTests: XCTestCase {
             ),
             ToolsetRow(
                 name: "stt", label: "Speech to Text",
-                enabled: false, configured: true,
-                tools: ["transcribe"]
+                enabled: true, configured: true,
+                tools: ["transcribe"], platform: "cli", platformLabel: "CLI"
             ),
         ])
-        script.rawConfigValue = try? JSONDecoder().decode(
-            [String: JSONValue].self,
-            from: Data(
-                """
-                {"stt": {"enabled": true, "provider": "local"},
-                 "web": {"backend": "tavily"}}
-                """.utf8
-            )
-        )
         script.backendsValue = TerminalBackends(active: "local", backends: [
             TerminalBackend(
                 name: "local", label: "本机", active: true,
@@ -111,7 +96,7 @@ final class ToolsetsStoreTests: XCTestCase {
 
     // MARK: - 装载
 
-    func testLoadReadyWithListConfigTruthAndBackends() async {
+    func testLoadUsesDashboardEnabledAndPlatformWithoutReadingRawConfig() async {
         let script = makeScript()
         let store = ToolsetsStore()
         await store.load(appState: makeAppState(script: script))
@@ -121,16 +106,11 @@ final class ToolsetsStoreTests: XCTestCase {
             return
         }
         XCTAssertEqual(store.list?.data.count, 4)
-        // config 承托真值：只有 stt 节带 enabled 键入表
-        XCTAssertEqual(store.configEnabled, ["stt": true])
-        XCTAssertFalse(store.configUnread)
-        // 有效启用计数：web、image_gen＋stt（经 config）
-        XCTAssertEqual(
-            ToolsetStateResolution.enabledCount(
-                in: store.list!, configEnabled: store.configEnabled
-            ),
-            3
-        )
+        XCTAssertEqual(store.list?.data.filter(\.enabled).count, 3)
+        XCTAssertEqual(store.list?.row(named: "stt")?.enabled, true)
+        XCTAssertEqual(store.list?.row(named: "stt")?.platformLabel, "CLI")
+        XCTAssertEqual(script.listCalls, 1)
+        XCTAssertEqual(script.rawConfigCalls, 0)
         XCTAssertEqual(store.backends?.active, "local")
         XCTAssertFalse(store.backendsUnread)
     }
@@ -159,18 +139,40 @@ final class ToolsetsStoreTests: XCTestCase {
         }
     }
 
-    func testLoadConfigUnreadDegradesOnlyConfigTruth() async {
+    func testUnauthorizedListRecoversOnceWithDashboardSession() async {
         let script = makeScript()
-        script.rawConfigValue = nil
+        script.loginSucceeds = true
+        script.nextListError = .unexpectedStatus(endpoint: "GET /api/tools/toolsets", status: 401)
         let store = ToolsetsStore()
         await store.load(appState: makeAppState(script: script))
         guard case .ready = store.state else {
-            XCTFail("config 读不到不拖垮清单，实际 \(store.state)")
+            XCTFail("Dashboard 重新登录后应恢复清单，实际 \(store.state)")
             return
         }
-        XCTAssertTrue(store.configUnread)
-        XCTAssertEqual(store.configEnabled, [:])
-        XCTAssertEqual(store.list?.data.count, 4)
+        XCTAssertEqual(script.loginCalls, 1)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(store.list, script.listResponse)
+        XCTAssertEqual(script.rawConfigCalls, 0)
+    }
+
+    func testFailedRefreshPreservesLastDashboardRows() async {
+        let script = makeScript()
+        let appState = makeAppState(script: script)
+        let store = ToolsetsStore()
+        await store.load(appState: appState)
+        let original = store.list
+        script.nextListError = .transientNetwork
+        await store.load(appState: appState)
+        guard case .ready = store.state else {
+            XCTFail("刷新时临时断网应保留已有清单，实际 \(store.state)")
+            return
+        }
+        XCTAssertEqual(store.list, original)
+        XCTAssertNotNil(store.refreshError)
+        XCTAssertEqual(script.listCalls, 2)
+        await store.load(appState: appState)
+        XCTAssertNil(store.refreshError)
+        XCTAssertEqual(script.listCalls, 3)
     }
 
     func testLoadBackendsUnreadDegradesOnlyBackends() async {
@@ -184,7 +186,7 @@ final class ToolsetsStoreTests: XCTestCase {
         }
         XCTAssertTrue(store.backendsUnread)
         XCTAssertNil(store.backends)
-        XCTAssertFalse(store.configUnread)
+        XCTAssertEqual(store.list?.data.count, 4)
     }
 
     // MARK: - 启停
@@ -203,6 +205,8 @@ final class ToolsetsStoreTests: XCTestCase {
         XCTAssertEqual(script.toggleCalls.count, 1)
         XCTAssertEqual(script.toggleCalls.first?.name, "image_gen")
         XCTAssertEqual(script.toggleCalls.first?.enabled, false)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(script.rawConfigCalls, 0)
     }
 
     func testToggleUnconfirmedLeavesProblemNote() async {
@@ -221,68 +225,124 @@ final class ToolsetsStoreTests: XCTestCase {
         )
     }
 
-    func testToggleSttFlipsConfigTruthNotListRow() async {
+    func testToggleSttUsesDashboardReadbackAndKeepsPlatform() async throws {
         let script = makeScript()
         let appState = makeAppState(script: script)
         let store = ToolsetsStore()
         await store.load(appState: appState)
-        // 装载后 stt 有效态以 config 为准＝开
-        let stt = store.list!.row(named: "stt")!
-        XCTAssertTrue(
-            ToolsetStateResolution.effectiveEnabled(
-                stt, configEnabled: store.configEnabled
-            )
-        )
+        let stt = try XCTUnwrap(store.list?.row(named: "stt"))
+        XCTAssertTrue(stt.enabled)
         await store.toggle(stt, to: false, appState: appState)
         XCTAssertNil(store.note)
-        // 真值翻在 config 节；清单行读面保持恒 false 原样
-        XCTAssertEqual(store.configEnabled, ["stt": false])
         XCTAssertEqual(store.list?.row(named: "stt")?.enabled, false)
+        XCTAssertEqual(store.list?.row(named: "stt")?.platform, "cli")
+        XCTAssertEqual(store.list?.row(named: "stt")?.platformLabel, "CLI")
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(script.rawConfigCalls, 0)
     }
 
-    func testToggleUnknownToolsetIsBenignRefresh() async {
+    func testSuccessfulToggleWithFailedReadbackDoesNotChangeDisplayedValue() async throws {
         let script = makeScript()
-        script.toggleError = .serverError(
-            endpoint: "PUT /v1/toolsets/ghost",
-            status: 400, code: "unknown_toolset"
+        let appState = makeAppState(script: script)
+        let store = ToolsetsStore()
+        await store.load(appState: appState)
+        let row = try XCTUnwrap(store.list?.row(named: "web"))
+        script.listResponse = nil
+        await store.toggle(row, to: false, appState: appState)
+        XCTAssertTrue(store.noteIsProblem)
+        XCTAssertNotNil(store.note)
+        XCTAssertEqual(store.list?.row(named: "web"), row)
+        XCTAssertEqual(script.toggleCalls.count, 1)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertTrue(store.togglingNames.isEmpty)
+    }
+
+    func testBadRequestConfirmsRemovalOnlyWhenRowIsGone() async throws {
+        let script = makeScript()
+        script.toggleError = HermesError.fromHTTPResponse(
+            endpoint: "PUT /api/tools/toolsets/web", status: 400,
+            data: Data(#"{"detail":"Unknown toolset: web"}"#.utf8)
         )
         let appState = makeAppState(script: script)
         let store = ToolsetsStore()
         await store.load(appState: appState)
-        let row = store.list!.row(named: "web")!
+        let list = try XCTUnwrap(store.list)
+        let row = try XCTUnwrap(list.row(named: "web"))
+        script.listResponse = ToolsetsListResponse(data: list.data.filter { $0.name != row.name })
         await store.toggle(row, to: false, appState: appState)
         XCTAssertFalse(store.noteIsProblem)
         XCTAssertNotNil(store.note)
-        // 良性刷新后清单仍在
-        XCTAssertEqual(store.list?.data.count, 4)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(script.toggleCalls.count, 1)
+        XCTAssertNil(store.list?.row(named: "web"))
+        XCTAssertEqual(store.list?.data.count, 3)
     }
 
-    func testToggleUnauthorizedLeavesProblemNote() async {
+    func testBadRequestWithExistingRowIsAWriteFailure() async throws {
         let script = makeScript()
-        script.toggleError = .apiKeyRejected
+        script.toggleError = .unexpectedStatus(endpoint: "PUT /api/tools/toolsets/web", status: 400)
         let appState = makeAppState(script: script)
         let store = ToolsetsStore()
         await store.load(appState: appState)
-        let row = store.list!.row(named: "web")!
+        let row = try XCTUnwrap(store.list?.row(named: "web"))
         await store.toggle(row, to: false, appState: appState)
+        XCTAssertTrue(store.noteIsProblem)
+        XCTAssertNotNil(store.note)
+        XCTAssertEqual(store.list?.row(named: "web"), row)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(script.toggleCalls.count, 1)
+    }
+
+    func testBadRequestWithFailedReadbackDoesNotClaimRemoval() async throws {
+        let script = makeScript()
+        script.toggleError = .unexpectedStatus(endpoint: "PUT /api/tools/toolsets/web", status: 400)
+        let appState = makeAppState(script: script)
+        let store = ToolsetsStore()
+        await store.load(appState: appState)
+        let row = try XCTUnwrap(store.list?.row(named: "web"))
+        script.listResponse = nil
+        await store.toggle(row, to: false, appState: appState)
+        XCTAssertTrue(store.noteIsProblem)
+        XCTAssertNotNil(store.note)
+        XCTAssertEqual(store.list?.row(named: "web"), row)
+        XCTAssertEqual(script.listCalls, 2)
+        XCTAssertEqual(script.toggleCalls.count, 1)
+    }
+
+    func testToggleUnauthorizedRetriesOnceThroughDashboardLogin() async throws {
+        let script = makeScript()
+        script.loginSucceeds = true
+        script.toggleError = .unexpectedStatus(endpoint: "PUT /api/tools/toolsets/web", status: 401)
+        let appState = makeAppState(script: script)
+        let store = ToolsetsStore()
+        await store.load(appState: appState)
+        let row = try XCTUnwrap(store.list?.row(named: "web"))
+        await store.toggle(row, to: false, appState: appState)
+        XCTAssertEqual(script.loginCalls, 1)
+        XCTAssertEqual(script.toggleCalls.count, 2)
+        XCTAssertEqual(script.listCalls, 1)
         XCTAssertTrue(store.noteIsProblem)
         XCTAssertNotNil(store.note)
         XCTAssertEqual(store.list?.row(named: "web")?.enabled, true)
     }
 
-    func testToggleInvalidRequestLeavesProblemNote() async {
+    func testUnprocessableToggleIsRejectedWithoutRetryOrReload() async throws {
         let script = makeScript()
-        script.toggleError = .serverError(
-            endpoint: "PUT /v1/toolsets/web",
-            status: 400, code: "invalid_enabled"
+        script.toggleError = HermesError.fromHTTPResponse(
+            endpoint: "PUT /api/tools/toolsets/web", status: 422,
+            data: Data(#"{"detail":[{"loc":["body","enabled"],"type":"bool_parsing"}]}"#.utf8)
         )
         let appState = makeAppState(script: script)
         let store = ToolsetsStore()
         await store.load(appState: appState)
-        let row = store.list!.row(named: "web")!
+        let row = try XCTUnwrap(store.list?.row(named: "web"))
         await store.toggle(row, to: false, appState: appState)
         XCTAssertTrue(store.noteIsProblem)
         XCTAssertNotNil(store.note)
+        XCTAssertEqual(store.list?.row(named: "web"), row)
+        XCTAssertEqual(script.toggleCalls.count, 1)
+        XCTAssertEqual(script.listCalls, 1)
+        XCTAssertEqual(script.loginCalls, 0)
     }
 
     // MARK: - 详情细调

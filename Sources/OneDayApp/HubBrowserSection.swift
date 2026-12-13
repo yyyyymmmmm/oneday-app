@@ -59,7 +59,7 @@ struct HubBrowserSection: View {
             panePicker
             ZStack(alignment: .top) {
                 if connectionsStore.isWriting || connectionsStore.isLoading {
-                    ProgressView(connectionsStore.isWriting ? "正在切换电脑…" : "正在核对当前电脑…")
+                    ProgressView(L10n.string(connectionsStore.isWriting ? "正在切换电脑…" : "正在核对当前电脑…"))
                 } else if connectionsStore.loadError != nil {
                     Button("重新读取电脑列表") { Task { await refreshComputersAndCredentials() } }
                 } else if isNativeHostSelected {
@@ -129,7 +129,7 @@ struct HubBrowserSection: View {
                     Button {
                         guard !selected else { return }
                         guard computer.configured == true else {
-                            connectionsStore.notice = "请先在设置中完成这台电脑的配置。"
+                            connectionsStore.notice = L10n.string("请先在设置中完成这台电脑的配置。")
                             return
                         }
                         Haptics.selection()
@@ -242,7 +242,7 @@ struct HubBrowserSection: View {
                     HStack(spacing: 4) {
                         Image(systemName: item.systemImage)
                             .font(DesignTokens.meta.weight(selected ? .semibold : .regular))
-                        Text(item.rawValue)
+                        Text(L10n.string(item.rawValue))
                             .font(.caption.weight(selected ? .semibold : .medium))
                     }
                     .foregroundStyle(selected ? DesignTokens.onAccent : DesignTokens.settingsHint)
@@ -256,7 +256,7 @@ struct HubBrowserSection: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.odPressable)
-                .accessibilityLabel(item.rawValue)
+                .accessibilityLabel(L10n.string(item.rawValue))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -279,11 +279,11 @@ struct HubBrowserSection: View {
             Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
                 .font(DesignTokens.largeTitleBase.weight(.light))
                 .foregroundStyle(DesignTokens.pageHint)
-            Text(title)
+            Text(L10n.string(title))
                 .font(.headline)
                 .foregroundStyle(DesignTokens.pageText)
                 .multilineTextAlignment(.center)
-            Text(detail)
+            Text(L10n.string(detail))
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.pageHint)
                 .multilineTextAlignment(.center)

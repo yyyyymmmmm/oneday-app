@@ -1,20 +1,51 @@
 import OneDayCore
+import UIKit
 import XCTest
 
-/// 发送舱多行纯逻辑定案（0.2.9，DESIGN-V4 §13）：
-/// 行数由 ComposerTextMetrics 以 TextKit 在与实际布局
-/// 相同的字体与宽度下数出，胶囊高只由 ComposerLayout
-/// 纯函数决定。0.3.3 上文下钮口径：capsuleHeight 入参
-/// 改容器宽，内部窄宽（402−132＝270）判形态、全宽
-/// （402−56＝346）量多行高；多行胶囊＝全宽文本高＋60
-/// （文本纵向边距 10＋按钮行距 4＋按钮行 30＋行纵向
-/// 边距 16）——2 行 100.74、4 行 141.48（±1；行
-/// 高常数 20.37 为 2026-11-15 第 84 条 §265 基准
-/// 升 17 后的派生值）。
+/// 检查多行文本量测和输入卡的边距计算。
 final class ComposerTextMetricsTests: XCTestCase {
     /// 与真机同宽的容器口径（402pt 机型）
     private var textWidth: CGFloat {
         ComposerLayout.textWidth(forContainerWidth: 402)
+    }
+
+    func testMeasurementReuseRequiresExactWidthCategoryAndDraft() {
+        var cache = ComposerTextMetrics.MeasurementCache<Int>()
+        var measurements = 0
+        func measure(_ text: String, width: CGFloat = 270, category: UIContentSizeCategory = .large) -> Int {
+            cache.value(for: text, width: width, category: category) {
+                measurements += 1
+                return measurements
+            }
+        }
+
+        XCTAssertEqual(measure("你好"), 1)
+        XCTAssertEqual(measure("你好"), 1)
+        XCTAssertEqual(measure("您好"), 2)
+        XCTAssertEqual(measure("您好", width: CGFloat(270).nextUp), 3)
+        XCTAssertEqual(measure("您好", width: CGFloat(270).nextUp, category: .accessibilityLarge), 4)
+        XCTAssertEqual(measure("您好", width: CGFloat(270).nextUp, category: .accessibilityLarge), 4)
+        XCTAssertEqual(measure("你好"), 5)
+        XCTAssertEqual(measure("é"), 6)
+        XCTAssertEqual(measure("e\u{301}"), 7)
+    }
+
+    func testMeasurementCacheKeepsCursorLinesDuringCompositionAndDeletion() {
+        var cache = ComposerTextMetrics.MeasurementCache<CGFloat>()
+        let width = textWidth
+        let cases = [
+            ("", 1), ("\n", 2), ("\nzhong", 2), ("\n中", 2), ("\n中\n", 3),
+            ("\n中\n\n\n\n", 6), ("\n中\n\n\n\n\n", 7), ("\n中\n\n\n\n", 6), ("", 1)
+        ]
+        for (text, lines) in cases {
+            for _ in 0..<2 {
+                let height = cache.value(for: text, width: width, category: .large) {
+                    ComposerTextMetrics.textHeight(for: text, width: width, category: .large)
+                }
+                XCTAssertEqual(height, CGFloat(lines) * ComposerLayout.lineHeight(for: .large), accuracy: 0.01)
+                XCTAssertEqual(ComposerLayout.shouldScroll(measured: height, category: .large), lines > 6)
+            }
+        }
     }
 
     /// 宽度同源：402 容器 → 文本宽 270（chrome 132 逐项

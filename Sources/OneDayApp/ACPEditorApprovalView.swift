@@ -33,7 +33,7 @@ struct ACPEditorApprovalView: View {
     private let supportedEditors: [(name: String, symbol: String, detail: String)] = [
         ("VS Code / Cursor", "chevron.left.forwardslash.chevron.right", "通过 Hermes ACP 插件直连，支持文件 Diff 手机批复"),
         ("Zed Editor", "bolt.horizontal.fill", "原生 ACP (Agent Client Protocol) 双向会话与工具审批"),
-        ("JetBrains IDEs", "hammer.fill", "通过 ACP 桥接网关同步重构提案与终端命令审批"),
+        ("JetBrains IDEs", "hammer.fill", "通过 ACP 连接同步重构建议与终端命令的审批请求"),
     ]
 
     var body: some View {
@@ -41,9 +41,9 @@ struct ACPEditorApprovalView: View {
             SettingsHeroCard(
                 symbol: "laptopcomputer.and.iphone",
                 tint: DesignTokens.accent,
-                title: "编辑器",
-                subtitle: "电脑上的编辑器来改代码时，在这里批准。",
-                statusText: acpEnabled ? "远程审批已开启" : "未启用",
+                title: L10n.string("编辑器"),
+                subtitle: L10n.string("电脑上的编辑器来改代码时，在这里批准。"),
+                statusText: L10n.string(acpEnabled ? "远程审批已开启" : "未启用"),
                 statusTone: acpEnabled ? .healthy : .neutral
             )
 
@@ -63,7 +63,10 @@ struct ACPEditorApprovalView: View {
                     }
                 }
             } header: {
-                SettingsSectionHeader("待审批的 IDE 修改（\(approvals.filter { $0.decision == .pending }.count)）")
+                SettingsSectionHeader(L10n.format(
+                    "待审批的 IDE 修改（%lld）",
+                    Int64(approvals.filter { $0.decision == .pending }.count)
+                ))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -105,7 +108,7 @@ struct ACPEditorApprovalView: View {
                     Task { await persistConfig(key: "transport", value: .string(newValue)) }
                 }
             } header: {
-                SettingsSectionHeader("协议与推送策略")
+                SettingsSectionHeader(L10n.string("协议与推送策略"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -119,7 +122,7 @@ struct ACPEditorApprovalView: View {
                                 Text(editor.name)
                                     .font(.rowTitleL)
                                     .foregroundStyle(DesignTokens.primaryText)
-                                Text(editor.detail)
+                                Text(L10n.string(editor.detail))
                                     .font(.caption)
                                     .foregroundStyle(DesignTokens.secondaryText)
                             }
@@ -161,7 +164,7 @@ struct ACPEditorApprovalView: View {
                 Spacer()
                 if val.decision != .pending {
                     SettingsStatusPill(
-                        text: val.decision == .approved ? "已批准" : "已拒绝",
+                        text: L10n.string(val.decision == .approved ? "已批准" : "已拒绝"),
                         tone: val.decision == .approved ? .healthy : .error
                     )
                 }
@@ -239,9 +242,9 @@ struct ACPEditorApprovalView: View {
         guard appState.config != nil else { return }
         do {
             try await appState.applyDashboardConfig(["acp": .object([key: value])])
-            notice = "ACP 配置已同步至服务端。"
+            notice = L10n.string("ACP 配置已同步至服务端。")
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "配置同步失败，请稍后重试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("配置同步失败，请稍后重试。")
         }
     }
 }

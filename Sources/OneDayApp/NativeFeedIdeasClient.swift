@@ -132,8 +132,11 @@ final class NativeFeedIdeasClient: OneDayBridgeClientProtocol, @unchecked Sendab
                     method: HodiePluginRoutes.saveFeedBrief.method, endpoint: L10n.string("保存动态提示词"),
                     body: ["text": .string(text)]
                 )
-            return receipt.brief?.bridgeDoc()
-                ?? BridgeBriefDoc(brief: text, interest: text, text: text)
+            if let brief = receipt.brief { return brief.bridgeDoc() }
+            // An acknowledgement without a document cannot confirm what took effect.
+            let confirmed: NativeFeedBrief = try await hermes.getJSON(
+                config: config, path: HodiePluginRoutes.feedBrief.path, endpoint: L10n.string("动态提示词"))
+            return confirmed.bridgeDoc()
         }
     }
 

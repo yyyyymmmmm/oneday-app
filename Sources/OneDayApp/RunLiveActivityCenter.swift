@@ -1,7 +1,6 @@
 import ActivityKit
 import Foundation
 import OneDayCore
-import UIKit
 
 /// 实时活动中心（总表 163，DESIGN §385.3）：聊天一
 /// 轮运行的进行态上锁屏与灵动岛——只做 App 内发起
@@ -42,7 +41,6 @@ final class RunLiveActivityCenter {
     /// 终态留置窗：finish 后短暂停留给用户看收尾，
     /// 窗内 defer 的 end() 不许立刻掐掉
     private var terminalUntil: Date?
-    private var permissionTask: Task<Void, Never>?
 
     private init() {}
 
@@ -61,10 +59,6 @@ final class RunLiveActivityCenter {
         taskName rawTaskName: String, sessionID: String? = nil,
         initialPhrase: String = L10n.string("处理中")
     ) async {
-        // 情境化权限：一轮真跑起来 20 秒还没结束，
-        // 才在此时请求通知授权（只请求一次、只认
-        // 未决定态；冷启动与短轮次不弹）
-        scheduleContextualPermissionRequest()
         guard Self.isEnabled else {
             currentStartedAt = Date()
             currentSessionID = sessionID
@@ -209,31 +203,6 @@ final class RunLiveActivityCenter {
             return
         }
         await endImmediately()
-    }
-
-    private func scheduleContextualPermissionRequest() {
-        let key = "notify.contextualPermissionAsked"
-        guard !UserDefaults.standard.bool(forKey: key),
-              permissionTask == nil else { return }
-        permissionTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(20))
-            permissionTask = nil
-            guard !Task.isCancelled,
-                  currentStartedAt != nil,
-                  currentPhase?.isTerminal != true,
-                  // 只在前台弹：后台请求会被系统挂起
-                  // 甚至错位弹出；不在前台就留到下一轮
-                  UIApplication.shared.applicationState == .active
-            else { return }
-            let state = await NotificationPermissionGate
-                .currentState()
-            guard state == .notDetermined else {
-                UserDefaults.standard.set(true, forKey: key)
-                return
-            }
-            UserDefaults.standard.set(true, forKey: key)
-            _ = await NotificationPermissionGate.requestAccess()
-        }
     }
 
     private func clearTracking() {

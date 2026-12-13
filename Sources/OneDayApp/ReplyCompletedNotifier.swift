@@ -1,94 +1,177 @@
-import Foundation
 import OneDayCore
+import OneDayDesign
+import SwiftData
+import SwiftUI
+import UIKit
 import UserNotifications
 
-/// 回复完成通知（先生 2026-12-06 亲点「补上，跟大厂一样」）：
-/// run 落定且用户没在看这轮时，本地推一条「天天」通知。
-///
-/// 定位先说清：App 无后台执行、无 BGTask——进程挂起时
-/// 真收不到，靠回前台对账那一刻补推；真·后台推送要等
-/// APNs（缺付费开发者账号＋.p8 密钥＋服务端发送侧，见
-/// 交卷缺环清单）。本文件只管本地这一半：三档偏好
-/// （ReplyNotificationMode）＋落定钩子＋去重＋点按深链
-/// （kind=reply_completed，复用 PushNotificationRouteResolver）。
+/// One decision per settled reply. Foreground previews never post a system alert.
 @MainActor
-enum ReplyCompletedNotifier {
+@Observable
+final class ReplyCompletedNotifier {
+    struct Preview: Identifiable {
+        let id = UUID()
+        let scope: String
+        let threadID: UUID
+        let sessionID: String
+        let message: String
+    }
 
-    static let identifierPrefix = "oneday-reply-"
-
-    /// 已推 run 账（防前台落定路与回前台对账路同轮各推
-    /// 一条）：上限 200，超了截旧保新。
+    private(set) var preview: Preview?
+    @ObservationIgnored private var viewers: [UUID: UUID] = [:]
     private static let alertedRunIDsKey = "notify.reply.alertedRunIDs"
     private static let alertedRunIDsCap = 200
 
-    /// 当前正在看的线程 id（ChatView onChange
-    /// (currentThreadID) 与 scenePhase 切后台／回前台
-    /// 维护；对账路无视图在场信息时以此为准判
-    /// viewingThisRun）。nil＝没在看任何对话。
-    static var viewingThreadID: UUID?
-
-    /// 摘要：正文前 60 字（按字符计），空白折叠成单空格。
-    static func preview60(_ text: String) -> String {
-        let folded = text
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        return String(folded.prefix(60))
+    /// A hidden chat tab can keep receiving state changes. Only mounted,
+    /// active chat surfaces register, independently for each window.
+    func view(_ threadID: UUID?, in viewerID: UUID) {
+        viewers[viewerID] = threadID
+        if let threadID, threadID == preview?.threadID { preview = nil }
     }
 
-    /// 落定钩子唯一入口。failed 轮／空正文不推；在看这
-    /// 轮不推；已推过的 runID 不重推；未授权（含未决
-    /// 定）不弹授权窗、不推（铁律：轮询／落定不许弹窗）。
-    /// 去重账在权限检查前先落盘（MainActor 串行，防两
-    /// 路同轮竞态各推一条）；权限不过时该轮不再补推。
-    static func notifyIfNeeded(
-        sessionID: String?, threadID: UUID, runID: String?,
-        finalText: String?, appIsActive: Bool
-    ) async {
-        guard let finalText,
-              !finalText.trimmingCharacters(
-                in: .whitespacesAndNewlines
-              ).isEmpty
-        else { return }
-        // 会话／轮次 id 缺失即无深链身份，不推
-        // （调用方传原生类型：thread.id 为 UUID、
-        // sessionID／runID 为 String?，见各落定钩子）。
-        guard let sessionID, let runID else { return }
-        let mode = ReplyNotificationPreferences.mode()
-        let viewingThisRun = viewingThreadID == threadID
-        guard ReplyNotificationPreferences.shouldNotify(
-            mode: mode, appIsActive: appIsActive,
-            viewingThisRun: viewingThisRun
-        ) else { return }
-        let defaults = UserDefaults.standard
-        var alerted =
-            defaults.stringArray(forKey: alertedRunIDsKey) ?? []
-        guard !alerted.contains(runID) else { return }
-        alerted.append(runID)
-        if alerted.count > alertedRunIDsCap {
-            alerted = Array(alerted.suffix(alertedRunIDsCap))
+    func reset() {
+        viewers.removeAll()
+        preview = nil
+    }
+
+    func dismiss(_ id: UUID) {
+        if preview?.id == id { preview = nil }
+    }
+
+    func notifyIfNeeded(
+        threadID: UUID, title: String, sessionID: String, runID: String,
+        finalText: String, appIsActive: Bool, defaults: UserDefaults = .standard
+    ) {
+        @MainActor func shouldNotify(active: Bool) -> Bool {
+            ReplyNotificationPreferences.shouldNotify(
+                mode: ReplyNotificationPreferences.mode(defaults: defaults),
+                appIsActive: active, viewingThisRun: viewers.values.contains(threadID)
+            )
         }
-        defaults.set(alerted, forKey: alertedRunIDsKey)
-        let state = await NotificationPermissionGate.currentState()
-        guard state.isUsable else { return }
-        let content = UNMutableNotificationContent()
-        content.title = L10n.string("天天")
-        content.body = preview60(finalText)
-        content.threadIdentifier = "oneday-reply"
-        content.interruptionLevel = .timeSensitive
-        content.sound = .default
-        // 点按深链键与推送 payload 同契约
-        // （kind/session_id/ref_id），解析单源在 Core
-        // PushNotificationRouteResolver（reply_completed
-        // 已接 session 落点，见 fead2817）。
-        content.userInfo = [
-            "kind": "reply_completed",
-            "session_id": sessionID,
-            "ref_id": sessionID,
-        ]
-        let request = UNNotificationRequest(
-            identifier: identifierPrefix + runID,
-            content: content, trigger: nil
-        )
-        try? await UNUserNotificationCenter.current().add(request)
+
+        guard !sessionID.isEmpty, !runID.isEmpty,
+              !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              shouldNotify(active: appIsActive) else { return }
+
+        // Reserve before any suspension. Session-local admission IDs may
+        // repeat on other servers or in a different conversation.
+        let scope = ServerStorageScope.shared.activeHash
+        let key = ScopedUserDefaults.scopePrefix(forHash: scope) + Self.alertedRunIDsKey
+        let token = "\(sessionID.utf8.count):\(sessionID)\(runID)"
+        var alerted = defaults.stringArray(forKey: key) ?? []
+        guard !alerted.contains(token) else { return }
+        alerted.append(token)
+        defaults.set(Array(alerted.suffix(Self.alertedRunIDsCap)), forKey: key)
+
+        @MainActor func showPreview() {
+            guard !AppLockStore.shared.isLocked else { return }
+            let name = Self.safePreview(title)
+            preview = Preview(
+                scope: scope, threadID: threadID, sessionID: sessionID,
+                message: name.isEmpty ? L10n.string("有新回复") : L10n.format("新回复 · %@", name)
+            )
+        }
+
+        if appIsActive {
+            showPreview()
+            return
+        }
+
+        Task { @MainActor in
+            let state = await NotificationPermissionGate.currentState()
+            // The user may have returned while the system checked permission.
+            // Re-evaluate in-app delivery without reserving this run twice.
+            let active = UIApplication.shared.applicationState == .active
+            guard ServerStorageScope.shared.activeHash == scope,
+                  shouldNotify(active: active) else { return }
+            if active {
+                showPreview()
+                return
+            }
+            guard state.isUsable else { return }
+            let content = UNMutableNotificationContent()
+            content.title = L10n.string("天天")
+            let snippet = AppLockStore.shared.isEnabled ? "" : Self.safePreview(finalText)
+            content.body = snippet.isEmpty ? L10n.string("有新回复") : snippet
+            content.threadIdentifier = "oneday-reply-\(scope)"
+            content.interruptionLevel = .timeSensitive
+            content.sound = .default
+            content.userInfo = [
+                "kind": "reply_completed", "session_id": sessionID, "ref_id": sessionID,
+                "reply_scope": scope
+            ]
+            let request = UNNotificationRequest(
+                identifier: "oneday-reply-\(scope)-\(token)", content: content, trigger: nil
+            )
+            try? await UNUserNotificationCenter.current().add(request)
+        }
+    }
+
+    static func safePreview(_ text: String) -> String {
+        let folded = text.prefix(512).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard SessionRedactor.redact(folded).count == 0 else { return "" }
+        return String(folded.prefix(60))
+    }
+}
+
+struct ReplyPreviewOverlay: View {
+    let chatSelected: Bool
+    @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ReplyNotificationPreferences.key) private var mode: ReplyNotificationMode = .backgroundOnly
+
+    private var notifier: ReplyCompletedNotifier { appState.router.replyNotifications }
+
+    var body: some View {
+        let preview = notifier.preview
+        ZStack {
+            if let preview, preview.scope == ServerStorageScope.shared.activeHash,
+               scenePhase == .active, !AppLockStore.shared.isLocked, mode == .always,
+               !(chatSelected && appState.chatGatewayRecovery.shouldShowBanner) {
+                FloatingToastView(
+                    message: preview.message,
+                    actionTitle: L10n.string("查看"),
+                    onAction: { open(preview) },
+                    onDismiss: { notifier.dismiss(preview.id) }
+                )
+                .padding(.top, OneDayMetrics.spacingS)
+                .onTapGesture { open(preview) }
+                .accessibilityIdentifier("notifications.replyPreview")
+                .task(id: preview.id) {
+                    try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 8 : 4))
+                    guard !Task.isCancelled else { return }
+                    notifier.dismiss(preview.id)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy, value: preview?.id)
+        .onChange(of: mode) { _, mode in
+            if mode != .always, let preview { notifier.dismiss(preview.id) }
+        }
+        .onChange(of: AppLockStore.shared.isLocked) { _, locked in
+            if locked, let preview { notifier.dismiss(preview.id) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, UIApplication.shared.applicationState != .active,
+               let preview { notifier.dismiss(preview.id) }
+        }
+    }
+
+    private func open(_ preview: ReplyCompletedNotifier.Preview) {
+        guard notifier.preview?.id == preview.id else { return }
+        notifier.dismiss(preview.id)
+        guard scenePhase == .active, !AppLockStore.shared.isLocked,
+              preview.scope == ServerStorageScope.shared.activeHash else { return }
+        let id = preview.threadID
+        var query = FetchDescriptor<ChatThread>(predicate: #Predicate { $0.id == id })
+        query.fetchLimit = 1
+        guard let thread = try? modelContext.fetch(query).first, !thread.isPendingDeletion,
+              appState.ownsRunSession(preview.sessionID, thread: thread, context: modelContext) else { return }
+        appState.router.drawerPresented = false
+        appState.router.drawerThreadSelection = id
+        appState.router.mainTabSwitchRequest = .chat
     }
 }

@@ -1,66 +1,6 @@
 import Foundation
 
-/// 字阶角色表（0.23.0 立，视觉审计 G2）：全 App 文字只许
-/// 走本表角色。Design 层 Font 扩展（FontRoles.swift）
-/// 按本表落 SwiftUI 文本样式，本表是数值的单测把守面
-/// （文本样式名／默认字号／字重档三项对账）。
-/// 沿革：0.19/0.20 两轮照 Muse 真机图把抽屉/设置/文件
-/// 三面钉成固定 pt（34/20/15），与 0.4.0「直用语义字
-/// 阶」立宪形成双轨；0.23.0 把钉值映射回等值文本样式、
-/// Dynamic Type 全 App 归一。
-/// 0.24.0 口径变更（用户 2026-11-10 当日指令，覆盖
-/// 0.22/0.23 的 Muse 量测口径）：以苹果 HIG Typography
-/// 文本样式为唯一落档依据重排——行题/导航/分段/会话题
-/// 一律 Body 17 regular，名字头 Title1 28 bold，分区头
-/// 与时间戳 Footnote 13；rowTitleLSemi 退役（Semi 角色
-/// 不留），rowTitle 由 Headline 改 Body（列表行题一律
-/// regular，「不许乱加粗」令）。bold 全表只剩 screenName
-/// 一处（大标题/身份名配额）；系统 Headline 语义位仅留
-/// 非角色的定点（身份胶囊名/主按钮/空态题，逐处登记于
-/// DESIGN-V4 §51）。
-/// §157 例外（用户 2026-11-11 21:01 抽屉补充方案）：
-/// 抽屉局部三角色 drawerNavTitle（Body medium）/
-/// drawerRowTitle（Body regular）/drawerRowTitle-
-/// Current（Body semibold）——只许抽屉内导航/频道/
-/// 会话行消费，给「当前项适度加重、主要导航与次要
-/// 行分层」的局部层级；全局 Body 与其余面的 regu-
-/// lar 口径一字不变，本例外不许外溢到其他页面
-/// 2026-11-21 抽屉样板对齐包增 drawerTitle（抽屉
-/// 身份名专用，Title2 22 bold）：样板名字实测
-/// 24pt bold——24 无对应文本样式档，钉死字号会
-/// 破 Dynamic Type 缩放闸（VisualDirectionGate-
-/// Tests.testRoleFontsScaleWithDynamicType），取
-/// 最近档 Title2 22 落地、Δ2 在交卷对位表明示；
-/// screenName（Title1 28 bold）本体不动、继续供
-/// 身份详情/设置身份卡等其余露脸面
-/// 2026-11-22 抽屉量测对齐包 C 项订正（用户亲
-/// 令「不一致的对齐」、Δ2 不留）：drawerTitle
-/// 基准改 24 落地——textStyleName 仍 "title2"
-/// （自此为相对缩放的锚样式名）、defaultPoint-
-/// Size 改 24、weightName bold 不变；消费形态
-/// 改 DrawerView 的 @ScaledMetric(relativeTo:
-/// .title2) 基准 24（Font 静态值承载不了相对
-/// 缩放，Font.drawerTitle 随之退役）；缩放真伪
-/// 由 DrawerMuseMetricsTests 的消费形态渲染测
-/// 把守（与闸门渲染测同口径：AX3 对 .large 须
-/// 长大 1.2 倍以上）
-/// §364（台账 23，用户 2026-11-22 裁定）：增
-/// contentListTitle（Title3 20 semibold）为内
-/// 容行题例外角色——§117.5 点子/动态行题例外
-/// 经裁定同例扩展，三面（点子/动态/目标）行题
-/// 统一升本角色（对位 Muse 实测约 20–21pt
-/// semibold）；C14 单轨对三面让位、其余页面
-/// 一字不变，本例外不许再外溢
-/// §485（2026-11-24 目标页全抄修复）：增两角
-/// 色——pageTitle（一级页页题，Title2 锚/24/
-/// bold：照 Muse 目标页页题量测 ≈24pt 粗体，
-/// 与 drawerTitle 同法以 Title2 为相对缩放锚、
-/// 消费形态在 GoalsPageTitle 的 @ScaledMetric，
-/// 只许一级页页题消费）；groupHeader（目标页
-/// 分组头，Title3 20 semibold：照段头量测
-/// ≈18–20 semibold 深色字，只许目标页分组头
-/// 消费）。后续目标、动态、点子页题统一为 largeTitle bold；
-/// 24pt 相对缩放只保留给 drawerTitle。分区头改用 caption。
+/// 共用文字角色与系统样式的映射。设计层 FontRoles 读取这些定义，字号和粗细由对应的测试核对。
 public enum TypeRole: String, CaseIterable {
     case screenName
     case rowTitleL

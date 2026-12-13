@@ -84,7 +84,7 @@ final class TerminalTUISurface20261202Tests: XCTestCase {
     /// 电脑页入口行与部署页入口行同步改称 Hermes 终端会话
     func testEntryLabelsAligned() throws {
         let computers = try source("Sources/OneDayApp/CloudComputerViews.swift")
-        XCTAssertTrue(computers.contains("Text(\"Hermes 终端会话\")"))
+        XCTAssertTrue(computers.contains("hostShortcut(\"Hermes 终端会话\", symbol: \"terminal\")"))
         XCTAssertFalse(computers.contains("宿主机实时终端 (PTY)"))
 
         let deploy = try source("Sources/OneDayApp/QuickDeployView.swift")

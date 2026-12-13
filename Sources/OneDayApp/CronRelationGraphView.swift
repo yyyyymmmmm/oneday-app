@@ -211,7 +211,7 @@ struct CronRelationGraphView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(isSelected ? DesignTokens.onAccent : DesignTokens.settingsText)
                     .lineLimit(1)
-                Text("\(target.jobIDs.count) 个任务")
+                Text(L10n.format("%lld 个任务", Int64(target.jobIDs.count)))
                     .font(.caption)
                     .foregroundStyle(isSelected ? DesignTokens.onAccent : DesignTokens.settingsHint)
             }
@@ -239,7 +239,7 @@ struct CronRelationGraphView: View {
         }
         .buttonStyle(.odPressable)
         .accessibilityLabel(
-            "投递目标 \(target.label)，\(target.jobIDs.count) 个任务"
+            L10n.format("投递目标 %@，%lld 个任务", target.label, Int64(target.jobIDs.count))
         )
     }
 }

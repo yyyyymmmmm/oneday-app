@@ -26,18 +26,18 @@ struct EnvVarsView: View {
             SettingsHeroCard(
                 symbol: "key.fill",
                 tint: DesignTokens.warning,
-                title: "凭证库",
-                subtitle: "密钥只放在你的服务器上。",
-                statusText: entries.isEmpty ? nil : "已配置 \(setCount) 项",
+                title: L10n.string("凭证库"),
+                subtitle: L10n.string("密钥只放在你的服务器上。"),
+                statusText: entries.isEmpty ? nil : L10n.format("已配置 %lld 项", Int64(setCount)),
                 statusTone: setCount > 0 ? .healthy : .neutral
             )
 
             if !entries.isEmpty {
                 DisclosureGroup("统计") {
                     SettingsKPIRow(items: [
-                        .init(title: "全部凭证", value: "\(entries.count)"),
-                        .init(title: "已配置", value: "\(setCount)", valueColor: DesignTokens.successText),
-                        .init(title: "待补充", value: "\(unsetCount)", valueColor: unsetCount > 0 ? DesignTokens.secondaryText : DesignTokens.tertiaryText),
+                        .init(title: L10n.string("全部凭证"), value: "\(entries.count)"),
+                        .init(title: L10n.string("已配置"), value: "\(setCount)", valueColor: DesignTokens.successText),
+                        .init(title: L10n.string("待补充"), value: "\(unsetCount)", valueColor: unsetCount > 0 ? DesignTokens.secondaryText : DesignTokens.tertiaryText),
                     ])
                 }
                 .foregroundStyle(DesignTokens.primaryText)
@@ -47,9 +47,12 @@ struct EnvVarsView: View {
                     Section {
                         SettingsEmptyStateCard(
                             symbol: "magnifyingglass",
-                            title: "没有找到匹配的凭证",
-                            message: "未检索到与「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」相关的密钥，可尝试更短的关键词或点右上角 + 新增。",
-                            actionTitle: "清除搜索"
+                            title: L10n.string("没有找到匹配的凭证"),
+                            message: L10n.format(
+                                "未检索到与「%@」相关的密钥，可尝试更短的关键词或点右上角 + 新增。",
+                                searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            ),
+                            actionTitle: L10n.string("清除搜索")
                         ) {
                             searchText = ""
                         }
@@ -83,7 +86,7 @@ struct EnvVarsView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             } else {
                 Section {
-                    SettingsInlineLoadingRow(message: "正在读取安全凭证…")
+                    SettingsInlineLoadingRow(message: L10n.string("正在读取安全凭证…"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
             }
@@ -142,7 +145,7 @@ struct EnvVarsView: View {
             }
             Spacer(minLength: OneDayMetrics.spacingS)
             if entry.isSet {
-                SettingsStatusPill(text: entry.redactedValue ?? "已设置", tone: .healthy)
+                SettingsStatusPill(text: entry.redactedValue ?? L10n.string("已设置"), tone: .healthy)
             } else {
                 Text("未设置")
                     .font(.caption)
@@ -165,7 +168,7 @@ struct EnvVarsView: View {
             }
             errorMessage = nil
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "密钥没读出来，可能是网络或服务暂时没响应"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("密钥没读出来，可能是网络或服务暂时没响应")
         }
     }
 }

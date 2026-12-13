@@ -36,81 +36,7 @@ struct HubModelEntry {
     var followDefault: (() -> Void)?
 }
 
-/// 智能体枢纽页（三期，规格 phase3-hub-spec）：页头
-/// （圆钮行/头像/名/状态行）→ 分段 → 段内容（模型常
-/// 驻区已随结构归位包撤除，见文末新注）。本视图自带
-/// NavigationStack，呈现方不要再包一层。
-/// 段切换只换内容区，页头常驻不动（规格 §0）。
-/// 0.6.0 转正（蓝图 §4 一期）：枢纽页从「胶囊点开的
-/// sheet」转正为活动格本体——mode=.activity 时留
-/// 活动/任务/审核三段（任务段 0.10.0 增、监测段
-/// 0.12.0 增）、撤页头
-/// 圆钮行与模型常驻区（换模型
-/// 入口在聊天页胶囊的模型段 Menu，硬规格不回退）；
-/// mode=.sheet 保留五段全量形态，但聊天页胶囊已改道
-/// 活动格、不再有 sheet 入口（不双份维护同一 UI）。
-/// 0.17.0（真机五修⑤）：活动格撤销——mode=.activity
-/// 改由聊天页胶囊/回告卡以 sheet 呈现（本视图自带导
-/// 航栈、呈现方不外包，口径不变；下滑关 sheet 走系
-/// 统拖拽指示器）；mode=.sheet 五段全量形态仍无入口、
-/// 与 0.6.0 起的口径一致。
-/// 0.36.22（枢纽页对齐包，用户点名学 Muse 智能体
-/// 页）：呈现改整页 fullScreenCover（ChatView 侧，
-/// DESIGN-V4 §89）——页头圆钮行（✕/分享）两模式统
-/// 一常驻、左边缘右滑返回走系统边缘识别器桥、头像
-/// 徽章改本地档案菜单（更换虚拟形象/编辑名称）；分
-/// 段与段内容、数据面一律不动。
-/// §155（HUB-1 枢纽全量接通，用户 2026-11-11 拍板
-/// 「死面接入真实的」）：ChatView 呈现改 .sheet 全量
-/// 形态转正——七段全开＋模型常驻区，默认落活动段；
-/// .activity 四段形态自此无入口（Mode 定义与段集留
-/// 一版防回滚，下线归后续收口）。
-/// §217（2026-11-13 枢纽收段＋呈现对齐，用户拍板）：
-/// 分段七收四（活动/定时/浏览器/身份，任务/审核/
-/// 监测并入活动，见 HubSegment 头注）；呈现由
-/// fullScreenCover 改系统 sheet 大 detent 卡片式
-/// （ChatView 侧 .sheet＋hubSheetPresentation()，
-/// 对齐 Muse 枢纽的圆角卡浮起形态：初态留边圆
-/// 角、后景压暗、落定近全屏；关闭反向回缩淡出走
-/// 系统弹簧）。本视图的内容与导航栈不变，枢纽内
-/// 自带 sheet（分享/模型/档案编辑）为嵌套呈现、
-/// 与外层 sheet 互不相干。
-/// §222（2026-11-14 枢纽页全页对 Muse 重建，用
-/// 户总评「和人家的 UI 设计差远了」）：分段控件改自
-/// 绘胶囊条对齐基准量测（系统 segmented 反相且尺寸
-/// 钉死，见 segmentPicker 注）、撤条下 Divider、页
-/// 头纵向节奏放开（头像→名字 16／名字→状态 8）；四
-/// 段口径、模型常驻区、呈现形态（sheet 大 detent）
-/// 一律不动，头像组件归头像呈现包、身份段正文提炼
-/// 归专包。全档＝hub-page-muse-parity-report-
-/// 20261114。
-/// 结构归位包（2026-11-20，纲要 D4-1/D4-2，用户亲
-/// 批「按纲要逐页归位」）：①页头状态行改「活动优
-/// 先、状态兜底」——台账有进行中条目时显其人话标题
-/// （多件显「正在进行 N 件 · 标题」，派生与进展胶
-/// 囊同源 ProgressCapsule.derive、枢纽看全局不剔
-/// 除任何会话），无进行中回落现行连接状态词；活动
-/// 态图标换系统转圈、兜底保留圆点（落法＝hub-
-/// muse-benchmark §3.2）。②段外「会话模型行」整
-/// 区撤除：枢纽回归只读档案面，模型切换正主＝聊天
-/// 页胶囊模型段 Menu 与模型设置页（本行自始即与
-/// 胶囊同面同账的第二入口，撤之不丢功能）。
-/// 台账 199（2026-11-21，全 App 收敛）：§155 留置
-/// 的 Mode.activity 孤儿形态整段下线——Mode 枚举、
-/// mode 属性与段集分支全删，本面只剩全量形态一种；
-/// 上文 0.6.0/0.17.0/§155 各段关于 Mode 的记述自此
-/// 均为历史。
-/// §434（2026-11-24，页头改版包，用户五次亲点＋
-/// 授权自拍）：呈现由 sheet 改导航 push（宿主
-/// ChatView 须在 NavigationStack 内，zoom 转场挂
-/// 宿主侧；本视图自带内层 NavigationStack 承载格
-/// 内下钻的口径不变）；页头改居中 hero（覆盖
-/// §344 横排）；分格改注册表驱动（覆盖 §217
-/// 四段写死）；身份头下增「选择模型」入口（覆盖
-/// 结构归位包「段外模型行撤除」——本轮用户亲点
-/// 恢复为入口形态，点开仍是 §153 同一选择面、本
-/// 会话作用域不变）；左缘右滑自研手势退役归系
-/// 统 pop。正本＝header-zoom-spec-20261124.md。
+/// 聊天中枢集中展示智能体状态、待处理请求和工作记录。具体入口由当前会话和服务器能力决定。
 struct AgentHubView: View {
     /// 审批终态回调（活动格据此刷新总览桥角标）
     var onApprovalChanged: (() -> Void)? = nil
@@ -123,9 +49,6 @@ struct AgentHubView: View {
     var onCardClose: (() -> Void)? = nil
 
     @Environment(AppState.self) private var appState
-    @Environment(OverviewBridgeStore.self) private var overviewStore: OverviewBridgeStore?
-    @State private var showMessages = false
-    @State private var messageDestination: NotificationDestination?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var segmentNamespace
@@ -242,23 +165,7 @@ struct AgentHubView: View {
         .onChange(of: appState.router.hubDestinationRequest, initial: true) { _, destination in
             guard let destination else { return }
             appState.router.hubDestinationRequest = nil
-            showMessages = false
             segment = Self.segment(for: destination)
-        }
-        .onChange(of: appState.router.hubMessagesRequested, initial: true) { _, requested in
-            guard requested, overviewStore != nil else { return }
-            appState.router.hubMessagesRequested = false
-            showMessages = true
-        }
-        .sheet(isPresented: $showMessages, onDismiss: openSelectedMessage) {
-            if let overviewStore {
-                NotificationsView(store: overviewStore) { destination in
-                    messageDestination = destination
-                    showMessages = false
-                }
-                .presentationBackground(DesignTokens.pageBackground)
-                .tint(DesignTokens.accent)
-            }
         }
         .sheet(isPresented: $showAvatarEditor) {
             AgentAvatarEditorView()
@@ -353,9 +260,11 @@ struct AgentHubView: View {
                 // 套随迁（旧「枢纽不改服务商收纳」口
                 // 径由用户删顶栏令覆盖），顶栏侧同名
                 // 逻辑已整删、全 App 只剩这一处
+                let current = modelEntry.current()
                 ChatModelPickerView(
                     groups: appState.pickerModelGroups,
-                    current: modelEntry.current(),
+                    current: current,
+                    recent: appState.recentChatModels(excluding: current),
                     onSelect: modelEntry.onSelect,
                     followsDefault: modelEntry.followsDefault(),
                     followDefault: modelEntry.followDefault,
@@ -367,7 +276,7 @@ struct AgentHubView: View {
                 .overlay(alignment: .top) {
                     if let undo = hideUndo {
                         FloatingToastView(
-                            message: "已隐藏「\(undo.name)」",
+                            message: L10n.format("已隐藏「%@」", undo.name),
                             actionTitle: "撤销",
                             onAction: {
                                 appState.restoreProviderGroup(
@@ -427,42 +336,10 @@ struct AgentHubView: View {
         }
         .buttonStyle(.odPressable)
         .padding(.top, OneDayMetrics.spacingXS)
-        .accessibilityLabel("选择模型，当前 \(entry.currentLabel)")
+        .accessibilityLabel(L10n.format("选择模型，当前 %@", entry.currentLabel))
     }
 
     // MARK: - 页头（规格 §2）
-
-    /// 先关闭记录面板，再处理目标。会话和动态需要同时退出中枢。
-    private func openSelectedMessage() {
-        guard let destination = messageDestination else { return }
-        messageDestination = nil
-        guard appState.router.requestHubDestination(destination) else { return }
-        switch destination {
-        case .approvalAnchor, .approvalThread:
-            appState.router.mainTabSwitchRequest = .chat
-            closeHub()
-        case .feedHome, .feedPost, .session:
-            closeHub()
-        case .approvalHome, .approvalDecision, .monitorChange, .monitorsHome, .none:
-            break
-        }
-    }
-
-    private var messagesButton: some View {
-        Button {
-            showMessages = true
-        } label: {
-            Image(systemName: "tray")
-                .foregroundStyle(DesignTokens.pageText)
-                .frame(width: 36, height: 36)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .frame(width: OneDayMetrics.minTapTarget, height: OneDayMetrics.minTapTarget)
-        .contentShape(Rectangle())
-        .accessibilityLabel("消息记录")
-        .accessibilityIdentifier("hub.messages")
-    }
 
     /// 分享圆钮（0.36.22）：内容换代为智能体名片——
     /// 名称＋头像＋服务器域名（仅 host），红线不含任
@@ -585,9 +462,6 @@ struct AgentHubView: View {
 
                 Spacer()
 
-                if overviewStore != nil {
-                    messagesButton
-                }
                 shareButton(store)
             }
             .padding(.horizontal, OneDayMetrics.hubGutter)
@@ -647,7 +521,7 @@ struct AgentHubView: View {
                 if title == "处理中" {
                     ProcessingStatusLabel(title: L10n.string(title))
                 } else {
-                    Text(phrase == nil ? L10n.string(title) : title)
+                    Text(L10n.string(title))
                 }
             }
             .foregroundStyle(DesignTokens.pageText).lineLimit(1)
@@ -777,7 +651,7 @@ struct AgentHubView: View {
                     )
                 }
                 .buttonStyle(.odPressable)
-                .accessibilityLabel(item.title)
+                .accessibilityLabel(L10n.string(item.title))
                 .accessibilityIdentifier("hub.segment.\(item.rawValue)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }

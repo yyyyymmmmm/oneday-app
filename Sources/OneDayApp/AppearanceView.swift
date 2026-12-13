@@ -46,6 +46,7 @@ struct AppearanceView: View {
             AppearanceThemePackSection()
             AppearanceModeSection()
             AppearancePageBackgroundSection()
+            AppearanceHeaderSection()
             AppearanceTextSizeSection()
             AppearanceAppIconRowSection()
         }
@@ -123,6 +124,29 @@ private struct AppearancePageBackgroundSection: View {
             .accessibilityIdentifier("appearance.pageBackground")
         }
         .listRowBackground(settingsRowSurface)
+    }
+}
+
+private struct AppearanceHeaderSection: View {
+    @Environment(\.settingsRowSurface) private var settingsRowSurface
+    @AppStorage(AppearanceStorageKeys.showTopBarAvatar) private var showAvatar = true
+    @AppStorage(AppearanceStorageKeys.showTopBarNameCapsule) private var showNameCapsule = true
+
+    var body: some View {
+        Section {
+            Toggle("显示头像", isOn: $showAvatar)
+                .accessibilityIdentifier("appearance.showTopBarAvatar")
+            Toggle("显示姓名胶囊", isOn: $showNameCapsule)
+                .accessibilityIdentifier("appearance.showTopBarNameCapsule")
+        } header: {
+            SettingsSectionHeader(L10n.string("顶部身份"))
+        } footer: {
+            Text("关闭两项后，顶部保留中枢入口。")
+        }
+        .tint(DesignTokens.accent)
+        .listRowBackground(settingsRowSurface)
+        .odSensoryFeedback(.selection, trigger: showAvatar)
+        .odSensoryFeedback(.selection, trigger: showNameCapsule)
     }
 }
 

@@ -141,7 +141,7 @@ private struct HTMLCard: View {
                     .frame(width: 40, height: 40)
                     .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title ?? "HTML 卡片")
+                    Text(verbatim: title ?? L10n.string("HTML 卡片"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
@@ -197,7 +197,7 @@ private struct HTMLDocumentPreview: View {
                     }
                 } else if let source, let rules {
                     StaticCardWebView(html: source, rules: rules) {
-                        error = "预览已中断，请重新加载。"
+                        error = L10n.string("预览已中断，请重新加载。")
                     }
                 } else {
                     ProgressView("正在加载卡片…")
@@ -270,8 +270,8 @@ private struct HTMLDocumentPreview: View {
         } catch {
             guard !Task.isCancelled, owner == appState.accountGeneration, config == appState.config else { return }
             self.error = error is PreviewFailure
-                ? "仅支持 1 MB 以内、内容校验通过的静态 HTML 文件。"
-                : "请检查连接，或让助手重新交付文件。"
+                ? L10n.string("仅支持 1 MB 以内、内容校验通过的静态 HTML 文件。")
+                : L10n.string("请检查连接，或让助手重新交付文件。")
         }
     }
 }

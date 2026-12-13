@@ -445,32 +445,34 @@ final class GoalsStore: TenantResettable {
         switch lowerStatus {
         case "running", "in_progress":
             activityState = .running
-            activityLabel = "智能体正在执行中"
+            activityLabel = L10n.string("智能体正在执行中")
         case "blocked":
             activityState = .blocked
-            activityLabel = task.blockReason?.isEmpty == false
-                ? "卡住了：\(task.blockReason!)"
-                : "卡住了，需要你回复推进"
+            if let reason = task.blockReason, !reason.isEmpty {
+                activityLabel = L10n.format("卡住了：%@", reason)
+            } else {
+                activityLabel = L10n.string("卡住了，需要你回复推进")
+            }
         case "review":
             activityState = .waiting
-            activityLabel = "待你验收确认"
+            activityLabel = L10n.string("待你验收确认")
         case "triage", "todo":
             activityState = .idle
-            activityLabel = "待办"
+            activityLabel = L10n.string("待办")
         case "ready", "scheduled":
             // 无 assignee 的 ready 是个人待办（调度器
             // 把 todo 升 ready 但不派活，2026-12-12
             // NAS 实测），不许呈现成等智能体认领
             if task.assignee == nil {
                 activityState = .idle
-                activityLabel = "待办"
+                activityLabel = L10n.string("待办")
             } else {
                 activityState = .waiting
-                activityLabel = "等待智能体认领执行"
+                activityLabel = L10n.string("等待智能体认领执行")
             }
         default:
             activityState = .idle
-            activityLabel = isDone ? "已完成" : "空闲"
+            activityLabel = L10n.string(isDone ? "已完成" : "空闲")
         }
         let summaryText = (task.latestSummary ?? task.result ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -685,7 +687,7 @@ final class GoalsStore: TenantResettable {
                 if let parentId, personalTaskKey != nil {
                     await organizer.load(app: appState, board: "board-" + board)
                     guard organizer.ready else {
-                        createError = organizer.error ?? "清单布局尚未同步，请刷新后重试。"
+                        createError = organizer.error ?? L10n.string("清单布局尚未同步，请刷新后重试。")
                         return nil
                     }
                 }
@@ -714,7 +716,7 @@ final class GoalsStore: TenantResettable {
                     let boardKey = organizationBoard
                     await organizer.load(app: appState, board: boardKey)
                     guard organizer.ready else {
-                        createError = organizer.error ?? "任务已创建，但分类和清单位置尚未确认，请刷新核对。"
+                        createError = organizer.error ?? L10n.string("任务已创建，但分类和清单位置尚未确认，请刷新核对。")
                         return nil
                     }
                     let position = (organizationRows.last { $0.parent == parentId }?.position ?? 0) + 1024
@@ -726,7 +728,7 @@ final class GoalsStore: TenantResettable {
                         isAssistantTask: false, isTask: true
                     )
                     if !(await organizer.save(placement, app: appState, board: boardKey)) {
-                        createError = organizer.error ?? "任务已创建，但清单位置尚未确认，请刷新核对。"
+                        createError = organizer.error ?? L10n.string("任务已创建，但清单位置尚未确认，请刷新核对。")
                         return nil
                     }
                 }
@@ -905,7 +907,7 @@ final class GoalsStore: TenantResettable {
         guard organizationBoard == board else { return false }
         guard organizer.ready else {
             notes[goalID] = organizer.error
-                ?? "清单布局尚未同步，分类没有保存，请刷新后重试。"
+                ?? L10n.string("清单布局尚未同步，分类没有保存，请刷新后重试。")
             return false
         }
         var row = organizationRows.first { $0.id == goalID }
@@ -926,7 +928,7 @@ final class GoalsStore: TenantResettable {
         // 已切板：失败提示不落到新板同 id 行上
         guard organizationBoard == board else { return false }
         notes[goalID] = organizer.error
-            ?? "分类保存失败，请刷新核对。"
+            ?? L10n.string("分类保存失败，请刷新核对。")
         return false
     }
 
@@ -975,16 +977,6 @@ final class GoalsStore: TenantResettable {
         // 简报面随工作区回落路退役（恒空），打开
         // 记录无服务端落点，静默无操作。
         _ = (appState, goalID, briefingID)
-    }
-
-    /// 未归类面静默刷新：失败保持旧值（与 load 同纪律，
-    /// 附属读面不翻主状态）
-    private func refreshUngrouped(appState: AppState) async {
-        // 未归类面原为空桩（恒 []），随回落路删除
-        // 后保持空面；归组关系只看 organizer 布局账。
-        _ = appState
-        ungroupedTasks = []
-        ungroupedNote = nil
     }
 
     /// 未归类面装载收口（刷新/测试共用一个落点）
@@ -1113,10 +1105,10 @@ final class GoalsStore: TenantResettable {
                 note: context, parentId: goalID, personalTaskKey: key)
             if let createdID {
                 await loadDetail(appState: appState, goalID: goalID)
-                notes[goalID] = "待办已加入这个目标。需要 AI 执行时，打开子任务点「交给 AI」。"
+                notes[goalID] = L10n.string("待办已加入这个目标。需要 AI 执行时，打开子任务点「交给 AI」。")
                 return goals.contains(where: { $0.id == createdID })
             }
-            notes[goalID] = createError ?? "待办没有确认创建，请刷新核对。"
+            notes[goalID] = createError ?? L10n.string("待办没有确认创建，请刷新核对。")
             return false
         }
         notes[goalID] = L10n.string("目标列表尚未同步，请刷新后重试。")
@@ -1167,15 +1159,15 @@ final class GoalsStore: TenantResettable {
                     }
                     try await client.kanbanCompleteTask(
                         config: cfg, board: board, id: taskID,
-                        result: body.isEmpty ? "AI 已完成这项子任务。" : body,
-                        summary: shortSummary.isEmpty ? "AI 已完成这项子任务。" : shortSummary
+                        result: body.isEmpty ? L10n.string("AI 已完成这项子任务。") : body,
+                        summary: shortSummary.isEmpty ? L10n.string("AI 已完成这项子任务。") : shortSummary
                     )
                 }
                 if !detail.comments.contains(where: { $0.body.contains(marker) }) {
                     let files = filePaths.isEmpty ? "" : "\n交付文件：\(filePaths.joined(separator: "、"))"
                     try await client.kanbanComment(
                         config: cfg, board: board, id: taskID,
-                        body: "\(marker)\n\(shortSummary.isEmpty ? "AI 已完成这项子任务。" : shortSummary)\(files)"
+                        body: "\(marker)\n\(shortSummary.isEmpty ? L10n.string("AI 已完成这项子任务。") : shortSummary)\(files)"
                     )
                 }
                 if let parent = organizer.records[taskID]?.parent,
@@ -1198,7 +1190,7 @@ final class GoalsStore: TenantResettable {
             notes[taskID] = error.userMessage
             return false
         } catch {
-            notes[taskID] = "AI 已回复，但任务完成状态尚未确认。请刷新任务核对。"
+            notes[taskID] = L10n.string("AI 已回复，但任务完成状态尚未确认。请刷新任务核对。")
             return false
         }
     }

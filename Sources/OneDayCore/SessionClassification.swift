@@ -14,12 +14,8 @@ import Foundation
 /// 可续聊收养」的诚实筐；放系统运行会把用户会话错
 /// 藏进机器账，放我的对话则冒充用户亲手开的对话。
 ///
-/// 判定只依赖列表回执已证字段（id/source/session_
-/// key＋本地线程关联集）。§9 实测未回前不得依赖的
-/// 字段一律不进判定主链：parent_session_id 不在
-/// ServerSession 解码模型内，R5 的 parent 分支因此
-/// 未启用（实测可得后才许加）；origin_json/user_id
-/// 同理不入。
+/// 归属按当前账号和档案的列表结果、会话来源与本地关联判断。
+/// hidden 和 parent_session_id 不参与普通旁聊恢复。
 
 // MARK: - 来源常量表（单一真源）
 
@@ -465,7 +461,7 @@ public enum SessionLayer: Equatable, Sendable {
     case main
     /// R1 合并桶：Hermes 频道内只读特例行（规格 §4.3）
     case mergeBucket
-    /// R2/R3 我的对话：出生（App 铸）或收养（本地关联）
+    /// R2/R3 我的对话：本地关联、已知应用标记或服务器上可见的普通本地会话。
     case mine
     /// R4/R5 系统运行：撤出对话名单、归工作台账
     case system
@@ -516,94 +512,64 @@ public enum SessionClassifier {
     public static let probeCastPrefix = "api_"
 
     public static func classify(
-        id: String,
-        source: String?,
-        sessionKey: String?,
-        mainServerSessionID: String?,
-        linkedThreadSessionIDs: Set<String>
+        id: String, source: String?, sessionKey: String?,
+        mainServerSessionID: String?, linkedThreadSessionIDs: Set<String>
     ) -> SessionLayer {
-        // R0 主线（钦定 id 精确命中或 oneday-main- 前缀）
-        if SideChatClassifier.isMain(
-            serverSessionID: id, mainServerSessionID: mainServerSessionID
-        ) {
-            return .main
+        classification(id: id, source: source, sessionKey: sessionKey,
+                       mainServerSessionID: mainServerSessionID,
+                       linkedThreadSessionIDs: linkedThreadSessionIDs).layer
+    }
+
+    // Classification and the diagnostic rule must always describe the same decision.
+    static func classification(
+        id: String, source: String?, sessionKey: String?,
+        mainServerSessionID: String?, linkedThreadSessionIDs: Set<String>,
+        hidden: Bool = false, parentSessionID: String? = nil
+    ) -> (layer: SessionLayer, rule: String) {
+        if SideChatClassifier.isMain(serverSessionID: id, mainServerSessionID: mainServerSessionID) {
+            return (.main, "R0")
         }
-        // R1 合并桶钦定两条（只读特例，先于一切来源判定）
-        if SideChatLink.isMergeBucket(id) {
-            return .mergeBucket
+        if SideChatLink.isMergeBucket(id) { return (.mergeBucket, "R1") }
+        let canonical = SessionSources.isCanonicalLocalSession(id: id, source: source)
+        if hidden || (canonical && parentSessionID?.isEmpty == false) {
+            return (.system, "R5")
         }
-        let effective = SessionSources.effectiveSource(
-            source: source, sessionKey: sessionKey
-        )
-        // R2 本地关联（出生/收养证明）；例外：关联会
-        // 话来源是非用户通道（kanban/平台等）时不升
-        // 级——线程本体保留、分类跟随会话继续往下判
-        // （沿 DrawerSideChatFilter 现行口径）
+        let effective = SessionSources.effectiveSource(source: source, sessionKey: sessionKey)
         if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(
-               effective, sessionID: id, rawSource: source) {
-            return .mine
+           !SessionSources.isNonUserChannel(effective, sessionID: id, rawSource: source) {
+            return (.mine, "R2")
         }
-        // R3 App 铸旁聊前缀（R2 未命中：本地线程已删
-        // 等留痕情形，仍按出生证明归我的对话）
-        if id.hasPrefix(appSideSessionPrefix) {
-            return .mine
-        }
-        // R3b 伴生铸 AI 旁聊前缀（P2 会话包，2026-11-13）：
-        // 出生证明收养——AI 经伴生门面自开的旁聊，父
-        // 会话＝主线、发起动作 id 记于伴生出生记录，
-        // id 前缀即 sessions 侧可查的标记面（不污染正
-        // 文/标题）。判据只认此前缀一个形态：探针与
-        // runs 同为 api_server 来源但无此标记，仍按
-        // R4/R4b 旧规，不许借本条连带放宽任何其他闸
-        if id.hasPrefix(aiCastSessionPrefix) {
-            return .mine
-        }
-        // R4 部署侧铸 id：oneday- 前缀但非 main-/side-/ai-
-        // （如桥铸 oneday-ideas-gen——oneday- 前缀不
-        // 等于 App 资产，主/旁/AI 铸已在 R0/R3/R3b 先行命中）
-        if id.hasPrefix(SideChatLink.ownSessionPrefix) {
-            return .system
-        }
-        // R4b 机器铸造前缀（2026-11-11 对账收紧
-        // A1/A2）：run_ 是网关 runs 落形、api_ 下划
-        // 线形是探针铸造——「前缀即出生证明」，与
-        // oneday-/api- 同理据形态定系统。置于 R4
-        // 之后、R5 之前；§9-2 前置闸只约束其余自由
-        // 形态（人类可读名/uuid 仍默认频道），这两
-        // 形形态证据已充分、不在闸内
-        if id.hasPrefix(runCastPrefix)
-            || id.hasPrefix(probeCastPrefix) {
-            return .system
-        }
-        // R5 结构性系统源（parent_session_id 分支未
-        // 启用：该字段不在列表解码模型内，待 §9 实测）
-        if let effective,
-           SessionSources.structuralSystem.contains(effective),
-           !SessionSources.isCanonicalLocalSession(
-               id: id, source: source
-           ) {
-            return .system
-        }
-        // R6 平台源 → 对应外部频道：先按别名归一到
-        // 网关实值（wechat→weixin、qq→qqbot）再判，
-        // 频道 id 恒为网关实值（2026-11-13 对账 §2.3）
-        if let effective {
-            let canonical = SessionSources.canonicalPlatform(effective)
-            if SessionSources.platforms.contains(canonical) {
-                return .channel(canonical)
+        if id.hasPrefix(appSideSessionPrefix) { return (.mine, "R3") }
+        if id.hasPrefix(aiCastSessionPrefix) { return (.mine, "R3b") }
+        // session.create returns local-<hex>. A fresh install has no ChatThread yet.
+        // Only trust the actual source field, never a "local" session_key fallback.
+        if canonical {
+            let suffix = id.dropFirst("local-".count)
+            if (suffix.count == 64 || suffix.count == 32) && suffix.allSatisfy({ $0.isHexDigit }) {
+                return (.mine, "R3c")
             }
         }
-        // R7 Hermes 人工表面（网页/命令行）
-        if let effective,
-           SessionSources.hermesSurfaces.contains(effective) {
-            return .channel(ChannelRegistry.hermesChannelID)
+        if id.hasPrefix(SideChatLink.ownSessionPrefix) { return (.system, "R4") }
+        if id.hasPrefix(runCastPrefix) || id.hasPrefix(probeCastPrefix) { return (.system, "R4b") }
+        if let effective, SessionSources.structuralSystem.contains(effective), !canonical {
+            return (.system, "R5")
         }
-        // R8 API 来源与 R9 判不准：同归 Hermes 频道。
-        // R8 自由形态 id 的归属受施工前置闸约束（规
-        // 格 §8-3/§9-2：Dashboard 自建会话 id 形态未
-        // 实测前，自由形态默认频道、不许写死为系统）
-        return .channel(ChannelRegistry.hermesChannelID)
+        if let effective {
+            let platform = SessionSources.canonicalPlatform(effective)
+            if SessionSources.platforms.contains(platform) { return (.channel(platform), "R6") }
+            if SessionSources.hermesSurfaces.contains(effective) {
+                return (.channel(ChannelRegistry.hermesChannelID), "R7")
+            }
+        }
+        return (.channel(ChannelRegistry.hermesChannelID), "R8/R9")
+    }
+
+    static func classification(
+        session: ServerSession, mainServerSessionID: String?, linkedThreadSessionIDs: Set<String>
+    ) -> (layer: SessionLayer, rule: String) {
+        classification(id: session.id, source: session.source, sessionKey: session.sessionKey,
+                       mainServerSessionID: mainServerSessionID, linkedThreadSessionIDs: linkedThreadSessionIDs,
+                       hidden: session.isHidden, parentSessionID: session.parentSessionID)
     }
 
     /// ServerSession 直判（名单面批量分类的入口）
@@ -612,13 +578,8 @@ public enum SessionClassifier {
         mainServerSessionID: String?,
         linkedThreadSessionIDs: Set<String>
     ) -> SessionLayer {
-        classify(
-            id: session.id,
-            source: session.source,
-            sessionKey: session.sessionKey,
-            mainServerSessionID: mainServerSessionID,
-            linkedThreadSessionIDs: linkedThreadSessionIDs
-        )
+        classification(session: session, mainServerSessionID: mainServerSessionID,
+                       linkedThreadSessionIDs: linkedThreadSessionIDs).layer
     }
 
     /// 批量分类：保入序、按层分筐（频道再按频道 id

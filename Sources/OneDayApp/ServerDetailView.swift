@@ -2,6 +2,49 @@ import OneDayDesign
 import OneDayCore
 import SwiftUI
 
+extension GatewayRecovery {
+    var symbol: String {
+        switch self {
+        case .offline: "wifi.slash"
+        case .signIn: "person.crop.circle.badge.exclamationmark"
+        case .unsupported: "exclamationmark.triangle"
+        case .retrying: "arrow.triangle.2.circlepath"
+        case .none: "server.rack"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .offline: L10n.string("等待网络恢复")
+        case .signIn: L10n.string("登录已失效")
+        case .unsupported: L10n.string("服务器未启用新版会话协议")
+        case .retrying: L10n.string("正在重新连接服务器")
+        case .none: ""
+        }
+    }
+}
+
+/// Only the retry label ticks. VoiceOver reads a stable description instead of
+/// announcing a new countdown value every second.
+struct GatewayRecoveryText: View {
+    let recovery: GatewayRecovery
+
+    var body: some View {
+        if case .retrying(.some) = recovery {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let seconds = recovery.retrySeconds(at: context.date)
+                Text(seconds > 0
+                    ? L10n.format("服务器连接中断，%lld 秒后重试", Int64(seconds))
+                    : recovery.message)
+                    .monospacedDigit()
+            }
+            .accessibilityLabel(L10n.string("服务器连接中断，将自动重试"))
+        } else {
+            Text(recovery.message)
+        }
+    }
+}
+
 /// 当前服务器的 Dashboard 登录与连接测试。
 struct ServerDetailView: View {
     @Environment(AppState.self) private var appState
@@ -15,39 +58,55 @@ struct ServerDetailView: View {
     @State private var saveResult: String?
     @State private var saveFailed = false
     @State private var isRetesting = false
-    @State private var hasRetested = false
     @State private var retestResult: String?
     @State private var retestFailed = false
     @State private var showDisconnectConfirm = false
+    @State private var savedServerSheet: SavedServerSheet?
+    @State private var demoGatewayStore = MultiGatewayStore(defaults: nil)
 
-    private var isHealthy: Bool {
-        appState.gatewayAuthIssueMessage == nil && appState.hasDashboardAuth && !retestFailed
+    private enum SavedServerSheet: Identifiable {
+        case add
+        case login(SavedGatewayInstance)
+
+        var id: String {
+            switch self {
+            case .add: "add"
+            case .login(let server): server.id.uuidString
+            }
+        }
+    }
+
+    private var gatewayStore: MultiGatewayStore {
+        appState.isDemo ? demoGatewayStore : .shared
+    }
+
+    private var recovery: GatewayRecovery { appState.gatewayRecovery }
+
+    // Only an authentication failure should open credential entry. A network
+    // failure alone says nothing about the account or the stored password.
+    private var isSignedIn: Bool {
+        appState.gatewayAuthIssue != .adminSessionExpired && appState.hasDashboardAuth
     }
 
     private var heroTone: SettingsStatusTone {
-        if appState.config == nil { return .warning }
-        if !isHealthy { return .error }
-        if hasRetested { return .healthy }
-        return appState.config != nil ? .healthy : .warning
+        if recovery == .signIn || recovery == .unsupported { return .error }
+        switch appState.currentChatConnection {
+        case .connected: return .healthy
+        case .demo: return .neutral
+        default: return .warning
+        }
     }
 
     private var heroStatusText: String {
-        PasswordAuthority.statusLabel(
-            hasSavedPassword: appState.hasSavedPassword,
-            hasGatewayTicket: appState.hasDashboardAuth,
-            hasIssue: appState.gatewayAuthIssueMessage != nil,
-            retestFailed: retestFailed,
-            hasRetested: hasRetested,
-            isConfigured: appState.config != nil
-        )
+        if recovery == .signIn { return L10n.string("需重新登录") }
+        if recovery == .offline { return L10n.string("离线") }
+        return L10n.string(appState.currentChatConnection.rawValue)
     }
 
     private var sessionAccountLabel: String {
         PasswordAuthority.sessionAccountLabel(
-            hasSavedPassword: appState.hasSavedPassword,
             username: appState.resolvedDashboardUsername(),
-            healthy: isHealthy,
-            hasGatewayTicket: appState.hasDashboardAuth
+            signedIn: isSignedIn
         )
     }
 
@@ -56,8 +115,8 @@ struct ServerDetailView: View {
             SettingsHeroCard(
                 symbol: "server.rack",
                 tint: DesignTokens.secondaryText,
-                title: "服务器",
-                subtitle: appState.gatewayAuthIssueMessage ?? L10n.string("Hermes 服务器"),
+                title: L10n.string("服务器"),
+                subtitle: L10n.string("Hermes 服务器"),
                 statusText: heroStatusText,
                 statusTone: heroTone
             )
@@ -67,32 +126,47 @@ struct ServerDetailView: View {
                     SettingsValueRow(
                         symbol: "link",
                         tint: DesignTokens.secondaryText,
-                        title: "服务器地址",
+                        title: L10n.string("服务器地址"),
                         value: address
                     )
                 }
                 HStack(spacing: OneDayMetrics.spacingSM) {
                     SettingsRowIcon(
-                        symbol: isHealthy
+                        symbol: isSignedIn
                             ? "checkmark.seal.fill"
                             : "exclamationmark.triangle.fill"
                     )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sessionAccountLabel)
-                            .font(.rowTitleL)
-                            .foregroundStyle(DesignTokens.primaryText)
-                        Text(
-                            PasswordAuthority.connectedSubtitle(
-                                hasSavedPassword: appState.hasSavedPassword,
-                                healthy: isHealthy
-                            )
-                        )
-                        .font(.rowSubtitle)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    }
+                    Text(sessionAccountLabel)
+                        .font(.rowTitleL)
+                        .foregroundStyle(DesignTokens.primaryText)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: OneDayMetrics.settingsRowHeight)
+
+                if recovery.shouldShowBanner, recovery != .signIn {
+                    HStack(spacing: OneDayMetrics.spacingSM) {
+                        SettingsRowIcon(symbol: recovery.symbol)
+                        GatewayRecoveryText(recovery: recovery)
+                            .font(.rowTitleL)
+                            .foregroundStyle(DesignTokens.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if case .retrying(let due) = recovery {
+                            Spacer(minLength: 0)
+                            if due != nil {
+                                Button("立即重试") {
+                                    Haptics.impact(.soft)
+                                    appState.retryChatConnection()
+                                }
+                                .buttonStyle(.borderless)
+                                .tint(DesignTokens.accent)
+                                .accessibilityIdentifier("server.retryConnection")
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                }
 
                 Button {
                     Haptics.impact(.soft)
@@ -108,11 +182,11 @@ struct ServerDetailView: View {
                             ProgressView().controlSize(.small)
                         }
                     }
-                    .frame(minHeight: 52)
+                    .frame(minHeight: OneDayMetrics.settingsRowHeight)
                 }
-                .disabled(isRetesting)
+                .disabled(isRetesting || recovery == .offline || isSaving)
             } header: {
-                SettingsSectionHeader("连接状态")
+                SettingsSectionHeader(L10n.string("连接状态"))
             } footer: {
                 if let retestResult {
                     Text(retestResult)
@@ -124,9 +198,9 @@ struct ServerDetailView: View {
             .listRowInsets(OneDayMetrics.settingsRowInsets)
 
             // —— 仅异常或用户主动点开时才要密码 ——
-            if !isHealthy || showPasswordReauth || !appState.hasSavedPassword {
+            if !isSignedIn || showPasswordReauth || !appState.hasSavedPassword {
                 Section {
-                    if !showPasswordReauth, appState.hasSavedPassword, !isHealthy {
+                    if !showPasswordReauth, appState.hasSavedPassword, !isSignedIn {
                         Button {
                             Haptics.impact(.soft)
                             Task { await retest() }
@@ -173,7 +247,7 @@ struct ServerDetailView: View {
                             placeholder: "输入面板密码"
                         )
                         SettingsPrimaryCapsuleButton(
-                            title: isSaving ? "正在验证…" : "验证并同步",
+                            title: L10n.string(isSaving ? "正在验证…" : "验证并同步"),
                             symbol: "checkmark.shield.fill",
                             isLoading: isSaving,
                             isDisabled: !canSaveWithPassword
@@ -184,7 +258,7 @@ struct ServerDetailView: View {
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     }
                 } header: {
-                    SettingsSectionHeader(isHealthy ? "更换凭据" : "修复连接")
+                    SettingsSectionHeader(L10n.string(isSignedIn ? "更换凭据" : "重新登录"))
                 } footer: {
                     if let saveResult {
                         Text(saveResult)
@@ -221,20 +295,14 @@ struct ServerDetailView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             }
 
+            MultiGatewaySection(store: gatewayStore) {
+                savedServerSheet = .add
+            } onSelect: { server in
+                savedServerSheet = .login(server)
+            }
+
             ServerVersionSection()
                 .id(appState.accountGeneration)
-
-            MultiGatewaySection { newAddress in
-                serverText = newAddress
-                usernameText = appState.resolvedDashboardUsername()
-                passwordText = ""
-                showPasswordReauth = false
-                retestResult = nil
-                hasRetested = true
-                retestFailed = false
-                saveResult = "已热切换至 \(newAddress)"
-                saveFailed = false
-            }
 
             Section {
                 Button(role: .destructive) {
@@ -255,11 +323,23 @@ struct ServerDetailView: View {
             .listRowInsets(OneDayMetrics.settingsRowInsets)
         }
         .settingsListLayout()
+        .sheet(item: $savedServerSheet) { sheet in
+            switch sheet {
+            case .add:
+                AddSavedGatewayView(store: gatewayStore)
+                    .presentationDetents([.medium, .large])
+            case .login(let server):
+                SavedGatewayLoginView(server: server) { config, username, password in
+                    try await switchToSavedServer(server, config: config, username: username, password: password)
+                }
+                .presentationDetents([.large])
+            }
+        }
         .confirmAlert(
             isPresented: $showDisconnectConfirm,
-            title: "断开连接？",
-            message: "将清除本机服务器凭据与登录会话。本地聊天记录保留。",
-            actionTitle: "断开"
+            title: L10n.string("断开连接？"),
+            message: L10n.string("将清除本机服务器凭据与登录会话。本地聊天记录保留。"),
+            actionTitle: L10n.string("断开")
         ) {
             appState.disconnect()
         }
@@ -267,9 +347,30 @@ struct ServerDetailView: View {
         .modifier(SettingsDetailTitle())
         .onAppear {
             hydrateFields()
-            if !appState.hasDashboardAuth { showPasswordReauth = true }
+            if !isSignedIn { showPasswordReauth = true }
         }
     }
+
+    private func switchToSavedServer(
+        _ server: SavedGatewayInstance, config: ServerConfig, username: String, password: String
+    ) async throws {
+        _ = try await appState.connectWithPassword(config: config, username: username, password: password)
+        var signedIn = server
+        signedIn.username = username
+        signedIn.lastConnectedAt = Date()
+        _ = gatewayStore.upsert(signedIn)
+        appState.activatePreparedConnection()
+
+        serverText = config.baseString
+        usernameText = username
+        passwordText = ""
+        showPasswordReauth = false
+        retestResult = nil
+        retestFailed = false
+        saveResult = L10n.format("已热切换至 %@", config.baseString)
+        saveFailed = false
+    }
+
     private func hydrateFields() {
         if serverText.isEmpty {
             serverText = appState.config?.baseString
@@ -310,11 +411,10 @@ struct ServerDetailView: View {
             usernameText = user
             passwordText = ""
             saveFailed = false
-            hasRetested = true
             retestFailed = false
             retestResult = L10n.string("连接测试通过。")
             showPasswordReauth = false
-            saveResult = "密码正确，已登录。"
+            saveResult = L10n.string("密码正确，已登录。")
             Haptics.success()
         } catch {
             saveFailed = true
@@ -323,31 +423,34 @@ struct ServerDetailView: View {
                 saveResult = failure.advice()
             } else {
                 saveResult = (error as? HermesError)?.userMessage
-                    ?? "验证失败，请确认账号密码。"
+                    ?? L10n.string("验证失败，请确认账号密码。")
             }
             Haptics.error()
         }
     }
 
     private func retest() async {
+        guard !isRetesting, !isSaving, recovery != .offline else { return }
+        let owner = appState.accountGeneration
         isRetesting = true
         retestResult = nil
         defer { isRetesting = false }
         do {
             try await appState.retestConnection()
+            guard owner == appState.accountGeneration else { return }
+            appState.retryChatConnection()
             retestFailed = false
-            hasRetested = true
             showPasswordReauth = false
-            retestResult = L10n.string("连接测试通过。")
+            retestResult = L10n.string("服务器和登录验证通过。")
             Haptics.success()
         } catch {
+            guard owner == appState.accountGeneration else { return }
             retestFailed = true
-            hasRetested = true
-            if appState.gatewayAuthIssueMessage != nil || !appState.hasDashboardAuth {
+            if !isSignedIn {
                 showPasswordReauth = true
-                retestResult = "请重新登录 Hermes Dashboard。"
+                retestResult = L10n.string("请重新登录 Hermes Dashboard。")
             } else {
-                retestResult = (error as? HermesError)?.userMessage ?? "连接测试未通过，请稍后重试。"
+                retestResult = (error as? HermesError)?.userMessage ?? L10n.string("连接测试未通过，请稍后重试。")
             }
             Haptics.error()
         }

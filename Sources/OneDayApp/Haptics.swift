@@ -81,10 +81,15 @@ enum Haptics {
     }
 
     /// 物理落锤（影响型反馈，不节流）
-    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle, intensity: CGFloat? = nil) {
         guard isEnabled else { return }
         #if canImport(UIKit)
-        impactGenerator(for: style).impactOccurred()
+        let generator = impactGenerator(for: style)
+        if let intensity {
+            generator.impactOccurred(intensity: intensity)
+        } else {
+            generator.impactOccurred()
+        }
         #endif
     }
 }

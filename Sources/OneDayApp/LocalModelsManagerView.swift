@@ -32,7 +32,7 @@ struct LocalModelsManagerView: View {
                 tint: DesignTokens.systemPurple,
                 title: "本地模型",
                 subtitle: "本机模型、GGUF 搜索与显存管理。",
-                statusText: status.map { $0.serverRunning == true ? "推理运行中" : "已停止" },
+                statusText: status.map { L10n.string($0.serverRunning == true ? "推理运行中" : "已停止") },
                 statusTone: (status?.serverRunning == true) ? .healthy : .neutral
             )
 
@@ -383,7 +383,7 @@ struct LocalModelsManagerView: View {
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(DesignTokens.primaryText)
                             if let dl = hit.downloads {
-                                Text("下载量 \(dl)")
+                                Text(L10n.format("下载量 %@", dl))
                                     .font(.caption2)
                                     .foregroundStyle(DesignTokens.secondaryText)
                             }
@@ -461,7 +461,7 @@ struct LocalModelsManagerView: View {
                 try await client.downloadBrowsedLocalModel(config: config, repo: repo, filename: filename)
             }
             Haptics.success()
-            feedbackText = "已开始下载 \(filename)"
+            feedbackText = L10n.format("已开始下载 %@", filename)
             await loadAll()
         } catch {
             errorText = error.localizedDescription
@@ -519,7 +519,7 @@ struct LocalModelsManagerView: View {
             try await appState.performAdmin { client, config in
                 try await client.sideloadLocalModel(config: config, path: path)
             }
-            feedbackText = "已登记本地模型：\(path)"
+            feedbackText = L10n.format("已登记本地模型：%@", path)
             sideloadPath = ""
             Haptics.success()
             await loadAll()
@@ -549,7 +549,7 @@ struct LocalModelsManagerView: View {
                 try await client.activateLocalModel(config: config, modelID: id)
             }
             Haptics.success()
-            feedbackText = "已激活本地模型 \(id)"
+            feedbackText = L10n.format("已激活本地模型 %@", id)
             await loadAll()
         } catch {
             errorText = error.localizedDescription
@@ -564,7 +564,7 @@ struct LocalModelsManagerView: View {
                 try await client.ejectLocalModel(config: config, modelID: id)
             }
             Haptics.success()
-            feedbackText = "已卸载模型并释放显存"
+            feedbackText = L10n.string("已卸载模型并释放显存")
             await loadAll()
         } catch {
             errorText = error.localizedDescription
@@ -579,7 +579,7 @@ struct LocalModelsManagerView: View {
                 try await client.deleteLocalModel(config: config, modelID: id)
             }
             Haptics.success()
-            feedbackText = "已删除本地模型 \(id)"
+            feedbackText = L10n.format("已删除本地模型 %@", id)
             await loadAll()
         } catch {
             errorText = error.localizedDescription
@@ -594,7 +594,7 @@ struct LocalModelsManagerView: View {
                 try await client.downloadLocalModel(config: config, modelID: id)
             }
             Haptics.success()
-            feedbackText = "已开始在宿主机后台下载 \(id)"
+            feedbackText = L10n.format("已开始在宿主机后台下载 %@", id)
             await loadAll()
         } catch {
             errorText = error.localizedDescription
@@ -602,6 +602,6 @@ struct LocalModelsManagerView: View {
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        L10n.fileSize(bytes)
     }
 }

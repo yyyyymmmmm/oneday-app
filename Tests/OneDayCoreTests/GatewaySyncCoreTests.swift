@@ -97,6 +97,11 @@ final class GatewaySyncCoreTests: XCTestCase {
     func testPathChangeClassification() {
         XCTAssertEqual(
             GatewayPathChange.classify(
+                wasSatisfied: nil, nowSatisfied: false,
+                oldInterfaces: [], newInterfaces: []),
+            .lost, "离线冷启动应等待网络恢复")
+        XCTAssertEqual(
+            GatewayPathChange.classify(
                 wasSatisfied: nil, nowSatisfied: true,
                 oldInterfaces: [], newInterfaces: ["wifi"]),
             .none, "首报只播种")
@@ -346,6 +351,21 @@ final class GatewaySyncCoreTests: XCTestCase {
             .sync(sessionIDs: [], deletedIDs: [], fullRefresh: true))
     }
 
+    func testDecodedSessionsChangedMatchesDataParserAndIsNotALiveFrame() throws {
+        let data = Data("""
+        {"method":"event","params":{"type":"sessions.changed","payload":{
+          "broadcast_id":"b2","changes":[{"profile":"default","seq":25,
+          "session_ids":["s1","s2"],"deleted_ids":["s3"]}]}}}
+        """.utf8)
+        let root = try XCTUnwrap(gatewayJSONObject(data))
+        let change = try XCTUnwrap(GatewaySessionsChanged.parse(root: root))
+        XCTAssertEqual(change, GatewaySessionsChanged.parse(data))
+        XCTAssertEqual(change.broadcastID, "b2")
+        XCTAssertEqual(change.changes.first?.sessionIDs, ["s1", "s2"])
+        XCTAssertEqual(change.changes.first?.deletedIDs, ["s3"])
+        XCTAssertNil(GatewaySessionEvent.parseLiveFrame(root: root, data: data))
+    }
+
     func testLiveFrameParse() throws {
         let json = """
         {"jsonrpc":"2.0","method":"event","params":
@@ -356,6 +376,37 @@ final class GatewaySyncCoreTests: XCTestCase {
             GatewaySessionEvent.parseLiveFrame(Data(json.utf8)))
         XCTAssertEqual(event.seq, 9)
         XCTAssertEqual(event.sessionID, "s1")
+    }
+
+    func testDecodedLiveFrameKeepsOriginalBytesAndReadsEnvelopeOnlyFromRoot() throws {
+        let data = Data("""
+        {"jsonrpc":"2.0", "method": "event", "params": {
+          "type":"message.delta", "session_id":"s1", "seq":9, "replay_epoch":"e1",
+          "admission_id":"a1", "payload":{"text":"你好 🌏"}
+        }}
+        """.utf8)
+        var root = try XCTUnwrap(gatewayJSONObject(data))
+        let event = try XCTUnwrap(GatewaySessionEvent.parseLiveFrame(root: root, data: data))
+        XCTAssertEqual(event, GatewaySessionEvent.parseLiveFrame(data))
+        XCTAssertEqual(event.frameData, data)
+        XCTAssertEqual(event.epoch, "e1")
+        XCTAssertNil(GatewaySessionsChanged.parse(root: root))
+
+        // 即使原始字节有效，也不能为无效信封再次解码或绕过校验。
+        root["method"] = "request"
+        XCTAssertNil(GatewaySessionEvent.parseLiveFrame(root: root, data: data))
+    }
+
+    func testInvalidInputsDoNotProduceFrames() {
+        let invalid = Data("{".utf8)
+        XCTAssertNil(GatewaySessionEvent.parseLiveFrame(invalid))
+        XCTAssertNil(GatewaySessionsChanged.parse(invalid))
+        XCTAssertNil(GatewaySessionsChanged.parse(root: [
+            "method": "request", "params": ["type": "sessions.changed"]
+        ]))
+        XCTAssertNil(GatewaySessionEvent.parseLiveFrame(root: [
+            "method": "event", "params": ["type": "message.delta", "session_id": "", "seq": 1]
+        ], data: invalid))
     }
 
     // MARK: - 恢复三段夹逼
@@ -381,6 +432,27 @@ final class GatewaySyncCoreTests: XCTestCase {
     }
 
     // MARK: - 后台
+
+    func testForegroundGateRequiresRealBackgroundAndConsumesBothSignalsOnce() {
+        var gate = GatewayBackgroundPolicy.ReturnGate()
+        XCTAssertFalse(gate.takeReturn())
+        XCTAssertFalse(gate.takeReturn())
+        for _ in 0..<3 {
+            gate.enterBackground()
+            gate.enterBackground()
+            XCTAssertTrue(gate.takeReturn())
+            XCTAssertFalse(gate.takeReturn())
+        }
+        XCTAssertEqual(GatewayBackgroundPolicy.retryBannerDelay, 4)
+    }
+
+    func testInboundFrameProvesLivenessEvenWhenPongTimedOut() {
+        let start = Date(timeIntervalSince1970: 7)
+        XCTAssertTrue(GatewayBackgroundPolicy.connectionIsAlive(pong: true, before: start, after: start))
+        XCTAssertTrue(GatewayBackgroundPolicy.connectionIsAlive(pong: false, before: start, after: start.addingTimeInterval(1)))
+        XCTAssertFalse(GatewayBackgroundPolicy.connectionIsAlive(pong: false, before: start, after: start))
+        XCTAssertFalse(GatewayBackgroundPolicy.connectionIsAlive(pong: false, before: nil, after: nil))
+    }
 
     func testBackgroundPolicy() {
         XCTAssertEqual(

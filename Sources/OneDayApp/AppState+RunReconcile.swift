@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import OneDayCore
 
 /// App 级对账驱动（同步归 App 不归页面）：回前台/
@@ -18,7 +19,7 @@ import OneDayCore
 ///   driveAcceptedTurn 据此跳过本轮（消费环见账
 ///   仍在即停环，落定完成后下次触发自会续驱）。
 /// 落定语义与前台同源：状态只报命运、transcript
-/// 才是成品（共用 transcriptAnchorRowID/
+/// 才是成品（共用 recordedRunTurn/
 /// healMissingUserEntries/RunTranscriptSettle/
 /// RunFailureClassifier）；查不到保持未知——不记
 /// missing 访问、不下终局裁决（归前台跨访问累
@@ -341,22 +342,9 @@ extension AppState {
             thread: thread, sessionID: entry.sessionID,
             messages: history, context: context
         )
-        // §451（App-4 硬门）同口径：锚解析不到且
-        // 同线程还有别的未落定轮时不许走无锚口径
-        let anchorRowID = transcriptAnchorRowID(
-            thread: thread, entry: entry,
-            messages: messages
-        )
-        if anchorRowID == nil,
-           runLedger.entries(
-               forThreadID: thread.id
-           ).count > 1 {
-            return false
-        }
-        let settled = RunTranscriptSettle.settle(
-            messages: messages, anchorRowID: anchorRowID
-        )
-        guard settled.found else { return false }
+        guard let settled = Self.recordedRunTurn(
+            thread: thread, entry: current, messages: messages
+        ) else { return false }
         // 空落定守卫（与前台同口径）：段无可见内容
         // 而本轮半截条目有正文时不许落定——整段替
         // 换会删掉唯一副本且不插新条目，回复消失。
@@ -455,16 +443,6 @@ extension AppState {
                 settled: settled, statusHint: status,
                 context: context
             )
-            // 回复完成通知（回前台对账路）：在看这轮与否
-            // 以 ChatView 维护的 viewingThreadID 为准。
-            Task { @MainActor in
-                await ReplyCompletedNotifier.notifyIfNeeded(
-                    sessionID: entry.sessionID, threadID: thread.id,
-                    runID: entry.runID,
-                    finalText: settled.failed ? nil : settled.finalText,
-                    appIsActive: true
-                )
-            }
             return true
         }
         return false
@@ -487,7 +465,7 @@ extension AppState {
 
     enum SettledTurnOutcome {
         case failed(HermesError)
-        case settled(landed: ChatEntry?, texts: [String])
+        case settled(landed: ChatEntry?, texts: [String], handledAsReply: Bool)
     }
 
     /// 落定唯一实现：整段替换半截、失败挂标记、成
@@ -757,6 +735,21 @@ extension AppState {
             // 清账只清本轮这条（§451 同口径）
             runLedger.remove(userEntryID: uid)
         }
+        // Live replies and receipt reconciliation share this commit point.
+        // History repair has no terminal receipt and must not produce a preview.
+        var handledAsReply = false
+        if !isDemo, !userStopped, !settled.failed, statusHint?.status == .completed,
+           landedAssistantEntry != nil, !thread.isPendingDeletion,
+           ownsRunSession(entry.sessionID, thread: thread, context: context),
+           let runID = entry.runID, let text = settled.finalText {
+            // A muted reply must not reappear as a long-running task alert.
+            handledAsReply = true
+            router.replyNotifications.notifyIfNeeded(
+                threadID: thread.id, title: thread.title,
+                sessionID: entry.sessionID, runID: runID, finalText: text,
+                appIsActive: UIApplication.shared.applicationState == .active
+            )
+        }
         if presentation == nil {
             // 已链接旁聊一轮完整落地：顶刷新令牌等服
             // 务端 AI 标题（与前台落定同点）
@@ -773,7 +766,7 @@ extension AppState {
                 await refreshIdentitySurfaces(force: true)
             }
         }
-        return .settled(landed: landedAssistantEntry, texts: texts)
+        return .settled(landed: landedAssistantEntry, texts: texts, handledAsReply: handledAsReply)
     }
 
     /// 整段替换的删除面（数据层）：本轮半截候选
@@ -817,46 +810,22 @@ extension AppState {
 
     // MARK: - 落定共用件（自 ChatView 迁来，前台与 App 级共用一份）
 
-    /// §451（App-4）落定锚解析：条目已钉 server-
-    /// RowID 直用；未钉（本进程新发条目落定前恒未
-    /// 钉）走 Core 配对图按本地序位查（与落定补缺
-    /// 同一配对、判同口径单源）。解析不到回 nil，
-    /// 由落定方按在账轮数裁决（多轮并存时不许走
-    /// 无锚口径）
-    func transcriptAnchorRowID(
-        thread: ChatThread, entry: RunLedgerEntry,
-        messages: [SessionMessage]
-    ) -> Int? {
-        guard let userEntry = thread.entries.first(
-            where: { $0.id.uuidString == entry.userEntryID }
-        ) else { return nil }
-        if let pinned = userEntry.serverRowID {
-            return pinned
-        }
-        // 回执/persisted_turn 给的 user 行 id 是本轮
-        // 精确坐标，优先于内容配对——重复短句（你好
-        // ×N）配对可能锚到旧轮，段取旧回复、新回复
-        // 被整段替换后又被收敛删重，等于消失。
-        if let raw = entry.userRowID,
-           let receiptRowID = Int(raw) {
-            return receiptRowID
-        }
-        let localUsers = thread.entries.filter {
-            $0.role == "user" && !$0.isHistorySteer
-        }
-        guard let position = localUsers.firstIndex(
-            where: { $0.id == userEntry.id }
-        ) else { return nil }
-        let pairs = RunTranscriptSettle.pairedRowIDs(
-            messages: messages,
-            localUserEntries: localUsers.map {
-                (content: $0.content,
-                 createdAt: $0.createdAt,
-                 filePaths: $0.remoteFilePaths,
-                 imagePaths: $0.remoteImagePaths)
-            }
-        )
-        return pairs[position]
+    /// 历史可能尚未写入本轮。即使只剩一条账本，也不能用同文或末条问答推断归属。
+    /// 已核验行号允许历史省略 submission_id，缺行号时必须精确命中本轮的提交标识。
+    static func recordedRunTurn(
+        thread: ChatThread, entry: RunLedgerEntry, messages: [SessionMessage]
+    ) -> SettledRunTurn? {
+        guard thread.id.uuidString == entry.threadID,
+              let user = thread.entries.first(where: { $0.id.uuidString == entry.userEntryID }),
+              user.role == "user", !user.isDeleted,
+              user.clientMessageID == nil || user.clientMessageID == entry.idempotencyKey
+        else { return nil }
+        let receiptRow = entry.userRowID.flatMap { Int($0) }
+        if let pinned = user.serverRowID, let receiptRow, pinned != receiptRow { return nil }
+        guard let match = ChatEngine.recordedTurn(
+            in: messages, submissionID: entry.idempotencyKey, rowID: user.serverRowID ?? receiptRow
+        ), match.result.found else { return nil }
+        return match.result
     }
 
     /// 落定对账补缺（0.36.29，题 B 自愈）：新建旁聊

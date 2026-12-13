@@ -110,7 +110,7 @@ struct GoalEditView: View {
             )
             guard categoryOK else {
                 saveError = store.notes[goalID]
-                    ?? "分类更新失败，请稍后再试。"
+                    ?? L10n.string("分类更新失败，请稍后再试。")
                 return
             }
         }
@@ -191,7 +191,7 @@ struct GoalDelegateView: View {
             dismiss()
         } else {
             submitError = store.notes[goal.id]
-                ?? "安排失败，请稍后再试。"
+                ?? L10n.string("安排失败，请稍后再试。")
         }
     }
 }
@@ -199,7 +199,7 @@ struct GoalDelegateView: View {
 enum GoalReflectionKind: String, Identifiable {
     case thought, review
     var id: Self { self }
-    var title: String { self == .thought ? "我的思路" : "回顾与调整" }
+    var title: String { L10n.string(self == .thought ? "我的思路" : "回顾与调整") }
 }
 
 struct GoalReflectionForm: View {
@@ -225,8 +225,8 @@ struct GoalReflectionForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(kind == .thought ? "我想怎么做" : "实际发生了什么") {
-                    TextField(kind == .thought ? "这个目标对我有什么意义？" : "上次尝试有什么结果？遇到了什么阻碍？",
+                Section(L10n.string(kind == .thought ? "我想怎么做" : "实际发生了什么")) {
+                    TextField(L10n.string(kind == .thought ? "这个目标对我有什么意义？" : "上次尝试有什么结果？遇到了什么阻碍？"),
                               text: $observation, axis: .vertical)
                         .lineLimit(3...10)
                 }
@@ -256,7 +256,7 @@ struct GoalReflectionForm: View {
                     Button(saving ? "保存中…" : "保存") {
                         saving = true
                         var body = "**\(kind.title)**\n\n\(clean(observation))"
-                        if hasPlan { body += "\n\n当\(clean(cue))，我就\(clean(action))。" }
+                        if hasPlan { body += "\n\n" + L10n.format("当%@，我就%@。", clean(cue), clean(action)) }
                         Task {
                             let saved = await store.addEntry(appState: appState, goalID: goalID, body: body)
                             saving = false
@@ -318,7 +318,7 @@ struct GoalQuickAddView: View {
         Task {
             let saved = await store.create(appState: appState, title: trimmed, note: "", personalTaskKey: key)
             saving = false
-            if saved { dismiss() } else { error = store.createError ?? "保存失败，请重试。" }
+            if saved { dismiss() } else { error = store.createError ?? L10n.string("保存失败，请重试。") }
         }
     }
 }

@@ -3,104 +3,7 @@ import OneDayDesign
 import SwiftData
 import SwiftUI
 
-/// 抽屉使用实色面板，名单在底部玻璃控件下滚动。
-/// 0.19.0 照 Muse 本体侧边栏重构，
-/// 当日两轮口径（用户 2026-11-09 22:26 首令＋22:45
-/// 纠正，现行以纠正为准）：
-///
-/// - 结构：顶部名字头（28 bold）→导航行组（对样板
-///   「选项卡」：主线聊天／动态／点子／目标／文件，
-///   点行即达并关抽屉）→发丝线→「管理全部对话」一
-///   行→发丝线→**「旁聊」区：只列用户本人在 App 里
-///   开的旁聊**（平铺、最近时间倒序、无分组字、无
-///   每行角标，点行进该会话续聊）。（订正：管理行
-///   已于管理收口包补件整行删除——入口挪设置页
-///   「全部对话」行，用户 2026-11-13 18:57 拍板；
-///   现行结构＝导航行组→发丝线→频道区→旁聊区，
-///   抽屉内无任何进全部对话页的路径）
-/// - 22:45 纠正的要害：要撤的只是「其他的对话」——
-///   Hermes 内部 worker/kanban 会话、验收测试会
-///   话、微信/TG 等外部平台通道进来的会话；本人开
-///   的旁聊（如「你好」）必须留。过滤落法（实查依
-///   据见 OneDayCore.DrawerSideChatFilter 文件注：
-///   生产 28 条会话逐条分类在 DESIGN-V4 §46）：抽
-///   屉名单本体收敛为**本地线程**（用户在 App 里新
-///   建的旁聊恒为本地线程、serverSessionID 恒 nil，
-///   服务端名单整类不单独成行即无误伤）；本地线程
-///   若关联了服务端会话，其来源再过 Core 过滤一
-///   道（kanban/平台源即便被点开导入过也不显示）。
-///   撤除面：旧「站内」分区字、「今天」等时间分组
-///   字、每行「旁聊」角标、旧「主线」分区头与主线
-///   行（导航组「主线聊天」行已覆盖）、契约文案、
-///   服务端独立行、已归档区（归档归管理页）。
-/// - 服务端会话与本地线程的数据本体（SideChat-
-///   Store/AllConversationsStore/ServerSessionRow）
-///   不动：管理页全量可用如旧；本面开抽屉只拉一路
-///   服务端会话取 source 映射作过滤判定（拉不到时
-///   映射为空、本地行恒放行，不因服务端不可达藏
-///   掉本人旁聊）。
-/// - 底条三件套保留（齿轮圆钮＋搜索胶囊＋新聊圆
-///   钮）：搜索＝本地过滤旁聊区（标题＋条目内容，
-///   与 0.18.0 抽屉搜索同口径；22:26 首令的「跳管
-///   理页聚焦」随 22:45 纠正作废）；下边距固定 4
-///   （0.19.0 拆双计，见 drawerBottomBar 注）。
-/// - 0.6.1 曾以「与底栏逐项重复」删过同类导航组；
-///   0.19.0 用户对着 Muse 样板亲口改令立导航组，
-///   新令覆盖旧裁决，此注为据。
-/// - 0.36.29（频道规格 §3）：管理行与旁聊区之间插
-///   「频道」区（一期只有 Hermes 一行，分类后频道
-///   会话 ≥1 才整区显示、空态整区收起）；数据源复
-///   用开抽屉既有那一路拉取现算 Core 分类，不新增
-///   拉取；频道行不给计数徽标（口径见 drawerChannel-
-///   Row 注）。
-/// - §198（抽屉包）三题：①频道显行闸改全量同源——
-///   计数改读共享全量目录（原 ServerSessionCatalog、
-///   第 90 条收尾后归 SessionLedger 本体，与全部
-///   对话页频道段同份可见集），0.36.29 的窗
-///   口共用口径退役（该闸已于频道扩展一期整体退
-///   役，见 sectionGates 注）；
-///   ②管理行并入选项卡组作第六行＋新建分区管理面
-///   （设置→侧边栏，四区显隐账）；③分割线统一口
-///   径 R1–R10（线属边界、挂下行组头、与折叠态无
-///   关），结构见 drawerNavList 注、账本见 DESIGN
-///   §198。（②订正：管理行已于管理收口包补件整行
-///   迁出、显隐账收三区——见文件头结构条订正注）
-/// - 2026-11-13（P2 真机判红修复）：旁聊区行源扩
-///   一路——AI 经伴生门面在 App 里替用户开的旁聊
-///   （R3b 出生证明 oneday-ai-，服务端建、无本地
-///   线程）在 0.50.28 只进了全部对话页「我的对话」
-///   段（分类 .mine 全仓只有管理页消费），抽屉纯本
-///   地线程行源永不显、用户找不到。本版起旁聊区并
-///   入 Core DrawerUnadoptedSideChats 现算的未收养
-///   行（分类 .mine 且未关联本地线程者，与本地行
-///   同区平铺、时间倒序），点行走既有续聊通道导入
-///   收养、收养后本地行接管。22:45 纠正口径不变：
-///   要撤的仍只是「其他的对话」（worker/kanban/
-///   平台源不进本区——它们分类上就不是 .mine）。
-/// - 频道扩展一期（2026-11-13）：频道区改恒显清
-///   单（Hermes＋Telegram＋微信冻结行，注册表
-///   drawerList）——成员内容闸退役、整区只认显隐
-///   账；未配对行带状态小字＋chevron（本区唯一带
-///   chevron 的行形态），状态来自伴生频道桥回读
-///   （ChannelStatusStore），读不到不猜、行尾留空。
-/// - 抽屉由 UIKit 宿主承载。身份行固定在顶部，名单占满其余空间；
-///   搜索和操作按钮通过名单的底部安全区栏定位。
-/// - 结构归位第二批（2026-11-20，用户亲批结构纲
-///   要 D0-1/D1-1/D2-1）：名单结构改定为——主线
-///   行（独立行、动作沿旧）→「旁聊」分区（升 L1
-///   顶点）→「频道」分区（降 L2）→「全部对话」
-///   收尾行（全量列表一级入口、经路由旗根级呈
-///   现）。旧「选项卡」分区整组退役（四行与底栏
-///   同目的地双挂收口，TabView 一处当家）；分区
-///   显隐账消费退役（两区恒在场、折叠保留），跨
-///   页可见性管理元层级自本面剥离。详见
-///   drawerNavList 注
-/// - 台账 194（2026-11-21）：用户真机点题后改
-///   判——「选项卡」分区恢复（四行回收＋主线行
-///   归组）、次序回「选项卡→频道→旁聊」、「全
-///   部对话」迁入选项卡组作第六行；显隐账退役
-///   不恢复、192 视觉值不动。详见 drawerNavList
-///   注⑤
+/// 会话抽屉提供搜索、会话入口及管理操作。列表构造与搜索结果分开处理，避免把服务端的内部任务当作用户对话。
 struct DrawerView: View {
     /// 面板宽＝容器量测给（§313：第 78 条 D2 录屏实
     /// 测 0.75×容器宽、无上限，单源 DrawerCard-
@@ -129,9 +32,7 @@ struct DrawerView: View {
     /// 底条搜索词（本地过滤旁聊区，22:45 纠正后恢复
     /// 0.18.0 抽屉搜索口径）
     @State private var drawerQuery = ""
-    @State private var ftsHits: [SessionSearchHit] = []
-    @State private var isSearchingFTS = false
-    @State private var ftsSearchTask: Task<Void, Never>?
+    @State private var ftsSearch: DrawerFullTextSearch?
     /// 本地旁聊行重命名（长按四件之一，0.18.0 沿革）
     @State private var renamingThread: ChatThread?
     @State private var renameText = ""
@@ -270,12 +171,19 @@ struct DrawerView: View {
                 wasPresented: wasPresented, isPresented: presented
             ) {
                 drawerQuery = ""
-                ftsHits = []
-                ftsSearchTask?.cancel()
+                ftsSearch = nil
             }
         }
-        .onChange(of: drawerQuery) { _, newValue in
-            scheduleFTSSearch(query: newValue)
+        .onChange(of: appState.accountGeneration) {
+            drawerQuery = ""
+            ftsSearch = nil
+        }
+        .onChange(of: DrawerSearchPolicy.normalizedQuery(drawerQuery)) {
+            ftsSearch = DrawerFullTextSearch(query: drawerQuery, owner: appState.accountGeneration)
+        }
+        .task(id: ftsSearch?.id) {
+            guard let search = ftsSearch, case .loading = search.phase else { return }
+            await performFTSSearch(search)
         }
         // §365 D2：开抽屉的账本可见段刷新（第 67 条
         // 包一：source/标题改读账本记录列）＋身份重拉
@@ -729,19 +637,20 @@ struct DrawerView: View {
 
     @ViewBuilder
     private var drawerFTSSearchSection: some View {
-        let needle = DrawerSearchPolicy.normalizedQuery(drawerQuery)
-        if !needle.isEmpty {
+        if let search = ftsSearch, isCurrentSearch(search) {
             drawerDivider
                 .padding(.top, OneDayMetrics.spacingS)
             HStack(spacing: 6) {
-                Text("FTS5 全文跨会话检索")
+                Text(L10n.string("服务器会话"))
                     .font(.sectionLabel)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
-                if isSearchingFTS {
-                    ProgressView().controlSize(.mini)
-                } else if !ftsHits.isEmpty {
-                    Text("\(ftsHits.count) 条命中")
+                if case .loading = search.phase {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel(L10n.string("搜索中…"))
+                } else if case .results(let hits) = search.phase, !hits.isEmpty {
+                    Text("\(hits.count) 条命中")
                         .font(.caption2)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -750,15 +659,38 @@ struct DrawerView: View {
             .padding(.top, OneDayMetrics.spacingSM)
             .padding(.bottom, OneDayMetrics.spacingXS)
 
-            if ftsHits.isEmpty && !isSearchingFTS {
-                Text("云端全文索引暂无更多匹配轮次")
+            switch search.phase {
+            case .loading:
+                EmptyView()
+            case .failed:
+                HStack {
+                    Text(L10n.string("会话搜索失败。"))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Spacer()
+                    Button {
+                        guard isCurrentSearch(search) else { return }
+                        ftsSearch = DrawerFullTextSearch(query: search.query, owner: appState.accountGeneration)
+                    } label: {
+                        Text(L10n.string("重试"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DesignTokens.accent)
+                            .frame(minWidth: OneDayMetrics.minTapTarget, minHeight: OneDayMetrics.minTapTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.odPressable)
+                }
+                .padding(.horizontal, OneDayMetrics.drawerInset)
+            case .results(let hits) where hits.isEmpty:
+                Text(L10n.string("服务端没有匹配的会话。"))
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .padding(.horizontal, OneDayMetrics.drawerInset)
                     .padding(.bottom, OneDayMetrics.spacingS)
-            } else {
-                ForEach(ftsHits) { hit in
+            case .results(let hits):
+                ForEach(hits) { hit in
                     Button {
+                        guard isCurrentSearch(search) else { return }
                         appState.router.pendingChatSessionID = hit.sessionID
                         onClose()
                     } label: {
@@ -779,7 +711,7 @@ struct DrawerView: View {
                                 }
                             }
                             if let rawSnippet = hit.snippet ?? hit.preview, !rawSnippet.isEmpty {
-                                Text(highlightedFTSSnippet(rawSnippet, query: needle))
+                                Text(highlightedFTSSnippet(rawSnippet, query: search.query))
                                     .font(.caption)
                                     .foregroundStyle(DesignTokens.secondaryText)
                                     .lineLimit(2)
@@ -787,7 +719,7 @@ struct DrawerView: View {
                         }
                         .padding(.horizontal, OneDayMetrics.spacingSM)
                         .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.odPressable)
@@ -797,26 +729,23 @@ struct DrawerView: View {
         }
     }
 
-    private func scheduleFTSSearch(query: String) {
-        ftsSearchTask?.cancel()
-        let trimmed = DrawerSearchPolicy.normalizedQuery(query)
-        guard trimmed.count >= 2 else {
-            ftsHits = []
-            isSearchingFTS = false
-            return
-        }
-        ftsSearchTask = Task {
-            try? await Task.sleep(for: .milliseconds(260))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { isSearchingFTS = true }
-            let results = (try? await appState.performAdmin { client, config in
-                try await client.searchSessions(config: config, query: trimmed, limit: 15)
-            }) ?? []
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                ftsHits = results
-                isSearchingFTS = false
+    private func isCurrentSearch(_ search: DrawerFullTextSearch) -> Bool {
+        appState.router.drawerPresented && ftsSearch?.id == search.id
+            && search.matches(query: drawerQuery, owner: appState.accountGeneration)
+    }
+
+    private func performFTSSearch(_ search: DrawerFullTextSearch) async {
+        do {
+            try await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled, isCurrentSearch(search) else { return }
+            let hits = try await appState.performAdmin { client, config in
+                try await client.searchSessions(config: config, query: search.query, limit: 15)
             }
+            guard !Task.isCancelled, isCurrentSearch(search) else { return }
+            ftsSearch?.finish(.success(hits), requestID: search.id)
+        } catch {
+            guard !Task.isCancelled, isCurrentSearch(search) else { return }
+            ftsSearch?.finish(.failure(error), requestID: search.id)
         }
     }
 
@@ -995,7 +924,8 @@ struct DrawerView: View {
                     modelContext: modelContext
                 )
             },
-            deleteMenuTitle: "删除会话"
+            deleteMenuTitle: L10n.string("删除会话"),
+            openButtonIdentifier: "drawer.row.side.server.\(session.id)"
         ) {
             // 2026-11-22 抽屉量测对齐包：行尾时间删
             // ——与本地行同口径只留标题（用户亲令、
@@ -1017,7 +947,6 @@ struct DrawerView: View {
             .contentShape(Rectangle())
         }
         .padding(.horizontal, OneDayMetrics.spacingS)
-        .accessibilityIdentifier("drawer.row.side.server.\(session.id)")
     }
 
     /// 旁聊行（0.17.0 单行形态沿用、0.19.0 返工去角
@@ -1332,27 +1261,6 @@ struct DrawerView: View {
         DeletedSessionCloseout.deleteLocalThread(
             thread, appState: appState, modelContext: modelContext
         )
-    }
-
-    /// 分组小标题（0.3.6 立宪）：13–14 号灰标签、左线
-    /// 恒 drawerInset 20、上下留白 S/SM——分组就这一
-    /// 种形态（0.17.0 补全宽左对齐帧治居中病根）
-    private func drawerGroupHeader(_ title: String) -> some View {
-        Text(title)
-            // 0.20.0 字阶：分区头 15 medium 灰（图中约
-            // 15–16pt 小灰字）；旧 .subheadline 让位
-            // 0.22.0（审计 G1/D2）：颜色同时间戳换
-            // inkSecondary（inkMuted 2.75:1 不达标）
-            // 0.23.0：落字阶角色 sectionLabel（subhead-
-            // line medium，默认 15 等值，审计 G2/S4）
-            // 0.24.0：角色改 Footnote 13 regular（苹果
-            // 设置分区头同款形态，HIG 落档见 §51）
-            .font(.sectionLabel)
-            .foregroundStyle(DesignTokens.secondaryText)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, OneDayMetrics.drawerInset)
-            .padding(.top, OneDayMetrics.spacingS)
-            .padding(.bottom, OneDayMetrics.spacingSM)
     }
 
     // MARK: - 分区折叠（§158）

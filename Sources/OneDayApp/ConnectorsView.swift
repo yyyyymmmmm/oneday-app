@@ -16,7 +16,6 @@ struct ConnectorsView: View {
     @State private var facade = ConnectorsFacade()
     @State private var query = ""
     @State private var activeTab: MainTab = .available
-    @State private var expandedGroups: Set<String> = []
     @State private var detailTarget: DetailTarget?
     @State private var showAddCustomMCPSheet = false
     @State private var activeEnterprisePreset: EnterpriseEcosystemPreset?
@@ -242,7 +241,7 @@ struct ConnectorsView: View {
                         activeTab = tab
                     }
                 } label: {
-                    Text(tab.rawValue)
+                    Text(L10n.string(tab.rawValue))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(selected ? DesignTokens.primaryText : DesignTokens.secondaryText)
                         .frame(maxWidth: .infinity)
@@ -359,14 +358,14 @@ struct ConnectorsView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(group.rawValue)
+                Text(L10n.string(group.rawValue))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                 Spacer()
                 if trimmedQuery.isEmpty {
                     NavigationLink {
                         ConnectorCategoryDetailView(
-                            title: group.rawValue,
+                            title: L10n.string(group.rawValue),
                             entries: items,
                             facade: facade
                         )
@@ -451,7 +450,9 @@ struct ConnectorsView: View {
                         Text("自定义连接器")
                             .font(.body)
                             .foregroundStyle(DesignTokens.primaryText)
-                        Text(customServerCount > 0 ? "\(customServerCount) 个连接器" : "添加远程 HTTP / 本地 stdio MCP")
+                        Text(customServerCount > 0
+                            ? L10n.format("%lld 个连接器", Int64(customServerCount))
+                            : L10n.string("添加远程 HTTP / 本地 stdio MCP"))
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -748,12 +749,12 @@ private struct MCPServerDetailView: View {
             List {
                 Section("服务概览") {
                     LabeledContent("名称", value: currentServer.name)
-                    LabeledContent("来源", value: currentServer.originLabel)
+                    LabeledContent("来源", value: L10n.string(currentServer.originLabel))
                     if let transport = currentServer.transport, !transport.isEmpty {
                         LabeledContent("传输协议", value: transport.uppercased())
                     }
                     if let endpoint = currentServer.endpointLine {
-                        LabeledContent("端点 / 命令") {
+                        LabeledContent("地址 / 命令") {
                             Text(endpoint)
                                 .font(.footnote.monospaced())
                                 .foregroundStyle(DesignTokens.secondaryText)
@@ -762,7 +763,7 @@ private struct MCPServerDetailView: View {
                         }
                     }
                     if let toolCount {
-                        LabeledContent("可用工具数", value: "\(toolCount) 个")
+                        LabeledContent("可用工具数", value: toolCount.formatted(.number.locale(AppLocale.uiLocale)))
                     }
                     Toggle("启用此连接器", isOn: Binding(
                         get: { currentServer.enabled },
@@ -788,10 +789,10 @@ private struct MCPServerDetailView: View {
                         }
                     )) {
                         ForEach(ToolApprovalTier.allCases) { tier in
-                            Text(tier.title).tag(tier)
+                            Text(L10n.string(tier.title)).tag(tier)
                         }
                     }
-                    Text(currentTier.subtitle)
+                    Text(L10n.string(currentTier.subtitle))
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
                 } header: {
@@ -961,7 +962,7 @@ private struct MCPServerDetailView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                 }
                                 if let tools = flow.tools, !tools.isEmpty {
-                                    Text("已发现 \(tools.count) 个工具：\(tools.prefix(5).joined(separator: "、"))")
+                                    Text(L10n.format("已发现 %lld 个工具：%@", Int64(tools.count), tools.prefix(5).formatted(.list(type: .and).locale(AppLocale.uiLocale))))
                                         .font(.caption)
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
@@ -1001,7 +1002,7 @@ private struct MCPServerDetailView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(result.succeeded ? DesignTokens.successText : DesignTokens.danger)
                                 if let count = result.toolCount {
-                                    Text("· 发现 \(count) 个工具")
+                                    Text(L10n.format("· 发现 %lld 个工具", Int64(count)))
                                         .font(.footnote)
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
@@ -1042,8 +1043,8 @@ private struct MCPServerDetailView: View {
             }
             .confirmAlert(
                 isPresented: $showDeleteConfirm,
-                title: "移除「\(currentServer.name)」？",
-                message: "移除后 Hermes 将不再挂载此 MCP 服务的工具，可随时重新添加。",
+                title: L10n.format("移除「%@」？", currentServer.name),
+                message: L10n.string("移除后 Hermes 将不再挂载此 MCP 服务的工具，可随时重新添加。"),
                 actionTitle: "移除",
                 isDestructive: false
             ) {
@@ -1090,7 +1091,7 @@ private struct MCPServerDetailView: View {
         }
         await ConnectorWebAuthSession.shared.present(
             url: authURL,
-            title: "连接 \(ConnectorBrandStyle.displayName(for: name))"
+            title: L10n.format("连接 %@", ConnectorBrandStyle.displayName(for: name))
         )
         _ = await facade.settleOAuthAfterBrowserDismiss(
             serverName: name,
@@ -1173,7 +1174,7 @@ private struct AddCustomMCPServerSheet: View {
                     }
                     Picker("接入方式", selection: $mode) {
                         ForEach(Mode.allCases) { m in
-                            Text(m.rawValue).tag(m)
+                            Text(L10n.string(m.rawValue)).tag(m)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -1187,7 +1188,7 @@ private struct AddCustomMCPServerSheet: View {
                             .keyboardType(.URL)
                         Picker("鉴权方式", selection: $authMode) {
                             ForEach(AuthMode.allCases) { item in
-                                Text(item.rawValue).tag(item)
+                                Text(L10n.string(item.rawValue)).tag(item)
                             }
                         }
                         if authMode == .header {
@@ -1291,16 +1292,16 @@ private struct MCPCatalogInstallSheet: View {
     private var connectButtonTitle: String {
         if isConnecting {
             switch connectPolicy {
-            case .personalAccessToken: return "正在登记…"
-            case .oneTapOAuth: return "正在跳转授权…"
-            case .openInstall: return "正在安装…"
-            case .blockedOneTap: return "无法一键连接"
+            case .personalAccessToken: return L10n.string("正在登记…")
+            case .oneTapOAuth: return L10n.string("正在跳转授权…")
+            case .openInstall: return L10n.string("正在安装…")
+            case .blockedOneTap: return L10n.string("无法一键连接")
             }
         }
         switch connectPolicy {
-        case .personalAccessToken: return "用令牌连接"
-        case .oneTapOAuth, .openInstall: return "连接"
-        case .blockedOneTap: return "无法一键连接"
+        case .personalAccessToken: return L10n.string("用令牌连接")
+        case .oneTapOAuth, .openInstall: return L10n.string("连接")
+        case .blockedOneTap: return L10n.string("无法一键连接")
         }
     }
 
@@ -1502,7 +1503,7 @@ private struct MCPCatalogInstallSheet: View {
         .blurScaleAlert(Text("无法连接 \(displayName)"), isPresented: $showErrorAlert) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text(alertMessage ?? "授权未完成，请稍后重试。")
+            Text(alertMessage ?? L10n.string("授权未完成，请稍后重试。"))
         }
         .onDisappear {
             oauthPollTask?.cancel()
@@ -1791,7 +1792,7 @@ private struct MCPCatalogInstallSheet: View {
 
             await ConnectorWebAuthSession.shared.present(
                 url: authURL,
-                title: "连接 \(displayName)"
+                title: L10n.format("连接 %@", displayName)
             )
 
             statusMessage = L10n.format("正在确认 %@ 授权结果…", displayName)
@@ -1898,7 +1899,7 @@ private final class ConnectorWebAuthSession: NSObject, ASWebAuthenticationPresen
     /// 默认用应用内原生 Web 授权页：在 Hermes `/api/mcp/oauth/callback/` 抵达瞬间
     /// 立即遮罩并自动关闭，彻底消除裸 HTML `Authorization received` 停留；
     /// 右上角提供「Safari」一键切换（兼容 Google/Apple SSO 与 Passkey）。
-    func present(url: URL, title: String = "安全授权") async {
+    func present(url: URL, title: String = L10n.string("安全授权")) async {
         guard let hostVC = topMostViewController() else {
             await presentInSystemSafari(url: url)
             return
@@ -1995,7 +1996,7 @@ private final class ConnectorOAuthWebViewController: UIViewController,
         view.backgroundColor = DesignTokens.UI.pageBackground
         navigationItem.title = titleText
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "关闭", style: .plain, target: self, action: #selector(handleClose)
+            title: L10n.string("关闭"), style: .plain, target: self, action: #selector(handleClose)
         )
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: "Safari", style: .plain, target: self, action: #selector(handleSwitchToSafari)
@@ -2053,7 +2054,7 @@ private final class ConnectorOAuthWebViewController: UIViewController,
         ssoHintBanner.isHidden = true
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = "如遇 Google / Apple 登录受限，请点右上角「Safari」继续"
+        label.text = L10n.string("如遇 Google / Apple 登录受限，请点右上角「Safari」继续")
         label.font = .preferredFont(forTextStyle: .caption1)
         label.textColor = .secondaryLabel
         label.textAlignment = .center
@@ -2085,7 +2086,7 @@ private final class ConnectorOAuthWebViewController: UIViewController,
         let spinner = UIActivityIndicatorView(style: .large)
         spinner.startAnimating()
         let label = UILabel()
-        label.text = "授权已收到，正在返回应用…"
+        label.text = L10n.string("授权已收到，正在返回应用…")
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.textColor = .secondaryLabel
 

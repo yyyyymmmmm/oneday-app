@@ -1,5 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <path d="M 62.74 18.48 A 34.0 34.0 0 1 0 81.52 37.26 L 69.47 42.13 A 21.0 21.0 0 1 1 57.87 30.53 Z" fill="#0052D9"/>
-  <path d="M 30.58 58.00 A 21.0 21.0 0 0 0 69.42 58.00 Z" fill="#0052D9"/>
-  <circle cx="70.51" cy="29.49" r="10" fill="#0052D9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254">
+  <defs>
+    <linearGradient id="wing" gradientUnits="userSpaceOnUse" x1="654.0" y1="359.0" x2="786.0" y2="918.0">
+      <stop offset="0.0" stop-color="#269AFF"/>
+      <stop offset="0.46" stop-color="#006DFF"/>
+      <stop offset="0.72" stop-color="#003DCC"/>
+      <stop offset="1.0" stop-color="#007AFF"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="395.0" y1="661.0" x2="1065.0" y2="209.0">
+      <stop offset="0.0" stop-color="#1C76FF"/>
+      <stop offset="0.56" stop-color="#A4E1FF"/>
+      <stop offset="1.0" stop-color="#68B8FF"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="763.0" y1="779.0" x2="829.0" y2="952.0">
+      <stop offset="0.0" stop-color="#022F83"/>
+      <stop offset="0.46" stop-color="#428EEF"/>
+      <stop offset="1.0" stop-color="#91CCFF"/>
+    </linearGradient>
+  </defs>
+  <path d="M 142 1016 C 261 948 391 882 466 821 C 385 784 249 729 162 700 C 493 674 777 511 1065 209 C 1030 396 961 548 870 685 C 947 603 1025 622 1071 666 L 1114 678 C 982 697 960 854 809 936 C 607 1052 396 941 142 1016 Z" fill="url(#wing)"/>
+  <path d="M 162 700 C 493 674 777 511 1065 209 C 881 544 545 654 162 700 Z" fill="url(#rim)"/>
+  <path d="M 142 1016 C 275 973 481 980 710 842 C 871 752 1010 694 1114 678 C 982 697 960 854 809 936 C 607 1052 396 941 142 1016 Z" fill="url(#fold)"/>
 </svg>

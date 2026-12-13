@@ -4,15 +4,15 @@ Hodie（有天，工程代号 OneDay）的源代码按仓库根目录 [`LICENSE`
 
 Copyright (c) Hodie contributors. All rights reserved for brand assets described here, to the extent the law protects these works.
 
-## 命名体系（2026-12-01 定版）
+## 名称与用途
 
-| 名称 | 指什么 | 口径 |
+| 名称 | 含义 | 使用场景 |
 | --- | --- | --- |
-| **Hodie** | 英文/国际名（App 显示名，拉丁语「今天/这一天」） | 用户可见面英文一律 Hodie |
-| **有天** | 中文名与品牌故事 | 中文用户可见面用「有天」 |
-| **OneDay** | 工程/仓库代号 | 只用于仓库名、代码标识符、工程内部，不上用户可见面 |
-| **天天（Tiantian）** | 住在 Hodie（有天）里的助手 | **对外正式名**：介绍、文档、部署包统一称「天天」 |
-| **一日伴（Day Companion）** | 视觉角色 | 只作头像、空态、贴纸与插画，不是助手的名字，也不作 App 图标（见下节） |
+| **Hodie** | 国际名称，来自拉丁语「今天」 | 英文和法文的 App 显示名 |
+| **有天** | 中文名称 | 简体和繁体中文的 App 显示名 |
+| **OneDay** | 工程代号 | 仓库、构建目标及代码标识符 |
+| **天天（Tiantian）** | 助手名称与当前官方角色 | 首次见面、聊天和头像设置中的内置形象 |
+| **一日伴（Day Companion）** | 旧版视觉角色 | 旧版作品的权利说明见下文 |
 
 ## 品牌故事
 
@@ -22,37 +22,39 @@ Copyright (c) Hodie contributors. All rights reserved for brand assets described
 
 每个人心里都攒着一串「有天」。它是最温柔的许诺，也是最体面的拖延——日子一天天过，那个「有天」永远不在日历上。
 
-Hodie（有天）就是为这句话造的。我们不信「有天」该是一个遥遥无期的将来：它可以是今天——今天写下第一页，今天订下那张票，今天把拖了三年的事开个头。Hodie（有天）做你的个人助手：记得你说过的每一句「有天我会」，在合适的时候把它递回你手边，陪你把它过成一句「今天，我做了」。
+有天想陪你把「有天我会」变成「今天，我做了」。今天写下第一页，订下那张票，或者把拖了三年的事开个头。
 
-一句话版：你随口说过的每一句「有天我会」，Hodie（有天）都记得——它陪你把「有天」，过成「这一天」。
+## 品牌标记与 App 图标
 
-## 品牌标记与 App 图标（2026-12-01 定版）
+有天的品牌标记是一只**折纸飞燕**。[矢量标记](docs/reference/oneday-mark.svg)采用蓝色图形和透明背景。
 
-- **App 图标定版**：蓝色几何环标——蓝底（#0052D9）圆角方形，白色的粗环留一个缺口，缺口右上方一枚圆点。标记本体见 [`docs/reference/oneday-mark.svg`](docs/reference/oneday-mark.svg)（该文件为蓝标透明底版，图标呈现为其反白版），成品位于 `App/Resources/Assets.xcassets/AppIcon.appiconset`。
-- **寓意**：环没有合拢，像一句没说完的「有天……」；缺口旁那一点，是落下的句号——就是这一天。图标与品牌故事同源。
-- 一日伴与 IP 熊是**角色资产**（头像、空态、贴纸、插画），**不作 App 图标**；此前「IP 熊当图标」的口径（2026-11-29）就此作废。
+App 图标默认使用「信息蓝」。15 款图标沿用同一只飞燕的轮廓与折面，配色对应 [15 个主题](Sources/OneDayCore/ChatTheme.swift)。陶朱和酒红两款分别取陶褐和梅紫，保留主题的底色。每款均有浅色和深色版本，主图标另有供 iOS 着色的 `tinted` 版本。
+
+[图标生成脚本](Scripts/generate-app-icons.swift)保留[信息蓝浅色母版](App/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png)，生成其他外观、预览图、关于页备用位图和透明 SVG。锁屏和灵动岛的实时活动使用同一套[飞燕轮廓](Sources/OneDayDesign/SwallowMark.swift)。需要重新导出时，在 macOS 的仓库根目录执行脚本开头给出的命令。
+
+打开「设置 → 外观 → App 图标」，左右滑动[预览区](Sources/OneDayApp/AppIconPickerView.swift)，或直接点选下方三排缩略图中的任意一款。点「使用此图标」才会更换主屏幕图标。更改聊天主题时保留当前图标。
+
+## 天天（Tiantian）
+
+天天是有天当前的官方角色，也是 App 唯一的内置助手头像。蓝白色的小燕子有一对深色眼睛、橙色小喙和折纸形的冠羽。首次见面和聊天中使用的形象、主题配色、眨眼、振翅与转身动效见[天天角色与头像规格](docs/brand/tiantian.md)。
 
 ## 一日伴（Day Companion）
 
-「一日伴」是 Hodie（有天）的主视觉角色（口语可称「大宝」）。本声明保护的是角色本身，不限于某一文件：造型、面部与表情、胸口日轮标记、程序化渲染外观、以及据此衍生的插画、位图、动画与简化剪影。
+「一日伴」是 Hodie（有天）的旧版视觉角色（口语可称「大宝」）。原有权利说明继续适用。
 
-| 要点 | 说明 |
-| --- | --- |
-| 正式名 | 一日伴（英文展示：Day Companion） |
-| 造型 | 暖米白毛毡 Q 版全身；墨色眼；胸口小日轮（每套服装必显） |
-| 变体规则 | **同一角色**换服饰/姿态（日常/工作/专注/出行/休息），不换物种 |
-| App 资产 | `YiribanDefault`、`YiribanSleep` 和 `YiribanFocus` |
-| 规格与角色表 | [`docs/brand/yiriban.md`](docs/brand/yiriban.md) · [`docs/brand/yiriban/`](docs/brand/yiriban/) |
+本声明保护的是角色本身，不限于某一文件：造型、面部与表情、胸口日轮标记、程序化渲染外观、以及据此衍生的插画、位图、动画与简化剪影。
+
+一日伴采用暖米白毛毡全身造型，眼睛为墨色，胸口有小日轮。日常、工作、专注、出行和休息造型沿用同一角色，每套服装均保留日轮。
 
 ## 其他品牌资产
 
-| What | Where |
+| 资产 | 位置 |
 | --- | --- |
-| 一日伴角色定义与导出规格 | [`docs/brand/yiriban.md`](docs/brand/yiriban.md) |
-| OneDay 几何标记 | [`docs/reference/oneday-mark.svg`](docs/reference/oneday-mark.svg) |
-| App Icon（现网） | [`App/Resources/Assets.xcassets/AppIcon.appiconset`](App/Resources/Assets.xcassets/AppIcon.appiconset) |
+| 天天角色与头像规格 | [`docs/brand/tiantian.md`](docs/brand/tiantian.md) |
+| 折纸飞燕矢量标记 | [`docs/reference/oneday-mark.svg`](docs/reference/oneday-mark.svg) |
+| App 主图标（信息蓝） | [`App/Resources/Assets.xcassets/AppIcon.appiconset`](App/Resources/Assets.xcassets/AppIcon.appiconset) |
 
-在本文件中，“brand assets” 指一日伴角色、上表资产、蓝色几何环标（App 图标），以及后续以一日伴为主角的空态图、加载图与通知贴纸。
+在本文件中，“brand assets” 指一日伴角色、上表资产、折纸飞燕（App 图标），以及后续以一日伴为主角的空态图、加载图与通知贴纸。
 
 ## 不是品牌资产
 

@@ -3,6 +3,8 @@ import SwiftUI
 /// 全 App 轻提示载荷（顶部悬浮胶囊，2.2s 自动消失）。
 /// 表单校验继续用 InlineError；网络/操作结果走本 Toast。
 public struct AppToast: Equatable, Sendable {
+    public static let standardDuration: TimeInterval = 2.2
+
     public var message: String
     public var tone: FloatingToastView.Tone
 
@@ -30,7 +32,7 @@ public struct AppToastOverlay: ViewModifier {
 
     public init(
         toast: Binding<AppToast?>,
-        duration: TimeInterval = 2.2
+        duration: TimeInterval = AppToast.standardDuration
     ) {
         self._toast = toast
         self.duration = duration
@@ -80,7 +82,7 @@ public struct AppToastMessageOverlay: ViewModifier {
     public init(
         message: Binding<String?>,
         tone: FloatingToastView.Tone = .info,
-        duration: TimeInterval = 2.2
+        duration: TimeInterval = AppToast.standardDuration
     ) {
         self._message = message
         self.tone = tone
@@ -108,7 +110,7 @@ public extension View {
     /// 顶部悬浮 Toast（推荐：成功/失败分语气）
     func appToast(
         _ toast: Binding<AppToast?>,
-        duration: TimeInterval = 2.2
+        duration: TimeInterval = AppToast.standardDuration
     ) -> some View {
         modifier(AppToastOverlay(toast: toast, duration: duration))
     }
@@ -117,7 +119,7 @@ public extension View {
     func appToast(
         _ message: Binding<String?>,
         tone: FloatingToastView.Tone = .info,
-        duration: TimeInterval = 2.2
+        duration: TimeInterval = AppToast.standardDuration
     ) -> some View {
         modifier(
             AppToastMessageOverlay(

@@ -50,7 +50,7 @@ final class AttachPanelZFixProbeUITests: XCTestCase {
         }
         lines.append("PANEL_ADDVIDEO exists=\(app.buttons["添加视频"].exists)")
         lines.append("PANEL_VIEWALL exists=\(app.buttons["查看全部"].exists)")
-        lines.append("PANEL_TITLE exists=\(app.staticTexts["照片"].exists)")
+        lines.append("PANEL_TITLE exists=\(app.staticTexts["资源库"].exists)")
         lines.append("AFTER_TABBAR exists=\(tabBar.exists) firstButtonHittable=\(tabBar.buttons.firstMatch.isHittable)")
         lines.append("TREE_HAS_ADDFILE=\(app.debugDescription.contains("添加文件"))")
         emit(lines + ["VERDICT=SHOT-DONE"])

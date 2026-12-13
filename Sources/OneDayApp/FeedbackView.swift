@@ -446,7 +446,7 @@ struct FeedbackView: View {
                     }
                 } label: {
                     Label(
-                        reportCopied ? "已复制报告" : "复制脱敏报告",
+                        L10n.string(reportCopied ? "已复制报告" : "复制脱敏报告"),
                         systemImage: reportCopied ? "checkmark" : "doc.on.doc"
                     )
                     .font(.footnote.weight(.semibold))
@@ -486,7 +486,7 @@ struct FeedbackView: View {
             Divider()
             VStack(spacing: 6) {
                 SettingsPrimaryCapsuleButton(
-                    title: isSubmitting ? "正在提交…" : "提交反馈",
+                    title: L10n.string(isSubmitting ? "正在提交…" : "提交反馈"),
                     symbol: isSubmitting ? nil : "paperplane.fill",
                     isLoading: isSubmitting,
                     isDisabled: !canSubmit
@@ -567,7 +567,7 @@ struct FeedbackView: View {
 
             Spacer(minLength: 24)
 
-            SettingsPrimaryCapsuleButton(title: "完成") {
+            SettingsPrimaryCapsuleButton(title: L10n.string("完成")) {
                 Haptics.light()
                 dismiss()
             }
@@ -585,11 +585,11 @@ struct FeedbackView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     SettingsInlineBanner(
                         symbol: "lock.shield.fill",
-                        message: "以下信息已经过自动脱敏处理，不含你的服务器网址、密码、API 密钥或任何聊天正文。",
+                        message: L10n.string("以下信息已经过自动脱敏处理，不含你的服务器网址、密码、API 密钥或任何聊天正文。"),
                         tone: .healthy
                     )
 
-                    Text(diagnosticsSnapshot?.formattedPlainText ?? "正在整理诊断信息…")
+                    Text(diagnosticsSnapshot?.formattedPlainText ?? L10n.string("正在整理诊断信息…"))
                         .font(.footnote.monospaced())
                         .foregroundStyle(DesignTokens.primaryText)
                         .textSelection(.enabled)
@@ -660,7 +660,7 @@ struct FeedbackView: View {
     // MARK: - 辅助方法
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text)
+        Text(L10n.string(text))
             .font(.footnote.weight(.semibold))
             .foregroundStyle(DesignTokens.secondaryText)
             .padding(.leading, 4)
@@ -717,7 +717,7 @@ struct FeedbackView: View {
             withAnimation(
                 MotionTokens.resolved(.snappy(duration: 0.24), reduceMotion: reduceMotion)
             ) {
-                unconfirmedNotice = "已提交，但网络异常，暂时没能确认服务器是否收到。已保存到「设置 → 帮助 → 最近提交记录」：联网后会自动确认，也可以一键重发——重复提交不会产生两张工单。"
+                unconfirmedNotice = L10n.string("已提交，但网络异常，暂时没能确认服务器是否收到。已保存到「设置 → 帮助 → 最近提交记录」：联网后会自动确认，也可以一键重发——重复提交不会产生两张工单。")
             }
         case .fallbackRequired(let reason):
             Haptics.warning()

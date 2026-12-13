@@ -144,8 +144,8 @@ struct SkillsView: View {
                 get: { confirmDeleteSkill != nil },
                 set: { if !$0 { confirmDeleteSkill = nil } }
             ),
-            title: confirmDeleteSkill.map { "删除技能「\($0.name)」？" } ?? "删除技能？",
-            message: "删除后 Hermes 将不再加载此技能，可随时在「可安装」中重新安装。",
+            title: confirmDeleteSkill.map { L10n.format("删除技能「%@」？", $0.name) } ?? L10n.string("删除技能？"),
+            message: L10n.string("删除后 Hermes 将不再加载此技能，可随时在「可安装」中重新安装。"),
             actionTitle: "删除",
             isDestructive: false
         ) {
@@ -213,9 +213,9 @@ struct SkillsView: View {
                 let selected = activeTab == tab
                 let label: String = {
                     if tab == .installed && !installedSkills.isEmpty {
-                        return "已安装 (\(installedSkills.count))"
+                        return L10n.format("%@ (%lld)", L10n.string(tab.rawValue), Int64(installedSkills.count))
                     }
-                    return tab.rawValue
+                    return L10n.string(tab.rawValue)
                 }()
                 Button {
                     Haptics.selection()
@@ -272,7 +272,7 @@ struct SkillsView: View {
         if isSearchingRemote && searchResults.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
-                Text("正在从 SkillHub 检索「\(trimmedQuery)」…")
+                Text(L10n.format("正在从 SkillHub 检索「%@」…", trimmedQuery))
                     .font(.subheadline)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
@@ -284,7 +284,7 @@ struct SkillsView: View {
                 Image(systemName: "magnifyingglass")
                     .font(DesignTokens.titleText.weight(.light))
                     .foregroundStyle(DesignTokens.tertiaryText)
-                Text("未找到与「\(trimmedQuery)」相关的技能")
+                Text(L10n.format("未找到与「%@」相关的技能", trimmedQuery))
                     .font(.body.weight(.medium))
                     .foregroundStyle(DesignTokens.primaryText)
                 Text("可尝试更简短的关键词，或直接点右上角 + 自定义技能。")
@@ -298,7 +298,7 @@ struct SkillsView: View {
             .background(DesignTokens.pageBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("SkillHub 搜索结果（\(searchResults.count)）")
+                Text(L10n.format("SkillHub 搜索结果（%lld）", Int64(searchResults.count)))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .padding(.horizontal, 4)
@@ -419,7 +419,7 @@ struct SkillsView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(category.name)
+                Text(L10n.string(category.name))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                 Spacer()
@@ -688,7 +688,7 @@ struct SkillsView: View {
                             )
                         }
                     } header: {
-                        Text("\(group.label)（\(group.items.count)）")
+                        Text(L10n.format("%@ (%lld)", L10n.string(group.label), Int64(group.items.count)))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DesignTokens.primaryText)
                             .textCase(nil)
@@ -724,10 +724,10 @@ struct SkillsView: View {
             }
             await loadInstalled()
             Haptics.success()
-            toast = .info(nextState ? "已启用「\(skill.name)」" : "已停用「\(skill.name)」")
+            toast = .info(L10n.format(nextState ? "已启用「%@」" : "已停用「%@」", skill.name))
         } catch {
             Haptics.error()
-            toast = .error((error as? HermesError)?.userMessage ?? "操作失败，请稍后重试")
+            toast = .error((error as? HermesError)?.userMessage ?? L10n.string("操作失败，请稍后重试"))
         }
     }
 
@@ -742,13 +742,13 @@ struct SkillsView: View {
             await loadInstalled()
             Haptics.success()
             if !installedSkills.contains(where: { $0.name.lowercased() == skill.name.lowercased() }) {
-                toast = .info("已删除技能「\(skill.name)」")
+                toast = .info(L10n.format("已删除技能「%@」", skill.name))
             } else {
-                toast = .info("已提交卸载「\(skill.name)」，稍后刷新同步")
+                toast = .info(L10n.format("已提交卸载「%@」，稍后刷新同步", skill.name))
             }
         } catch {
             Haptics.error()
-            toast = .error((error as? HermesError)?.userMessage ?? "删除技能失败，请稍后重试")
+            toast = .error((error as? HermesError)?.userMessage ?? L10n.string("删除技能失败，请稍后重试"))
         }
     }
 
@@ -817,7 +817,7 @@ struct SkillsView: View {
             }
             installedLoadError = nil
         } catch {
-            installedLoadError = (error as? HermesError)?.userMessage ?? "无法连接到 Hermes 技能接口，请下拉重试。"
+            installedLoadError = (error as? HermesError)?.userMessage ?? L10n.string("无法连接到 Hermes 技能接口，请下拉重试。")
         }
     }
 }
@@ -857,7 +857,7 @@ private struct SkillCategoryDetailView: View {
                     Image(systemName: "magnifyingglass")
                         .font(DesignTokens.calloutText)
                         .foregroundStyle(DesignTokens.tertiaryText)
-                    TextField("在「\(category.name)」中搜索", text: $query)
+                    TextField(L10n.format("在「%@」中搜索", L10n.string(category.name)), text: $query)
                         .font(.body)
                         .foregroundStyle(DesignTokens.primaryText)
                         .autocorrectionDisabled()
@@ -911,7 +911,7 @@ private struct SkillCategoryDetailView: View {
             .padding(.bottom, 32)
         }
         .background(DesignTokens.pageBackground.ignoresSafeArea())
-        .navigationTitle(category.name)
+        .navigationTitle(L10n.string(category.name))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             isLoading = true
@@ -1004,7 +1004,7 @@ private struct SkillInstallConsentSheet: View {
                         featureRow(
                             symbol: "sparkles",
                             title: "AI 自动从 SkillHub 安装",
-                            detail: "将开启一条专属旁聊，让 Hermes 按 SkillHub 官方安装协议自动下载并安装「\(skill.name)」。"
+                            detail: L10n.format("将开启一条专属旁聊，让 Hermes 按 SkillHub 官方安装协议自动下载并安装「%@」。", skill.name)
                         )
                         featureRow(
                             symbol: "checkmark.shield",
@@ -1021,7 +1021,7 @@ private struct SkillInstallConsentSheet: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         Divider()
-                        Text("来源：SkillHub（\(skill.detailPageURL)）")
+                        Text(L10n.format("来源：SkillHub（%@）", skill.detailPageURL))
                             .font(.caption)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -1081,10 +1081,10 @@ private struct SkillInstallConsentSheet: View {
                 .frame(width: 24, height: 24)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+                Text(L10n.string(title))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
-                Text(detail)
+                Text(L10n.string(detail))
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1245,7 +1245,7 @@ struct SkillDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .confirmAlert(
             isPresented: $showDeleteConfirm,
-            title: "删除技能「\(skill.name)」？",
+            title: L10n.format("删除技能「%@」？", skill.name),
             message: "删除后 Hermes 将不再加载此技能，可随时重新安装。",
             actionTitle: "删除",
             isDestructive: false
@@ -1346,7 +1346,7 @@ struct SkillDetailView: View {
             content = loaded.content
             errorMessage = nil
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "内容没读出来，可能是网络或服务暂时没响应"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("内容没读出来，可能是网络或服务暂时没响应")
         }
     }
 
@@ -1361,9 +1361,9 @@ struct SkillDetailView: View {
             }
             content = draft
             isEditing = false
-            notice = "内容已保存。"
+            notice = L10n.string("内容已保存。")
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "保存失败，请稍后再试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("保存失败，请稍后再试。")
         }
     }
 
@@ -1376,7 +1376,7 @@ struct SkillDetailView: View {
             }
         } catch {
             isEnabled = !newValue
-            notice = (error as? HermesError)?.userMessage ?? "开关失败，请稍后再试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("开关失败，请稍后再试。")
         }
     }
 
@@ -1389,7 +1389,7 @@ struct SkillDetailView: View {
             }
         } catch {
             isLocked = !newValue
-            notice = (error as? HermesError)?.userMessage ?? "锁定操作失败，请稍后再试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("锁定操作失败，请稍后再试。")
         }
     }
 
@@ -1405,7 +1405,7 @@ struct SkillDetailView: View {
             dismiss()
         } catch {
             Haptics.error()
-            notice = (error as? HermesError)?.userMessage ?? "删除失败，请稍后再试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("删除失败，请稍后再试。")
         }
     }
 }

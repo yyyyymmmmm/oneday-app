@@ -1,19 +1,7 @@
 import Foundation
 import os
 
-/// 语音输入纯逻辑层（0.36.6，DESIGN-V4 §71；规格
-/// voice-input-spec-20261110.md §3）：状态机守卫、转写
-/// 会话合并、电平平滑/波形、计时与静音判定全在此处
-/// 纯函数化，App 层（DictationController）只做引擎与
-/// 系统 API 的接线。红线：只走端上识别，录音不出手机；
-/// 本文件不碰任何音频/网络 API。
-/// §299 瘦身（横扫 A-07）：起步时序钟（DictationStart-
-/// Timing）与预热状态机（DictationPreheatPolicy）已整
-/// 组退役——均为已撤销的「实时出字」目标的诊断/绕冷
-/// 启动机器，使命结案；预热在控制器收成总闸 Bool＋
-/// 单飞任务（见 DictationController §299 注）。本文件
-/// 余下政策（相位/故障/权限门/落稿/录音条）是行为与
-/// 崩溃防护面，不在瘦身范围。
+/// 听写的状态、音频量测和结果处理。录音与权限请求由 App 层控制器执行。
 
 /// 五相位＋失败相（规格 §3.5：待机/请求权限/准备中/
 /// 录音中/收尾/失败；请求权限在本实现里由预备页承担
@@ -421,18 +409,7 @@ public enum MicPermissionGate {
     }
 }
 
-/// 听写 tap 喂入盒（0.36.11，DESIGN-V4 §76）：实时
-/// 音频线程侧喂入的纯逻辑核——nonisolated 终类、内部
-/// 以 OSAllocatedUnfairLock 护状态，设计前提就是
-/// 「从任意队列被调用」：tap 回调在 RealtimeMessenger
-/// 实时线程投递，本盒若属任何 actor、或方法带隔离，
-/// 回调入口的隔离断言即真机闪退的那一类（.ips 实锤：
-/// _swift_task_checkIsolatedSwift →
-/// dispatch_assert_queue_fail → EXC_BREAKPOINT，
-/// 证据 voice-crash-ips-20261110-2117.ips）。App 侧
-/// DictationAudioPipe 只做 AVFoundation 转码、把样本
-/// 喂进来；电平由主线程 10Hz 轮询 latestRMS 取走，
-/// 控制器状态从不经 tap 线程回写。
+/// 音频回调可能在任意队列运行，状态由锁保护。不要在实时回调中直接访问主线程隔离的界面对象。
 public final class DictationAudioFeedBox: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(
         initialState: (rms: 0.0, buffers: 0))

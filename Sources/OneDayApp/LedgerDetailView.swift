@@ -1243,15 +1243,6 @@ struct LedgerDetailView: View {
         }
     }
 
-    private var statusTint: Color {
-        switch current.status {
-        case .completed: return DesignTokens.successText
-        case .failed: return DesignTokens.danger
-        case .running, .queued, .blockedApproval: return DesignTokens.accent
-        case .cancelled, .stale, .other: return DesignTokens.pageHint
-        }
-    }
-
     private func museStepIcon(phase: LedgerStepPhase) -> some View {
         stepIcon(phase)
     }

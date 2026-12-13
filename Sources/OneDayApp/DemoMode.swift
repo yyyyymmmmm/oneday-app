@@ -1,19 +1,7 @@
 import Foundation
 import SwiftData
 
-/// 演示模式：只由启动参数触发，正常启动零影响。
-/// - `-odDemoMode`：直接进已连接状态，五页全用本地静态样本驱动，
-///   不连任何服务器、不读写 Keychain、不落真实数据（内存库）。
-/// - `-odDemoConnect`：停在连接页，字段预填展示值（账号 admin，
-///   密码与密钥为占位假串，SecureField 里只显示圆点）。点「测试
-///   并连接」会走 DemoHermesClient 的假探活成功进主界面，全程
-///   不碰网络与钥匙串。
-/// 注：本模式原为已停用的 CI 截图验收环服务；截图环与自检
-/// 脚手架已按用户令根除（DESIGN-V4 §13），本枚举与种子数据
-/// 保留——它们只在显式启动参数下激活、生产路径恒为 .off，
-/// 留作本地人工演示/调试入口，不属于交付验收路径。
-/// 【C-13 冻结】演示入口面到此为止：不新增启动参数与
-/// 演示触发路径（overcomplexity-audit-20261114 C-13）。
+/// 启动参数 -odDemoMode 直接进入本地演示，-odDemoConnect 从演示连接页开始。正常连接路径使用 off。
 enum DemoMode: Equatable {
     case off
     case connected

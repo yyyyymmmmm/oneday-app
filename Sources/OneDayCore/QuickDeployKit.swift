@@ -273,7 +273,7 @@ public struct QuickDeployKitPackage: Sendable {
     }
 
     public var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: Int64(archiveData.count), countStyle: .file)
+        L10n.fileSize(Int64(archiveData.count))
     }
 
     public static func parse(archiveData: Data, sourceName: String) throws -> QuickDeployKitPackage {

@@ -1,112 +1,68 @@
-# Deploy
+# Deploy Hodie
 
-End-to-end path: **Hermes server → Hodie iOS client → optional Chinese Quick Deploy kit**.
-
-Hodie does not host your agent. You (or your ops) deploy Hermes; the app talks to that host only.
+Start with a Hermes Dashboard that supports [session negotiation](spec/01-ws-connection-handshake.md). Sign in and test chat before adding the optional Hodie plugin, skills or schedules.
 
 ## 1. Deploy Hermes
 
-Official upstream: [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). Follow their install / Docker guide for your environment.
+Use [upstream Hermes](https://github.com/NousResearch/hermes-agent) or the [sample Compose setup](../backend/README.md). The sample starts a Dashboard and a gateway with a read-only mount of this checkout's plugin. Its ports listen on the host's loopback interface. Provide the HTTPS endpoint separately.
 
-### Dashboard and WebSocket access
+Route `/auth/` and `/api/` to the same Dashboard. Forward cookies, WebSocket upgrades and `Sec-WebSocket-Protocol` on `/api/ws`. Omit credentials, cookies and ticket values from logs.
 
-Use the HTTPS address of your Hermes Dashboard. Route `/auth/` and `/api/` to the same Dashboard instance. Forward cookies, the WebSocket upgrade and the `Sec-WebSocket-Protocol` header on `/api/ws`. Keep ticket values and credentials out of logs. The [sample Compose setup](../backend/compose.yaml) binds the Dashboard and gateway services to loopback on the host.
+| Check | Expected result |
+| --- | --- |
+| Dashboard | The same account works in a browser and in the app. |
+| Ticket | The authenticated client obtains a new ticket via `POST /api/auth/ws-ticket` on each connection. |
+| WebSocket | `gateway.ready` advertises both `session_authority` and `resumed_handshake`. |
+| Session | `client.hello` returns a valid `capabilities_result`. |
+| Conversation | A sent message and its reply remain in the same conversation after reopening it. |
 
-| Step | How to verify |
-|---|---|
-| Dashboard | Sign in with the same account in a browser. |
-| Ticket | The app calls `POST /api/auth/ws-ticket` in the authenticated session. |
-| WebSocket | The server sends `gateway.ready` with `session_authority` and `resumed_handshake` enabled. |
-| Ready | The client receives `capabilities_result` in the response to `client.hello`. |
-| Conversation | Send a short message and reopen the same chat to verify the reply. |
-
-The Dashboard handles chat, history and authentication. Optional standalone integrations such as toolsets may use separate services. Keep their credentials separate from Dashboard login. See the [interface map](API-SURFACE.md).
-
-### Compatibility
-
-App / Hermes / plugin gates and capability flags: [version-compatibility-contract.md](version-compatibility-contract.md). Prefer capability negotiation over hard version pins.
-
-### Install the Hodie plugin
-
-Connect the app to stock Hermes first. Open **设置 → 部署中心**. The optional Hodie plugin adds the feed, ideas, file delivery, app memory and device operations. Basic chat works independently. Keep the plugin ID `oneday` and the server API prefix `/api/plugins/oneday` unchanged.
+See the [interface map](API-SURFACE.md) and [compatibility rules](version-compatibility-contract.md).
 
 ## 2. Build the iOS app
 
-### Requirements
-
-- macOS with **Xcode 26**
-- [Tuist](https://tuist.dev)
-- iOS **26+** simulator or device
-
-### Generate and run
+Use macOS with Xcode 26, [Tuist](https://tuist.dev) and an iOS 26 or later simulator or device. From the repository root, run
 
 ```sh
-cd oneday
 tuist install
-tuist generate
-# open OneDay.xcworkspace (or the generated xcodeproj)
-# scheme: OneDayApp
+tuist generate --no-open
+open OneDay.xcworkspace
 ```
 
-The workspace includes `OneDayCoreTests`, `OneDayAppTests` and `OneDayUITests`.
+Select the `OneDayApp` scheme. For Personal Team signing leave `ONEDAY_APNS_ENTITLEMENTS` and `ONEDAY_APNS_ENVIRONMENT` unset. Verify foreground recovery. For remote notifications see [push setup](../backend/PUSH.md).
 
-### Personal Team builds
+The [iOS workflow](../.github/workflows/ios-native.yml) specifies the CI toolchain. A manual run publishes the `oneday-unsigned-ipa` artifact. Sign it before device installation. For distribution keep the signed IPA, matching Git commit or tag and dSYM together. See [maintenance](MAINTENANCE.md) and [rollback](release-rollback-runbook.md).
 
-Select your Personal Team for development signing in Xcode. Leave `ONEDAY_APNS_ENTITLEMENTS` and `ONEDAY_APNS_ENVIRONMENT` unset. Chat and foreground recovery use the Dashboard connection. This build does not provide APNs remote delivery. See [push setup](../backend/PUSH.md) for builds with the push entitlement.
-
-### Release builds
-
-For an unsigned IPA, run the [iOS build workflow](../.github/workflows/ios-native.yml) manually and download the `oneday-unsigned-ipa` artifact. Installing an unsigned build on a device requires signing.
-
-For a signed distribution archive:
-
-1. Archive with your distribution signing team.
-2. Keep the **IPA + git tag/commit + dSYM** triad for every store / TestFlight build.
-3. Rollback procedure: [release-rollback-runbook.md](release-rollback-runbook.md).
-
-CI reference in-repo: `.github/workflows/` and `codemagic.yaml` (native build check).
-
-### First connect after install
-
-1. Enter the Dashboard URL and credentials.
-2. Tap **验证并连接**. To explore the demo, choose **先体验一下（无需服务器）**.
-
-Details: [getting-started.md](getting-started.md).
+Enter the Dashboard URL and credentials in the app. See [getting started](getting-started.md) for connection and demo options.
 
 ## 3. Deployment Center
 
-Use the [Hodie kit](../Distribution/Hodie/) or import the ZIP from a trusted source. The app retrieves the [release manifest](https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json) and the named ZIP in the same directory over HTTPS. It checks the byte count, SHA-256, versions and inventory before use. A checksum verifies integrity. Trust in the source depends on repository access controls and HTTPS.
+Open **设置 → 部署中心** on the intended server and profile. The plugin ID is `oneday` and its API prefix is `/api/plugins/oneday`. The plugin adds features including the feed, ideas, file delivery and device tools.
 
-1. Check the current Hermes profile, plugin version and installed items. Choose the plugin, skills and templates individually. The public domain is optional. All schedules start unchecked.
-2. Review changes to existing settings and templates. The app preserves existing workspace memory and inbox files. It does not initialize the Hermes native memory store.
-3. For plugin installation or restricted skills directories, copy the command shown in the app into the system shell on the server. Check the selected home and package first. Restart Hermes after installing the plugin, then check the status again. A file upload alone leaves the step pending.
-4. For a manual installation, extract the verified ZIP into an empty directory, set `HERMES_HOME` to the running profile and use `bash install-to-hermes.sh --plugin-only`, `--skills-only` or `--skills-only --with-plugin`. Review the [installer guide](../hermes-native-skills-cn/README.md) before choosing the full setup.
+### Which package is in use?
 
-Build the ZIP and JSON together using `python3 Scripts/verify-kit-zip.py --build`. Run the same command without `--build` to compare the archive with the source. Commit both files in a single change. Do not ship server keys or local environment files.
+| Source | What it controls |
+| --- | --- |
+| [Kit sources](../hermes-native-skills-cn/) and [plugin sources](../plugin/oneday/) | Files used to build a release. Local edits affect the next build and any services mounting those files. |
+| [Local release manifest](../Distribution/Hodie/hodie-kit.json) | Names the matching ZIP in the same directory and records its version, size, SHA-256, plugin revision, skill counts and schedule count. Other ZIP files in the directory are separate releases. |
+| [iOS target](../Project.swift) | Packages resources from `App/Resources`. The current target ships no deployment ZIP. Building the app does not publish a kit. |
+| [Online manifest](https://raw.githubusercontent.com/yyyyymmmmm/oneday-app/main/Distribution/Hodie/hodie-kit.json) | Determines the default download. If the official manifest is older than the app's minimum, the client requests the pinned release manifest. Both paths require network access. |
+| Imported ZIP | The client parses the selected file locally. Check its source and digest independently before installing it. |
 
-## 4. Post-deploy verification
+The [downloader](../Sources/OneDayApp/QuickDeployView.swift) verifies the online archive against its manifest, including byte count, SHA-256, versions, plugin identity and inventory. Check the version and digest shown in Deployment Center when investigating discrepancies. The app's [plugin version and upgrade rules](../Sources/OneDayApp/OneDayPluginSetup.swift) can differ from the newest release in a working copy.
 
-| Check | Pass looks like |
-| :--- | :--- |
-| Dashboard | Login, ticket and WebSocket handshake succeed |
-| App connect | Lands in chat without auth loop |
-| Streaming | Text and tool progress stay in their own chat, including after switching conversations |
-| Approvals | Dangerous tools show approve / deny |
-| Files | Workspace listing loads |
-| Kit (if used) | Skills visible; optional cron jobs listed under 定时 |
-| Busy send | Corrections precede the remaining answer. Queued sends start a separate turn. |
-| OneDay plugin | `GET /api/plugins/oneday/context` returns features (404 = not installed/enabled) |
+### Install and verify
 
-## 5. Incident rollback (short)
+1. Review the current profile, installed plugin and proposed changes. Select the categories to install. A public domain is optional and schedules start unchecked. Check existing templates and settings before accepting replacements.
+2. For a fresh official plugin installation, the app asks Dashboard to install and enable the pinned Git revision. The server needs access to the source repository. An existing installation can be upgraded in the app only when its version, origin, pinned metadata and installed files match the supported upgrade path. For the Compose setup, update the read-only mount on the host.
+3. For a local package or a restricted skills directory, the app may stage the ZIP and show a command. Review its path and the running profile's `HERMES_HOME` before running it in a server shell. For a manual plugin-only install, extract the verified ZIP into an empty directory and preview the change with `bash install-to-hermes.sh --plugin-only --dry-run`. See the [installer guide](../hermes-native-skills-cn/README.md) for other modes.
+4. If a service needs a restart, wait for active conversations to finish. Refresh the plugin list and check `GET /api/plugins/oneday/status` and `GET /api/plugins/oneday/context`. Verify the tools in the active chat, the selected skills and any requested schedules. An uploaded ZIP alone only confirms file transfer.
 
-1. **Chat** — check Dashboard authentication, the WebSocket handshake and the affected session's receipts. Preserve pending sends.
-2. **App** — test the previous signed build with a copy of the current data before rolling back.
-3. **Server** — restore the previous image, matching plugin version and compatible data backup.
+### Verify or publish a release
 
-See the [rollback runbook](release-rollback-runbook.md).
+From the repository root run `python3 -B Scripts/verify-kit-zip.py` to compare the local manifest and ZIP with the source. For an intentional release, first commit the matching plugin source and align the version references checked by the [verifier](../Scripts/verify-kit-zip.py). Then use `python3 -B Scripts/verify-kit-zip.py --build` to regenerate the ZIP and manifest together. Verify again, review the files and publish both in the same change. Confirm the online manifest and digest before announcing availability.
 
-## Related
+## 4. Final checks
 
-- [docs index](README.md)
-- [Privacy](PRIVACY-POLICY.md) · [User agreement](USER-AGREEMENT.md)
-- [Brand / 一日伴](../BRAND.md)
+Follow the [backend checklist](../backend/TASKS.md) and [device checklist](lifecycle-acceptance-checklist.md). Check switching between conversations during streaming, approvals, file access and recovery of unconfirmed messages. If a check fails, keep pending sends and consult the [rollback runbook](release-rollback-runbook.md).
+
+[Documentation](README.md) · [Privacy](PRIVACY-POLICY.md) · [User agreement](USER-AGREEMENT.md) · [Brand](../BRAND.md)

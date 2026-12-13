@@ -55,7 +55,7 @@ final class AppState {
     var authExpiredNotice: String?
     /// 对话网关鉴权异常常驻提示（控制面通、但对话面 401 且自动换票失败时置位，
     /// 由 ChatView 顶部常驻修复条呈现，绝不 5 秒自消掩盖故障）
-    var gatewayAuthIssueMessage: String?
+    private(set) var gatewayAuthIssue: PasswordAuthority.IssueKind?
     /// 当前 Bearer 凭据的内存镜像。聊天由 Dashboard 会话签发 WebSocket 票据。
     private(set) var sessionAPIKey: String?
     /// 会话期面板密码（与 sessionAPIKey 同口径，供静默换票；不进日志）
@@ -254,6 +254,21 @@ final class AppState {
     /// 旧全局模型与历史会话的模型字段不能作为当前会话的选择。
     var sessionModelChoices: [String: ChatModelChoice] = [:]
 
+    // 最近选择只记服务商和模型的组合 ID。可用性和默认标记以当前账号的目录为准。
+    private var recentChatModelIDs: [String] = []
+    private static let recentModelLimit = 3
+
+    func recentChatModels(excluding current: ChatModelChoice) -> [ChatModelChoice] {
+        guard !recentChatModelIDs.isEmpty else { return [] }
+        let choices = pickerModelGroups.flatMap(\.choices)
+        let matches = recentChatModelIDs.compactMap { id -> ChatModelChoice? in
+            guard id != current.id else { return nil }
+            let routes = choices.filter { $0.id == id }
+            return routes.count == 1 ? routes.first : nil
+        }
+        return Array(matches.prefix(Self.recentModelLimit))
+    }
+
     /// 优先使用服务端会话 ID。未绑定的草稿用线程 ID，旧 main 键不参与发送。
     static func sessionModelKey(
         serverSessionID: String?, threadID: UUID?
@@ -286,24 +301,30 @@ final class AppState {
         return SessionModelAccount.effectiveStored(stored: stored, serverReportedModel: reported)
     }
 
-    /// 选择失效时仍显示原选项，方便用户改选。没有默认时不以目录首项冒充。
-    /// 仅用于界面；请求只能经 chatOverride 取得服务商和模型。
+    /// 显式选择失效时仍显示原选项，方便用户改选。已绑定会话可能保留旧档案的
+    /// 模型，只有未绑定的草稿才预览档案默认。显示值不参与请求路由。
     func sessionModelChoice(
         serverSessionID: String?, threadID: UUID?
     ) -> ChatModelChoice {
         if let stored = effectiveStoredChoice(serverSessionID: serverSessionID, threadID: threadID) {
             return confirmedRoute(for: stored) ?? stored
         }
+        if let serverSessionID, !serverSessionID.isEmpty {
+            if let model = gatewaySync.sessionDefaultModel(storedSessionID: serverSessionID) {
+                return ChatModelChoice(model: model, providerField: nil, isDefault: true)
+            }
+            return ChatModelChoice(model: L10n.string("会话默认"), providerField: nil)
+        }
         let defaults = chatModelGroups.flatMap(\.choices).filter(\.isDefault)
         if defaults.count == 1, let current = defaults.first { return current }
         let model = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !model.isEmpty, model != ModelDisplayNames.gatewayAlias else {
-            return ChatModelChoice(model: L10n.string("跟随服务器"), providerField: nil)
+            return ChatModelChoice(model: L10n.string("会话默认"), providerField: nil)
         }
         return ChatModelChoice(model: model, providerField: nil, isDefault: true)
     }
 
-    /// 未选择时由服务端使用当前档案默认值。仅在同一目录确认的路由才可覆盖。
+    /// 未选择时由服务端按当前会话的配置执行。仅在同一目录确认的路由才可覆盖。
     func chatOverride(serverSessionID: String?, threadID: UUID?) -> ChatModelChoice? {
         guard let stored = effectiveStoredChoice(serverSessionID: serverSessionID, threadID: threadID)
         else { return nil }
@@ -367,6 +388,22 @@ final class AppState {
         )
         sessionModelChoices[key] = choice
         persistSessionModelChoices()
+        // 草稿绑定、迁账和清除本地选择均不算一次手动选择。
+        guard choice.providerField?.isEmpty == false, !choice.model.isEmpty else { return }
+        recentChatModelIDs.removeAll { $0 == choice.id }
+        recentChatModelIDs.insert(choice.id, at: 0)
+        // 首项可能就是置顶的当前模型，多留一个候选供补位。
+        recentChatModelIDs = Array(recentChatModelIDs.prefix(Self.recentModelLimit + 1))
+        if let accountDefaults {
+            AppPreferences.saveRecentChatModelIDs(recentChatModelIDs, defaults: accountDefaults)
+        }
+    }
+
+    /// 只清除这个会话在本机的覆盖项，服务器上的会话和档案配置不变。
+    func clearSessionModelChoice(serverSessionID: String?, threadID: UUID?) {
+        let key = Self.sessionModelKey(serverSessionID: serverSessionID, threadID: threadID)
+        sessionModelChoices.removeValue(forKey: key)
+        persistSessionModelChoices()
     }
 
     /// 主线改绑时只复制带明确服务商的选择。保留源会话的选择，不覆盖目标会话。
@@ -394,6 +431,7 @@ final class AppState {
 
     private func loadSessionModelChoices() {
         sessionModelChoices = accountDefaults.map { AppPreferences.loadSessionModelChoices(defaults: $0) } ?? [:]
+        recentChatModelIDs = accountDefaults.map { AppPreferences.recentChatModelIDs(defaults: $0) } ?? []
     }
 
     /// 乐观删除协调器（§232）：本地先删/后台删/失
@@ -454,14 +492,17 @@ final class AppState {
         // publish 即递增 epoch，ChatView 踢泵续发
         // 停泊条目，不等任何固定钟。
         gatewaySync.onReady = { [weak self] in
-            self?.gatewayAuthIssueMessage = nil
+            self?.gatewayAuthIssue = nil
             self?.gatewayReadyEpoch += 1
             self?.resumePendingPromptSessions()
         }
+        gatewaySync.onDiscardTicket = { [weak self] in
+            self?.gatewayTicketTask?.cancel()
+            self?.gatewayTicketTask = nil
+        }
         gatewaySync.start(
             config: config,
-            accountID: config.localAccountID(
-                gatewayKey: apiKey ?? "")
+            accountID: chatAccountID ?? config.localAccountID(gatewayKey: apiKey ?? "")
         ) { [weak self] in
             guard let self else { throw HermesError.sessionExpired }
             return try await self.mintGatewayTicketSingleFlight()
@@ -476,7 +517,7 @@ final class AppState {
         let generation = accountGeneration
         if let existing = gatewayTicketTask {
             let ticket = try await existing.value
-            guard generation == accountGeneration else { throw CancellationError() }
+            guard !existing.isCancelled, !Task.isCancelled, generation == accountGeneration else { throw CancellationError() }
             return ticket
         }
         let task = Task<String, Error> { @MainActor in
@@ -488,7 +529,7 @@ final class AppState {
                     try await client.issueWebSocketTicket(config: cfg)
                 }
             } catch {
-                if generation == self.accountGeneration {
+                if generation == self.accountGeneration, !Task.isCancelled {
                     self.noteDashboardAuthFailureIfNeeded(error)
                 }
                 throw error
@@ -496,12 +537,12 @@ final class AppState {
         }
         gatewayTicketTask = task
         defer {
-            if accountGeneration == generation {
+            if accountGeneration == generation, gatewayTicketTask == task {
                 gatewayTicketTask = nil
             }
         }
         let ticket = try await task.value
-        guard generation == accountGeneration else { throw CancellationError() }
+        guard !task.isCancelled, !Task.isCancelled, generation == accountGeneration else { throw CancellationError() }
         return ticket
     }
 
@@ -1336,33 +1377,25 @@ final class AppState {
         // Keychain 读不到 ≠ 没存过（抄 HQ unavailable
         // 档）：不进登录页，回前台重读；登录页呈现
         // 必须等凭据结论，不许先闪登录再 refresh。
-        let base: String
-        switch KeychainStore.readResult(
-            account: CredentialKey.baseURL) {
-        case .found(let value):
-            base = value
-        case .notFound:
-            phase = .needsConnection
-            return
-        case .unavailable:
+        guard let stored = KeychainStore.restoreSnapshot(read: KeychainStore.readResult(account:)) else {
             phase = .keychainUnavailable
             return
         }
-        guard var config = ServerConfig(rawInput: base) else {
+        guard let base = stored[CredentialKey.baseURL], var config = ServerConfig(rawInput: base) else {
             phase = .needsConnection
             return
         }
-        let storedKey = KeychainStore.read(account: CredentialKey.apiKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let storedPassword = KeychainStore.read(account: CredentialKey.password)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let storedSession = KeychainStore.readPasswordSession()
+        func value(_ key: String) -> String {
+            stored[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let storedKey = value(CredentialKey.apiKey)
+        let storedPassword = value(CredentialKey.password)
+        let storedSession = KeychainStore.decodePasswordSession(stored[CredentialKey.passwordSession])
         guard !storedPassword.isEmpty || storedSession != nil else {
             phase = .needsConnection
             return
         }
-        let storedUsername = KeychainStore.read(account: CredentialKey.username)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let storedUsername = value(CredentialKey.username)
         config.username = storedUsername.isEmpty ? nil : storedUsername
         self.config = config
         if !storedKey.isEmpty { sessionAPIKey = storedKey }
@@ -1508,6 +1541,13 @@ final class AppState {
         guard !(client is HermesClient) else { throw HermesError.sessionExpired }
         try await client.login(config: config, username: config.username ?? "", password: password)
         try await connectDirect(config: config, apiKey: apiKey)
+        // The account-switch fixture uses unique .invalid hosts. Exercise the
+        // real scoped stores without changing the last signed-in dashboard.
+        if HostedAppTests.active, config.host.hasSuffix(".invalid") {
+            let previous = chatAccountID
+            activateChatAccount(config, key: apiKey)
+            if previous != chatAccountID { purgePreviousServerState() }
+        }
         sessionPassword = password
     }
 
@@ -1559,7 +1599,14 @@ final class AppState {
                 // 兼容仅返回会话 Cookie 的 Dashboard，必须由同一服务确认已登录。
                 try await client.validateDashboardSession(config: config)
             }
-            let options = try? await client.modelOptions(config: config)
+            let catalog = try? await client.modelOptionsRaw(config: config)
+            let options = catalog.map { ModelCatalog.extractModelIDs(from: $0) }
+            let hasDefaultModel = catalog.flatMap { value -> Bool? in
+                guard case .object(let fields) = value,
+                      fields["model"] != nil || fields["providers"] != nil else { return nil }
+                let assignment = MainModelAssignment.parse(optionsRoot: value, providerNames: [])
+                return assignment.model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
             var connectedConfig = config
             connectedConfig.username = username
             prepareForConnectedServer(
@@ -1596,7 +1643,7 @@ final class AppState {
                 host: connectedConfig.host,
                 hermesVersion: health.version,
                 modelCount: options?.count,
-                latencyMs: latencyMs
+                latencyMs: latencyMs, hasDefaultModel: hasDefaultModel
             )
         } catch {
             throw OnboardingFailure.classify(step: step, error: error)
@@ -1693,6 +1740,7 @@ final class AppState {
         gatewayTicketTask = nil
         gatewaySync.stop()
         gatewayReadyEpoch = 0
+        gatewayAuthIssue = nil
         refreshFailureCount = 0
         refreshRestUntil = nil
         pendingSnapshotSessionIDs.removeAll()
@@ -1794,17 +1842,11 @@ final class AppState {
         // 后台并发 401 不得清空刚写入的密码/密钥
         // （否则「图二验证成功 → 点测试又变图一缺钥」）
         if let grace = credentialsGraceUntil, Date() < grace {
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .adminTransient
-            )
+            gatewayAuthIssue = .adminTransient
             return
         }
         if let key = sessionAPIKey, !key.isEmpty {
-            gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-                hasSavedPassword: hasSavedPassword,
-                kind: .adminTransient
-            )
+            gatewayAuthIssue = .adminTransient
             return
         }
         if let currentConfig = config {
@@ -1930,7 +1972,7 @@ final class AppState {
     /// 凭据恢复广播单点：清网关常驻修复条、清所有因 authRejected 钉死的发件箱记录、
     /// 并递增恢复代次通知 ChatView 立即自动排空之前卡住的待发消息。
     func noteCredentialsRecovered() {
-        gatewayAuthIssueMessage = nil
+        gatewayAuthIssue = nil
         turnState.clearAuthRejectedRecords()
         credentialsRecoveredEpoch += 1
     }
@@ -1966,7 +2008,7 @@ final class AppState {
                     let next = try await self.client.refreshPasswordSession(config: config, tokens: session)
                     guard self.accountGeneration == generation, self.config == config else { return nil }
                     self.adoptPasswordSession(next, deleteStoredAPIKey: true)
-                    self.gatewayAuthIssueMessage = nil
+                    self.gatewayAuthIssue = nil
                     self.refreshFailureCount = 0
                     self.refreshRestUntil = nil
                     return next.accessToken
@@ -1984,7 +2026,7 @@ final class AppState {
                         return nil
                     }
                     self.adoptPasswordSession(tokens, deleteStoredAPIKey: true)
-                    self.gatewayAuthIssueMessage = nil
+                    self.gatewayAuthIssue = nil
                     self.refreshFailureCount = 0
                     self.refreshRestUntil = nil
                     return tokens.accessToken
@@ -2033,9 +2075,7 @@ final class AppState {
         case .sessionExpired, .loginRejected: break
         default: guard error.isHTTPUnauthorized else { return }
         }
-        gatewayAuthIssueMessage = PasswordAuthority.userFacingIssue(
-            hasSavedPassword: hasSavedPassword, kind: .adminSessionExpired
-        )
+        gatewayAuthIssue = .adminSessionExpired
     }
 
     func validateDashboardSession() async throws {
@@ -2059,7 +2099,7 @@ final class AppState {
         if isDemo { return true }
         guard phase == .connected, config != nil else { return false }
         if gatewaySync.isConnected && gatewaySync.isReady {
-            gatewayAuthIssueMessage = nil
+            gatewayAuthIssue = nil
             return true
         }
         if force {
@@ -2073,7 +2113,7 @@ final class AppState {
             noteCredentialsRecovered()
         }
         startGatewaySyncIfNeeded()
-        return gatewayAuthIssueMessage == nil && !gatewaySync.sendUnsupported
+        return gatewayAuthIssue == nil && !gatewaySync.sendUnsupported
     }
 
     /// §368 载入时刻＋配置键（CronStore 的 hasLoaded/
@@ -2124,7 +2164,7 @@ final class AppState {
         defaultModel = "deepseek-chat"
         availableModels = ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro"]
         gatewayAliases = ["hermes-agent"]
-        gatewayAuthIssueMessage = nil
+        gatewayAuthIssue = nil
         authExpiredNotice = nil
         phase = .connected
     }
@@ -2265,8 +2305,12 @@ extension AppState {
     ) async {
         guard phase == .connected else { return }
         ChatDiagTrace.record("LifecycleCoordinator pass trigger=\(trigger)")
-        // 会话验证收进票据步（401→refresh→重试），
-        // 编排不再串行等 bootstrap 探钥链（整删）
+        // Let the ticket and hello go first after a long suspension. Secondary
+        // refreshes must not compete with the first send on a newly opened connection.
+        if trigger == "sceneActive", gatewaySync.resumingAfterPause {
+            _ = await gatewaySync.waitReady(seconds: 5)
+            guard generation == accountGeneration, !Task.isCancelled, phase == .connected else { return }
+        }
         renewSessionAlongsideIfNeeded()
         guard generation == accountGeneration, !Task.isCancelled else { return }
         await refreshIdentitySurfaces()

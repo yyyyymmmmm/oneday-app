@@ -87,7 +87,7 @@ struct BoxFilesView: View {
     private var readyContent: some View {
         if let listing {
             let crumbs = FileBrowserLogic.relativeBreadcrumbs(
-                rootName: "电脑工作区", path: currentPath
+                rootName: L10n.string("电脑工作区"), path: currentPath
             )
             FileBreadcrumbBar(crumbs: crumbs) { path in
                 currentPath = path
@@ -179,7 +179,7 @@ struct BoxFilesView: View {
                 token: token, requestedPath: requestedPath,
                 currentPath: currentPath
             ) else { return }
-            phase = .failed("电脑里的文件没读出来，可能是网络或服务暂时没响应")
+            phase = .failed(L10n.string("电脑里的文件没读出来，可能是网络或服务暂时没响应"))
         }
     }
 }
@@ -282,9 +282,9 @@ struct DataFilePreviewView: View {
     private func boxFilesMessage(_ error: BoxFilesError) -> String {
         switch error {
         case .noKey, .unauthorized:
-            return "还没连上你的服务。"
+            return L10n.string("还没连上你的服务。")
         case .notAvailable:
-            return "电脑文件尚未开通。"
+            return L10n.string("电脑文件尚未开通。")
         case .failed(let message):
             return message
         }

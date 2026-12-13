@@ -192,7 +192,7 @@ public enum NotificationDetail {
         return batch.names.map { id in
             let display = skillDisplayNames[id]
             return ChangeLine(
-                name: display ?? id,
+                name: display.map { L10n.string($0, locale: locale) } ?? id,
                 identifier: display == nil ? nil : id,
                 changeDescription: batch.names.count == 1 ? aggregate : ""
             )

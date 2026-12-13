@@ -36,16 +36,19 @@ struct CrashReportsView: View {
             SettingsHeroCard(
                 symbol: "exclamationmark.triangle.fill",
                 tint: records.isEmpty ? DesignTokens.success : DesignTokens.warning,
-                title: "崩溃报告",
-                subtitle: "本机崩溃记录。",
-                statusText: records.isEmpty ? "运行稳定" : "本机 \(records.count) 条",
+                title: L10n.string("崩溃报告"),
+                subtitle: L10n.string("本机崩溃记录。"),
+                statusText: records.isEmpty ? L10n.string("运行稳定") : L10n.format("本机 %lld 条", Int64(records.count)),
                 statusTone: records.isEmpty ? .healthy : .warning
             )
 
             Section {
                 Picker("来源", selection: $selectedTab) {
                     ForEach(Tab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue + " · " + String(tab == .local ? records.count : serverItems.count)).tag(tab)
+                        Text(L10n.format(
+                            "%@ · %@", L10n.string(tab.rawValue),
+                            (tab == .local ? records.count : serverItems.count).formatted(.number.locale(AppLocale.uiLocale))
+                        )).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -58,8 +61,8 @@ struct CrashReportsView: View {
                     Section {
                         SettingsEmptyStateCard(
                             symbol: "checkmark.shield",
-                            title: "暂无本机崩溃报告",
-                            message: "当前应用运行稳定，尚未捕获到异常崩溃记录。"
+                            title: L10n.string("暂无本机崩溃报告"),
+                            message: L10n.string("当前应用运行稳定，尚未捕获到异常崩溃记录。")
                         )
                     }
                     .listRowBackground(DesignTokens.rowBackground)
@@ -86,8 +89,8 @@ struct CrashReportsView: View {
                     Section {
                         SettingsEmptyStateCard(
                             symbol: "icloud",
-                            title: "服务端暂无已上报记录",
-                            message: "若本机有捕获到崩溃报告，可点击右上角云上传按钮同步至服务器。"
+                            title: L10n.string("服务端暂无已上报记录"),
+                            message: L10n.string("若本机有捕获到崩溃报告，可点击右上角云上传按钮同步至服务器。")
                         )
                     }
                     .listRowBackground(DesignTokens.rowBackground)
@@ -112,7 +115,7 @@ struct CrashReportsView: View {
         .task {
             let uploaded = await CrashDiagnosticsCollector.shared.uploadPendingIfNeeded(appState: appState)
             if uploaded > 0 {
-                toast = .info("已自动上报 \(uploaded) 条脱敏崩溃记录至服务器。")
+                toast = .info(L10n.format("已自动上报 %@ 条脱敏崩溃记录至服务器。", uploaded.formatted(.number.locale(AppLocale.uiLocale))))
             }
             await loadServerReports()
         }
@@ -172,9 +175,9 @@ struct CrashReportsView: View {
         }
         .confirmAlert(
             isPresented: $showClearConfirm,
-            title: "清空全部本机崩溃报告？",
-            message: "只清这台手机上的报告副本，不影响服务端已上报的记录。",
-            actionTitle: "清空"
+            title: L10n.string("清空全部本机崩溃报告？"),
+            message: L10n.string("只清这台手机上的报告副本，不影响服务端已上报的记录。"),
+            actionTitle: L10n.string("清空")
         ) {
             CrashReportStore.shared.clear()
             refreshTick += 1
@@ -193,12 +196,12 @@ struct CrashReportsView: View {
                     config: config, apiKey: apiKey, reports: records
                 )
             }
-            toast = .info("已上报 \(receipt.accepted) 条记录至服务器。")
+            toast = .info(L10n.format("已上报 %@ 条记录至服务器。", receipt.accepted.formatted(.number.locale(AppLocale.uiLocale))))
             await loadServerReports()
         } catch {
             toast = .error(
                 (error as? HermesError)?.userMessage
-                    ?? "上报失败，请稍后重试。"
+                    ?? L10n.string("上报失败，请稍后重试。")
             )
         }
     }

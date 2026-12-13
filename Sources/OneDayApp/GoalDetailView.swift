@@ -225,7 +225,7 @@ struct GoalDetailView: View {
                         }
                         if let category = goal.category
                             ?? store.organizationRows.first(where: { $0.id == goal.id })?.category {
-                            Label(category.title + (goal.category == nil ? " · 建议" : ""),
+                            Label(category.title + (goal.category == nil ? L10n.string(" · 建议") : ""),
                                   systemImage: category.symbolName)
                                 .font(.footnote)
                                 .foregroundStyle(DesignTokens.secondaryText)
@@ -487,7 +487,7 @@ struct GoalDetailView: View {
                 blockKind: task.blockKind,
                 lastFailureError: task.lastFailureError
             ).label
-        } ?? "任务"
+        } ?? L10n.string("任务")
         guard let updatedAt = linked.row.updatedAt
         else { return status }
         let when = ChatTimeline.dividerText(
@@ -563,7 +563,7 @@ struct GoalDetailView: View {
                         associationRow(
                             symbol: "lightbulb",
                             title: idea.title,
-                            detail: "点子"
+                            detail: L10n.string("点子")
                         )
                     }
                 }
@@ -576,7 +576,7 @@ struct GoalDetailView: View {
                     } label: {
                         associationRow(
                             symbol: "checklist",
-                            title: linked.title ?? "任务",
+                            title: linked.title ?? L10n.string("任务"),
                             detail: associationTaskDetail(linked)
                         )
                     }
@@ -592,8 +592,8 @@ struct GoalDetailView: View {
                             symbol: "eye",
                             title: monitor.name,
                             detail: monitor.unreadChanges > 0
-                                ? "监测 · \(monitor.unreadChanges) 条未读变化"
-                                : "监测"
+                                ? L10n.format("监测 · %lld 条未读变化", monitor.unreadChanges)
+                                : L10n.string("监测")
                         )
                     }
                 }
@@ -675,7 +675,7 @@ struct GoalDetailView: View {
     private func entryRow(_ entry: BridgeGoalEntry) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: OneDayMetrics.spacingS) {
-                Text(entry.source == .user ? "你记的" : "智能体记的")
+                Text(L10n.string(entry.source == .user ? "你记的" : "智能体记的"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(
                         entry.source == .user
@@ -769,7 +769,7 @@ struct GoalDetailView: View {
                             if let threadID = appState.sessionLedger.threadID(forGoalID: child.id),
                                let handoff = appState.runLedger.entry(forThreadID: threadID) {
                                 Label(
-                                    handoff.pendingApprovals.isEmpty ? "AI 正在处理" : "AI 等待审批",
+                                    L10n.string(handoff.pendingApprovals.isEmpty ? "AI 正在处理" : "AI 等待审批"),
                                     systemImage: handoff.pendingApprovals.isEmpty ? "ellipsis" : "checkmark.shield"
                                 )
                                 .font(.caption.weight(.medium))
@@ -797,7 +797,7 @@ struct GoalDetailView: View {
                             await store.organizer.load(app: appState, board: board)
                         }
                         guard store.organizer.ready else {
-                            subgoalError = store.organizer.error ?? "清单尚未就绪，请重试。"
+                            subgoalError = store.organizer.error ?? L10n.string("清单尚未就绪，请重试。")
                             return
                         }
                         if let _ = await store.createReturningID(appState: appState, title: title, note: "",
@@ -846,7 +846,7 @@ struct GoalDetailView: View {
             } label: {
                 HStack {
                     Spacer()
-                    Text(goal.status == .completed ? "重新打开" : "标为完成")
+                    Text(L10n.string(goal.status == .completed ? "重新打开" : "标为完成"))
                         .font(.rowTitleL.weight(.semibold))
                         .foregroundStyle(DesignTokens.accent)
                     Spacer()

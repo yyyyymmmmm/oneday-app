@@ -319,7 +319,7 @@ struct GoalsView: View {
                             // §485：段名「进行中」→
                             // 「追踪」（照 Muse 参照
                             // 的动作命名，审计 D3/R4）
-                            title: "追踪", completed: false,
+                            title: L10n.string("追踪"), completed: false,
                             goals: groups.active,
                             expanded: $expandedActive
                         )
@@ -404,7 +404,7 @@ struct GoalsView: View {
     private var layoutNotice: some View {
         if !store.organizer.ready {
             Text(store.organizer.error
-                ?? "清单布局正在同步，分类和排序稍后更新。")
+                ?? L10n.string("清单布局正在同步，分类和排序稍后更新。"))
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.secondaryText)
         }
@@ -490,7 +490,7 @@ struct GoalsView: View {
                     }
                 } label: {
                     Label {
-                        Text("显示另外\(folded.hiddenCount)项")
+                        Text(L10n.format("显示另外%lld项", folded.hiddenCount))
                     } icon: {
                         GoalFoldHandleGlyph()
                     }
@@ -514,7 +514,7 @@ struct GoalsView: View {
             } label: {
                 HStack(spacing: OneDayMetrics.spacingS) {
                     GoalGroupHeader(
-                        title: "已完成", completed: true
+                        title: L10n.string("已完成"), completed: true
                     )
                     Text("\(goals.count)")
                         .font(.body)
@@ -560,7 +560,7 @@ struct GoalsView: View {
                         expandedCompleted = true
                     } label: {
                         Label {
-                            Text("显示另外\(folded.hiddenCount)项")
+                            Text(L10n.format("显示另外%lld项", folded.hiddenCount))
                         } icon: {
                             GoalFoldHandleGlyph()
                         }
@@ -605,7 +605,7 @@ struct GoalsView: View {
         }
         .buttonStyle(.odPressable)
         .accessibilityLabel(
-            "未归类任务，\(store.ungroupedTasks.count) 条"
+            L10n.format("未归类任务，%lld 条", store.ungroupedTasks.count)
         )
     }
 }

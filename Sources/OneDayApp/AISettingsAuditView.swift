@@ -82,7 +82,7 @@ struct AISettingsAuditView: View {
             Section {
                 Picker(L10n.string("筛选范围"), selection: $filter) {
                     ForEach(Filter.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                        Text(L10n.string(item.rawValue)).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)

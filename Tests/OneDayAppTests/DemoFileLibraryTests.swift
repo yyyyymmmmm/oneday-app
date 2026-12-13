@@ -22,6 +22,24 @@ import XCTest
 ///   防回退走桥死面）。
 @MainActor
 final class DemoFileLibraryTests: XCTestCase {
+    func testExportRestoresOriginalNameWithoutRenamingCache() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cached = folder.appendingPathComponent(String(repeating: "a", count: 64) + ".zip")
+        let contents = Data("archive".utf8)
+        try contents.write(to: cached)
+        XCTAssertNil(NamedFileOutput(cached: cached, name: "../report.zip"))
+        XCTAssertNil(NamedFileOutput(cached: cached, name: "report.pdf"))
+        var lease = NamedFileOutput(cached: cached, name: "会议记录.zip")
+        let exported = try XCTUnwrap(lease?.url)
+        XCTAssertEqual(exported.lastPathComponent, "会议记录.zip")
+        XCTAssertEqual(try Data(contentsOf: exported), contents)
+        lease = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exported.path))
+        XCTAssertEqual(try Data(contentsOf: cached), contents)
+    }
+
 
     private var tempDir: URL!
     private var snapshotURL: URL {

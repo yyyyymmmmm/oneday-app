@@ -42,17 +42,17 @@ enum PTYTerminalFailure: Equatable, Sendable {
     var bannerText: String {
         switch self {
         case .missingConfig:
-            return "请先连接到 Hermes 服务器。"
+            return L10n.string("请先连接到 Hermes 服务器。")
         case .mintSessionExpired:
-            return "面板会话已过期，终端票据没铸出来，请重新登录后再试。"
+            return L10n.string("面板会话已过期，终端票据没铸出来，请重新登录后再试。")
         case .mintFailed(let detail):
-            return "终端票据铸造失败：\(detail)"
+            return L10n.format("终端票据铸造失败：%@", detail)
         case .invalidDialURL:
-            return "无法构造 WS /api/pty 地址。"
+            return L10n.string("无法构造 WS /api/pty 地址。")
         case .ticketRejected:
-            return "服务器拒绝了终端连接：一次性票据未被接受（可能已过期或面板会话已更换），请点右上角重连——重连会重新铸票。"
+            return L10n.string("服务器拒绝了终端连接：一次性票据未被接受（可能已过期或面板会话已更换），请点右上角重连——重连会重新铸票。")
         case .dropped(let detail):
-            return "PTY 连接已断开：\(detail)"
+            return L10n.format("PTY 连接已断开：%@", detail)
         }
     }
 }
@@ -110,10 +110,10 @@ struct HostPTYTerminalView: View {
 
         var label: String {
             switch self {
-            case .disconnected: return "未连接"
-            case .connecting: return "连接中"
-            case .connected: return "已连接"
-            case .failed: return "连接异常"
+            case .disconnected: return L10n.string("未连接")
+            case .connecting: return L10n.string("连接中")
+            case .connected: return L10n.string("已连接")
+            case .failed: return L10n.string("连接异常")
             }
         }
 
@@ -421,7 +421,7 @@ struct HostPTYTerminalView: View {
         task.send(.string(text)) { error in
             if let error {
                 Task { @MainActor in
-                    statusBanner = "发送失败：\(error.localizedDescription)"
+                    statusBanner = L10n.format("发送失败：%@", error.localizedDescription)
                 }
             }
         }

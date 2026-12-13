@@ -308,7 +308,7 @@ struct UsageDetailView: View {
         guard let totalMB, let freeMB, totalMB > 0 else { return nil }
         let used = max(0, totalMB - freeMB)
         let format = { (mb: Double) in
-            ByteCountFormatter.string(fromByteCount: Int64(mb * 1_048_576), countStyle: .file)
+            L10n.fileSize(Int64(mb * 1_048_576))
         }
         return L10n.format("已用 %@ / 共 %@", format(used), format(totalMB))
     }

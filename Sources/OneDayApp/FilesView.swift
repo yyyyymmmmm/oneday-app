@@ -28,10 +28,10 @@ extension WorkspaceFileEntry {
 
     var odSubtitle: String {
         if isDirectory {
-            return "文件夹"
+            return L10n.string("文件夹")
         }
         let size = size.map {
-            ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
+            L10n.fileSize($0)
         }
         let date = AdminFormat.short(modifiedAt)
         return [size, date].compactMap { $0 }.joined(separator: " · ")
@@ -39,19 +39,17 @@ extension WorkspaceFileEntry {
 
     /// 系统文件行副题（0.36.31，规格 §七实拍口径）：
     /// 文件夹只给「文件夹」；文件给「类型 · 大小」——
-    /// 大小走 ByteCountFormatter.file（小文件「字节」、
+    /// 大小走 L10n.fileSize（小文件「字节」、
     /// 大文件 KB/MB，与实拍同制）；日期不进本行（与
     /// 交付物行的大小·日期口径分工：本面是管理面、
     /// 类型优先）
     var browserSubtitle: String {
         if isDirectory {
-            return "文件夹"
+            return L10n.string("文件夹")
         }
         let type = DeliverableFileType.label(forFileName: name)
         let sizeText = size.map {
-            ByteCountFormatter.string(
-                fromByteCount: $0, countStyle: .file
-            )
+            L10n.fileSize($0)
         }
         return [type, sizeText]
             .compactMap { $0 }.joined(separator: " · ")
@@ -82,7 +80,7 @@ struct FileSearchField: View {
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.tertiaryText)
                 .accessibilityHidden(true)
-            TextField(placeholder, text: $query)
+            TextField(L10n.string(placeholder), text: $query)
                 .focused($focused)
                 .textFieldStyle(.plain)
                 .font(.callout)
@@ -198,7 +196,7 @@ enum FileUploadPerformer {
             byteCount: data.count
         ) else {
             return .finished(
-                message: "「\(name)」超过 25MB，暂不能从 App 上传。",
+                message: L10n.format("「%@」超过 25MB，暂不能从 App 上传。", name),
                 confirmed: false
             )
         }
@@ -219,7 +217,7 @@ enum FileUploadPerformer {
             appState: appState, path: targetDirectory
         ) else {
             return .finished(
-                message: "没能核对服务器上有没有同名文件，已取消上传「\(name)」，请稍后再试。",
+                message: L10n.format("没能核对服务器上有没有同名文件，已取消上传「%@」，请稍后再试。", name),
                 confirmed: false
             )
         }
@@ -264,12 +262,12 @@ enum FileUploadPerformer {
                entry.size == Int64(data.count) {
                 await MainActor.run { Haptics.success() }
                 return .finished(
-                    message: "已上传「\(name)」并在服务端确认。",
+                    message: L10n.format("已上传「%@」并在服务端确认。", name),
                     confirmed: true
                 )
             }
             return .finished(
-                message: "上传已发出，但没确认服务器上有了「\(name)」，请刷新核对。",
+                message: L10n.format("上传已发出，但没确认服务器上有了「%@」，请刷新核对。", name),
                 confirmed: false
             )
         } catch {
@@ -282,7 +280,7 @@ enum FileUploadPerformer {
             await MainActor.run { Haptics.error() }
             return .finished(
                 message: (error as? HermesError)?.userMessage
-                    ?? "上传失败，请稍后再试。",
+                    ?? L10n.string("上传失败，请稍后再试。"),
                 confirmed: false
             )
         }
@@ -349,13 +347,13 @@ struct FileUploadPickerModifier: ViewModifier {
                     onCancel: { isPresented = false }
                 )
             }
-            .blurScaleAlert(Text("已存在同名文件「\(pendingOverwrite?.name ?? "")」，覆盖它？"), isPresented: Binding(
+            .blurScaleAlert(Text(L10n.format("已存在同名文件「%@」，覆盖它？", pendingOverwrite?.name ?? "")), isPresented: Binding(
                 get: { pendingOverwrite != nil },
                 set: { if !$0 { pendingOverwrite = nil } }
             )) {
                 Button("取消", role: .cancel) {
                     pendingOverwrite = nil
-                    onFinished("已取消上传。", false)
+                    onFinished(L10n.string("已取消上传。"), false)
                 }
                 Button("覆盖上传") {
                     if let pending = pendingOverwrite {
@@ -594,13 +592,13 @@ struct FilesBrowserView: View {
             photosPickerItem = nil
             Task { await handlePhotoPick(item) }
         }
-        .blurScaleAlert(Text("已存在同名文件「\(pendingPhotoUpload?.name ?? "")」，覆盖它？"), isPresented: Binding(
+        .blurScaleAlert(Text(L10n.format("已存在同名文件「%@」，覆盖它？", pendingPhotoUpload?.name ?? "")), isPresented: Binding(
             get: { pendingPhotoUpload != nil },
             set: { if !$0 { pendingPhotoUpload = nil } }
         )) {
             Button("取消", role: .cancel) {
                 pendingPhotoUpload = nil
-                notice = "已取消上传。"
+                notice = L10n.string("已取消上传。")
             }
             Button("覆盖上传") {
                 if let pending = pendingPhotoUpload,
@@ -650,7 +648,7 @@ struct FilesBrowserView: View {
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } }
             ),
-            title: "删除「\(pendingDelete?.name ?? "")」？",
+            title: L10n.format("删除「%@」？", pendingDelete?.name ?? ""),
             message: "删除后无法恢复。文件夹只能删空的。",
             actionTitle: "删除"
         ) {
@@ -699,7 +697,7 @@ struct FilesBrowserView: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
             }
-            .accessibilityLabel("排序方式，当前按\(sortKey.label)")
+            .accessibilityLabel(L10n.format("排序方式，当前按%@", sortKey.label))
             Spacer()
             Button {
                 newFolderName = ""
@@ -759,7 +757,7 @@ struct FilesBrowserView: View {
         guard let data = try? await item.loadTransferable(
             type: Data.self
         ) else {
-            notice = "所选照片没读出来。"
+            notice = L10n.string("所选照片没读出来。")
             return
         }
         let name = "照片-\(SharedFormatterPool.shared.formatPhotoTimestamp()).jpg"
@@ -891,7 +889,7 @@ struct FilesBrowserView: View {
             // 预览/下载/删除（现行可下 auth.json 的外带
             // 缺口在本版堵死；删除同理收回，连长按也不给）
             Button {
-                notice = SensitiveFilePolicy.explanation
+                notice = L10n.string(SensitiveFilePolicy.explanation)
             } label: {
                 FileBrowserRow(entry: entry)
             }
@@ -1010,7 +1008,7 @@ struct FilesBrowserView: View {
                 currentPath: currentPath
             ) else { return }
             let message = (error as? HermesError)?.userMessage
-                ?? "目录没读出来，可能是网络或服务暂时没响应"
+                ?? L10n.string("目录没读出来，可能是网络或服务暂时没响应")
             if listing == nil {
                 loadError = message
             } else {
@@ -1025,7 +1023,7 @@ struct FilesBrowserView: View {
             in: .whitespacesAndNewlines
         )
         guard FileBrowserLogic.isValidFolderName(newFolderName) else {
-            notice = "文件夹名不合法：不能为空，也不能带「/」。"
+            notice = L10n.string("文件夹名不合法：不能为空，也不能带「/」。")
             return
         }
         do {
@@ -1041,14 +1039,14 @@ struct FilesBrowserView: View {
             if listing?.entries.contains(
                 where: { $0.path == target && $0.isDirectory }
             ) == true {
-                notice = "已新建文件夹「\(name)」。"
+                notice = L10n.format("已新建文件夹「%@」。", name)
                 Haptics.success()
             } else {
-                notice = "新建请求已发出，但再确认时没见到「\(name)」，请刷新核对。"
+                notice = L10n.format("新建请求已发出，但再确认时没见到「%@」，请刷新核对。", name)
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "新建文件夹失败，请稍后再试。"
+                ?? L10n.string("新建文件夹失败，请稍后再试。")
             // 失败改判 error（0.36.2，表 D 语义归位）
             Haptics.error()
         }
@@ -1065,18 +1063,18 @@ struct FilesBrowserView: View {
             if listing?.entries.contains(
                 where: { $0.path == entry.path }
             ) == true {
-                notice = "删除未生效，「\(entry.name)」仍在目录中。"
+                notice = L10n.format("删除未生效，「%@」仍在目录中。", entry.name)
                 // 保留 warning 本义：请求已发、结果
                 // 未确认——需注意未失败（规格 §2.3）
                 Haptics.warning()
             } else {
-                notice = "已删除「\(entry.name)」。"
+                notice = L10n.format("已删除「%@」。", entry.name)
                 // 成功无触感：确认时的 heavy 落锤已
                 // 代表本链（同一因果链只震一次）
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "删除失败，请稍后再试。"
+                ?? L10n.string("删除失败，请稍后再试。")
             // 失败改判 error（0.36.2，表 D 语义归位）
             Haptics.error()
         }
@@ -1095,7 +1093,7 @@ struct FilesBrowserView: View {
             )
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
         }
     }
 
@@ -1114,14 +1112,14 @@ struct FilesBrowserView: View {
             if listing?.entries.contains(
                 where: { $0.path == entry.path }
             ) == true {
-                notice = "删除未生效，「\(entry.name)」仍在目录中。"
+                notice = L10n.format("删除未生效，「%@」仍在目录中。", entry.name)
                 Haptics.warning()
             } else {
-                notice = "已删除「\(entry.name)」。"
+                notice = L10n.format("已删除「%@」。", entry.name)
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "删除失败，请稍后再试。"
+                ?? L10n.string("删除失败，请稍后再试。")
             Haptics.error()
         }
     }

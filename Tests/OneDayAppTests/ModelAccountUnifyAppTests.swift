@@ -2,43 +2,9 @@ import OneDayCore
 import XCTest
 @testable import OneDayApp
 
-/// 模型账合一（§227，诊断题三）App 侧验收：迁账语
-/// 义（AppState.migrateSessionModelChoice）与枢纽/
-/// 胶囊账面同源（两面派生入参落同一键、枢纽写账胶
-/// 囊认账）。AppState 走演示档＋离线桩构造（账本初
-/// 始为空、不触网）；落盘键 chatModelBySession 在
-/// setUp/tearDown 保存恢复，不污染测试宿主档案。
+/// 主聊和旁聊的模型显示、选择与迁移。演示档只使用内存，不读写宿主的模型偏好。
 @MainActor
 final class ModelAccountUnifyAppTests: XCTestCase {
-
-    private var savedChoicesData: Data?
-    private var savedLegacyModelID: String?
-
-    override func setUp() {
-        super.setUp()
-        savedChoicesData = UserDefaults.standard.data(
-            forKey: "chatModelBySession"
-        )
-        savedLegacyModelID = UserDefaults.standard.string(forKey: "chatModelID")
-        UserDefaults.standard.removeObject(forKey: "chatModelBySession")
-        UserDefaults.standard.removeObject(forKey: "chatModelID")
-    }
-
-    override func tearDown() {
-        if let savedChoicesData {
-            UserDefaults.standard.set(
-                savedChoicesData, forKey: "chatModelBySession"
-            )
-        } else {
-            UserDefaults.standard.removeObject(forKey: "chatModelBySession")
-        }
-        if let savedLegacyModelID {
-            UserDefaults.standard.set(savedLegacyModelID, forKey: "chatModelID")
-        } else {
-            UserDefaults.standard.removeObject(forKey: "chatModelID")
-        }
-        super.tearDown()
-    }
 
     private func makeState() -> AppState {
         AppState(client: DemoHermesClient(), demoMode: .connected)
@@ -64,26 +30,110 @@ final class ModelAccountUnifyAppTests: XCTestCase {
 
     // MARK: - Read-time fossil rule
 
+    func testRecentModelsUseExactVisibleRoutesInSelectionOrder() {
+        let state = makeState()
+        let gateway = ChatModelChoice(model: "shared", providerField: "custom")
+        let direct = ChatModelChoice(model: "shared", providerField: "custom:direct")
+        let old = ChatModelChoice(model: "old", providerField: "custom:direct")
+        let current = ChatModelChoice(model: "current", providerField: "custom:direct")
+        state.chatModelGroups = [ChatModelGroup(title: "Direct", choices: [gateway, direct, old, current])]
+        XCTAssertTrue(state.recentChatModels(excluding: current).isEmpty)
+        for choice in [old, direct, gateway, direct, current] {
+            state.selectSessionModel(choice, serverSessionID: "one", threadID: nil)
+        }
+        XCTAssertEqual(state.recentChatModels(excluding: current), [direct, gateway, old])
+        XCTAssertEqual(state.recentChatModels(excluding: old), [current, direct, gateway])
+        // The provider disappeared and an identically named model became the default elsewhere.
+        var newDefault = gateway
+        newDefault.isDefault = true
+        state.chatModelGroups = [ChatModelGroup(title: "Gateway", choices: [newDefault, current])]
+        XCTAssertEqual(state.recentChatModels(excluding: current), [newDefault])
+        XCTAssertNil(state.chatOverride(serverSessionID: "another", threadID: nil))
+    }
+
     func testNoOverrideDuringColdStartOrWhenFollowingDefault() {
         let state = makeState()
         state.defaultModel = nil
         state.chatModelGroups = []
         let threadID = UUID()
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: nil, threadID: threadID).model,
+                       L10n.string("会话默认"))
         XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
         let first = ChatModelChoice(model: "deepseek-flash", providerField: "custom")
         state.chatModelGroups = [ChatModelGroup(title: "A", choices: [first])]
         XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
         XCTAssertEqual(state.sessionModelChoice(serverSessionID: "s", threadID: threadID).model,
-                       L10n.string("跟随服务器"))
+                       L10n.string("会话默认"))
         state.sessionModelChoices["main"] = first
         XCTAssertNil(state.effectiveStoredChoice(serverSessionID: nil, threadID: nil))
         XCTAssertNil(state.chatOverride(serverSessionID: nil, threadID: nil))
         state.defaultModel = "configured-default"
         XCTAssertEqual(state.sessionModelChoice(serverSessionID: "s", threadID: threadID).model,
+                       L10n.string("会话默认"))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: nil, threadID: threadID).model,
                        "configured-default")
         XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
         let parameters = CanonicalWire.params(.submit, sessionID: "s", text: "ping")
         XCTAssertNil(parameters["model_override"])
+    }
+
+    func testSessionDefaultsFollowEachResumeWithoutCreatingOverrides() async {
+        let state = makeState()
+        let profile = ChatModelChoice(model: "profile-default", providerField: "custom", isDefault: true)
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [profile])]
+        state.sessionLedger.setMainServerSessionID("main-session")
+        state.gatewaySync.rpcResponderOverride = { method, params in
+            guard method == "session.resume", let id = params["session_id"] as? String else {
+                XCTFail("Reading the session default must not write configuration or submit a turn")
+                return .unknown
+            }
+            return .result(["session_id": "runtime-" + id, "stored_session_id": id,
+                            "info": ["source": "gui", "model": "model-" + id]])
+        }
+
+        let main = await state.gatewaySync.attach(storedSessionID: "main-session")
+        XCTAssertNotNil(main)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "side", threadID: nil).model, L10n.string("会话默认"))
+        let side = await state.gatewaySync.attach(storedSessionID: "side")
+        XCTAssertNotNil(side)
+        for id in ["main-session", "side"] {
+            let shown = state.sessionModelChoice(serverSessionID: id, threadID: nil)
+            XCTAssertEqual(shown.model, "model-" + id)
+            XCTAssertTrue(shown.isDefault)
+            XCTAssertNil(shown.providerField)
+            XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
+        }
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: nil, threadID: UUID()), profile)
+        state.gatewaySync.rpcResponderOverride = { method, _ in
+            XCTAssertEqual(method, "session.resume")
+            return .result(["session_id": "runtime-side", "stored_session_id": "side",
+                            "info": ["source": "gui", "model": ModelDisplayNames.gatewayAlias]])
+        }
+        let refreshed = await state.gatewaySync.refreshSnapshot(storedSessionID: "side")
+        XCTAssertNotNil(refreshed)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "side", threadID: nil).model, L10n.string("会话默认"))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "main-session", threadID: nil).model, "model-main-session")
+        XCTAssertTrue(state.sessionModelChoices.isEmpty)
+    }
+
+    func testClearingChoiceRestoresOnlyTheCurrentSessionDefault() async {
+        let state = makeState()
+        let explicit = ChatModelChoice(model: "selected", providerField: "custom:example")
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [explicit])]
+        state.gatewaySync.rpcResponderOverride = { method, _ in
+            XCTAssertEqual(method, "session.resume")
+            return .result(["session_id": "runtime", "stored_session_id": "one",
+                            "info": ["source": "gui", "model": "session-default"]])
+        }
+        let session = await state.gatewaySync.attach(storedSessionID: "one")
+        XCTAssertNotNil(session)
+        for id in ["one", "two"] { state.selectSessionModel(explicit, serverSessionID: id, threadID: nil) }
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "one", threadID: nil), explicit)
+        XCTAssertEqual(state.chatOverride(serverSessionID: "one", threadID: nil), explicit)
+        state.clearSessionModelChoice(serverSessionID: "one", threadID: nil)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "one", threadID: nil).model, "session-default")
+        XCTAssertNil(state.chatOverride(serverSessionID: "one", threadID: nil))
+        XCTAssertEqual(state.chatOverride(serverSessionID: "two", threadID: nil), explicit)
     }
 
     func testDraftKeepsExactModelAndProviderWithoutReusingOtherProviders() {
@@ -115,7 +165,7 @@ final class ModelAccountUnifyAppTests: XCTestCase {
         // 目录先回，历史仍未就绪。
         XCTAssertNil(state.effectiveStoredChoice(serverSessionID: id, threadID: nil))
         XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
-        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil), configured)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil).model, L10n.string("会话默认"))
         try publishSession(state, id: id, model: old.model)
         XCTAssertNil(state.effectiveStoredChoice(serverSessionID: id, threadID: nil))
         XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
@@ -161,7 +211,7 @@ final class ModelAccountUnifyAppTests: XCTestCase {
         XCTAssertNil(state.chatOverride(serverSessionID: "real", threadID: thread))
     }
 
-    func testMainlineFossilFallsBackToDemoDefault() async throws {
+    func testMainlineHistoryDoesNotConfirmSessionDefault() async throws {
         let state = makeState()
         await state.refreshModelCatalog()
         let mainID = "oneday-main-fossil"
@@ -174,7 +224,7 @@ final class ModelAccountUnifyAppTests: XCTestCase {
 
         XCTAssertEqual(
             state.sessionModelChoice(serverSessionID: mainID, threadID: nil).model,
-            ModelDisplayNames.canonicalID(for: "deepseek-chat")
+            L10n.string("会话默认")
         )
     }
 

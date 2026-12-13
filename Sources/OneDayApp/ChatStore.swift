@@ -96,7 +96,9 @@ final class ChatThread {
     var sortedEntries: [ChatEntry] {
         // 每条记录只读一次排序字段；SwiftData 的属性访问不放进比较器。
         let rows = entries.compactMap { entry -> (entry: ChatEntry, id: UUID, row: Int?, date: Date)? in
-            if entry.role == "user", SessionHistoryImport.isRecoveryEnvelope(role: "user", content: entry.content) {
+            if entry.role == "user", entry.clientMessageID == nil,
+               entry.turnPartRole != "submitted", !entry.isHistorySteer,
+               SessionHistoryImport.isRecoveryEnvelope(role: "user", content: entry.content) {
                 return nil
             }
             return (entry, entry.id, entry.serverRowID, entry.createdAt)

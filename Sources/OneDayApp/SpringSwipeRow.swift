@@ -141,9 +141,8 @@ final class SpringSwipeRemoval {
         guard !hiddenIDs.contains(id) else { return }
         pending.append(Pending(id: id, delete: delete))
         timer?.cancel()
-        // Match the notification list's undo window.
         timer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
             self?.commit()
         }
     }

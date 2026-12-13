@@ -14,11 +14,11 @@ public enum LibraryCategory: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .all: return "全部"
-        case .documents: return "文档"
-        case .images: return "图片"
-        case .media: return "影音"
-        case .other: return "其他"
+        case .all: return L10n.string("全部")
+        case .documents: return L10n.string("文档")
+        case .images: return L10n.string("图片")
+        case .media: return L10n.string("影音")
+        case .other: return L10n.string("其他")
         }
     }
 

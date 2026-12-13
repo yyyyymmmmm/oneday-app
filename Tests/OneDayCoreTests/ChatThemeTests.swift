@@ -102,6 +102,35 @@ final class ChatThemeTests: XCTestCase {
         }
     }
 
+    func testLinkTextAdaptsToThemePagesAndBubbleFills() {
+        for theme in ChatThemes.all {
+            for dark in [false, true] {
+                let backgrounds = PageBackgroundStyle.allCases.map { $0.color(dark: dark, theme: theme) }
+                    + [theme.bubbleFill(dark: dark), theme.aiCardFill(dark: dark),
+                       theme.linkColor(dark: dark), 0xFFFFFF, 0x000000, 0x777777, 0xD584BA, 0x17384A]
+                for background in backgrounds {
+                    for increased in [false, true] {
+                        let link = theme.linkColor(on: background, dark: dark, increasedContrast: increased)
+                        let maxContrast = WCAGContrast.ratio(
+                            hexForeground: WCAGContrast.automaticText(on: background), hexBackground: background
+                        )
+                        let minimum = increased ? min(7, maxContrast) : WCAGContrast.minimumBodyTextRatio
+                        XCTAssertGreaterThanOrEqual(
+                            WCAGContrast.ratio(hexForeground: link, hexBackground: background), minimum,
+                            "\(theme.id) dark=\(dark) background=\(background) increased=\(increased)"
+                        )
+                    }
+                }
+            }
+        }
+
+        let blue = ChatThemes.theme(forID: "messageBlue")
+        let olive = ChatThemes.theme(forID: "olive")
+        XCTAssertEqual(blue.linkColor(on: 0xFFFFFF, dark: false), blue.linkColor(dark: false))
+        XCTAssertEqual(olive.linkColor(on: 0xFFFFFF, dark: false), olive.linkColor(dark: false))
+        XCTAssertNotEqual(blue.linkColor(on: 0xFFFFFF, dark: false), olive.linkColor(on: 0xFFFFFF, dark: false))
+    }
+
     func testHubHintFollowsThemeEvenWhenPageStyleIsFixed() {
         for dark in [false, true] {
             let page: UInt32 = dark ? 0x121212 : 0xFFFFFF

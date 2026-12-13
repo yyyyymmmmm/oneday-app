@@ -1,5 +1,7 @@
 import OneDayCore
 import OneDayDesign
+import QuickLook
+import SwiftData
 import SwiftUI
 import UIKit
 import WebKit
@@ -19,17 +21,48 @@ enum FileOpenOrigin {
     }
 }
 
-/// 文件打开页（§125 中间页，sheet 形态）：微信/Muse
-/// 式两段式打开的第一段——先落一页看清这是什么文件、
-/// 再决定怎么打开，取代旧「点牌直达 QuickLook/分享
-/// 单」。单源共建：聊天文件牌与文件页条目都构造本页
-/// （FileOpenContent），旧 FilePreviewView 收编退役。
-/// 路由走 Core FileOpenRoute 纯函数表、动作走
-/// FileActionPolicy 落点列＋readingActions、失败走
-/// FileOpenFailure 五分——三单源不另立第二套。
+/// Shared file page for conversation attachments and files from the library.
+struct FileOpenRequest: Identifiable {
+    let target: FileOpenTarget
+    var filePart: FilePart?
+
+    var id: String { filePart?.fileID ?? target.path }
+}
+
+extension View {
+    /// The transfer screen fills the window. Readers keep their existing
+    /// sheet and files opened inside a navigation stack keep the back gesture.
+    func filePresentation<Item: Identifiable, Destination: View>(
+        item: Binding<Item?>, target: @escaping (Item) -> FileOpenTarget,
+        @ViewBuilder destination: @escaping (Item) -> Destination
+    ) -> some View {
+        func route(transfer: Bool) -> Binding<Item?> {
+            Binding(
+                get: {
+                    guard let value = item.wrappedValue,
+                          FileOpenRoute.resolve(target: target(value)).isTransfer == transfer else { return nil }
+                    return value
+                },
+                set: { value in
+                    guard let current = item.wrappedValue,
+                          FileOpenRoute.resolve(target: target(current)).isTransfer == transfer else { return }
+                    item.wrappedValue = value
+                }
+            )
+        }
+        return self
+            .fullScreenCover(item: route(transfer: true), content: destination)
+            .sheet(item: route(transfer: false)) { value in
+                destination(value).presentationDetents([.large])
+            }
+    }
+}
+
 struct FileOpenView: View {
     let target: FileOpenTarget
     var origin: FileOpenOrigin = .serverFile
+    var filePart: FilePart? = nil
+    var initialAction: FileItemAction? = nil
     /// §129 落点、§219 改通道：404 时「让智能体重
     /// 新发」的宿主落点（聊天来源由 ChatView 注
     /// 入：文件引用挂当前线程发送舱）；不注入时
@@ -42,8 +75,8 @@ struct FileOpenView: View {
         NavigationStack {
             FileOpenContent(
                 target: target, origin: origin,
-                showsCloseButton: true,
-                onRequestResend: onRequestResend
+                showsCloseButton: true, filePart: filePart,
+                initialAction: initialAction, onRequestResend: onRequestResend
             )
         }
         .fullscreenPopBridge()
@@ -54,6 +87,7 @@ struct FileOpenContent: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// 当前呈现目标（§131）：构造时以入参为种子，改
     /// 名成功后切到新名新路径的新目标——页内一切呈
@@ -62,17 +96,23 @@ struct FileOpenContent: View {
     private var target: FileOpenTarget { currentTarget }
     var origin: FileOpenOrigin = .serverFile
     var showsCloseButton: Bool = false
+    let filePart: FilePart?
+    let initialAction: FileItemAction?
     var onRequestResend: ((FileQuote) -> Void)? = nil
 
     init(
         target: FileOpenTarget,
         origin: FileOpenOrigin = .serverFile,
         showsCloseButton: Bool = false,
+        filePart: FilePart? = nil,
+        initialAction: FileItemAction? = nil,
         onRequestResend: ((FileQuote) -> Void)? = nil
     ) {
         _currentTarget = State(initialValue: target)
         self.origin = origin
         self.showsCloseButton = showsCloseButton
+        self.filePart = filePart
+        self.initialAction = initialAction
         self.onRequestResend = onRequestResend
     }
 
@@ -92,10 +132,20 @@ struct FileOpenContent: View {
     }
 
     @State private var phase: Phase = .ready
-    @State private var previewItem: ChatFilePreviewItem?
+    @State private var previewUnsupported = false
+    @State private var hasOpened = false
     @State private var inlineImageGallery: ImageViewerSession?
-    @State private var downloadedData: Data?
+    private enum Output { case save, share }
+    private struct TransferError: Error {
+        let failure: FileOpenFailure
+        init(_ failure: FileOpenFailure) { self.failure = failure }
+    }
+
+    @State private var downloadedURL: URL?
     @State private var shareItem: FileShareItem?
+    @State private var exportItem: FileShareItem?
+    @State private var namedOutput: NamedFileOutput?
+    @State private var pendingOutput: Output?
     @State private var notice: String?
     @State private var showDetails = false
     @State private var metaDone = false
@@ -109,12 +159,19 @@ struct FileOpenContent: View {
     private var store: FileMetadataStore { .shared }
     private var pinStore: FilePinStore { .shared }
     private var entry: WorkspaceFileEntry { target.workspaceEntry }
+    private var isWorkspaceFile: Bool { filePart == nil }
+
     private var route: FileOpenRoute {
-        FileOpenRoute.resolve(target: target)
+        let resolved = FileOpenRoute.resolve(target: target, canPreview: !previewUnsupported)
+        guard resolved == .imageViewer, !isWorkspaceFile else { return resolved }
+        return previewUnsupported ? .infoOnly : .quickLook
     }
 
+    private var hasTransferLayout: Bool { route.isTransfer }
+
     private var resolvedSize: Int64? {
-        target.size ?? store.metadata(for: target.path)?.size
+        target.size ?? filePart?.fileSize
+            ?? store.metadata(for: target.path)?.size
     }
 
     private var resolvedModified: Date? {
@@ -126,7 +183,7 @@ struct FileOpenContent: View {
     /// 态之一：加载中骨架＋主钮禁用）；回读失败也算
     /// 一轮已回——不许无限禁用
     private var metaPending: Bool {
-        target.size == nil
+        isWorkspaceFile && target.size == nil
             && store.metadata(for: target.path)?.size == nil
             && !metaDone
     }
@@ -134,9 +191,7 @@ struct FileOpenContent: View {
     private var subtitle: String {
         let type = DeliverableFileType.label(forFileName: target.name)
         let sizeText = resolvedSize.map {
-            ByteCountFormatter.string(
-                fromByteCount: $0, countStyle: .file
-            )
+            L10n.fileSize($0)
         }
         return [type, sizeText]
             .compactMap { $0 }.joined(separator: " · ")
@@ -155,7 +210,8 @@ struct FileOpenContent: View {
     /// 页（openPageActions 单源）；页内动作列仍走
     /// readingActions 快捷子集，两处不另立第二套表
     private var menuActions: [FileItemAction] {
-        FileActionPolicy.openPageActions(
+        guard isWorkspaceFile else { return secondaryActions }
+        return FileActionPolicy.openPageActions(
             for: entry, isPinned: pinStore.isPinned(path: target.path)
         )
     }
@@ -164,7 +220,7 @@ struct FileOpenContent: View {
         Group {
             switch route {
             case .locked:
-                lockedView
+                transferLanding
             case .imageViewer:
                 // 防御落点：宿主（聊天/文件页）对图片恒
                 // 直达查看器，落到这里仍给真查看器、
@@ -211,30 +267,38 @@ struct FileOpenContent: View {
                                 performMenu(action)
                             } label: {
                                 Label(
-                                    action.label,
+                                    action == .download ? L10n.string("保存到“文件”") : action.label,
                                     systemImage: action.systemImage
                                 )
                             }
+                            .disabled(phase == .downloading)
                         }
-                        if !menuActions.isEmpty {
-                            Divider()
-                        }
-                        Button {
-                            showDetails = true
-                        } label: {
-                            Label(
-                                "详情", systemImage: "info.circle"
-                            )
+                        if isWorkspaceFile {
+                            if !menuActions.isEmpty { Divider() }
+                            Button {
+                                showDetails = true
+                            } label: {
+                                Label(
+                                    "详情", systemImage: "info.circle"
+                                )
+                            }
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: hasTransferLayout ? "ellipsis" : "ellipsis.circle")
                     }
                     .accessibilityLabel("更多操作")
                 }
             }
         }
-        .sheet(item: $shareItem) { item in
+        .sheet(item: $shareItem, onDismiss: { namedOutput = nil }) { item in
             FileShareSheet(url: item.url)
+        }
+        .sheet(item: $exportItem, onDismiss: { namedOutput = nil }) { item in
+            FileSavePicker(url: item.url) { saved in
+                exportItem = nil
+                if saved { notice = L10n.string("已保存到文件") }
+            }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showDetails) {
             FileOpenDetailsView(
@@ -256,9 +320,9 @@ struct FileOpenContent: View {
                 get: { pendingRenameName != nil },
                 set: { if !$0 { pendingRenameName = nil } }
             ),
-            title: "扩展名变了，继续改名？",
-            message: "新名字的扩展名和原来不一样，文件类型会跟着变。",
-            actionTitle: "继续改名",
+            title: L10n.string("扩展名变了，继续改名？"),
+            message: L10n.string("新名字的扩展名和原来不一样，文件类型会跟着变。"),
+            actionTitle: L10n.string("继续改名"),
             isDestructive: false
         ) {
             if let name = pendingRenameName {
@@ -267,15 +331,27 @@ struct FileOpenContent: View {
             }
         }
         .task {
-            if route == .quickLook, case .ready = phase {
+            guard !hasOpened else { return }
+            hasOpened = true
+            if route != .locked, let initialAction, initialAction != .preview {
+                performSecondary(initialAction)
+            } else if route == .quickLook {
                 startDirectOpen()
             }
-            if target.size == nil {
+            if isWorkspaceFile, route != .locked, target.size == nil {
                 await store.ensureSize(
                     path: target.path, appState: appState
                 )
             }
             metaDone = true
+        }
+        .onDisappear {
+            downloadTask?.cancel()
+            if phase == .downloading { phase = .ready }
+        }
+        .onChange(of: appState.accountGeneration) { _, _ in
+            downloadTask?.cancel()
+            dismiss()
         }
     }
 
@@ -284,6 +360,8 @@ struct FileOpenContent: View {
     @ViewBuilder
     private var mainBody: some View {
         switch phase {
+        case _ where hasTransferLayout:
+            transferLanding
         case .previewing(let preview):
             directPreviewBody(preview)
         case .downloading where route == .quickLook:
@@ -294,10 +372,7 @@ struct FileOpenContent: View {
                     .foregroundStyle(DesignTokens.secondaryText)
                 if let resolvedSize {
                     Text(
-                        ByteCountFormatter.string(
-                            fromByteCount: resolvedSize,
-                            countStyle: .file
-                        )
+                        L10n.fileSize(resolvedSize)
                     )
                     .font(.caption)
                     .foregroundStyle(DesignTokens.tertiaryText)
@@ -503,10 +578,7 @@ struct FileOpenContent: View {
                         Text(
                             L10n.format(
                                 "共 %@",
-                                ByteCountFormatter.string(
-                                    fromByteCount: resolvedSize,
-                                    countStyle: .file
-                                )
+                                L10n.fileSize(resolvedSize)
                             )
                         )
                         .font(.caption)
@@ -517,6 +589,7 @@ struct FileOpenContent: View {
             }
             Button("取消") {
                 downloadTask?.cancel()
+                pendingOutput = nil
                 phase = .ready
             }
             .buttonStyle(.odSecondary)
@@ -551,7 +624,7 @@ struct FileOpenContent: View {
             // 填一条带原路径的草稿回对话（拼装在
             // Core FileResendPrefill，落点见
             // requestResend），不在本页硬撑
-            if failure == .notFound {
+            if failure == .notFound, isWorkspaceFile {
                 Button {
                     requestResend()
                 } label: {
@@ -585,6 +658,8 @@ struct FileOpenContent: View {
         var actions = FileActionPolicy.failureActions(for: entry)
         if failure == .notFound {
             actions.removeAll { $0 == .download }
+        } else if pendingOutput != nil, !actions.contains(.retry) {
+            actions = [.retry, .dismiss]
         }
         return actions
     }
@@ -618,14 +693,107 @@ struct FileOpenContent: View {
         dismiss()
     }
 
-    private var lockedView: some View {
-        ContentUnavailableView {
-            Label("无法预览", systemImage: "lock.fill")
-        } description: {
-            Text(SensitiveFilePolicy.explanation)
-        } actions: {
-            Button("知道了") { dismiss() }
+    private var transferLanding: some View {
+        ScrollView {
+            VStack(spacing: OneDayMetrics.spacingM) {
+                if route == .locked {
+                    Image(systemName: "lock.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(DesignTokens.mutedPageText)
+                        .accessibilityHidden(true)
+                } else {
+                    TransferDocumentIcon()
+                }
+
+                // Truncation is visual only. Save, share, copy and VoiceOver
+                // always use the complete filename including its extension.
+                Text(verbatim: target.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.pageText)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("file.transfer.name")
+
+                if let resolvedSize {
+                    Text(L10n.fileSize(resolvedSize))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.mutedPageText)
+                        .accessibilityIdentifier("file.transfer.size")
+                }
+
+                if route == .locked {
+                    Text(L10n.string(SensitiveFilePolicy.explanation))
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.mutedPageText)
+                } else if phase == .downloading {
+                    downloadingView
+                } else if case .failed(let failure) = phase {
+                    failureView(failure)
+                } else {
+                    VStack(spacing: OneDayMetrics.spacingS) {
+                        Text("无法预览")
+                            .font(.subheadline)
+                            .foregroundStyle(DesignTokens.mutedPageText)
+                        transferActions
+                    }
+                }
+                if let notice {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.mutedPageText)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 520)
+            .padding(OneDayMetrics.pageGutter)
+            .padding(.top, OneDayMetrics.spacingS)
+            .frame(maxWidth: .infinity)
         }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
+        .toolbarVisibility(.hidden, for: .tabBar)
+        .accessibilityIdentifier("file.transfer.page")
+    }
+
+    @ViewBuilder
+    private var transferActions: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: OneDayMetrics.spacingS) { outputButtons }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: OneDayMetrics.spacingSM) { outputButtons }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(spacing: OneDayMetrics.spacingS) { outputButtons }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var outputButtons: some View {
+        outputButton(.save, title: L10n.string("保存到“文件”"))
+            .accessibilityIdentifier("file.transfer.save")
+        outputButton(.share, title: L10n.string("分享"))
+            .accessibilityIdentifier("file.transfer.share")
+    }
+
+    private func outputButton(_ output: Output, title: String) -> some View {
+        let primary = output == .save
+        let surface = primary ? DesignTokens.fileActionFill : DesignTokens.fileActionSurface
+        return Button {
+            prepareOutput(output)
+        } label: {
+            Text(title)
+                .font(.body)
+                .foregroundStyle(primary ? DesignTokens.fileActionText : DesignTokens.linkText(on: surface))
+                .padding(.horizontal, OneDayMetrics.spacingSM)
+                .padding(.vertical, 6)
+                .frame(minHeight: 34)
+                .background(surface, in: Capsule())
+                .frame(minHeight: OneDayMetrics.minTapTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.odPressable)
     }
 
     // MARK: - 动作与取数
@@ -636,7 +804,7 @@ struct FileOpenContent: View {
         case .quickLook:
             startDirectOpen()
         case .saveOnly:
-            downloadAndShare()
+            prepareOutput(.save)
         case .imageViewer, .infoOnly, .locked:
             break
         }
@@ -649,42 +817,24 @@ struct FileOpenContent: View {
     /// - PDF / Office / CSV / HTML / 音视频 -> 系统原生 QLPreviewController
     private func startDirectOpen() {
         downloadTask?.cancel()
+        pendingOutput = nil
+        phase = .downloading
         downloadTask = Task {
-            phase = .downloading
             do {
-                let data = try await fetchBytes()
-                if Task.isCancelled {
-                    phase = .ready
-                    return
-                }
-                if let native = Self.resolveNativeTextPreview(
-                    data: data, fileName: target.name
-                ) {
+                let url = try await fetchURL()
+                try Task.checkCancellation()
+                if target.category == .text || target.category == .html,
+                   let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                   let native = Self.resolveNativeTextPreview(data: data, fileName: target.name) {
                     phase = .previewing(native)
-                    return
-                }
-                let item = try ChatFilePreviewItem.write(
-                    data: data, name: target.name
-                )
-                if item.canPreview {
-                    previewItem = item
-                    phase = .previewing(.quickLook(item.url))
+                } else if QLPreviewController.canPreview(url as NSURL) {
+                    phase = .previewing(.quickLook(url))
                 } else {
-                    phase = .failed(.unsupportedType)
-                }
-            } catch let error as HermesError {
-                if Task.isCancelled {
+                    previewUnsupported = true
                     phase = .ready
-                } else {
-                    let failure = FileOpenFailure.classify(error: error)
-                    if failure == .notFound {
-                        appState.sharedLibraryListStore().removeMissingPath(target.path)
-                        appState.fileLibraryRevision += 1
-                    }
-                    phase = .failed(failure)
                 }
             } catch {
-                phase = Task.isCancelled ? .ready : .failed(.other)
+                finishFailure(error)
             }
         }
     }
@@ -750,34 +900,48 @@ struct FileOpenContent: View {
         return .plainText(text)
     }
 
-    private func downloadAndShare() {
+    private func prepareOutput(_ output: Output) {
+        guard route != .locked, phase != .downloading else { return }
+        let previousPhase = phase
+        pendingOutput = output
+        notice = nil
+        phase = .downloading
         downloadTask = Task {
-            phase = .downloading
             do {
-                let data = try await fetchBytes()
-                if Task.isCancelled {
-                    phase = .ready
-                    return
+                let cached = try await fetchURL()
+                try Task.checkCancellation()
+                namedOutput = NamedFileOutput(cached: cached, name: target.name)
+                let url = namedOutput?.url ?? cached
+                switch output {
+                case .save: exportItem = FileShareItem(url: url)
+                case .share: shareItem = FileShareItem(url: url)
                 }
-                shareItem = try FileShareItem.write(
-                    data: data, name: target.name
-                )
-                phase = .ready
-            } catch let error as HermesError {
-                if Task.isCancelled {
-                    phase = .ready
+                if case .previewing = previousPhase {
+                    phase = previousPhase
                 } else {
-                    let failure = FileOpenFailure.classify(error: error)
-                    if failure == .notFound {
-                        appState.sharedLibraryListStore().removeMissingPath(target.path)
-                        appState.fileLibraryRevision += 1
-                    }
-                    phase = .failed(failure)
+                    phase = .ready
                 }
+                pendingOutput = nil
             } catch {
-                phase = Task.isCancelled ? .ready : .failed(.other)
+                finishFailure(error)
             }
         }
+    }
+
+    private func finishFailure(_ error: Error) {
+        guard !Task.isCancelled else { return }
+        guard !(error is CancellationError) else {
+            phase = .ready
+            return
+        }
+        let failure = (error as? TransferError)?.failure
+            ?? (error as? HermesError).map { FileOpenFailure.classify(error: $0) }
+            ?? .other
+        if failure == .notFound, isWorkspaceFile {
+            appState.sharedLibraryListStore().removeMissingPath(target.path)
+            appState.fileLibraryRevision += 1
+        }
+        phase = .failed(failure)
     }
 
     private func performSecondary(_ action: FileItemAction) {
@@ -786,8 +950,10 @@ struct FileOpenContent: View {
             Task { await copyText() }
         case .exportPDF:
             Task { await exportPDF() }
-        case .share, .download:
-            downloadAndShare()
+        case .share:
+            prepareOutput(.share)
+        case .download:
+            prepareOutput(.save)
         case .preview, .delete, .pin, .unpin, .rename, .openInFiles:
             // readingActions 不含这几项（后四项由顶栏菜
             // 单 performMenu 分发），落到即策略表漂移
@@ -935,6 +1101,9 @@ struct FileOpenContent: View {
                 size: Int64(data.count), modifiedAt: now,
                 mimeType: target.mimeType, anchor: target.anchor
             )
+            downloadedURL = nil
+            previewUnsupported = false
+            ChatFileStore.shared.seedLocal(path: newPath, data: data)
             appState.fileLibraryRevision += 1
             // §416：改名是名单外写动作——名单店新鲜
             // 度同步失效，下轮读触发必真拉（与修订号
@@ -961,11 +1130,13 @@ struct FileOpenContent: View {
         switch action {
         case .retry:
             phase = .ready
-            if let landingPrimary {
-                runPrimary(landingPrimary)
+            if let pendingOutput {
+                prepareOutput(pendingOutput)
+            } else if route == .quickLook {
+                startDirectOpen()
             }
         case .download:
-            downloadAndShare()
+            prepareOutput(.save)
         case .dismiss:
             dismiss()
         }
@@ -978,14 +1149,14 @@ struct FileOpenContent: View {
                 from: data, entry: entry
             ) {
                 UIPasteboard.general.string = text
-                notice = "已复制全文。"
+                notice = L10n.string("已复制全文。")
                 Haptics.success()
             } else {
-                notice = "这个文件没能读出文字。"
+                notice = L10n.string("这个文件没能读出文字。")
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
         }
     }
 
@@ -1007,7 +1178,7 @@ struct FileOpenContent: View {
                       )
                   )
             else {
-                notice = "导出 PDF 失败，请稍后再试。"
+                notice = L10n.string("导出 PDF 失败，请稍后再试。")
                 Haptics.error()
                 return
             }
@@ -1017,7 +1188,7 @@ struct FileOpenContent: View {
             )
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
         }
     }
 
@@ -1026,15 +1197,109 @@ struct FileOpenContent: View {
     /// 项砍下载回填；大小走发送记账与父目录回读两
     /// 路，见 FileMetadataStore）
     private func fetchBytes() async throws -> Data {
-        if let downloadedData { return downloadedData }
-        let data = try await appState.performAdmin {
-            client, config in
-            try await client.fileData(
-                config: config, path: target.path
-            )
+        let url = try await fetchURL()
+        return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    private func fetchURL() async throws -> URL {
+        guard route != .locked else { throw TransferError(.forbidden) }
+        if let url = downloadedURL,
+           FileManager.default.fileExists(atPath: url.path) { return url }
+
+        let owner = appState.accountGeneration
+        let url: URL
+        if let filePart {
+            let store = FileDownloadStore.shared
+            // Join an existing download or start it here when opening from the library.
+            store.start(filePart, appState: appState)
+            while store.localURL(for: filePart) == nil {
+                try await Task.sleep(for: .milliseconds(150))
+                guard owner == appState.accountGeneration else { throw CancellationError() }
+                switch store.state(for: filePart.fileID) {
+                case .failed: throw TransferError(.other)
+                case .idle: throw CancellationError()
+                case .downloaded: throw TransferError(.notFound)
+                case .downloading: break
+                }
+            }
+            guard let ready = store.localURL(for: filePart) else { throw TransferError(.notFound) }
+            url = ready
+        } else if let id = target.deliveryID,
+                  ChatFileStore.shared.localURL(for: target.path) == nil {
+            let client = DeliveryResourceClient(appState: appState)
+            if let data = await DeliveryStore.shared.content(id: id, client: client, appState: appState) {
+                try Task.checkCancellation()
+                guard client.isCurrent else { throw CancellationError() }
+                ChatFileStore.shared.seedLocal(path: target.path, data: data)
+            }
+            guard client.isCurrent else { throw CancellationError() }
+            url = try await ChatFileStore.shared.download(path: target.path, appState: appState)
+        } else {
+            url = try await ChatFileStore.shared.download(path: target.path, appState: appState)
         }
-        downloadedData = data
-        return data
+        try Task.checkCancellation()
+        guard owner == appState.accountGeneration else { throw CancellationError() }
+        downloadedURL = url
+        return url
+    }
+}
+
+/// A same-volume link gives the system picker the registered filename
+/// without moving the cache entry or duplicating a large archive.
+final class NamedFileOutput {
+    let url: URL
+    private let directory: URL
+
+    init?(cached: URL, name: String) {
+        guard cached.isFileURL, cached.lastPathComponent != name,
+              FileOpenTarget.deliveryName(path: cached.path, registered: name) == name else { return nil }
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = directory.appendingPathComponent(name)
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        } catch { return nil }
+        do {
+            try manager.linkItem(at: cached, to: url)
+        } catch {
+            try? manager.removeItem(at: directory)
+            return nil
+        }
+        self.url = url
+        self.directory = directory
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
+private struct FileSavePicker: UIViewControllerRepresentable {
+    let url: URL
+    let onFinish: (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onFinish: (Bool) -> Void
+
+        init(onFinish: @escaping (Bool) -> Void) {
+            self.onFinish = onFinish
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onFinish(!urls.isEmpty)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onFinish(false)
+        }
     }
 }
 
@@ -1110,7 +1375,7 @@ struct QuickLookHostView: View {
                    from: data, entry: entry
                ) {
                 UIPasteboard.general.string = text
-                notice = "已复制全文。"
+                notice = L10n.string("已复制全文。")
                 Haptics.success()
             }
         case .exportPDF:
@@ -1143,7 +1408,7 @@ struct QuickLookHostView: View {
                   )
               )
         else {
-            notice = "导出 PDF 失败，请稍后再试。"
+            notice = L10n.string("导出 PDF 失败，请稍后再试。")
             Haptics.error()
             return
         }
@@ -1171,9 +1436,7 @@ struct FileOpenDetailsView: View {
                 row(
                     "大小",
                     size.map {
-                        ByteCountFormatter.string(
-                            fromByteCount: $0, countStyle: .file
-                        )
+                        L10n.fileSize($0)
                     } ?? "—"
                 )
                 row(

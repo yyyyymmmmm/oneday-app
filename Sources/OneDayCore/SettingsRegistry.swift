@@ -473,37 +473,11 @@ public extension SettingsCatalog {
         }
     }
 
-    /// 有效搜索：registry 为 nil 时与 search 逐字一致
-    /// （同一份内置产物包装）；有注册表时目的地集合
-    /// 仍是全量内置条目（永不删行——搜索可达面不因
-    /// 注册表缩水）；§496 起值行不并入搜索（加门，
-    /// 只许专属面按 key 直查消费）
+    /// 搜索使用内置目录，后端当前设置不会改变可搜索的页面。
     static func effectiveSearch(
         _ query: String,
-        registry: SettingsRegistryResponse?
+        registry _: SettingsRegistryResponse?
     ) -> [SettingsRowModel] {
-        guard let registry else {
-            return search(query).map(SettingsRowModel.destination)
-        }
-        let needle = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        // §496 加门：值记录不进搜索面（与浏览组同口
-        // 径），搜索命中自此只有目录条目
-        guard !needle.isEmpty else {
-            return entries.map(SettingsRowModel.destination)
-        }
-        let entryTitleHits = entries.filter {
-            $0.title.lowercased().contains(needle)
-        }
-        let entryOtherHits = entries.filter { entry in
-            !entry.title.lowercased().contains(needle)
-                && (entry.summary.lowercased().contains(needle)
-                    || entry.keywords.contains {
-                        $0.lowercased().contains(needle)
-                    })
-        }
-        return entryTitleHits.map(SettingsRowModel.destination)
-            + entryOtherHits.map(SettingsRowModel.destination)
+        search(query).map(SettingsRowModel.destination)
     }
 }

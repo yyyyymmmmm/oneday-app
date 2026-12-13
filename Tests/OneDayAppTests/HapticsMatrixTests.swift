@@ -1,15 +1,6 @@
 import XCTest
 
-/// 触感矩阵钉测（2026-11-14 定版包）：触感生成器是
-/// 即发即忘的 UIKit 通道、运行时无可观测输出，能测
-/// 的只有「落点在不在、语义对不对、越界有没有」——
-/// 故按源码扫描钉死矩阵关键数：定版三点（发送
-/// impact .light／完成 success 保留／不设开关）＋
-/// 24 事件矩阵计数＋防腻清单零越界。源码在测试环
-/// 境不可达时整套跳过（真机验项在报告中另列）。
-/// 基线对账：rel-05041 存量 90 落点（盘点报告
-/// haptics-inventory-20261114，基线 rel-05039 同数）
-/// ＋本包新增 2（发送、抽屉手势吸附）＝92。
+/// 源码检查覆盖发送、抽屉与触感总开关。震感强度在真机验证。
 final class HapticsMatrixTests: XCTestCase {
 
     /// 仓库 Sources 根（本文件在 Tests/OneDayAppTests/）
@@ -68,9 +59,9 @@ final class HapticsMatrixTests: XCTestCase {
 
     func testSendActionHasLightImpact() throws {
         let mainline = try fileText("OneDayApp/ChatView+MainlineAndSync.swift")
-        let start = try XCTUnwrap(mainline.range(of: "发送触感（2026-11-14 定版）"))
-        XCTAssertTrue(mainline[start.upperBound...].prefix(300).contains("Haptics.impact(.light)"))
-
+        let start = try XCTUnwrap(mainline.range(of: "nativeHandle.beginOutgoingBubble(newEntry.id)"))
+        let draft = try XCTUnwrap(mainline[start.upperBound...].firstIndex(of: "}"))
+        XCTAssertTrue(mainline[start.upperBound..<draft].contains("Haptics.impact(.light)"))
     }
 
     func testDrawerGestureSnapHasLightImpact() throws {

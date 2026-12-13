@@ -238,7 +238,7 @@ struct CronBlueprintFormView: View {
             .settingsSectionRows(settingsRowSurface)
             if let scheduleHuman = blueprint.scheduleHuman, !scheduleHuman.isEmpty {
                 Section {
-                    Text("默认节奏：\(scheduleHuman)（按所填内容生成实际计划）")
+                    Text(L10n.format("默认节奏：%@（按所填内容生成实际计划）", scheduleHuman))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.pageHint)
                 }
@@ -294,7 +294,7 @@ struct CronBlueprintFormView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.rowInnerGap) {
-            Text(label)
+            Text(L10n.string(label))
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.settingsHint)
             content()
@@ -319,7 +319,7 @@ struct CronBlueprintFormView: View {
             Picker("", selection: textBinding(field)) {
                 if field.options.isEmpty {
                     ForEach(weekdayPresetOptions, id: \.value) { option in
-                        Text(option.title).tag(option.value)
+                        Text(L10n.string(option.title)).tag(option.value)
                     }
                 } else {
                     ForEach(field.options, id: \.self) { option in

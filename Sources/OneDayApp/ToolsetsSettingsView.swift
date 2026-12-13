@@ -2,32 +2,24 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 工具集治理面（DESIGN §358；台账 34）：设置·智能体组
-/// 「工具集」页——手机会话（api_server 平台）能用的工具
-/// 集清单＋启停＋细调（provider/model）＋终端后端。
-/// 诚实口径（僵尸禁令）：
-/// - 清单真源是网关 /v1/toolsets（手机面真值），不是
-///   9119 的 cli 配置视图；开关写 34-S 端点、写后回读
-///   确认才算生效，文案写明「对新会话生效」；
-/// - config-only 集（语音转写 stt）的开关真值在服务
-///   器配置里，页面按合成有效态呈现并注明来源；
-/// - 密钥只显「已配置/未配置」状态，不在这里录入。
-
+/// 显示 Dashboard 当前档案下的工具配置，实际会话可用的工具由对应平台决定。
 struct ToolsetsSettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = ToolsetsStore()
     @State private var selectedName: String?
     @State private var configuringBackend: TerminalBackend?
-    @State private var toolSearchEnabled = true
-    @State private var toolSearchLazyThreshold = 25
-    @State private var pinCoreTools = true
+    @State private var searchMode: SearchMode?
+    @State private var searchBusy = false
+    @State private var searchError: String?
+    @State private var searchRequest = UUID()
+
+    private enum SearchMode: String {
+        case auto, on, off
+    }
 
     private var enabledToolsetCount: Int {
-        guard let rows = store.list?.data else { return 0 }
-        return rows.filter {
-            ToolsetStateResolution.effectiveEnabled($0, configEnabled: store.configEnabled)
-        }.count
+        store.list?.data.filter(\.enabled).count ?? 0
     }
 
     var body: some View {
@@ -61,13 +53,14 @@ struct ToolsetsSettingsView: View {
         .settingsListLayout()
         .navigationTitle("工具集")
         .modifier(SettingsDetailTitle())
-        .task {
-            await store.load(appState: appState)
-            await loadToolSearchConfig()
+        .task(id: appState.accountGeneration) {
+            searchRequest = UUID()
+            searchMode = nil
+            searchBusy = false
+            searchError = nil
+            await reload()
         }
-        .refreshable {
-            await store.load(appState: appState)
-        }
+        .refreshable { await reload() }
         .navigationDestination(item: $selectedName) { name in
             ToolsetDetailView(store: store, name: name)
         }
@@ -105,7 +98,7 @@ struct ToolsetsSettingsView: View {
                     message: message,
                     actionTitle: L10n.string("重新加载")
                 ) {
-                    Task { await store.load(appState: appState) }
+                    Task { await reload() }
                 }
             }
             .listRowBackground(DesignTokens.rowBackground)
@@ -120,7 +113,7 @@ struct ToolsetsSettingsView: View {
         if let list = store.list {
             Section {
                 if list.data.isEmpty {
-                    Text("暂未获取到工具集，请下拉刷新重试。")
+                    Text("当前服务器没有可配置的工具集。")
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
@@ -128,17 +121,9 @@ struct ToolsetsSettingsView: View {
                     toolsetRow(row)
                 }
             } header: {
-                SettingsSectionHeader(L10n.string("会话工具集"))
+                SettingsSectionHeader(L10n.string("服务器工具集"))
             } footer: {
-                VStack(
-                    alignment: .leading,
-                    spacing: OneDayMetrics.spacingXS
-                ) {
-                    Text("修改后对新会话生效，当前会话不受影响。")
-                    if store.configUnread {
-                        Text("部分服务器配置未读取完整，下拉刷新可重新同步。")
-                    }
-                }
+                Text("不同平台和会话可用的工具可能不同。")
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -149,35 +134,32 @@ struct ToolsetsSettingsView: View {
 
     private var toolSearchSection: some View {
         Section {
-            Toggle(L10n.string("按需加载工具"), isOn: $toolSearchEnabled)
-                .font(.rowTitleL)
-                .onChange(of: toolSearchEnabled) { _, val in
-                    Task { await saveToolSearchConfig(key: "enabled", value: .bool(val)) }
-                }
-
-            if toolSearchEnabled {
-                Picker(L10n.string("触发阈值"), selection: $toolSearchLazyThreshold) {
-                    Text("超过 15 个工具").tag(15)
-                    Text("超过 25 个工具").tag(25)
-                    Text("超过 40 个工具").tag(40)
-                    Text("超过 60 个工具").tag(60)
-                }
-                .font(.rowTitleL)
-                .onChange(of: toolSearchLazyThreshold) { _, val in
-                    Haptics.selection()
-                    Task { await saveToolSearchConfig(key: "lazy_threshold", value: .number(Double(val))) }
-                }
-
-                Toggle(L10n.string("常驻核心工具"), isOn: $pinCoreTools)
-                    .font(.rowTitleL)
-                    .onChange(of: pinCoreTools) { _, val in
-                        Task { await saveToolSearchConfig(key: "pin_core_tools", value: .bool(val)) }
+            if let current = searchMode {
+                Picker(L10n.string("按需加载工具"), selection: Binding(
+                    get: { current },
+                    set: { selected in
+                        guard selected != current, !searchBusy else { return }
+                        let owner = appState.accountGeneration
+                        Task {
+                            guard owner == appState.accountGeneration else { return }
+                            await syncSearchMode(change: selected)
+                        }
                     }
+                )) {
+                    Text("自动").tag(SearchMode.auto)
+                    Text("开启").tag(SearchMode.on)
+                    Text("关闭").tag(SearchMode.off)
+                }
+                .font(.rowTitleL)
+                .disabled(searchBusy)
+            } else if searchBusy {
+                SettingsInlineLoadingRow(message: L10n.string("正在读取按需加载设置…"))
             }
+            if let searchError { InlineError(searchError) }
         } header: {
             SettingsSectionHeader(L10n.string("按需加载"))
         } footer: {
-            Text("工具数量超过阈值时按需检索加载，减少上下文占用；核心文件、终端与记忆工具始终常驻。")
+            Text("自动模式由服务器决定哪些工具在使用时加载。")
                 .font(.footnote)
                 .foregroundStyle(DesignTokens.secondaryText)
         }
@@ -185,28 +167,53 @@ struct ToolsetsSettingsView: View {
         .listRowInsets(OneDayMetrics.settingsRowInsets)
     }
 
-    private func loadToolSearchConfig() async {
-        guard appState.config != nil else { return }
-        if let raw = try? await appState.readDashboardConfig(),
-           let ts = raw["tools"]?.objectValue?["tool_search"]?.objectValue {
-            if let e = ts["enabled"]?.boolValue { toolSearchEnabled = e }
-            if let t = ts["lazy_threshold"]?.intValue { toolSearchLazyThreshold = t }
-            if let p = ts["pin_core_tools"]?.boolValue { pinCoreTools = p }
+    private func reload() async {
+        let owner = appState.accountGeneration
+        await store.load(appState: appState)
+        guard owner == appState.accountGeneration, !Task.isCancelled,
+              case .ready = store.state, store.refreshError == nil else { return }
+        await syncSearchMode()
+    }
+
+    /// 只有 Picker 的用户操作携带 change。初次进入、重试和下拉均只读。
+    private func syncSearchMode(change: SearchMode? = nil) async {
+        guard appState.config != nil, !searchBusy else { return }
+        let owner = appState.accountGeneration
+        let id = UUID()
+        searchRequest = id
+        searchBusy = true
+        searchError = nil
+        defer { if id == searchRequest { searchBusy = false } }
+        do {
+            if let change {
+                try await appState.applyDashboardConfig([
+                    "tools": .object(["tool_search": .object(["enabled": .string(change.rawValue)])])
+                ])
+                guard owner == appState.accountGeneration, id == searchRequest else { return }
+            }
+            let config = try await appState.readDashboardConfig()
+            guard owner == appState.accountGeneration, id == searchRequest, !Task.isCancelled else { return }
+            let raw = config["tools"]?.objectValue?["tool_search"]?.objectValue?["enabled"]
+            switch raw {
+            case .string(let value): searchMode = SearchMode(rawValue: value.lowercased())
+            case .bool(let enabled): searchMode = enabled ? .on : .off
+            default: searchMode = nil
+            }
+            if searchMode == nil {
+                searchError = "服务器未提供可识别的按需加载设置。"
+            } else if let change, change != searchMode {
+                searchError = "服务器未确认修改，已显示最新设置。"
+            }
+        } catch {
+            guard owner == appState.accountGeneration, id == searchRequest, !Task.isCancelled else { return }
+            searchMode = nil
+            searchError = change == nil
+                ? "暂时无法读取按需加载设置，请下拉刷新。"
+                : "暂时无法确认修改结果，请下拉刷新。"
         }
     }
 
-    private func saveToolSearchConfig(key: String, value: JSONValue) async {
-        guard appState.config != nil else { return }
-        try? await appState.applyDashboardConfig(["tools": .object(["tool_search": .object([key: value])])])
-    }
-
     private func toolsetRow(_ row: ToolsetRow) -> some View {
-        let effective = ToolsetStateResolution.effectiveEnabled(
-            row, configEnabled: store.configEnabled
-        )
-        let configBacked = ToolsetStateResolution.isConfigBacked(
-            row, configEnabled: store.configEnabled
-        )
         return HStack(spacing: OneDayMetrics.spacingSM) {
             Button {
                 selectedName = row.name
@@ -233,8 +240,8 @@ struct ToolsetsSettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(DesignTokens.warningText)
                         }
-                        if configBacked {
-                            Text("开关以服务器配置为准")
+                        if let platform = row.platformLabel, row.platform != "cli", !platform.isEmpty {
+                            Text(platform)
                                 .font(.caption)
                                 .foregroundStyle(DesignTokens.secondaryText)
                         }
@@ -250,7 +257,7 @@ struct ToolsetsSettingsView: View {
             Toggle(
                 "",
                 isOn: Binding(
-                    get: { effective },
+                    get: { row.enabled },
                     set: { newValue in
                         Task {
                             await store.toggle(
@@ -262,9 +269,10 @@ struct ToolsetsSettingsView: View {
                 )
             )
             .labelsHidden()
+            .accessibilityIdentifier("tools.enabled.\(row.name)")
             .disabled(store.togglingNames.contains(row.name))
             .accessibilityLabel(
-                "\(row.displayLabel)，\(effective ? L10n.string("已启用") : L10n.string("已停用"))"
+                "\(row.displayLabel)，\(row.enabled ? L10n.string("已启用") : L10n.string("已停用"))"
             )
         }
     }
@@ -426,12 +434,6 @@ struct ToolsetDetailView: View {
     }
 
     private func basicSection(_ row: ToolsetRow) -> some View {
-        let effective = ToolsetStateResolution.effectiveEnabled(
-            row, configEnabled: store.configEnabled
-        )
-        let configBacked = ToolsetStateResolution.isConfigBacked(
-            row, configEnabled: store.configEnabled
-        )
         return Section {
             if !row.description.isEmpty {
                 Text(row.description)
@@ -439,7 +441,7 @@ struct ToolsetDetailView: View {
                     .foregroundStyle(DesignTokens.secondaryText)
             }
             Toggle(L10n.string("启用"), isOn: Binding(
-                    get: { effective },
+                    get: { row.enabled },
                     set: { newValue in
                         Task {
                             await store.toggle(
@@ -469,9 +471,8 @@ struct ToolsetDetailView: View {
                 alignment: .leading,
                 spacing: OneDayMetrics.spacingXS
             ) {
-                Text("修改后对新会话生效，当前会话不受影响。")
-                if configBacked {
-                    Text("此开关状态由服务器配置决定。")
+                if let platform = row.platformLabel, !platform.isEmpty {
+                    Text("适用平台为 \(platform)")
                 }
                 if !row.configured {
                     Text("当前尚未完成配置，请在下方检查服务商与密钥状态。")

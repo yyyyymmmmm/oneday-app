@@ -1,42 +1,37 @@
 # 有天 · Hodie 的 Hermes 后端
 
-本仓使用官方 `nousresearch/hermes-agent:v1.0.2` 镜像和 有天插件。聊天通过 Dashboard 登录和 Session Authority 运行。个人签名构建无需部署 APNs 中继。
+聊天通过 Hermes Dashboard 登录，并使用 Session Authority 管理会话。已有 Hermes 实例可以先验证聊天，再按[部署说明](../docs/deploy.md)在「设置 → 部署中心」安装可选功能。个人签名构建无需部署 APNs 中继。
 
-[接口清单](../docs/API-SURFACE.md) · [部署](../docs/deploy.md) · [推送](PUSH.md) · [验收](TASKS.md)
+## 使用仓库的 Compose 配置
 
-## 实例形态
+[compose.yaml](compose.yaml) 指定官方镜像、端口和只读挂载。为每个实例选择独立的 Compose 项目名、端口、数据卷、登录凭据与代理路由。启动前在部署环境提供以下变量。
 
-每位用户使用独立实例、数据卷、私有凭据和路由。[compose.yaml](compose.yaml) 使用官方镜像启动 Gateway 与 Dashboard。宿主端口只绑定回环地址，反向代理将已认证用户转到所属实例。每个实例应分别生成并持久保存 32 字节随机签名密钥，Dashboard 和 Gateway 共用。升级前先备份数据卷。需要回滚时使用旧镜像和原数据卷备份。
-
-### 使用有天部署包
-
-对于已有 Hermes 实例，在有天的「设置 → 部署中心」选择部署内容。部署包内含插件，安装时由 Hermes 的原生 CLI 启用。离线安装和检查方式见[插件说明](../plugin/oneday/README.md)。
-
-### 使用仓库的 Compose 配置
-
-Compose 将插件目录只读挂载到 \`$HERMES_HOME/plugins/oneday\`。这类实例需由部署方在宿主机更新挂载源并重建服务，客户端无法覆盖只读目录。SOUL 模板和三个基础技能分别挂载到官方镜像的模板目录与技能目录。首启由 \`plugin-init\` 启用有天插件和 Dashboard 密码认证。不要把密码写进工作区、部署提示词或插件记忆。
-
-### 核对安装
-
-\`GET /api/plugins/oneday/context\` 返回当前可用能力。\`GET /api/plugins/oneday/status\` 返回插件版本、设备协议以及当前进程能核验的工具注册结果。Dashboard 和网关使用不同进程时，应另行核对当前会话的工具列表。
-
-## 业务归属
-
-| 功能 | 实现归属 |
+| 变量 | 用途 |
 | --- | --- |
-| 聊天、审批、会话 | `/api/ws` 会话握手后，使用 `session.create` 或 `session.resume`。普通发送用 `prompt.submit`，回执用 `prompt.receipt`，引导用 `session.redirect` |
-| 登录 | Dashboard 密码登录和 `POST /api/auth/ws-ticket` 一次性票据。反向代理把 `/auth/` 和 `/api/` 交给同一 Dashboard，保留 WebSocket 升级和子协议 |
-| 动态、点子、台账、回执 | 有天插件使用 plugin_db SQLite，定时生成按需选择 Hermes 原生任务 |
-| 记忆 | Hermes 原生记忆独立保存。有天插件条目由天天按需检索，工作区 MEMORY.md 和 INBOX.md 为用户可编辑笔记 |
-| 文件、头像 | 交付文件从当前档案工作区或插件资料库登记，凭目录票据下载。入站附件走原生结构化附件 |
-| 卡片 | 插件 `oneday_post_card` 校验声明式围栏，App 复验并原生渲染，交互选项使用 clarify |
-| 设备工具 | 位置、日历、提醒和外观按手机独立授权。设备协议 v2 绑定安装和认领 ID，写操作需要独立授权及幂等键 |
-| 活动、用量 | 插件近似/估算口径并在页面标注：活动由 sessions/messages 派生（basis=approximate），用量读 stock sessions 聚合（estimate，aux 可能漏计） |
-| 云电脑 | 当前档案的电脑清单与选择只返回安全摘要。Simular Box 走 MCP，SSH 的身份与目标由 Dashboard 鉴权后写入当前档案的受保护目录 |
-| 推送 | 个人签名构建无 APNs。其他构建需配置推送权限和[中继](PUSH.md) |
-| Web 面 | 官方 Webapp；自研 web shell 已退役 |
-| 技能与设置 | Hermes 保存技能/配置/模型；App 原生管理页，值以服务端为准 |
+| `INSTANCE_LOGIN`、`INSTANCE_PASSWORD` | Dashboard 登录账号和密码 |
+| `INSTANCE_SESSION_SECRET` | 每个实例独立生成并持久保存的会话签名密钥，同一实例的 Dashboard 与 Gateway 共用 |
+| `INSTANCE_DASHBOARD_PORT` | 宿主机回环端口，映射到容器的 9119 |
+| `INSTANCE_GATEWAY_PORT` | 宿主机回环端口，映射到容器的 8642 |
 
-## 验证聊天
+从仓库根目录运行以下命令，以 `hodie-demo` 为实例名示例。避免把真实密码、密钥写入仓库、部署提示词或会话记录。
 
-检查[握手](../docs/spec/01-ws-connection-handshake.md)后，在主聊和旁聊各发送一条不同内容，确认回复分别落在原会话。断线重连时核对[回执与历史](../docs/chat-turn-contract.md)。普通消息不依赖插件安装状态。
+```sh
+docker compose -p hodie-demo -f backend/compose.yaml up -d
+docker compose -p hodie-demo -f backend/compose.yaml ps -a
+```
+
+`plugin-init` 以一次性任务运行，启用 `oneday` 和 `basic` 并通过标准输入设置登录密码。任务成功退出后 Gateway 与 Dashboard 依次启动。再次执行初始化时也会使用当前环境中的账号和密码。
+
+Compose 只将端口绑定在 `127.0.0.1`。单独配置 HTTPS 反向代理，将 `/auth/` 和 `/api/` 路由到同一 Dashboard，透传 Cookie、WebSocket 升级与子协议头。按[握手说明](../docs/spec/01-ws-connection-handshake.md)验证取票和会话连接。
+
+## 挂载与升级
+
+实例数据卷挂载到 `/opt/data`。宿主机的 [plugin/oneday](../plugin/oneday/) 只读挂载到 `/opt/data/plugins/oneday`，SOUL 模板和三个基础技能也来自宿主机的只读目录。此配置直接使用工作区源码。多个实例若使用同一份源码，更新前需核对所有受影响的实例。
+
+升级前备份数据卷，记录镜像与挂载源版本。由部署人员更新宿主机文件并在会话空闲时重建或重启相关服务。客户端不能覆盖只读挂载。恢复步骤见[回退手册](../docs/release-rollback-runbook.md)。
+
+## 核对安装
+
+1. 主聊和旁聊分别创建或恢复会话，发送不同内容，断线重连后按[聊天契约](../docs/chat-turn-contract.md)核对回执与历史。
+2. 检查 `GET /api/plugins/oneday/context` 的能力声明和 `GET /api/plugins/oneday/status` 的插件版本、设备协议与当前进程的工具注册结果。Dashboard 和 Gateway 分进程运行时，另查实际会话中的工具列表。
+3. 按[接口清单](../docs/API-SURFACE.md)和[后端验收](TASKS.md)核对启用的功能。需要远程推送时另行配置[中继](PUSH.md)。

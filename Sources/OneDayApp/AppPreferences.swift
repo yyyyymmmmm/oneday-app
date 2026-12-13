@@ -11,6 +11,7 @@ enum AppPreferences {
     private enum Key {
         static let selfReactionsAvailability = "selfReactionsAvailability.v1"
         static let chatModelBySession = "chatModelBySession"
+        static let recentChatModelIDs = "recentChatModelIDs"
         static let selfDecidedApprovalIDs = "selfDecidedApprovalIDs"
     }
 
@@ -57,6 +58,14 @@ enum AppPreferences {
         if let data = try? JSONEncoder().encode(dict) {
             defaults.set(data, forKey: Key.chatModelBySession)
         }
+    }
+
+    static func recentChatModelIDs(defaults: UserDefaults) -> [String] {
+        defaults.stringArray(forKey: Key.recentChatModelIDs) ?? []
+    }
+
+    static func saveRecentChatModelIDs(_ ids: [String], defaults: UserDefaults) {
+        defaults.set(ids, forKey: Key.recentChatModelIDs)
     }
 
     // MARK: - 已隐藏服务商分组

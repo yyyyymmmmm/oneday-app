@@ -103,12 +103,6 @@ struct AssistantDeliveryItem: View {
     let id: String
     let onOpenImage: (BridgeDelivery) -> Void
     let onOpenFile: (BridgeDelivery) -> Void
-    /// Catalog (SHA-id) cards download through
-    /// FileDownloadStore; once on disk, preview hands
-    /// the local URL to the host's QuickLook (same
-    ///落点 as structured file parts). Nil退分享表.
-    var onPreviewFile: ((URL, String) -> Void)? = nil
-
     /// 显示可读的文件路径。文件标识不可用时显示原因，行高测量共用同一文案。
     nonisolated static func notFoundText(for id: String) -> String {
         if BridgeDelivery.isValidID(id) {
@@ -212,16 +206,7 @@ struct AssistantDeliveryItem: View {
                 .foregroundStyle(DesignTokens.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else if let part = meta.resolvedCatalogPart {
-            // Catalog delivery (SHA id): the ticket part
-            // is the card — download/preview/share all
-            // reuse FileDownloadStore via FilePartCardView,
-            // images included (no snapshot档 to inline).
-            FilePartCardView(
-                part: part,
-                onPreview: onPreviewFile.map { handler in
-                    { url in handler(url, part.fileName) }
-                }
-            )
+            FilePartCardView(part: part, onOpen: { onOpenFile(meta) })
         } else if let path = DeliveryResourceClient.workspacePath(for: meta) {
             if meta.kind == "image" {
                 ServerRemoteImage(path: path) { onOpenImage(meta) }
@@ -247,7 +232,6 @@ struct DeliveryFileCard: View {
     let onOpen: () -> Void
 
     @State private var coverImage: UIImage?
-    @State private var webPreviewHTML: String?
     /// 无法生成封面时显示文件类型图标。
     @State private var coverSettled = false
     @State private var shareItem: FileShareItem?
@@ -280,7 +264,7 @@ struct DeliveryFileCard: View {
         if meta.cover.cover || isWebArtifact {
             blockBody
         } else {
-            FileChip(path: path, onOpen: onOpen)
+            FileChip(path: path, registeredName: meta.name, onOpen: onOpen)
         }
     }
 
@@ -345,9 +329,9 @@ struct DeliveryFileCard: View {
         }
         .confirmAlert(
             isPresented: $deletePending,
-            title: "删除「\(meta.name)」？",
-            message: "删除后无法恢复。",
-            actionTitle: "删除"
+            title: L10n.format("删除「%@」？", meta.name),
+            message: L10n.string("删除后无法恢复。"),
+            actionTitle: L10n.string("删除")
         ) {
             Haptics.impact(.heavy)
             Task { await deleteFile() }
@@ -370,7 +354,7 @@ struct DeliveryFileCard: View {
                     )
                     VStack(spacing: OneDayMetrics.spacingS) {
                         FileTypeIconView(fileName: meta.name, height: 56)
-                        Text(fileExt == "svg" ? "矢量图形 · 点击打开预览" : "交互网页 · 点击打开预览")
+                        Text(L10n.string(fileExt == "svg" ? "矢量图形 · 点击打开预览" : "交互网页 · 点击打开预览"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(DesignTokens.secondaryText)
                             .padding(.horizontal, 10)
@@ -479,14 +463,14 @@ struct DeliveryFileCard: View {
                 from: data, entry: entry
             ) {
                 UIPasteboard.general.string = text
-                notice = "已复制全文。"
+                notice = L10n.string("已复制全文。")
                 Haptics.success()
             } else {
-                notice = "这个文件没能读出文字。"
+                notice = L10n.string("这个文件没能读出文字。")
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
             Haptics.error()
         }
     }
@@ -509,7 +493,7 @@ struct DeliveryFileCard: View {
                       )
                   )
             else {
-                notice = "导出 PDF 失败，请稍后再试。"
+                notice = L10n.string("导出 PDF 失败，请稍后再试。")
                 Haptics.error()
                 return
             }
@@ -519,7 +503,7 @@ struct DeliveryFileCard: View {
             )
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
             Haptics.error()
         }
     }
@@ -532,7 +516,7 @@ struct DeliveryFileCard: View {
             )
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "下载失败，请稍后再试。"
+                ?? L10n.string("下载失败，请稍后再试。")
             Haptics.error()
         }
     }
@@ -558,16 +542,16 @@ struct DeliveryFileCard: View {
             if listing.entries.contains(
                 where: { $0.path == path }
             ) == true {
-                notice = "删除未生效，「\(meta.name)」仍在服务器上。"
+                notice = L10n.format("删除未生效，「%@」仍在服务器上。", meta.name)
                 Haptics.warning()
             } else {
                 FileMetadataStore.shared.forget(path: path)
                 FilePinStore.shared.removed(path: path)
-                notice = "已删除「\(meta.name)」。"
+                notice = L10n.format("已删除「%@」。", meta.name)
             }
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "删除失败，请稍后再试。"
+                ?? L10n.string("删除失败，请稍后再试。")
             Haptics.error()
         }
     }

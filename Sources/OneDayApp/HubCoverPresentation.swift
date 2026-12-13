@@ -5,11 +5,12 @@ import SwiftUI
 private struct HubCoverModifier<Destination: View>: ViewModifier {
     @Binding var isPresented: Bool
     let namespace: Namespace.ID
+    let onDismiss: (() -> Void)?
     let destination: () -> Destination
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: $isPresented) {
+        content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
             Group {
                 if reduceMotion {
                     destination()
@@ -25,8 +26,12 @@ private struct HubCoverModifier<Destination: View>: ViewModifier {
 extension View {
     func hubCover<Destination: View>(
         isPresented: Binding<Bool>, namespace: Namespace.ID,
+        onDismiss: (() -> Void)? = nil,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
-        modifier(HubCoverModifier(isPresented: isPresented, namespace: namespace, destination: destination))
+        modifier(HubCoverModifier(
+            isPresented: isPresented, namespace: namespace, onDismiss: onDismiss,
+            destination: destination
+        ))
     }
 }

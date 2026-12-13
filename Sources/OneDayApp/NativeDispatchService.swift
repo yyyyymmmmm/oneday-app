@@ -126,7 +126,7 @@ enum NativeDispatchService {
         }
         let choice = appState.chatOverride(serverSessionID: sessionID, threadID: existingThread?.id)
         if choice == nil, appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: existingThread?.id) != nil {
-            throw DispatchError.refused(L10n.string("当前服务商未确认这个模型可用。请重新选择模型或跟随服务器默认设置。"))
+            throw DispatchError.refused(L10n.string("当前服务商未确认这个模型可用。请重新选择模型或使用会话默认。"))
         }
         let modelName = choice?.model
         let apiText = seedContext.map { $0 + "\n\n" + intent.text }

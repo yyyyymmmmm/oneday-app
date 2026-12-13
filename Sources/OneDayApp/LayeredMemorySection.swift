@@ -115,7 +115,7 @@ struct LayeredMemorySection: View {
                         Text(layer.displayTitle)
                             .font(.rowTitleL)
                             .foregroundStyle(DesignTokens.primaryText)
-                        Text("\(layer.files) 个文件 · \(ByteCountFormatter.string(fromByteCount: Int64(layer.bytes), countStyle: .file))")
+                        Text("\(layer.files) 个文件 · \(L10n.fileSize(Int64(layer.bytes)))")
                             .font(.caption)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }

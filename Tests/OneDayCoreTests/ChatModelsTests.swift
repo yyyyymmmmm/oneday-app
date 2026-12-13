@@ -1,8 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 聊天模型接线口径（0.3.0，DESIGN-V4 §15；0.32.1
-/// F05 止血后清单两项＋Qwen 下线口径，§60）。
+/// 核对聊天模型的本地配置与模型标识。
 final class ChatModelsTests: XCTestCase {
     /// 0.32.1 前的 Qwen id（下线判定与历史名映射的锚）
     private let qwenID = "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8"

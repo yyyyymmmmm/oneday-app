@@ -17,19 +17,17 @@ final class ProcessInlineTests: XCTestCase {
         store.appendTextDelta("先说一句", now: 1)
         store.sealCurrentText(now: 1)
         store.appendTextDelta("答", now: 2)
-        store.publish(now: 2, reduceMotion: false)
+        store.publish(now: 2)
         let ids = store.structureParts.filter { $0.kind.isText }.map(\.id)
         XCTAssertEqual(store.joinedText(for: ids), "先说一句\n\n答")
         let initial = store.generation
         for n in 0..<40 {
             store.appendTextDelta("字", now: 2.01)
-            store.publish(now: 2.01 + Double(n) * 0.001, reduceMotion: false)
+            store.publish(now: 2.01 + Double(n) * 0.001)
         }
         XCTAssertEqual(store.generation, initial)
-        store.publish(now: 2.1, tick: true, reduceMotion: false)
+        store.publish(now: 2.1, tick: true)
         XCTAssertEqual(store.generation, initial + 1)
-        XCTAssertTrue(store.joinedText(for: ids).hasPrefix("先说一句\n\n答字"))
-        store.publish(now: 2.2, tick: true, reduceMotion: true)
         XCTAssertEqual(store.joinedText(for: ids), "先说一句\n\n答" + String(repeating: "字", count: 40))
         XCTAssertFalse(store.needsPublishFrame)
     }
@@ -41,12 +39,12 @@ final class ProcessInlineTests: XCTestCase {
         let store = ChatLiveTurnStore()
         let partial = String(text.dropLast(3))
         store.appendTextDelta(partial, now: 1)
-        store.publish(now: 1, reduceMotion: true)
+        store.publish(now: 1)
         XCTAssertTrue(store.publishedSegmentsSnapshot.isEmpty)
         let previous = store.cardGeneration
         store.appendTextDelta("```", now: 2)
-        store.publish(now: 2, tick: false, reduceMotion: true)
-        store.publish(now: 2, tick: true, reduceMotion: true)
+        store.publish(now: 2, tick: false)
+        store.publish(now: 2, tick: true)
         XCTAssertGreaterThan(store.cardGeneration, previous)
         XCTAssertEqual(store.publishedCardsSnapshot.values.first?.first?.id, "file")
         XCTAssertTrue(store.publishedSegmentsSnapshot.isEmpty)
@@ -54,40 +52,62 @@ final class ProcessInlineTests: XCTestCase {
     }
 
     @MainActor
-    func testFinalOnlyDrainLeavesReducerUntouchedAndCannotCrossReset() async throws {
-        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "减弱动态直接落定")
-        let store = ChatLiveTurnStore()
-        let final = String(repeating: "最后一帧", count: 80)
-        await store.drainForCompletion(finalText: final) { true }
-        XCTAssertEqual(store.publishedText, final)
-        XCTAssertTrue(store.turnParts.parts.isEmpty)
-        store.reset()
-        var checks = 0
-        await store.drainForCompletion(finalText: final) {
-            checks += 1
-            if checks == 2 {
-                store.reset()
-                store.appendTextDelta("新对话", now: 1)
-                store.publish(now: 1, flush: true)
-                return false
-            }
-            return true
+    func testFinalOnlyReplyPublishesInTerminalHandlerWithoutExtraFrames() throws {
+        for final in ["最终答复", String(repeating: "最后一帧", count: 800)] {
+            let store = ChatLiveTurnStore()
+            store.applyEvent(.init(seq: 1, event: .terminal(kind: .completed, output: final)), now: 1)
+            store.publish(now: 1, flush: true)
+            let part = try XCTUnwrap(store.structureParts.last)
+            XCTAssertEqual(store.publishedSegments[part.id], final)
+            XCTAssertEqual(store.mergedFullText, final)
+            XCTAssertTrue(store.turnParts.isSettled)
+            XCTAssertFalse(store.needsPublishFrame)
+            XCTAssertEqual(store.generation, 1)
         }
-        XCTAssertEqual(store.publishedText, "新对话")
-        XCTAssertEqual(store.mergedFullText, "新对话")
     }
 
     @MainActor
-    func testSmallCompletionAndCancelledTaskSkipDrain() async {
+    func testCancelFlushAndResetDoNotReplayPendingContent() throws {
         let store = ChatLiveTurnStore()
-        await store.drainForCompletion(finalText: "一二三四") { true }
-        XCTAssertEqual(store.generation, 0)
-        let cancelled = Task { @MainActor in
-            await store.drainForCompletion(finalText: "已经取消的长回复") { true }
+        store.appendTextDelta("旧消息", now: 1)
+        store.publish(now: 1)
+        store.appendTextDelta("继续", now: 1.01)
+        store.publish(now: 1.01)
+        XCTAssertTrue(store.needsPublishFrame)
+        store.applyEvent(.init(seq: 3, event: .terminal(kind: .cancelled, output: "忽略")), now: 1.02)
+        store.publish(now: 1.02, flush: true)
+        let part = try XCTUnwrap(store.structureParts.first)
+        XCTAssertEqual(store.publishedSegments[part.id], "旧消息继续")
+        XCTAssertFalse(store.needsPublishFrame)
+        store.reset()
+        store.appendTextDelta("新消息", now: 2)
+        store.publish(now: 2)
+        store.appendTextDelta("尚未发布的增量", now: 2.01)
+        store.publish(now: 2.01)
+        XCTAssertTrue(store.needsPublishFrame)
+        store.reset()
+        store.appendTextDelta("另一段对话", now: 2.02)
+        store.publish(now: 2.02)
+        store.publish(now: 2.03, tick: true)
+        XCTAssertEqual(store.publishedText, "另一段对话")
+        XCTAssertEqual(store.mergedFullText, "另一段对话")
+        XCTAssertFalse(store.needsPublishFrame)
+    }
+
+    @MainActor
+    func testOverlappingUTF16OffsetsStayDeduplicatedWithinFrame() {
+        let store = ChatLiveTurnStore()
+        for (index, delta) in ["甲😀", "😀乙", "乙丙"].enumerated() {
+            var event = RunEventEnvelope(seq: index, event: .contentDelta(delta))
+            event.deltaOffset = [0, 1, 3][index]
+            event.deltaSegment = 0
+            store.applyEvent(event, now: 1)
+            store.publish(now: 1)
         }
-        cancelled.cancel()
-        await cancelled.value
-        XCTAssertEqual(store.generation, 0)
+        XCTAssertEqual(store.publishedText, "甲😀")
+        store.publish(now: 1.2, tick: true)
+        XCTAssertEqual(store.publishedText, "甲😀乙丙")
+        XCTAssertFalse(store.needsPublishFrame)
     }
 
     @MainActor
@@ -97,7 +117,7 @@ final class ProcessInlineTests: XCTestCase {
         store.appendTextDelta(previous, now: 1)
         store.publish(now: 1)
         let first = try XCTUnwrap(store.structureParts.first)
-        XCTAssertLessThan(store.publishedSegments[first.id]?.count ?? 0, previous.count)
+        XCTAssertEqual(store.publishedSegments[first.id], previous)
 
         store.sealCurrentText(now: 2)
         store.appendTool(card: ToolCard(id: "tool", toolName: "terminal",
@@ -546,6 +566,37 @@ final class ProcessInlineViewportTests: XCTestCase {
 /// 测试不点按、不访问服务器。卡片出现和卡片字段齐全是两项独立的检查。
 @MainActor
 final class CardSurfaceCoverageTests: XCTestCase {
+    func testMapCardPrefersAMapWithoutSendingOriginOrAllowingInjectedQueryItems() async throws {
+        let place = ChatMapPlace(name: "南门 A+B &出口#3?&dev=0", lat: 31.2301, lng: 121.4732)
+        var opened: [URL] = []
+        await ChatMapNavigation.open(place, tryAMap: { opened.append($0); return true },
+                                     appleMaps: { _ in XCTFail("Apple Maps should not also open") })
+        XCTAssertEqual(opened.count, 1)
+        let url = try XCTUnwrap(opened.first)
+        let c = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(c.scheme, "iosamap")
+        XCTAssertEqual(c.host, "path")
+        XCTAssertNil(c.fragment)
+        let fields = try XCTUnwrap(c.queryItems)
+        XCTAssertEqual(fields.count, 6)
+        XCTAssertEqual(fields.first { $0.name == "dname" }?.value, place.name)
+        XCTAssertEqual(fields.first { $0.name == "dlat" }?.value, "31.2301")
+        XCTAssertEqual(fields.first { $0.name == "dlon" }?.value, "121.4732")
+        XCTAssertEqual(fields.first { $0.name == "dev" }?.value, "1")
+        XCTAssertFalse(fields.contains { ["slat", "slon", "sname"].contains($0.name) })
+        XCTAssertTrue(url.absoluteString.contains("%2B"))
+    }
+
+    func testMapCardOpensAppleMapsOnlyIfAMapCannotOpen() async {
+        let place = ChatMapPlace(name: "目的地", lat: 39.5, lng: 116.3)
+        var fallback: [ChatMapPlace] = []
+        await ChatMapNavigation.open(place, tryAMap: { _ in false }, appleMaps: { fallback.append($0) })
+        let invalid = ChatMapPlace(name: "无效坐标", lat: .nan, lng: 190)
+        await ChatMapNavigation.open(invalid, tryAMap: { _ in XCTFail(); return false },
+                                     appleMaps: { fallback.append($0) })
+        XCTAssertEqual(fallback, [place])
+    }
+
     func testDownloadPhasesKeepCardAndFollowingRowInPlace() throws {
         let phases: [FileDownloadStore.Phase] = [
             .idle, .downloading(received: 0, expected: -1),
@@ -624,7 +675,6 @@ final class CardSurfaceCoverageTests: XCTestCase {
                 cards: [card], onOpenImage: { _ in XCTFail("Unexpected image action") },
                 onOpenFile: { _ in XCTFail("Unexpected download") },
                 onOpenURL: { _ in XCTFail("Unexpected navigation") },
-                onPreviewFile: { _, _ in XCTFail("Unexpected preview") },
                 onChoose: { _ in XCTFail("Unexpected reply") })
             for (width, type) in layouts {
                 let label = "chat-\(name)-\(Int(width))"
@@ -641,7 +691,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
     }
 
     private func dedicatedView(_ name: String, card: CardFence, file: FilePart) throws -> AnyView {
-        if name == "file" { return AnyView(FilePartCardView(part: file, onPreview: { _ in })) }
+        if name == "file" { return AnyView(FilePartCardView(part: file, onOpen: {})) }
         if CardFence.documentKinds.contains(name) {
             let document = try XCTUnwrap(card.document)
             switch (name, document) {
@@ -888,13 +938,21 @@ final class CardSurfaceCoverageTests: XCTestCase {
         XCTAssertThrowsError(try HodieKitManifest.source("http://example.org/hodie-kit.json"))
         XCTAssertThrowsError(try HodieKitManifest.source("https://user:password@example.org/hodie-kit.json"))
         XCTAssertEqual(package.pluginVersion, manifest.version)
-        XCTAssertEqual(manifest.version, OneDayPluginSpec.targetVersion)
+        // 本地候选包和已发布安装源分开验证。导入 ZIP 本身不能变成已核实的远程插件。
+        XCTAssertEqual(OneDayPluginSpec.targetVersion, "4.3.1")
+        XCTAssertEqual(manifest.version, "4.3.2")
+        let imported = try QuickDeployKitPackage.parse(archiveData: bytes, sourceName: manifest.file)
+        XCTAssertNil(imported.pluginRevision)
+        XCTAssertEqual(imported.pluginVersion, manifest.version)
+        XCTAssertEqual(imported.skills.count, 28)
         XCTAssertEqual(package.pluginRevision, manifest.plugin.revision)
         XCTAssertEqual(package.cronPresets.count, 4)
         XCTAssertEqual(package.deployConfig?.version, 2)
         XCTAssertEqual(Set(package.coreSkills.map(\.folderName)),
                        ["claude-wide-research", "claude-delivery-qa", "claude-chat-cards"])
-        XCTAssertEqual(package.librarySkills.count, 32)
+        XCTAssertEqual(package.librarySkills.count, 25)
+        let removed = Set(["ticketmaster", "spotify", "hue", "tessie", "withings", "voice-design", "podcast"].map { "claude-" + $0 })
+        XCTAssertTrue(removed.isDisjoint(with: Set(package.skills.map(\.folderName))))
         XCTAssertEqual(package.skills.count, Set(package.skills.map(\.displayName)).count)
         XCTAssertTrue(package.librarySkills.contains { $0.folderName == "claude-tailscale" })
         XCTAssertTrue(package.librarySkills.contains { $0.folderName == "claude-google-workspace" })
@@ -1018,12 +1076,12 @@ final class CardSurfaceCoverageTests: XCTestCase {
 
         let live = ChatLiveTurnStore()
         live.appendTextDelta(String(text.dropLast(3)), now: 1)
-        live.publish(now: 1, reduceMotion: true)
+        live.publish(now: 1)
         XCTAssertTrue(live.publishedSegmentsSnapshot.isEmpty, kind)
         XCTAssertTrue(live.publishedCardsSnapshot.values.allSatisfy(\.isEmpty), kind)
         live.appendTextDelta(String(text.suffix(3)), now: 2)
-        live.publish(now: 2, reduceMotion: true)
-        live.publish(now: 2, tick: true, reduceMotion: true)
+        live.publish(now: 2)
+        live.publish(now: 2, tick: true)
         XCTAssertTrue(live.publishedSegmentsSnapshot.isEmpty, kind)
         XCTAssertEqual(live.publishedCardsSnapshot.values.flatMap { $0 }, history.cards, kind)
         return try XCTUnwrap(history.cards.first)
@@ -1031,7 +1089,7 @@ final class CardSurfaceCoverageTests: XCTestCase {
 
     private func stack(_ card: CardFence) -> some View {
         CardFenceStack(cards: [card], onOpenImage: { _ in }, onOpenFile: { _ in },
-                       onOpenURL: { _ in }, onPreviewFile: { _, _ in })
+                       onOpenURL: { _ in })
     }
 
     @discardableResult

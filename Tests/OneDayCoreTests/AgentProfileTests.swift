@@ -8,7 +8,7 @@ import XCTest
 /// 层只许消费不许另判。
 final class AgentProfileTests: XCTestCase {
 
-    // MARK: - 显示名：缓存 → Hermes（§253 一级链）
+    // MARK: - 显示名：缓存 → 本地化的天天
 
     func testDisplayNameFromCache() {
         XCTAssertEqual(
@@ -17,15 +17,10 @@ final class AgentProfileTests: XCTestCase {
     }
 
     func testDisplayNameFallsBackWhenCacheEmpty() {
-        XCTAssertEqual(
-            AgentDisplayName.resolve(cachedName: nil), "Hermes"
-        )
-        XCTAssertEqual(
-            AgentDisplayName.resolve(cachedName: ""), "Hermes"
-        )
-        XCTAssertEqual(
-            AgentDisplayName.resolve(cachedName: "   "), "Hermes"
-        )
+        for name: String? in [nil, "", "   "] {
+            XCTAssertEqual(AgentDisplayName.resolve(cachedName: name), L10n.string("天天"))
+        }
+        XCTAssertEqual(AgentDisplayName.resolve(cachedName: "Hermes"), "Hermes")
     }
 
     // MARK: - 改名校验（与桥 _validate_new_name 同口径）
@@ -112,30 +107,20 @@ final class AgentProfileTests: XCTestCase {
 
     // MARK: - 预置头像目录
 
-    func testPresetCatalogIntegrity() {
-        let ids = AgentAvatarPreset.all.map(\.id)
-        XCTAssertEqual(Set(ids).count, ids.count, "预置 id 不许重复")
-        XCTAssertTrue(ids.contains(AgentAvatarPreset.defaultID))
-        let outfitIDs: Set<String> = [
-            "yiriban", "yiriban-sun", "yiriban-moon", "yiriban-star",
-        ]
-        XCTAssertEqual(
-            Set(AgentAvatarPreset.all.filter(\.isYiribanOutfit).map(\.id)),
-            outfitIDs
-        )
+    func testPresetCatalogContainsOnlyTiantian() {
+        XCTAssertEqual(AgentAvatarPreset.all, [.tiantian])
         XCTAssertEqual(AgentAvatarPreset.defaultID, "yiriban")
-        XCTAssertEqual(AgentAvatarPreset.all.first?.id, "yiriban")
-        XCTAssertEqual(
-            AgentAvatarPreset.resolve(id: "blob-blue").id, "yiriban"
-        )
-        for preset in AgentAvatarPreset.all {
-            XCTAssertTrue(preset.isYiribanOutfit)
-            XCTAssertNotNil(preset.assetName)
-            XCTAssertNil(preset.symbolName)
-            XCTAssertFalse(preset.wardrobeCategories.isEmpty)
-            XCTAssertFalse(preset.displayName.isEmpty)
+        XCTAssertEqual(AgentAvatarPreset.tiantian.displayName, "天天")
+        XCTAssertEqual(AgentAvatarPreset.tiantian.assetName, "Tiantian")
+    }
+
+    func testLegacyAvatarIDsResolveToTiantian() {
+        for id in [
+            "yiriban", "yiriban-auto", "yiriban-sun", "yiriban-moon", "yiriban-star",
+            "yiriban-sleep", "yiriban-work", "yiriban-travel", "yiriban-focus", "blob-blue"
+        ] {
+            XCTAssertEqual(AgentAvatarPreset.resolve(id: id), .tiantian, id)
         }
-        XCTAssertEqual(Set(AgentAvatarPreset.presets(in: .outfits).map(\.id)), outfitIDs)
     }
 
     func testPresetResolveFallsBackToDefault() {
@@ -285,7 +270,7 @@ final class AgentProfileTests: XCTestCase {
             user: .preset(id: "atom"), userSelectedAt: Self.migT1,
             userEverSelected: true
         )
-        XCTAssertEqual(outcome.selection, .preset(id: "atom"))
+        XCTAssertEqual(outcome.selection, .default)
         XCTAssertTrue(outcome.userWon)
     }
 
@@ -297,7 +282,7 @@ final class AgentProfileTests: XCTestCase {
             user: .preset(id: "yiriban-focus"), userSelectedAt: Self.migT1,
             userEverSelected: true
         )
-        XCTAssertEqual(outcome.selection, .preset(id: "yiriban-moon"))
+        XCTAssertEqual(outcome.selection, .default)
         XCTAssertFalse(outcome.userWon)
     }
 
@@ -320,7 +305,7 @@ final class AgentProfileTests: XCTestCase {
             user: .default, userSelectedAt: nil,
             userEverSelected: false
         )
-        XCTAssertEqual(outcome.selection, .preset(id: "yiriban-star"))
+        XCTAssertEqual(outcome.selection, .default)
         XCTAssertFalse(outcome.userWon)
     }
 

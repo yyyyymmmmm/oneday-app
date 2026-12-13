@@ -32,6 +32,34 @@ final class ServerLabelsTests: XCTestCase {
         XCTAssertEqual(ServerLabels.gatewayState(nil, running: false, locale: Locale(identifier: "zh-Hans")), "未运行")
     }
 
+    func testGatewayEvidenceIsSharedByLabelsAndControls() throws {
+        let zh = Locale(identifier: "zh-Hans")
+        let cases: [(String, String, Bool?)] = [
+            (#"{"gateway_state":"running","gateway_running":false}"#, "待确认", nil),
+            (#"{"gateway_state":"stopped","gateway_running":true}"#, "待确认", nil),
+            (#"{"gateway_running":false,"components":{"gateway":{"state":"running"}}}"#, "待确认", nil),
+            (#"{"gateway_state":"draining","gateway_running":false}"#, "待确认", nil),
+            (#"{"gateway_state":"draining","gateway_running":true}"#, "暂停接收中", true),
+            (#"{"gateway_state":"starting","gateway_running":false}"#, "启动中", nil),
+            (#"{"gateway_state":"startup_failed","gateway_running":false}"#, "启动失败", false),
+            (#"{"gateway_state":"degraded","gateway_running":true}"#, "降级运行", true),
+            (#"{"gateway_state":"degraded","gateway_running":false}"#, "降级", false),
+            (#"{"gateway_state":"future","gateway_running":false}"#, "未知", nil),
+            (#"{"gateway_state":"running","gateway_platforms":{}}"#, "运行中", true),
+            (#"{"gateway_running":false,"gateway_state":"stopped","gateway_updated_at":9999999999}"#, "已停止", false),
+            (#"{"gateway_updated_at":9999999999,"components":{"dashboard":{"status":"ok"}}}"#, "未知", nil),
+        ]
+        for (json, text, control) in cases {
+            let status = try JSONDecoder().decode(ServerStatus.self, from: Data(json.utf8))
+            let display = ServerLabels.gatewayPresentation(for: status, locale: zh)
+            XCTAssertEqual(display.text, text, json)
+            XCTAssertEqual(ServerLabels.gatewayStateWord(for: status, locale: zh), text, json)
+            XCTAssertEqual(display.controlRunning, control, json)
+            XCTAssertEqual(display.accepting, text == "运行中", json)
+            XCTAssertEqual(display.draining, text == "暂停接收中", json)
+        }
+    }
+
     /// 设置根页网关状态词（台账 198 收敛 B6）：原
     /// SettingsView 与 RestartGatewayView 两份复制的
     /// 逐值口径——没读到整份状态显「—」、读到但值未

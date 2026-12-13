@@ -3,38 +3,7 @@ import OneDayDesign
 import SwiftUI
 import UIKit
 
-/// 发送舱原生文本视图。ComposerBarLayout 按草稿计算高度。
-///
-/// 换代缘由（§11.1 定案）：0.2.6 的纵向 TextField 是发送舱
-/// 高度链上唯一没有权威量高者的一环——其理想高由 SwiftUI
-/// 与内嵌可滚动 UITextView 协商产生，链上其余各环的
-/// fixedSize 只把子视图理想高原样上传。真机键盘升起的
-/// 安全区重排＋拼音 marked text 组合期间，该协商把 2 行
-/// 文字的理想高贪大至上限量级（真机截图量测盒高约 140pt，
-/// 文字仅 2 行），整舱随之膨胀、两键被 HStack(.bottom)
-/// 钉在盒底、首行顶在盒顶——撕裂空盒。模拟器布局通道不
-/// 产生该提议，三路构造均不复现。
-/// 改走成熟聊天库的量高架构（Exyte/Chat 与 InputBar-
-/// AccessoryView 的 InputTextView 一脉）：高度只有一个
-/// 权威来源——文本布局本身。
-/// 0.2.9 纯逻辑定案（DESIGN-V4 §13）：行数由 OneDayCore
-/// 的 ComposerTextMetrics 以 TextKit（NSLayoutManager）
-/// 在与实际布局完全相同的字体（单一来源 bodyFont）与
-/// 宽度（sizeThatFits 的布局提议宽）下数出，胶囊高只
-/// 由 ComposerLayout 纯函数决定（单测把守）；玻璃行高
-/// ＝本视图高＋固定边距，不存在第二方提议能把盒子撑开。
-///
-/// 0.2.8 焦点拆桥（DESIGN-V4 §12）：0.2.7 的 @FocusState
-/// 边沿桥是真机「点输入框键盘弹不出」的定案元凶——UIKit
-/// 原生聚焦必须先经 SwiftUI 焦点状态往返批准，而 SwiftUI
-/// 焦点引擎对层级内第一响应者有自己的仲裁，representable
-/// 在引擎图外成为第一响应者会被其账面值顶掉（前任三轮 CI
-/// 在命中路径已干净后仍聚焦不能、真机同症）。本版起聚焦
-/// 只走 UIKit 原生通道：点按由文本视图自己 becomeFirst-
-/// Responder，SwiftUI 侧状态仅经 delegate 回调观察回写、
-/// 不把关；程序化收起/聚焦经 ComposerFocusHandle 直达
-/// 文本视图。文本视图是自身区域内最上层的可交互元素，
-/// 它与手指之间不隔任何手势与覆盖层（审计全文 §12.1）。
+/// 将 UITextView 桥接到 SwiftUI。文本量测与输入卡共用 ComposerTextMetrics，焦点由 ComposerFocusHandle 转交给原生视图。
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
     /// 程序化焦点句柄：makeUIView 时登记文本视图本体，
@@ -161,7 +130,7 @@ struct ComposerTextView: UIViewRepresentable {
         // 0.2.8：updateUIView 不再碰第一响应者（焦点桥已拆，
         // 见文件头注）。聚焦/失焦只由 UIKit 原生通道与
         // focusHandle 决定，SwiftUI 更新永不批准也不驳回
-        refreshScroll(textView)
+        context.coordinator.refreshScroll(textView)
     }
 
     /// ComposerBarLayout supplies the measured text size for the current draft.
@@ -228,28 +197,9 @@ struct ComposerTextView: UIViewRepresentable {
         }
     }
 
-    /// Enable scrolling when text exceeds the cap. Ensure the cursor
-    /// stays visible after each edit.
-    private func refreshScroll(_ textView: UITextView) {
-        guard textView.bounds.width > 0 else { return }
-        let category =
-            textView.traitCollection.preferredContentSizeCategory
-        let fitted = ComposerTextMetrics.textHeight(
-            for: textView.text ?? "", width: textView.bounds.width,
-            category: category
-        )
-        let shouldScroll =
-            ComposerLayout.shouldScroll(measured: fitted, category: category)
-        if textView.isScrollEnabled != shouldScroll {
-            textView.isScrollEnabled = shouldScroll
-        }
-        if shouldScroll, textView.selectedRange.location != NSNotFound {
-            textView.scrollRangeToVisible(textView.selectedRange)
-        }
-    }
-
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
+        private var scrollCache = ComposerTextMetrics.MeasurementCache<Bool>()
         /// 占位符子标签（makeUIView 时挂上）
         weak var placeholderLabel: UILabel?
         /// 染灰键缓存（0.36.6）：上次已施加染灰的
@@ -267,7 +217,28 @@ struct ComposerTextView: UIViewRepresentable {
             // 行为一致（组合中发送键即亮，见真机截图口径）
             parent.text = textView.text ?? ""
             placeholderLabel?.isHidden = !(textView.text.isEmpty)
-            parent.refreshScroll(textView)
+            refreshScroll(textView)
+        }
+
+        /// 输入回调和 updateUIView 常在同一轮触发。只复用滚动判断，
+        /// 始终读取 UIKit 当前的组合文字和选区，让光标保持可见。
+        func refreshScroll(_ textView: UITextView) {
+            let width = textView.bounds.width
+            guard width > 0 else { return }
+            let text = textView.text ?? ""
+            let category = textView.traitCollection.preferredContentSizeCategory
+            let shouldScroll = scrollCache.value(for: text, width: width, category: category) {
+                let fitted = ComposerTextMetrics.textHeight(
+                    for: text, width: width, category: category
+                )
+                return ComposerLayout.shouldScroll(measured: fitted, category: category)
+            }
+            if textView.isScrollEnabled != shouldScroll {
+                textView.isScrollEnabled = shouldScroll
+            }
+            if shouldScroll, textView.selectedRange.location != NSNotFound {
+                textView.scrollRangeToVisible(textView.selectedRange)
+            }
         }
 
         // 焦点只观察回写（0.2.8 拆桥）：delegate 是事实源，

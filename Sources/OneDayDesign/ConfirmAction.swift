@@ -1,3 +1,4 @@
+import OneDayCore
 import SwiftUI
 
 /// Run the original button action before clearing its binding. Some confirmations
@@ -67,11 +68,11 @@ public extension View {
         isDestructive: Bool = true,
         onConfirm: @escaping () -> Void
     ) -> some View {
-        blurScaleAlert(Text(title), isPresented: isPresented) {
+        blurScaleAlert(Text(L10n.string(title)), isPresented: isPresented) {
             Button("取消", role: .cancel) {}
-            Button(actionTitle, role: isDestructive ? .destructive : nil, action: onConfirm)
+            Button(L10n.string(actionTitle), role: isDestructive ? .destructive : nil, action: onConfirm)
         } message: {
-            if let message { Text(message) }
+            if let message { Text(L10n.string(message)) }
         }
     }
 }

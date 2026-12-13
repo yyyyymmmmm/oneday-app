@@ -75,15 +75,15 @@ struct ProviderEditorView: View {
                 }
                 Section {
                     SecureField(
-                        isEditing ? "新密钥（留空表示不改）" : "API Key（可选）",
+                        L10n.string(isEditing ? "新密钥（留空表示不改）" : "API Key（可选）"),
                         text: $apiKey
                     )
                 } header: {
                     Text("密钥")
                 } footer: {
-                    Text(isEditing
+                    Text(L10n.string(isEditing
                         ? "名字是这家服务商的标识，不能改名；要换名字请删掉重新添加。密钥只在保存时发给你的服务端保存，App 不留存。"
-                        : "密钥只在保存时发给你的服务端保存，App 不留存。")
+                        : "密钥只在保存时发给你的服务端保存，App 不留存。"))
                 }
 
                 Section {
@@ -134,7 +134,11 @@ struct ProviderEditorView: View {
                                 .accessibilityAddTraits(selectedModels.contains(model) ? .isSelected : [])
                             }
                         } label: {
-                            Text("可选模型（已选 \(selectedModels.count) / \(fetchedModels.count)）")
+                            Text(L10n.format(
+                                "可选模型（已选 %@ / %@）",
+                                selectedModels.count.formatted(.number.locale(AppLocale.uiLocale)),
+                                fetchedModels.count.formatted(.number.locale(AppLocale.uiLocale))
+                            ))
                         }
                     }
                     HStack {
@@ -163,14 +167,14 @@ struct ProviderEditorView: View {
             .onChange(of: baseURL) { resetDiscovery() }
             .onChange(of: apiKey) { resetDiscovery() }
             .settingsFormLayout()
-            .navigationTitle(isEditing ? "编辑服务商" : "添加服务商")
+            .navigationTitle(L10n.string(isEditing ? "编辑服务商" : "添加服务商"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.disabled(isSaving || isProbing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "正在保存…" : "保存") {
+                    Button(L10n.string(isSaving ? "正在保存…" : "保存")) {
                         Task { await save() }
                     }
                     .disabled(isSaving || isProbing)
@@ -221,7 +225,7 @@ struct ProviderEditorView: View {
         defer { isProbing = false }
         if isEditing, apiKey.isEmpty, let editing {
             guard !requiresNewKey else {
-                probeOutcome = .failed(message: "更换接口地址后，请填写该地址的密钥。")
+                probeOutcome = .failed(message: L10n.string("更换接口地址后，请填写该地址的密钥。"))
                 return
             }
             var draft = editing
@@ -255,7 +259,7 @@ struct ProviderEditorView: View {
         isSaving = true
         defer { isSaving = false }
         if requiresNewKey {
-            formProblem = "更换接口地址后，请填写该地址的密钥。"
+            formProblem = L10n.string("更换接口地址后，请填写该地址的密钥。")
             return
         }
         if !manualModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { addManual() }
@@ -292,7 +296,7 @@ struct ProviderEditorView: View {
             onDone(true)
             dismiss()
         } else {
-            formProblem = store.notice ?? "保存没完成，请稍后再试。"
+            formProblem = store.notice ?? L10n.string("保存没完成，请稍后再试。")
         }
     }
 }

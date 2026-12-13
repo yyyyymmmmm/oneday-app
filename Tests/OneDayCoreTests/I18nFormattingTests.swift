@@ -32,6 +32,13 @@ final class I18nFormattingTests: XCTestCase {
     private var zhHant: Locale { Locale(identifier: "zh-Hant") }
     private var en: Locale { Locale(identifier: "en") }
 
+    func testSmallFileSizesUseTheRequestedLanguage() {
+        let english = L10n.fileSize(22, locale: en)
+        XCTAssertTrue(english.contains("bytes"), english)
+        XCTAssertTrue(L10n.fileSize(22, locale: zhHans).contains("字节"))
+        XCTAssertNotEqual(english, L10n.fileSize(22, locale: zhHant))
+    }
+
     // MARK: - 取词口回落恒等式
 
     func testL10nFallsBackToSourceKey() {

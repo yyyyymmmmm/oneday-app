@@ -33,3 +33,37 @@ public enum DrawerSearchPolicy {
         wasPresented && !isPresented
     }
 }
+
+/// 单字仍可过滤本地旁聊。服务器搜索按本次请求保存结果，避免改词后误开旧会话。
+public struct DrawerFullTextSearch: Identifiable, Sendable {
+    public enum Phase: Sendable {
+        case loading
+        case results([SessionSearchHit])
+        case failed
+    }
+
+    public let id = UUID()
+    public let query: String
+    private let owner: UUID
+    public private(set) var phase: Phase = .loading
+
+    public init?(query: String, owner: UUID) {
+        let normalized = DrawerSearchPolicy.normalizedQuery(query)
+        guard normalized.count >= 2 else { return nil }
+        self.query = normalized
+        self.owner = owner
+    }
+
+    public func matches(query: String, owner: UUID) -> Bool {
+        self.owner == owner && self.query == DrawerSearchPolicy.normalizedQuery(query)
+    }
+
+    public mutating func finish(_ result: Result<[SessionSearchHit], Error>, requestID: UUID) {
+        // 同一账号 A → B → A 或重试时，最先发出的 A 仍可能最后才返回。
+        guard requestID == id, case .loading = phase else { return }
+        switch result {
+        case .success(let hits): phase = .results(hits)
+        case .failure: phase = .failed
+        }
+    }
+}

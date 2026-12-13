@@ -38,10 +38,7 @@ final class IdeasStore: TenantResettable {
     private(set) var createError: String?
     /// 卡内行内提示（转任务/忽略/删除的人话，不弹模态）
     private(set) var notes: [String: String] = [:]
-    /// 最近一次删除的成功回响（同类面口径：文件页/
-    /// 交付物页删成落「已删除「名」。」小字明示）；
-    /// 只在回读确认消失时落字，新一次删除开始即清、
-    /// 不叠旧回响；删除未落定不落此字（只走 notes）
+    /// 删除确认后的轻提示。已显示撤销条的侧滑删除不再发第二条。
     private(set) var deleteNotice: String?
 
     private let client: OneDayBridgeClientProtocol
@@ -304,21 +301,25 @@ final class IdeasStore: TenantResettable {
             let owner = appState.accountGeneration
             let readAt = Date()
             refreshFeedback.update(.reading, token: token)
-            await load(appState: appState, now: readAt)
-            guard appState.accountGeneration == owner else {
-                // 切账号早退：复位本轮相位（同 FeedStore）
-                refreshFeedback.abandon(token: token)
-                return
+            let config = appState.config
+            @MainActor func finishReading() {
+                guard appState.accountGeneration == owner, appState.config == config else {
+                    refreshFeedback.abandon(token: token)
+                    return
+                }
+                let result: ContentRefreshFeedback.Phase = contentUpdatedAt == readAt
+                    ? .finished(Set(ideas.map(\.id)).subtracting(initialIDs).count)
+                    : .failed(L10n.string("刷新失败，请稍后重试。"))
+                refreshFeedback.finishReading(result, token: token)
             }
-            if contentUpdatedAt == readAt {
-                refreshFeedback.update(.finished(Set(ideas.map(\.id)).subtracting(initialIDs).count), token: token)
-            } else {
-                refreshFeedback.update(.failed(L10n.string("刷新失败，请稍后重试。")), token: token)
-            }
+            await load(appState: appState, now: readAt, onListRead: finishReading)
+            finishReading()
         }
     }
 
-    func load(appState: AppState, now: Date = Date()) async {
+    func load(
+        appState: AppState, now: Date = Date(), onListRead: (@MainActor () -> Void)? = nil
+    ) async {
         guard let config = appState.config else {
             loadState = .failed(L10n.string("尚未连接服务器。"))
             return
@@ -326,7 +327,7 @@ final class IdeasStore: TenantResettable {
         // 缓存优先：先以落盘种子上屏，网络结果回来
         // 再换新——弱网冷启不再整屏报错／空白
         seedFromCacheIfNeeded(configKey: config.baseString)
-        guard loadRequest == nil || loadingConfig != config else { return }
+        guard onListRead != nil || loadRequest == nil || loadingConfig != config else { return }
         let request = UUID()
         loadRequest = request
         loadingConfig = config
@@ -372,6 +373,7 @@ final class IdeasStore: TenantResettable {
             }
             loadState = .failed(L10n.string("点子没读出来，可能是网络或服务暂时没响应"))
         }
+        onListRead?()
         // 附带面：目标列表（只认 kanban，经共享
         // GoalsStore 投影）与生成账面，失败只降级
         await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
@@ -389,7 +391,7 @@ final class IdeasStore: TenantResettable {
     }
 
     /// 静默回读（写动作确认专用）：失败不翻态、不动旧数
-    private func refetch(appState: AppState) async {
+    private func refetch(appState: AppState, refreshRelated: Bool = true) async {
         guard let config = appState.config else { return }
         let generation = appState.accountGeneration
         if let fetched = try? await client.ideas(config: config) {
@@ -405,16 +407,18 @@ final class IdeasStore: TenantResettable {
             )
             reconcilePendingMarkers(appState: appState)
         }
-        await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
-        guard appState.accountGeneration == generation else { return }
-        goals = appState.sharedGoalsStore().goals
-        if let fetched = try? await client.generationInfo(
-            config: config
-        ) {
+        if refreshRelated {
+            await appState.sharedGoalsStore().loadIfNeeded(appState: appState)
             guard appState.accountGeneration == generation else { return }
-            generationInfo = fetched
+            goals = appState.sharedGoalsStore().goals
+            if let fetched = try? await client.generationInfo(
+                config: config
+            ) {
+                guard appState.accountGeneration == generation else { return }
+                generationInfo = fetched
+            }
+            guard appState.accountGeneration == generation else { return }
         }
-        guard appState.accountGeneration == generation else { return }
         persistSnapshot()
     }
 
@@ -618,7 +622,11 @@ final class IdeasStore: TenantResettable {
 
     // MARK: - 删除（DELETE→回读确认消失才算完成）
 
-    func delete(appState: AppState, idea: BridgeIdea) async {
+    func clearDeleteNotice() {
+        deleteNotice = nil
+    }
+
+    func delete(appState: AppState, idea: BridgeIdea, showSuccessNotice: Bool = true) async {
         // 新一次删除动作开始：旧回响先清，落点由本次
         // 回读定（未连接等早退分支同口径，不留陈字）
         deleteNotice = nil
@@ -636,22 +644,21 @@ final class IdeasStore: TenantResettable {
         do {
             try await client.deleteIdea(config: config, id: idea.id)
             guard appState.accountGeneration == generation else { return }
-            await refetch(appState: appState)
+            await refetch(appState: appState, refreshRelated: false)
             guard appState.accountGeneration == generation else { return }
             applyDeleteOutcome(
                 idea: idea,
-                stillPresent: ideas.contains(
-                    where: { $0.id == idea.id }
-                )
+                stillPresent: ideas.contains(where: { $0.id == idea.id }),
+                showSuccessNotice: showSuccessNotice
             )
         } catch let error as OneDayBridgeError {
             guard appState.accountGeneration == generation else { return }
             if case .recordGone = error {
-                await refetch(appState: appState)
+                await refetch(appState: appState, refreshRelated: false)
                 guard appState.accountGeneration == generation else { return }
                 if !ideas.contains(where: { $0.id == idea.id }) {
                     // 服务端已无此条＝删成（以回读为准）
-                    applyDeleteOutcome(idea: idea, stillPresent: false)
+                    applyDeleteOutcome(idea: idea, stillPresent: false, showSuccessNotice: showSuccessNotice)
                     return
                 }
             }
@@ -666,10 +673,10 @@ final class IdeasStore: TenantResettable {
     /// 两处确认路径共用一个漏斗）：回读确认消失才算
     /// 删成——落删除回响明示删了哪条；还在列表＝未
     /// 落定，只留痕不报已删
-    func applyDeleteOutcome(idea: BridgeIdea, stillPresent: Bool) {
+    func applyDeleteOutcome(idea: BridgeIdea, stillPresent: Bool, showSuccessNotice: Bool = true) {
         if stillPresent {
             notes[idea.id] = L10n.string("删除已发出，但列表里还在，请刷新核对。")
-        } else {
+        } else if showSuccessNotice {
             deleteNotice = L10n.format("已删除「%@」。", idea.title)
         }
     }
@@ -875,7 +882,7 @@ final class IdeasStore: TenantResettable {
         }
         guard routineConfirmed else {
             notes[idea.id] = L10n.string(
-                "例行已提交，但回读列表里还没确认到，请刷新核对。"
+                "例行已提交，但还没有在列表里确认出现，请刷新核对。"
             )
             return
         }

@@ -2,34 +2,7 @@
 import Foundation
 import UIKit
 
-/// 发送舱高度口径（DESIGN-V4 §11 定案、§12.3 改基数）：
-/// 「实测文本高 → 应得高度」的纯逻辑，高度回归的单测把守
-/// 层。ComposerTextView 负责量（UITextView 以提议宽度量
-/// 当前文本，含拼音 marked 段），本处负责算：封顶、内滚
-/// 判据、多行形状判据、胶囊总高——三处（量高封顶／形状
-/// 判据／测试）共用同一口径，不许各写一份数字。
-///
-/// 0.2.8 基数改版（用户真机同机量测对齐 Muse）：单行
-/// 总高由 54.5 改 46（Muse 约 45、OneDay 旧值约 60）。
-/// 构成：正文行高 22.5 → 20（字体改固定 16pt 系统字体，
-/// 与 ComposerTextView 同口径）；文本纵向边距合计
-/// 16 → 10；两键直径 36 → 30。胶囊高取「文本侧」与
-/// 「键侧」较高者＋行纵向边距：单行时两侧同为 30，总高
-/// 30＋16＝46；多行起文本侧接管、随行递增。
-/// 0.2.9 行高校准（DESIGN-V4 §13.2）：CI 帧量测实证
-/// 16pt 系统字体真实行高约 19.17（2 行 38.33、4 行
-/// 76.67），旧常数 20 系近似——4 行累计漂移 3.3、封顶
-/// 偏高 5。lineHeight 改实测值，封顶随之 120 → 115.02、
-/// 胶囊上限 146 → 141.02；单行规格不变（键侧 30 主导，
-/// 仍 46）。
-/// 2026-11-15 第 84 条行高回规格包（§265）：输入框
-/// 基准字号随主线裁定 16 → 17（Body 同档），行高常
-/// 数按同字体线性缩放 19.17×17/16＝20.37——字体度
-/// 量随字号线性是同字体内禀性质，0.2.9 的实测锚不
-/// 变。派生值随之：封顶 115.02 → 122.22；单行胶囊
-/// 46 → 46.37（文本侧 20.37＋10＝30.37 首超键侧
-/// 30、改由文本侧主导，差 0.37 在 Muse 基准带
-/// 45–46 的量测噪声内）。
+/// 输入卡的高度、圆角与宽度计算。文字量测由文本视图和 ComposerTextMetrics 提供。
 public enum ComposerLayout {
     /// 正文行高·基准档（.large）：基准字体（现 17pt，
     /// §265）的行高——0.2.9 在 16pt 的 CI 帧实测
@@ -86,14 +59,7 @@ public enum ComposerLayout {
     /// 锚——单行时文本侧与键侧同高，键再大胶囊必超规格
     public static let buttonHeight: CGFloat = 30
 
-    /// 横向 chrome 合计（容器宽 → 文本视图宽的扣减，
-    /// 单行形态，0.2.9 宽度同源审计，DESIGN-V4 §13）：
-    /// inputBar 横向边距 12×2＝24＋composerRow 横向边
-    /// 距 8×2＝16＋两键直径 30×2＝60＋HStack 间距 8×2
-    /// ＝16＋字段横向边距 8×2＝16，合计 132。逐项对应
-    /// ChatView 的 padding/frame 定义（spacingSM 12、
-    /// spacingS 8、buttonHeight 30）——改那边的几何必
-    /// 同步改这里，量测宽与布局宽共用这一份扣减表
+    /// 从输入卡宽度扣除控件和留白所占的横向空间。
     public static let horizontalChrome: CGFloat = 132
 
     /// inputBar 横向边距合计（12×2，含在 horizontalChrome
@@ -192,15 +158,7 @@ public enum ComposerLayout {
             > multilineThreshold(for: category)
     }
 
-    /// 胶囊总高（0.3.3 上文下钮结构，DESIGN-V4 §18）：
-    /// 形态判据恒以窄宽实测为准（isMultiline(narrow)）——
-    /// 与全宽行数无关，避免形态在临界文本上反复横跳。
-    /// - 单行：沿 0.2.8 定版公式＝max(窄宽文本高＋文本
-    ///   纵向边距, 键直径)＋行纵向边距（单行 46 不变）
-    /// - 多行：全宽文本高（封顶）＋文本纵向边距＋按钮行
-    ///   距＋键直径（按钮行）＋行纵向边距——文字在上全
-    ///   宽生长、按钮钉在底部行（学 Muse/ChatGPT 与
-    ///   Exyte/Stream Composer 的成熟结构）
+    /// 按当前文本高度与控件布局计算输入卡高度。
     public static func capsuleHeight(
         narrowMeasured: CGFloat, fullMeasured: CGFloat
     ) -> CGFloat {
@@ -243,16 +201,7 @@ public enum ComposerLayout {
         lineHeight(for: category) * CGFloat(max(lines, 1))
     }
 
-    /// 胶囊圆角半径（0.3.5，DESIGN-V4 §20）：半径是胶囊
-    /// 总高的连续函数 min(高/2, cap)——单行高 46 时为
-    /// 23，与 Capsule 几何等价（半径＝高/2 的圆角矩形
-    /// 就是胶囊）；高度增长后半径在 cap 处饱和。形状自
-    /// 此没有离散的「单行/多行」两态：0.3.4 真机回车重
-    /// 影的定因正是离散形状（Capsule ↔ 固定圆角矩形）
-    /// 由异步回写的形态状态驱动、滞后布局一拍——滞后
-    /// 帧里 Capsule 被拉到多行高上成体育场形盖住新几
-    /// 何，状态落定再跳成圆角矩形（两段落定）。半径走
-    /// 连续函数后，形状与高度同源同帧、无可滞后之物。
+    /// 根据输入卡尺寸计算圆角，避免多行输入时过度弯曲。
     public static func cornerRadius(
         forCapsuleHeight height: CGFloat, cap: CGFloat
     ) -> CGFloat {

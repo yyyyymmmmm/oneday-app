@@ -1,34 +1,9 @@
 import OneDayCore
 import SwiftUI
 
-// MARK: - 设计令牌（定版见 docs/DESIGN-V4.md）
-// 定版融合句沿礼记：「纸墨为体，玻璃为用。」内容层（分组、列表、
-// 表单、消息）永远纸墨平面、零玻璃零阴影零描边；玻璃只活在功能
-// 层（发送键），且染色只许走主题强调令牌（DesignTokens.accent /
-// primaryFill），禁止写死 hex。
+// MARK: - 共用设计令牌，使用说明见根目录 DESIGN.md
 
-// MARK: - 字阶（0.4.0 整表废止，审计 §3.1）
-// TypeScale 与 Font.Weight.od（暗色降档）已删：视图直用
-// Font.TextStyle 语义样式（.body/.callout/.footnote 等），
-// 框架层不许 Font.system(size:) 写死文字、不许对正文
-// .weight() 覆写。Markdown 内容标题与行内粗体属内容层
-// 例外（MarkdownText 内直用语义样式）。字重账本
-// TextRoleWeights 与 VisualWeight 随本表一并退役。
-
-// MARK: - 玻璃令牌（0.3.8 已删）
-// Mat 三档与 odGlassButton/odGlassSurface 曾是玻璃期的
-// 令牌入口；发送舱 0.3.0 去玻璃后全仓零调用（0.3.8 删残
-// 审计 grep 实证），本轮整段删除。浮件画法由白浮纸接管
-// （DesignTokens.cardSurface＋odFloatPaper），玻璃不再回来。
-
-// MARK: - Elevation（0.4.0 整表废止，审计 §1.1）
-// ShadowSpec/Elevation/odElevation 已删：调用点 4 处全清
-// （odFloatPaper/状态页头像/附件牌去影），仅抽屉右缘一
-// 处保留系统近似档阴影、内联在 ChatView drawerPanel
-// （例外 E5），参数不再独立成表。
-
-// MARK: - 圆角同心机制（子圆角由容器推导，禁止手算）
-
+/// 基础圆角。页面和组件的专用间距与尺寸见 OneDayMetrics。
 public enum CornerRadius {
     /// 同心圆角：内层元素圆角 = 容器圆角 − 内边距，下限 2pt。
     public static func concentric(container: CGFloat, padding: CGFloat) -> CGFloat {
@@ -56,23 +31,15 @@ public enum ElevationTokens {
     public static let floatingRadius: CGFloat = 4
     /// 档 F 浮件档·纵向偏移
     public static let floatingY: CGFloat = 1
+
+    /// Raised message snapshots and the attachment sheet share the same blur.
+    public static let overlayRadius: CGFloat = 16
+    public static let liftedMessageY: CGFloat = 6
+    public static let sheetY: CGFloat = -4
+    public static let glyphRadius: CGFloat = 2
 }
 
-// MARK: - Motion 令牌册（0.3.2 按礼记四档纪律收编，DESIGN-V4 §17）
-// 礼记四档 ↔ OneDay 对应：press（点按反馈）/ liquidSpring
-// （跟手位移与指示器滑移）/ pageCrossfade（内容切换默认过
-// 渡）/ 偶发入场档（礼记为 sealIn 落印专用，OneDay 无落印
-// 面，由 entrance 占此档：每屏至多一次）。OneDay 既有定版
-// 弹簧（dragSpring/microSpring，§14 条 9）归档入册不改值。
-// 另有两支专用档：swap（内容替换/状态变化）、streamIn
-// （流式词元入场，§14 条 4 定版 120ms）。
-// 纪律：全仓动画只许引用本册并经 resolved() 出口（Reduce
-// Motion 开启即瞬时）；散落字面量曲线禁止。例外只有系统
-// 行为（sheet/系统符号过渡）与 TimelineView 驱动的状态指
-// 示（非 .animation 落点）。
-// 退出快于进入（审查 M-4 成文）：弹簧面开合共用同一弹簧
-// （归位语义）；定时面退出时长 ≤ 进入的 0.8——系统 sheet/
-// popover 走系统行为不自改，本条只约束自有动画面。
+// MARK: - 动效令牌与减弱动态效果适配
 
 public enum MotionTokens {
     /// press：一切点按反馈（150ms 内出）。OneDay 定版值
@@ -244,9 +211,30 @@ public enum DesignTokens {
     /// A custom page can be dark while its settings cards remain light, or vice versa.
     public static let settingsText = Color(ThemeColorRole.settingsText)
     public static let settingsHint = Color(ThemeColorRole.settingsHint)
+    public static let disabledActionFill = Color(ThemeColorRole.disabledActionFill)
+    public static let disabledActionText = Color(ThemeColorRole.disabledActionText)
+    /// Keep explanatory text visually distinct from selectable actions on the same form.
+    public static let mutedPageText = Color(ThemeColorRole.formHint)
+    public static let formHint = mutedPageText
+    /// File actions use neutral paper and a quiet secondary capsule. Only
+    /// the action hue comes from the selected palette.
+    public static let filePaper = dynamicColor(light: 0xEDEEEF, dark: 0x454549)
+    public static let fileFold = dynamicColor(light: 0xFFFFFF, dark: 0x77777B)
+    public static let fileActionSurface = dynamicColor(light: 0xEAEAEA, dark: 0x2C2C2E)
+    public static let fileActionFill = Color(ThemeColorRole.fileAction)
+    public static let fileActionText = Color(ThemeColorRole.onFileAction)
+    public static let formFieldHint = Color(ThemeColorRole.formFieldHint)
+    /// Starter suggestions use the same theme tint and contrast pairing as settings cards.
+    public static let promptSurface = settingsSurface
+    public static let promptTitle = settingsText
+    public static let promptSubtitle = settingsHint
     public static let selectionSurface = Color(ThemeColorRole.selectionSurface)
     public static let usageTrack = Color(ThemeColorRole.usageTrack)
     public static let attachmentSurface = Color(ThemeColorRole.attachmentSurface)
+    public static let attachmentPanelSurface = Color(ThemeColorRole.attachmentPanelSurface)
+    public static let attachmentHint = Color(ThemeColorRole.attachmentHint)
+    public static let attachmentControlSurface = Color(ThemeColorRole.attachmentControlSurface)
+    public static let attachmentControlText = Color(ThemeColorRole.attachmentControlText)
     /// 卡面：HIG secondarySystemBackground（浅 #F2F2F7／深 #1C1C1E）。
     public static let cardSurface = Color(.secondarySystemBackground)
     /// 聊天页底：与页面共享背景预设、主题色和自定义颜色的解析。
@@ -279,6 +267,13 @@ public enum DesignTokens {
     public static let quaternaryText = Color(.quaternaryLabel)
     /// 操作与链接取自全局主题；留白保留品牌蓝链接和中性发送键。
     public static let accent = Color(ThemeColorRole.accent)
+    public static let linkText = linkText(on: pageBackground)
+
+    /// Resolves a text link for the surface beneath it, including custom fills.
+    public static func linkText(on background: Color) -> Color {
+        Color(LinkTextStyle(background: background))
+    }
+
     public static let sendActionFill = Color(ThemeColorRole.sendAction)
     public static let sendActionText = Color(ThemeColorRole.sendActionText)
     public static let success = Color(.systemGreen)
@@ -507,7 +502,6 @@ public extension Color {
 }
 
 extension DesignTokens {
-    public static let tileLocationHex: UInt32 = DeviceTileHex.location
     /// 事件默认色（系统灰 #8E8E93，CGColor 无分量时的回落）。
     public static let systemGrayHex: UInt32 = 0x8E8E93
     /// CSS 回落 hex（非 UIKit 分支用；值与系统底近似）。
@@ -519,6 +513,8 @@ extension DesignTokens {
     public static var highlightWhite: Color { Color.white }
     /// 遮罩黑（全屏遮罩／图片查看器底／暗角）。
     public static var scrimBlack: Color { Color.black }
+    /// Text and controls over a dark video, desktop or photo scrim, regardless of accent.
+    public static var onMedia: Color { Color.white }
 }
 
 extension DesignTokens.UI {
@@ -599,16 +595,7 @@ public enum OneDayMetrics {
     /// 圆角 16；全 App 通用 odGroup 的 containerCorner
     /// 23 不动，本值只供 odSettingsGroup 消费）
     public static let settingsGroupCorner: CGFloat = 16
-    /// 分区外距（组节奏定版，DESIGN-V4「分区标题
-    /// 上 28 下 8」）：手搓页 SectionLabel 之上的留白
-    /// 与页末最后一组之下的收尾留白同值同族——下 8
-    /// 即 spacingS、本值管 28 一侧。此前 38 处以字
-    /// 面量散写于 14 个管理面文件（PM/UI 复盘点名的
-    /// 「组顶距 28 复发」即此），本批（UI 台账余项＋
-    /// 深色批，2026-11-14）收编入令牌：数值不变、版
-    /// 式零变化，变的只是出处归一。28 不在间距梯队
-    /// 内的处置同 pageGutter/cardPadding 的 20——
-    /// 有定版出处（组节奏）的具名值，记账保留
+    /// 分区标题上方与页末的外距。标题下方间距使用 spacingS。
     public static let sectionOuterSpacing: CGFloat = 28
     /// 名单行图标字形（0.23.0 单源化：改引用 Core
     /// FrameworkIcon，本处只留别名、不再自带数值）
@@ -912,8 +899,29 @@ public extension EnvironmentValues {
     }
 }
 
+private struct LinkTextStyle: Hashable, ShapeStyle {
+    let background: Color
+
+    func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+        let palette = environment.themePalette ?? .stored
+        let fill = background.resolve(in: environment)
+        func byte(_ component: Float) -> UInt32 {
+            UInt32((min(1, max(0, component)) * 255).rounded())
+        }
+        let hex = (byte(fill.red) << 16) | (byte(fill.green) << 8) | byte(fill.blue)
+        let color = palette.theme.linkColor(
+            on: hex, dark: environment.colorScheme == .dark,
+            increasedContrast: environment.colorSchemeContrast == .increased
+        )
+        return Color(hex: color).resolve(in: environment)
+    }
+}
+
 private enum ThemeColorRole: Hashable, ShapeStyle {
-    case settingsSurface, settingsText, settingsHint, selectionSurface, usageTrack, attachmentSurface
+    case fileAction, onFileAction
+    case settingsSurface, settingsText, settingsHint, selectionSurface, usageTrack
+    case disabledActionFill, disabledActionText, formHint, formFieldHint
+    case attachmentSurface, attachmentPanelSurface, attachmentHint, attachmentControlSurface, attachmentControlText
     case background, pageText, pageHint, userFill, assistantFill, userText, assistantText, accent, onAccent, sendAction, sendActionText
 
     private func hex(in palette: ThemePalette, dark: Bool, increasedContrast: Bool) -> UInt32? {
@@ -923,15 +931,38 @@ private enum ThemeColorRole: Hashable, ShapeStyle {
             if self == .settingsSurface { return card }
             if self == .settingsText { return WCAGContrast.automaticText(on: card) }
             return palette.theme.pageHintColor(on: card, dark: dark, increasedContrast: increasedContrast)
+        case .formHint, .formFieldHint:
+            let surface = self == .formHint
+                ? palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
+                : settingsSurface(in: palette, dark: dark)
+            return Self.mutedText(on: surface, increasedContrast: increasedContrast)
+        case .disabledActionFill, .disabledActionText:
+            let surface = settingsSurface(in: palette, dark: dark)
+            let fill = Self.mix(surface, with: WCAGContrast.automaticText(on: surface), amount: 0.08)
+            if self == .disabledActionFill { return fill }
+            return Self.mutedText(on: fill, increasedContrast: increasedContrast)
         case .selectionSurface:
             let page = palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
             return Self.mix(page, with: palette.theme.actionFill(dark: dark), amount: dark ? 0.20 : 0.14)
         case .usageTrack:
             return Self.mix(settingsSurface(in: palette, dark: dark),
                             with: palette.theme.actionFill(dark: dark), amount: 0.18)
-        case .attachmentSurface:
+        case .attachmentSurface, .attachmentPanelSurface, .attachmentHint, .attachmentControlSurface, .attachmentControlText:
             let neutral: UInt32 = dark ? 0x252527 : 0xF5F5F6
-            return Self.mix(neutral, with: settingsSurface(in: palette, dark: dark), amount: 0.45)
+            let tint = settingsSurface(in: palette, dark: dark)
+            if self == .attachmentSurface { return Self.mix(neutral, with: tint, amount: 0.45) }
+            let panel = Self.mix(neutral, with: tint, amount: 0.24)
+            if self == .attachmentPanelSurface { return panel }
+            if self == .attachmentHint {
+                return palette.theme.pageHintColor(on: panel, dark: dark, increasedContrast: increasedContrast)
+            }
+            let control = Self.mix(dark ? 0x343437 : 0xFFFFFF, with: panel, amount: 0.50)
+            return self == .attachmentControlSurface ? control : WCAGContrast.automaticText(on: control)
+        case .fileAction, .onFileAction:
+            let ink = palette.theme.linkColor(dark: dark)
+            let usesBrandBlue = palette.theme.id == ChatThemes.defaultID || palette.theme.id == "messageBlue"
+            let fill: UInt32 = usesBrandBlue && !dark && !increasedContrast ? 0x206DE5 : ink
+            return self == .fileAction ? fill : WCAGContrast.automaticText(on: fill)
         case .accent: return palette.theme.linkColor(dark: dark)
         case .onAccent: return WCAGContrast.automaticText(on: palette.theme.linkColor(dark: dark))
         case .sendAction: return palette.theme.actionFill(dark: dark)
@@ -956,6 +987,16 @@ private enum ThemeColorRole: Hashable, ShapeStyle {
         let page = palette.pageStyle.color(dark: dark, theme: palette.theme, custom: palette.background)
         guard tint == page else { return tint }
         return Self.mix(tint, with: palette.theme.actionFill(dark: dark), amount: dark ? 0.08 : 0.045)
+    }
+
+    private static func mutedText(on surface: UInt32, increasedContrast: Bool) -> UInt32 {
+        let ink = WCAGContrast.automaticText(on: surface)
+        let minimum = increasedContrast ? 7.0 : WCAGContrast.minimumBodyTextRatio
+        for amount in [0.58, 0.66, 0.74, 0.83, 0.92] {
+            let candidate = mix(surface, with: ink, amount: amount)
+            if WCAGContrast.ratio(hexForeground: candidate, hexBackground: surface) >= minimum { return candidate }
+        }
+        return ink
     }
 
     private static func mix(_ base: UInt32, with accent: UInt32, amount: Double) -> UInt32 {

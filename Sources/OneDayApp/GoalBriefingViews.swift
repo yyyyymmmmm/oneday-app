@@ -38,16 +38,16 @@ struct GoalStatusChip: View {
     private var label: String {
         switch goal.status {
         case .active:
-            return "进行中"
+            return L10n.string("进行中")
         case .completed:
             if let completedAt = goal.completedAt {
                 let when = ChatTimeline.dividerText(
                     for: Date(timeIntervalSince1970: completedAt),
                     now: Date()
                 )
-                return "已完成 · \(when)"
+                return L10n.format("已完成 · %@", when)
             }
-            return "已完成"
+            return L10n.string("已完成")
         }
     }
 }

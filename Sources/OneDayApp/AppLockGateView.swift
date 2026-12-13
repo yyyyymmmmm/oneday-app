@@ -72,7 +72,7 @@ struct AppLockGateView: View {
     private func revealIfReady() {
         guard verified, canInteract, generation == store.lockGeneration,
               unlockTask == nil else { return }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Haptics.success()
         if reduceMotion {
             store.finishUnlock(generation: generation)
             return

@@ -9,8 +9,8 @@ public enum LibraryDisplayMode: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .list: return "显示为列表"
-        case .grid: return "以网格显示"
+        case .list: return L10n.string("显示为列表")
+        case .grid: return L10n.string("以网格显示")
         }
     }
 
@@ -46,10 +46,10 @@ public enum LibrarySort: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .lastOpened: return "上次打开"
-        case .lastModified: return "上次修改"
-        case .title: return "标题"
-        case .size: return "大小"
+        case .lastOpened: return L10n.string("上次打开")
+        case .lastModified: return L10n.string("上次修改")
+        case .title: return L10n.string("标题")
+        case .size: return L10n.string("大小")
         }
     }
 

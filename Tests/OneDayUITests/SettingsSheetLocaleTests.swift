@@ -7,28 +7,26 @@ enum MessageHistoryNavigation {
         XCTAssertTrue(identity.waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["drawer.open"].firstMatch.exists)
         XCTAssertFalse(app.buttons["theme.toggle"].firstMatch.exists)
-        let formerBell = app.buttons.matching(NSPredicate(
-            format: "label IN %@ OR label BEGINSWITH %@", ["通知", "Notifications"], "通知，"
-        ))
-        let header = identity.frame
-        XCTAssertFalse(formerBell.allElementsBoundByIndex.contains {
-            $0.frame.intersects(header.insetBy(dx: -app.frame.width, dy: 0)) && $0.isHittable
-        })
+        let messages = app.buttons["topbar.messages"].firstMatch
+        XCTAssertTrue(messages.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(messages.frame.midX, identity.frame.midX)
 
-        identity.tap()
-        let closeHub = app.buttons["hub.close"].firstMatch
-        XCTAssertTrue(closeHub.waitForExistence(timeout: 8))
         if requireConnection {
+            identity.tap()
+            let closeHub = app.buttons["hub.close"].firstMatch
+            XCTAssertTrue(closeHub.waitForExistence(timeout: 8))
             let status = app.descendants(matching: .any)["hub.connectionStatus"].firstMatch
             let connected = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "已连接", "Connected"),
                 object: status
             )
             XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 15), .completed)
+            closeHub.tap()
+            XCTAssertTrue(closeHub.waitForNonExistence(timeout: 5))
         }
-        let messages = app.buttons["hub.messages"].firstMatch
-        XCTAssertTrue(messages.waitForExistence(timeout: 8))
         messages.tap()
+        let closeHub = app.buttons["hub.close"].firstMatch
+        XCTAssertFalse(closeHub.exists)
         let history = app.navigationBars.matching(NSPredicate(
             format: "identifier IN %@", ["消息记录", "Message records"]
         )).firstMatch
@@ -53,9 +51,7 @@ enum MessageHistoryNavigation {
         XCTAssertFalse(app.descendants(matching: .any)["notifications.replyMode"].firstMatch.exists)
         closeHistory.tap()
         XCTAssertTrue(history.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(closeHub.waitForExistence(timeout: 5))
-        closeHub.tap()
-        XCTAssertTrue(closeHub.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(messages.waitForExistence(timeout: 5))
         XCTAssertTrue(identity.waitForExistence(timeout: 5))
     }
 }
@@ -74,24 +70,92 @@ final class SettingsSheetLocaleTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testAppliedIconSurvivesReopeningPicker() throws {
+    private let iconThemeNames = [
+        "信息蓝", "留白", "分层白", "薄荷白", "银灰",
+        "亚麻蓝", "陶朱", "麦穗", "橄榄笺", "藕荷",
+        "石墨", "午夜靛", "松烟", "酒红", "乌木",
+    ]
+
+    private func launchDemoIconPicker() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
-        app.launch()
-        app.buttons["drawer.open"].firstMatch.tap()
-        app.buttons["设置"].firstMatch.tap()
-        tapSettingsRow("外观", app: app)
-        let row = app.buttons["appearance.iconRow"]
+        openAppearance(app)
+        let row = app.buttons["appearance.iconRow"].firstMatch
         for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(waitUntilHittable(row, timeout: 5))
         row.tap()
+        XCTAssertTrue(app.navigationBars["App 图标"].firstMatch.waitForExistence(timeout: 6))
+        return app
+    }
+
+    @MainActor
+    func testAppIconCarouselPreviewsAdjacentThemeWithoutApplying() throws {
+        let app = launchDemoIconPicker()
+        let carousel = app.descendants(matching: .any)["appearance.iconCarousel"].firstMatch
+        XCTAssertTrue(carousel.waitForExistence(timeout: 6))
+        let values = iconThemeNames.enumerated().map { index, name in
+            "\(name)，第 \(index + 1) 个，共 \(iconThemeNames.count) 个"
+        }
+        let initial = try XCTUnwrap(carousel.value as? String)
+        let current = try XCTUnwrap(values.firstIndex(of: initial), "图标名称或总数不符：\(initial)")
+        let apply = app.buttons["appearance.applyIcon"].firstMatch
+
+        func checkPreview(_ index: Int) {
+            let selected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", values[index]), object: carousel
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+            XCTAssertTrue(app.staticTexts[iconThemeNames[index]].firstMatch.waitForExistence(timeout: 5))
+        }
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func dragOneIcon(left: Bool) {
+            // 移动约一格后停稳再松手，避免惯性甩动一次跨过多个图标。
+            let start = carousel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let distance = min(carousel.frame.height * 0.42, carousel.frame.width * 0.36)
+            let end = start.withOffset(CGVector(dx: left ? -distance : distance, dy: 0))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+
+        checkPreview(current)
+        XCTAssertTrue(apply.exists)
+        XCTAssertFalse(apply.isEnabled)
+        capture("app-icon-current")
+        let atEnd = current == iconThemeNames.count - 1
+        dragOneIcon(left: !atEnd)
+        checkPreview(atEnd ? current - 1 : current + 1)
+        capture("app-icon-adjacent")
+        dragOneIcon(left: atEnd)
+        checkPreview(current)
+        XCTAssertFalse(apply.isEnabled)
+        let last = app.buttons["appearance.icon.ebony"].firstMatch
+        if !last.isHittable { app.swipeUp() }
+        XCTAssertTrue(last.isHittable)
+        last.tap()
+        checkPreview(iconThemeNames.count - 1)
+        XCTAssertTrue(last.isSelected)
+        capture("app-icon-last")
+        app.buttons["appearance.icon.messageBlue"].firstMatch.tap()
+        checkPreview(0)
+        XCTAssertEqual(apply.isEnabled, current != 0)
+    }
+
+    func testAppliedIconSurvivesReopeningPicker() throws {
+        let app = launchDemoIconPicker()
+        let row = app.buttons["appearance.iconRow"]
         let carousel = app.descendants(matching: .any)["appearance.iconCarousel"].firstMatch
         let apply = app.buttons["appearance.applyIcon"]
         XCTAssertTrue(carousel.waitForExistence(timeout: 6))
-        try XCTSkipUnless((carousel.value as? String)?.contains("品牌蓝") == true,
+        let primary = iconThemeNames[0]
+        try XCTSkipUnless((carousel.value as? String)?.contains(primary) == true,
                           "Requires a simulator starting with the primary icon")
         carousel.swipeLeft()
         let expected = try XCTUnwrap(carousel.value as? String)
-        XCTAssertFalse(expected.contains("品牌蓝"))
+        XCTAssertFalse(expected.contains(primary))
         func confirmChange() {
             apply.tap()
             let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
@@ -107,9 +171,320 @@ final class SettingsSheetLocaleTests: XCTestCase {
         XCTAssertTrue(carousel.waitForExistence(timeout: 5))
         XCTAssertEqual(carousel.value as? String, expected)
         XCTAssertFalse(apply.isEnabled)
-        for _ in 0..<8 where !(carousel.value as? String ?? "").contains("品牌蓝") { carousel.swipeRight() }
-        XCTAssertTrue((carousel.value as? String ?? "").contains("品牌蓝"))
+        for _ in iconThemeNames.indices where !(carousel.value as? String ?? "").contains(primary) { carousel.swipeRight() }
+        XCTAssertTrue((carousel.value as? String ?? "").contains(primary))
         confirmChange()
+    }
+
+    @MainActor
+    func testUserGuideOpensDevicePermissionSteps() {
+        continueAfterFailure = false
+        let app = launchDemo(["-appLanguage", "zh-Hans"])
+        app.buttons["drawer.open"].firstMatch.tap()
+        app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("支持", app: app)
+        tapSettingsRow("常见问题", app: app)
+        tapSettingsRow("怎么开启设备权限？", app: app)
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "再为天天开启读取")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testCloudComputerActionsAtLargeTextInDarkMode() {
+        continueAfterFailure = false
+        let app = launchDemo(["-appLanguage", "zh-Hans", "-appearanceMode", "dark",
+                              "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
+        app.buttons["drawer.open"].firstMatch.tap()
+        app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("云电脑", app: app)
+        let desktop = app.buttons["cloud.host.desktop"].firstMatch
+        XCTAssertTrue(waitUntilHittable(desktop, timeout: 8))
+        XCTAssertTrue(app.buttons["cloud.add"].isHittable)
+        XCTAssertTrue(app.frame.contains(desktop.frame))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "cloud-computers-dark-large"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    func testCloudComputersListsHostAndOpensAddForm() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
+        app.launch()
+        app.buttons["drawer.open"].firstMatch.tap()
+        app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("云电脑", app: app)
+
+        let desktop = app.buttons["cloud.host.desktop"].firstMatch
+        XCTAssertTrue(desktop.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Hermes 宿主机"].exists)
+        XCTAssertTrue(app.staticTexts["工作区文件"].exists)
+        XCTAssertTrue(app.staticTexts["Hermes 终端会话"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "cloud-computers"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        desktop.tap()
+        let display = app.navigationBars["实时桌面"].firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout: 8))
+        display.buttons.firstMatch.tap()
+        let addHost = app.buttons["cloud.add"].firstMatch
+        XCTAssertTrue(addHost.waitForExistence(timeout: 5))
+        addHost.tap()
+        XCTAssertTrue(app.navigationBars["添加远程主机"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["托管云电脑"].exists)
+        XCTAssertTrue(app.staticTexts["SSH 主机"].exists)
+    }
+
+    @MainActor
+    private func captureCloudForm(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    private func revealCloudControl(_ control: XCUIElement, in app: XCUIApplication) {
+        if waitUntilHittable(control, timeout: 1) { return }
+        for _ in 0..<5 where !control.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(waitUntilHittable(control, timeout: 5))
+    }
+
+    @MainActor
+    private func openCloudCredentials(hosted: Bool, darkLarge: Bool) -> XCUIApplication {
+        var options = [
+            "-odCloudFormFixture", "-appLanguage", "zh-Hans",
+            "-chatTheme", "layeredWhite", "-pageBackgroundStyle", "theme",
+            "-appearanceMode", darkLarge ? "dark" : "light",
+        ]
+        if darkLarge {
+            options += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        }
+        let app = launchDemo(options)
+        app.buttons["drawer.open"].firstMatch.tap()
+        app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("云电脑", app: app)
+        let addHost = app.buttons["cloud.add"].firstMatch
+        XCTAssertTrue(waitUntilHittable(addHost, timeout: 8))
+        addHost.tap()
+        XCTAssertTrue(app.navigationBars["添加远程主机"].waitForExistence(timeout: 6))
+        let provider = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@", hosted ? "托管云电脑" : "SSH 主机"
+        )).firstMatch
+        revealCloudControl(provider, in: app)
+        provider.tap()
+        let name = app.textFields["cloud.add.name"].firstMatch
+        let next = app.buttons["cloud.add.next"].firstMatch
+        if hosted {
+            XCTAssertFalse(name.exists)
+            if !darkLarge { captureCloudForm(app, "cloud-add-layeredWhite") }
+        } else {
+            revealCloudControl(name, in: app)
+            name.tap()
+            name.typeText("Demo")
+        }
+        revealCloudControl(next, in: app)
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        XCTAssertTrue(next.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars.buttons["关闭"].firstMatch.waitForExistence(timeout: 6))
+        return app
+    }
+
+    @MainActor
+    private func checkHostedCloudKey(darkLarge: Bool) {
+        let app = openCloudCredentials(hosted: true, darkLarge: darkLarge)
+        let key = app.secureTextFields["cloud.add.apiKey"].firstMatch
+        let save = app.buttons["cloud.add.save"].firstMatch
+        revealCloudControl(key, in: app)
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertEqual(save.label, "保存并测试连接")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(app.buttons["稍后再填"].firstMatch.exists)
+        captureCloudForm(app, darkLarge ? "cloud-key-dark-large" : "cloud-key-layeredWhite")
+
+        // 只验证表单，不提交密钥、不触发连接测试。
+        let dummy = "democloudtest"
+        key.tap()
+        key.typeText(dummy)
+        XCTAssertTrue(save.isEnabled)
+        if !darkLarge { captureCloudForm(app, "cloud-key-ready-layeredWhite") }
+        key.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: dummy.count))
+        XCTAssertFalse(save.isEnabled)
+        app.navigationBars.buttons["关闭"].firstMatch.tap()
+        XCTAssertTrue(key.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testHostedCloudKeyControlsSaveWithoutSubmitting() {
+        checkHostedCloudKey(darkLarge: false)
+    }
+
+    @MainActor
+    func testHostedCloudKeyAtLargeTextInDarkMode() {
+        checkHostedCloudKey(darkLarge: true)
+    }
+
+    @MainActor
+    func testSSHHostAtLargeTextInDarkMode() {
+        let app = openCloudCredentials(hosted: false, darkLarge: true)
+        let host = app.textFields["cloud.add.host"].firstMatch
+        revealCloudControl(host, in: app)
+        captureCloudForm(app, "cloud-ssh-dark-large")
+        host.tap()
+        host.typeText("lab.invalid")
+        XCTAssertEqual(host.value as? String, "lab.invalid")
+        let save = app.buttons["cloud.add.save"].firstMatch
+        for _ in 0..<5 where !save.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(save.exists)
+        XCTAssertEqual(save.label, "保存 SSH 配置")
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
+    func testEnglishSettingsPageAudit() {
+        continueAfterFailure = false
+        let app = launchDemo(["-appLanguage", "en", "-AppleLanguages", "(zh-Hans)"])
+        app.buttons["drawer.open"].firstMatch.tap()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(waitUntilHittable(settings, timeout: 8))
+        settings.tap()
+
+        let destinations = [
+            ("Appearance", "Appearance"),
+            ("Language", "Language"),
+            ("Device permissions", "Device and permissions"),
+            ("Connectors", "Connectors"),
+            ("Skills", "Skills"),
+            ("Notifications", "Notifications"),
+            ("Deployment Center", "Deployment Center"),
+            ("About Hodie", "About"),
+        ]
+        for (entry, title) in destinations {
+            let searchField = app.searchFields["Search Settings"].firstMatch
+            let textField = app.textFields["Search Settings"].firstMatch
+            XCTAssertTrue(searchField.waitForExistence(timeout: 5) || textField.exists, entry)
+            let field = searchField.exists ? searchField : textField
+            field.tap()
+            if let previous = field.value as? String, previous != "Search Settings", !previous.isEmpty {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+            }
+            field.typeText(entry)
+            let result = app.buttons.containing(.staticText, identifier: entry).firstMatch
+            XCTAssertTrue(waitUntilHittable(result, timeout: 8), entry)
+            result.tap()
+            let nav = app.navigationBars[title].firstMatch
+            XCTAssertTrue(nav.waitForExistence(timeout: 8), title)
+            let back = nav.buttons["BackButton"].firstMatch
+            XCTAssertTrue(waitUntilHittable(back, timeout: 5), title)
+            back.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].firstMatch.waitForExistence(timeout: 8), title)
+        }
+    }
+
+    @MainActor
+    func testEnglishSettingsSearchFindsCloudComputer() {
+        let app = launchDemo(["-appLanguage", "en", "-AppleLanguages", "(zh-Hans)"])
+        app.buttons["drawer.open"].firstMatch.tap()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(waitUntilHittable(settings, timeout: 8))
+        settings.tap()
+
+        let searchField = app.searchFields["Search Settings"].firstMatch
+        let textField = app.textFields["Search Settings"].firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 6) || textField.exists)
+        let field = searchField.exists ? searchField : textField
+        field.tap()
+        field.typeText("cloud computer")
+        let result = app.buttons.containing(.staticText, identifier: "Cloud computer").firstMatch
+        XCTAssertTrue(waitUntilHittable(result, timeout: 8))
+        result.tap()
+
+        let desktop = app.buttons["cloud.host.desktop"].firstMatch
+        XCTAssertTrue(desktop.waitForExistence(timeout: 8))
+        XCTAssertEqual(desktop.label, "Open desktop")
+        XCTAssertTrue(app.staticTexts["Hermes host"].exists)
+        XCTAssertTrue(app.staticTexts["Workspace files"].exists)
+        app.buttons["cloud.add"].tap()
+        XCTAssertTrue(app.navigationBars["Add remote host"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Hosted cloud computer"].exists)
+        XCTAssertTrue(app.staticTexts["SSH host"].exists)
+    }
+
+    @MainActor
+    func testAddServerAndEnterDashboardCredentials() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
+        app.launch()
+        app.buttons["drawer.open"].firstMatch.tap()
+        app.buttons["设置"].firstMatch.tap()
+        tapSettingsRow("服务器", app: app)
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 10))
+
+        let addServer = app.buttons["添加服务器"].firstMatch
+        for _ in 0..<6 where !addServer.isHittable { app.swipeUp() }
+        XCTAssertTrue(addServer.isHittable)
+        let form = app.navigationBars["添加服务器"].firstMatch
+        let address = app.textFields["server.add.address"].firstMatch
+        let save = form.buttons["保存"].firstMatch
+        addServer.tap()
+        XCTAssertTrue(form.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        address.tap()
+        address.typeText("ftp://server.invalid")
+        save.tap()
+        XCTAssertTrue(app.staticTexts["服务器地址看起来不对，检查一下再试。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(form.exists)
+        form.buttons["取消"].tap()
+        XCTAssertTrue(form.waitForNonExistence(timeout: 5))
+
+        addServer.tap()
+        XCTAssertTrue(form.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("saved-server.invalid")
+        save.tap()
+        XCTAssertTrue(form.waitForNonExistence(timeout: 5))
+        let saved = app.staticTexts["https://saved-server.invalid"].firstMatch
+        for _ in 0..<3 where !saved.isHittable { app.swipeUp() }
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+
+        let savedRow = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "server.saved.", "saved-server.invalid"
+        )).firstMatch
+        let signIn = app.navigationBars["登录 Dashboard"]
+        let username = app.textFields["server.login.username"]
+        let password = app.secureTextFields["server.login.password"]
+        let submit = signIn.buttons["登录"]
+        savedRow.tap()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 8))
+        XCTAssertFalse(submit.isEnabled)
+
+        username.tap()
+        username.typeText("test-user")
+        XCTAssertTrue(signIn.exists)
+        XCTAssertEqual(username.value as? String, "test-user")
+        XCTAssertFalse(submit.isEnabled)
+
+        password.tap()
+        password.typeText("test-password")
+        XCTAssertTrue(signIn.exists)
+        XCTAssertTrue(submit.isEnabled)
+        XCTAssertEqual(username.value as? String, "test-user")
+        signIn.buttons["取消"].tap()
+        XCTAssertTrue(signIn.waitForNonExistence(timeout: 5))
+
+        let passwordPrompt = app.sheets["保存密码？"].firstMatch
+        if passwordPrompt.exists {
+            passwordPrompt.buttons["以后"].tap()
+        }
+        for _ in 0..<3 where !savedRow.isHittable { app.swipeUp() }
+        XCTAssertTrue(savedRow.isHittable)
+        savedRow.tap()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 8))
+        XCTAssertFalse(submit.isEnabled)
     }
 
     private func openAppearance(_ app: XCUIApplication) {
@@ -117,6 +492,93 @@ final class SettingsSheetLocaleTests: XCTestCase {
         app.buttons["drawer.open"].firstMatch.tap()
         app.buttons["设置"].firstMatch.tap()
         tapSettingsRow("外观", app: app)
+    }
+
+    @MainActor
+    func testHeaderAppearanceKeepsHubReachable() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
+        let avatar = app.switches["appearance.showTopBarAvatar"].firstMatch
+        let capsule = app.switches["appearance.showTopBarNameCapsule"].firstMatch
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func revealSwitches() {
+            for _ in 0..<5 where !capsule.isHittable { app.swipeUp() }
+            XCTAssertTrue(avatar.isHittable)
+            XCTAssertTrue(capsule.isHittable)
+        }
+        func returnToChat() {
+            app.navigationBars["外观"].buttons.firstMatch.tap()
+            let close = app.buttons["关闭设置"].firstMatch
+            XCTAssertTrue(waitUntilHittable(close, timeout: 8))
+            close.tap()
+            let mainChat = app.buttons["主线聊天"].firstMatch
+            if waitUntilHittable(mainChat, timeout: 3) { mainChat.tap() }
+        }
+        func setSwitch(_ toggle: XCUIElement, to enabled: Bool) {
+            let expected = enabled ? "1" : "0"
+            guard toggle.value as? String != expected else { return }
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let updated = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", expected), object: toggle
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        }
+        func restoreSwitches() {
+            setSwitch(avatar, to: true)
+            setSwitch(capsule, to: true)
+        }
+
+        openAppearance(app)
+        revealSwitches()
+        restoreSwitches()
+        capture("header-appearance-settings")
+        setSwitch(capsule, to: false)
+        XCTAssertEqual(capsule.value as? String, "0")
+        returnToChat()
+        let avatarButton = app.buttons["topbar.identityAvatar"].firstMatch
+        XCTAssertTrue(waitUntilHittable(avatarButton, timeout: 8))
+        let nameButton = app.buttons["topbar.identityCapsule"].firstMatch
+        let drawer = app.buttons["drawer.open"].firstMatch
+        XCTAssertFalse(nameButton.exists)
+        XCTAssertEqual(avatarButton.frame.height, drawer.frame.height, accuracy: 2)
+        XCTAssertEqual(avatarButton.frame.midY, drawer.frame.midY, accuracy: 2)
+        capture("header-avatar-only")
+
+        openAppearance(app)
+        revealSwitches()
+        XCTAssertEqual(capsule.value as? String, "0")
+        setSwitch(avatar, to: false)
+        setSwitch(capsule, to: true)
+        XCTAssertEqual(avatar.value as? String, "0")
+        returnToChat()
+        XCTAssertTrue(waitUntilHittable(nameButton, timeout: 8))
+        XCTAssertFalse(avatarButton.exists)
+        XCTAssertGreaterThanOrEqual(nameButton.frame.height, drawer.frame.height - 2)
+        XCTAssertEqual(nameButton.frame.midY, drawer.frame.midY, accuracy: 2)
+        capture("header-name-only")
+
+        openAppearance(app)
+        revealSwitches()
+        setSwitch(capsule, to: false)
+        returnToChat()
+        let hub = app.buttons["topbar.hub"].firstMatch
+        XCTAssertTrue(waitUntilHittable(hub, timeout: 8))
+        XCTAssertFalse(avatarButton.exists)
+        capture("header-compact-hub")
+        hub.tap()
+        XCTAssertTrue(app.buttons["hub.close"].firstMatch.waitForExistence(timeout: 8))
+
+        openAppearance(app)
+        revealSwitches()
+        XCTAssertEqual(avatar.value as? String, "0")
+        XCTAssertEqual(capsule.value as? String, "0")
+        restoreSwitches()
     }
 
     func testAppearanceShowsAllFifteenThemes() {
@@ -186,6 +648,47 @@ final class SettingsSheetLocaleTests: XCTestCase {
         XCTAssertTrue(app.buttons["appearance.theme.pineInk"].isSelected)
         picker.tap()
         app.buttons[original].tap()
+    }
+
+    @MainActor
+    func testChatSuggestionCardsFollowTheme() throws {
+        let app = XCUIApplication()
+        for (theme, expected) in [("linenBlue", 0xE2E4EA), ("olive", 0xE5E7D5)] {
+            app.launchArguments = [
+                "-odDemoMode", "-appLanguage", "zh-Hans", "-appearanceMode", "light",
+                "-pageBackgroundStyle", "theme", "-chatTheme", theme
+            ]
+            app.launch()
+            defer { app.terminate() }
+            app.buttons["drawer.open"].firstMatch.tap()
+            app.buttons["新建会话"].firstMatch.tap()
+
+            let suggestions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.suggestion."))
+            XCTAssertTrue(suggestions.firstMatch.waitForExistence(timeout: 8))
+            let card = try XCTUnwrap(suggestions.allElementsBoundByIndex.first(where: \.isHittable))
+            let window = app.frame
+            let frame = card.frame
+            let shot = app.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = "chat-suggestions-" + theme
+            add(attachment)
+            let image = try XCTUnwrap(shot.image.cgImage)
+            let pixel = try XCTUnwrap(image.cropping(to: CGRect(
+                x: Int((frame.minX + frame.width * 0.9 - window.minX) * CGFloat(image.width) / window.width),
+                y: Int((frame.midY - window.minY) * CGFloat(image.height) / window.height),
+                width: 1, height: 1
+            )))
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 4, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            // The scroll-edge effect can blend a small amount of the page color into the card.
+            for (index, shift) in [16, 8, 0].enumerated() {
+                XCTAssertEqual(Double(bytes[index]), Double((expected >> shift) & 0xFF), accuracy: 4, theme)
+            }
+        }
     }
 
     @MainActor
@@ -331,6 +834,13 @@ final class SettingsSheetLocaleTests: XCTestCase {
         let replyMode = app.descendants(matching: .any)["notifications.replyMode"].firstMatch
         XCTAssertTrue(replyMode.waitForExistence(timeout: 5))
         XCTAssertTrue(replyMode.isHittable)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@", "查看其他页面时也能看到新回复提示"
+        )).firstMatch.waitForExistence(timeout: 3))
+        let notificationSettings = XCTAttachment(screenshot: app.screenshot())
+        notificationSettings.name = "reply-notification-settings"
+        notificationSettings.lifetime = .keepAlways
+        add(notificationSettings)
         XCTAssertGreaterThanOrEqual(app.switches.count, 4)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
@@ -669,6 +1179,15 @@ final class SettingsSheetLocaleTests: XCTestCase {
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         tapSettingsRow("设备权限", app: app)
         XCTAssertTrue(app.navigationBars["设备与权限"].waitForExistence(timeout: 6))
+        for key in ["location", "calendar", "reminders", "appearance"] {
+            XCTAssertTrue(app.buttons["settings.device." + key].exists)
+        }
+        let icons = XCTAttachment(screenshot: app.screenshot())
+        icons.name = "device-permissions"
+        icons.lifetime = .keepAlways
+        add(icons)
+        app.buttons["settings.device.calendar"].tap()
+        XCTAssertTrue(app.switches["settings.device.calendar.read"].waitForExistence(timeout: 6))
     }
 
     func testDeployAndCronFromCompactDeveloperMenu() {
@@ -741,7 +1260,7 @@ final class SettingsSheetLocaleTests: XCTestCase {
         }
     }
 
-    func testHubMessageHistoryOpensAndReturnsToChat() {
+    func testTopBarMessageHistoryOpensAndReturnsToChat() {
         let app = launchDemo(["-appLanguage", "zh-Hans"])
         MessageHistoryNavigation.check(in: app)
     }

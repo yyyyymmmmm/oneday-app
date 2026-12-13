@@ -612,6 +612,8 @@ public struct ServerSession: Sendable, Identifiable {
     /// 服务端归档位（PATCH {archived} 的落点，0.18.0
     /// 起归档走服务端本体、本地归档集合只剩迁移输入）
     public let isArchived: Bool?
+    /// Hidden work sessions must not be re-imported into the personal chat list.
+    public private(set) var isHidden: Bool = false
     /// 服务端置顶位（PATCH {pinned} 的落点）
     public let isPinned: Bool?
     public let model: String?
@@ -659,6 +661,7 @@ public struct ServerSession: Sendable, Identifiable {
         case serverTitle = "title"
         case titleSource = "title_source"
         case isArchived = "archived"
+        case isHidden = "hidden"
         case isPinned = "pinned"
         case startedAt = "started_at"
         case endedAt = "ended_at"
@@ -694,7 +697,7 @@ extension ServerSession: Decodable {
     /// 情回包的 archived/pinned 是 sqlite 原样数字
     /// （`"archived": 0`），合成解码对 Bool? 字段遇数
     /// 字直接抛错、整行解不出——删除/PATCH 取围栏的
-    /// 详情 GET 因此恒失败并静默裸发。本解码只对这两
+    /// 详情 GET 因此恒失败并静默裸发。本解码对这些
     /// 个字段放宽：Bool 与 0/1 数字都收；其余字段与
     /// 合成解码同口径。放在 extension 里保住成员初始
     /// 化器（直构点不受影响）。
@@ -707,6 +710,7 @@ extension ServerSession: Decodable {
         serverTitle = try container.decodeIfPresent(String.self, forKey: .serverTitle)
         titleSource = try container.decodeIfPresent(String.self, forKey: .titleSource)
         isArchived = Self.flexibleBool(container, .isArchived)
+        isHidden = Self.flexibleBool(container, .isHidden) ?? false
         isPinned = Self.flexibleBool(container, .isPinned)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         profile = try container.decodeIfPresent(String.self, forKey: .profile)
@@ -968,9 +972,8 @@ public struct SessionsPage: Decodable, Sendable {
         if var container = try? decoder.unkeyedContainer() {
             var items: [ServerSession] = []
             while !container.isAtEnd {
-                if let item = try? container.decode(ServerSession.self) {
-                    items.append(item)
-                }
+                // A malformed item must fail the page. Retrying the same index would never advance.
+                items.append(try container.decode(ServerSession.self))
             }
             sessions = items
             total = items.count
@@ -1018,9 +1021,8 @@ public struct CronRunsResponse: Decodable, Sendable {
         if var container = try? decoder.unkeyedContainer() {
             var items: [ServerSession] = []
             while !container.isAtEnd {
-                if let item = try? container.decode(ServerSession.self) {
-                    items.append(item)
-                }
+                // A malformed item must fail the page. Retrying the same index would never advance.
+                items.append(try container.decode(ServerSession.self))
             }
             runs = items
             return
@@ -1382,10 +1384,19 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
                 return object["text"]?.stringValue
             }.joined(separator: "\n")
         }
+        let sidPrimary: String? = (try? container.decodeIfPresent(
+            String.self, forKey: .submissionID)) ?? nil
+        let sidInput: String? = (try? container.decodeIfPresent(
+            String.self, forKey: .inputID)) ?? nil
+        let sidClient: String? = (try? container.decodeIfPresent(
+            String.self, forKey: .clientMessageID)) ?? nil
+        let submittedID = [sidPrimary, sidInput, sidClient, metadata["submission_id"]?.stringValue]
+            .compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        submissionID = submittedID
         let projection = SessionHistoryImport.project(
             role: rawRole, kind: phase == "analysis" || modelOnly ? "hidden" : kind,
             content: text(.content) ?? text(.text) ?? "", displayContent: text(.displayContent),
-            apiContent: kind == "steer" ? text(.apiContent) : nil, metadata: metadata
+            apiContent: kind == "steer" ? text(.apiContent) : nil, metadata: metadata, submissionID: submittedID
         )
         role = projection.role
         if projection.role == "user", projection.kind == nil, !projection.text.isEmpty,
@@ -1433,14 +1444,6 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         attachments = (try? container.decodeIfPresent(
             [BridgeDelivery].self, forKey: .attachments
         )) ?? []
-        let sidPrimary: String? = (try? container.decodeIfPresent(
-            String.self, forKey: .submissionID)) ?? nil
-        let sidInput: String? = (try? container.decodeIfPresent(
-            String.self, forKey: .inputID)) ?? nil
-        let sidClient: String? = (try? container.decodeIfPresent(
-            String.self, forKey: .clientMessageID)) ?? nil
-        submissionID = [sidPrimary, sidInput, sidClient, metadata["submission_id"]?.stringValue]
-            .compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     /// 测试与拼装用直构（解码路径外）
@@ -1457,7 +1460,7 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         submissionID: String? = nil
     ) {
         self.id = id
-        let projection = SessionHistoryImport.project(role: role, kind: displayKind, content: content)
+        let projection = SessionHistoryImport.project(role: role, kind: displayKind, content: content, submissionID: submissionID)
         self.role = projection.role
         self.content = projection.text
         self.timestamp = timestamp
@@ -1465,8 +1468,8 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         self.toolCallID = toolCallID
         self.toolName = toolName
         self.toolCallLabels = toolCallLabels
-        self.reasoningContent = reasoningContent
-        self.reasoning = reasoning
+        self.reasoningContent = projection.kind == "hidden" ? nil : reasoningContent
+        self.reasoning = projection.kind == "hidden" ? nil : reasoning
         self.displayKind = projection.kind
         self.reactions = reactions
         self.options = options

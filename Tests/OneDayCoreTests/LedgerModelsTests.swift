@@ -1,12 +1,7 @@
 import XCTest
 @testable import OneDayCore
 
-/// 工作台账读面契约与呈现口径钉测（§95）：解码以
-/// 伴生 ledger.py 的 item_view／_ledger_list_view／
-/// _ledger_counts_view 实形为准（字段逐个对账见
-/// DESIGN-V4 §95 契约对账表）；呈现口径（人话／耗
-/// 时／新鲜度／合并／分组／副题）全为纯函数确定性
-/// 断言。固定日历（公历＋上海时区）与固定 now。
+/// 检查台账解码、耗时、分组与呈现。时间用例固定为上海时区，避免受测试主机设置影响。
 final class LedgerModelsTests: XCTestCase {
 
     private var calendar: Calendar {

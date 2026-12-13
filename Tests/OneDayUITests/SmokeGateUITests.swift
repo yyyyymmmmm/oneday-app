@@ -578,14 +578,14 @@ final class SmokeGateUITests: XCTestCase {
 
     // MARK: - A-1 连接页装配与首连全流程
 
-    /// -odDemoConnect 全新安装路径：欢迎面（分叉版
-    /// 式）→点「连接已有服务器」→登录面预填→点连接
-    /// →探活（演示假回执）→成功页点主按钮（现行文
-    /// 案「继续」）→进主界面。横扫实查此启动参数此
-    /// 前在 Tests/ 内零引用。2026-11-23 改写首步：
-    /// 欢迎面已改分叉版式（台账 193 引导小包），旧
-    /// 「开始连接」钮不复存在，主路大按钮为「连接
-    /// 已有服务器」。
+    @MainActor
+    private func captureConnection(_ name: String) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     func testPasswordFocusKeepsPasswordAndSubmitAboveKeyboard() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoConnect", "-appLanguage", "zh-Hans"]
@@ -611,6 +611,7 @@ final class SmokeGateUITests: XCTestCase {
         wait(for: [expectation(for: visible, evaluatedWith: submit)], timeout: 6)
     }
 
+    @MainActor
     func testSmokeA1ConnectFirstRun() {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoConnect", "-appLanguage", "zh-Hans",
@@ -619,14 +620,29 @@ final class SmokeGateUITests: XCTestCase {
         app.launch()
         let connect = app.buttons["connect.submit"]
         XCTAssertTrue(connect.waitForExistence(timeout: 12))
+        captureConnection("Login")
         connect.tap()
-        let enter = app.buttons["进入工作台"]
+        let enter = app.buttons["firstMeeting.start"]
         XCTAssertTrue(enter.waitForExistence(timeout: 25))
-        XCTAssertTrue(app.buttons["配置模型与权限"].exists)
+        // The old success page dismissed itself after 4.3 seconds.
+        XCTAssertFalse(enter.waitForNonExistence(timeout: 4.8))
+        captureConnection("Welcome")
+        let spin = app.buttons["firstMeeting.spin"]
+        if spin.exists {
+            spin.tap()
+            Thread.sleep(forTimeInterval: 0.26)
+            captureConnection("Spin")
+        }
         enter.tap()
         XCTAssertTrue(app.buttons["drawer.open"].waitForExistence(timeout: 20))
+        let suggestion = app.buttons["chat.suggestion.first.help"].firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 9))
+        captureConnection("Greeting")
+        suggestion.tap()
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 4))
     }
 
+    @MainActor
     func testReturningLoginEntersWorkspaceDirectly() {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoConnect", "-appLanguage", "zh-Hans",
@@ -636,7 +652,58 @@ final class SmokeGateUITests: XCTestCase {
         XCTAssertTrue(connect.waitForExistence(timeout: 12))
         connect.tap()
         XCTAssertTrue(app.buttons["drawer.open"].waitForExistence(timeout: 25))
-        XCTAssertFalse(app.buttons["配置模型与权限"].exists)
+        XCTAssertFalse(app.buttons["firstMeeting.start"].exists)
+        XCTAssertFalse(app.buttons["chat.suggestion.first.plan"].exists)
+    }
+
+    @MainActor
+    func testFirstMeetingCanDeferModelWithoutSending() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoConnect", "-odDemoUnconfigured", "-appLanguage", "zh-Hans",
+                               "-oneday.lastConnectedBaseURL", "https://previous.example",
+                               "-oneday.firstRunOnboarding.completedServers.v1", "()"]
+        app.launch()
+        let submit = app.buttons["connect.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 12))
+        submit.tap()
+        let configure = app.buttons["firstMeeting.configure"]
+        XCTAssertTrue(configure.waitForExistence(timeout: 15))
+        configure.tap()
+        let back = app.buttons["firstRun.model.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["添加服务商"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["firstRun.model.selection"].exists)
+        captureConnection("Model")
+        back.tap()
+        let skip = app.buttons["firstMeeting.skip"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        XCTAssertTrue(app.buttons["drawer.open"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["chat.suggestion.first.help"].waitForExistence(timeout: 1.5))
+    }
+
+    @MainActor
+    func testFirstMeetingWithHiddenAvatarAndLargeText() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoConnect", "-appLanguage", "en",
+                               "-appearance.showTopBarAvatar", "NO", "-chatTheme", "pineInk",
+                               "-appearanceMode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+                               "-oneday.lastConnectedBaseURL", "https://previous.example",
+                               "-oneday.firstRunOnboarding.completedServers.v1", "()"]
+        app.launch()
+        let submit = app.buttons["connect.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 12))
+        if !submit.isHittable { app.swipeUp() }
+        submit.tap()
+        let enter = app.buttons["firstMeeting.start"]
+        XCTAssertTrue(enter.waitForExistence(timeout: 15))
+        XCTAssertEqual(enter.label, "Start chatting")
+        // Allow the asynchronous feather palette to finish for the review capture.
+        Thread.sleep(forTimeInterval: 1)
+        captureConnection("WelcomeGreen")
+        enter.tap()
+        XCTAssertTrue(app.buttons["chat.suggestion.first.help"].waitForExistence(timeout: 14))
+        XCTAssertFalse(app.buttons["topbar.identityAvatar"].exists)
     }
 
     // MARK: - A-4 文件网格模式首帧
@@ -679,25 +746,7 @@ final class SmokeGateUITests: XCTestCase {
 
     // MARK: - A-6 英文语言路径首帧
 
-    /// appLanguage=en：设置面以英文真渲染（词条库 en
-    /// 全译；未入词条库的硬编码面回落中文——登记项，
-    /// 不在本例断言）。
-    /// run 43612107391 自查：旧断言两处查无此物——底栏
-    /// 标题是 TabBarSymbols 硬编码中文（.labelStyle
-    /// (.iconOnly)＋.accessibilityLabel(pair.title)），
-    /// 「Chat」在任何语言下都不存在；设置关闭钮的
-    /// accessibilityLabel 原也是硬编码「关闭设置」，
-    /// 「Close Settings」同样查不到。英文证明只剩本地
-    /// 化行（Appearance 行），底栏只断在场。另登记产品
-    /// 观察：底栏标题未本地化（A-6 原前提「底栏英文」
-    /// 不成立），修不修归主线，本线只改测试预期。
-    /// 2026-11-23 注：关闭钮无障碍名已由 A6 修线钉死
-    /// 逐字「关闭设置」（SettingsView Text(verbatim:)，
-    /// 已合入现行树）——英文档下设置 sheet 不呈现的产
-    /// 品定因即此（钮名被译走、测试与读屏同失）；本例
-    /// 在现行树上即该修复的常驻回归。设置 sheet 呈现
-    /// 本体另有 SettingsSheetLocaleTests 中英对照钉，
-    /// 本例管英文冷启首帧整面。
+    /// The English app language also applies to tab and Settings accessibility labels.
     func testSmokeA6EnglishFirstFrame() {
         let app = launchDemo(
             ["-appLanguage", "en"], pinChineseLocale: false
@@ -708,8 +757,8 @@ final class SmokeGateUITests: XCTestCase {
             "英文态应显示 Chat 标签"
         )
         openSettings(
-            app, gearLabels: ["Settings", "设置"],
-            closeLabel: "关闭设置"
+            app, gearLabels: ["Settings"],
+            closeLabel: "Close Settings"
         )
         let appearance = app.descendants(matching: .any)
             .matching(NSPredicate(
@@ -719,7 +768,7 @@ final class SmokeGateUITests: XCTestCase {
             scrollSettings(app, until: appearance),
             "英文态设置面应渲染出 Appearance 行"
         )
-        app.buttons["关闭设置"].tap()
+        app.buttons["Close Settings"].tap()
     }
 
     // MARK: - 偏好路径合并冒烟（深色＋主题＋头像尺寸）

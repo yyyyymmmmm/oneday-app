@@ -1,10 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 语音输入纯逻辑（0.36.6，DESIGN-V4 §71）：转写会
-/// 话合并、电平平滑、波形环、计时政策、静音判定、
-/// 相位守卫的构造断言——引擎与系统 API 不在此测
-/// （真机面），数据面规则全钉在此处
+/// 覆盖听写状态与转写结果的纯逻辑。
 final class DictationTests: XCTestCase {
 
     // MARK: - 转写会话合并（规格 §3.3）

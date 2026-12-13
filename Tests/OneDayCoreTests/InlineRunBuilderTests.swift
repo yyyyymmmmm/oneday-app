@@ -1,13 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 行内 run 拼装（§149，DESIGN-V4 §149.3 第 1 条）：
-/// 气泡正文改走 UITextView 后，markdown 的读法全
-/// 在本拼装——逐项钉死与旧 SwiftUI 读法同口径：
-/// strong 只认 ** 且代码段除外、emphasis 独立成
-/// 标、链接带 URL、删除线经 MarkdownInline 分段
-/// 叠加；降级口径（未闭合字面保留、解析失败不丢
-/// 字）与 plainRuns 的不解析纪律一并钉
+/// 检查行内文本片段的拼接与格式保留。
 final class InlineRunBuilderTests: XCTestCase {
 
     private func visibleText(_ runs: [InlineRun]) -> String {

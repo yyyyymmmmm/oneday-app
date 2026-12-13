@@ -47,7 +47,7 @@ final class ConnectionsStore {
         requestID = token
         guard let account, let config = appState.config else {
             isLoading = false
-            loadError = "请先连接 Hermes。"
+            loadError = L10n.string("请先连接 Hermes。")
             return
         }
         isLoading = true
@@ -62,7 +62,7 @@ final class ConnectionsStore {
             loadError = nil
         } catch {
             guard token == requestID, account == Self.account(appState) else { return }
-            loadError = "无法确认当前档案的电脑列表，请检查连接后刷新。"
+            loadError = L10n.string("无法确认当前档案的电脑列表，请检查连接后刷新。")
             client = nil
             connections = []
             selectedID = HubActiveComputer.nativeHostID
@@ -72,7 +72,7 @@ final class ConnectionsStore {
     private func beginWrite(_ state: AppState) -> (ServerConfig, ComputerConnectionsClient, String)? {
         guard let config = state.config, let owner, owner == Self.account(state), let client,
               !isLoading, !isWriting, Self.writers.insert(owner).inserted else {
-            notice = "请等待电脑列表刷新后再试。"
+            notice = L10n.string("请等待电脑列表刷新后再试。")
             return nil
         }
         isWriting = true
@@ -96,11 +96,11 @@ final class ConnectionsStore {
             selectedID = id
             warning = nil
             notice = item.map(HubActiveComputer.isSSH) == true
-                ? "已切换终端配置。请在新会话中确认 SSH 登录。"
-                : "已切换中枢电脑。"
+                ? L10n.string("已切换终端配置。请在新会话中确认 SSH 登录。")
+                : L10n.string("已切换中枢电脑。")
         } catch {
             guard account == Self.account(appState) else { return }
-            notice = (error as? OneDayBridgeError)?.userFacingText ?? "未能确认切换结果，正在刷新。"
+            notice = (error as? OneDayBridgeError)?.userFacingText ?? L10n.string("未能确认切换结果，正在刷新。")
             await load(appState: appState)
         }
     }
@@ -132,14 +132,6 @@ final class ConnectionsStore {
             notice = L10n.string("这台电脑没能加上，请稍后再试。")
             return nil
         }
-    }
-
-    /// 本地落盘失败（如钥匙回读验证不过）：已 verified
-    /// 后的本地失败由店面直接落 failed——状态机的
-    /// receipt 只认 submitting 态，覆盖不到这类本地
-    /// 终局失败（合并接缝修复：box-key 回读验证面）
-    func markCredentialSaveFailed(detail: String) {
-        credentialPhase = .failed(detail: detail)
     }
 
     func resetCredentialPhase() {
@@ -178,7 +170,7 @@ final class ConnectionsStore {
                     )
                 )
             )
-            if result.ok { notice = safeDetail(result.detail, fallback: "已保存。") }
+            if result.ok { notice = safeDetail(result.detail, fallback: L10n.string("已保存。")) }
             if let updated = result.connection {
                 replace(updated)
             } else {
@@ -225,10 +217,10 @@ final class ConnectionsStore {
             let result = try await client.verify(config: config, id: id)
             guard owner == Self.account(appState) else { return }
             if let updated = result.connection { replace(updated) }
-            notice = safeDetail(result.detail, fallback: "请检查主机配置。")
+            notice = safeDetail(result.detail, fallback: L10n.string("请检查主机配置。"))
         } catch {
             guard owner == Self.account(appState) else { return }
-            notice = (error as? OneDayBridgeError)?.userFacingText ?? "无法完成检查，请稍后再试。"
+            notice = (error as? OneDayBridgeError)?.userFacingText ?? L10n.string("无法完成检查，请稍后再试。")
         }
     }
 

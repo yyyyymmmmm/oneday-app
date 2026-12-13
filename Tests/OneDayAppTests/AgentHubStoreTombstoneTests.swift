@@ -52,6 +52,111 @@ final class AgentHubStoreTombstoneTests: XCTestCase {
         XCTAssertEqual(status(demo: true), .demo)
     }
 
+    func testRecoveryDistinguishesPathLossFromAuthFailureAndServerBackoff() {
+        let due = Date(timeIntervalSince1970: 105)
+        func recovery(
+            _ state: AgentHubStore.ChatConnection, network: Bool = true,
+            auth: PasswordAuthority.IssueKind? = nil
+        ) -> GatewayRecovery {
+            .resolve(connection: state, networkUp: network, authIssue: auth, retryAt: due)
+        }
+        XCTAssertFalse(recovery(.connected).shouldShowBanner)
+        XCTAssertFalse(recovery(.connecting).shouldShowBanner)
+        XCTAssertFalse(recovery(.demo).shouldShowBanner)
+        XCTAssertEqual(recovery(.disconnected, network: false, auth: .adminSessionExpired), .offline)
+        XCTAssertEqual(recovery(.disconnected, auth: .adminSessionExpired), .signIn)
+        XCTAssertEqual(recovery(.disconnected, auth: .adminTransient), .retrying(due))
+        XCTAssertEqual(recovery(.unavailable), .unsupported)
+        let waiting = recovery(.reconnecting)
+        XCTAssertEqual(waiting.retrySeconds(at: due.addingTimeInterval(-4.2)), 5)
+        XCTAssertEqual(waiting.retrySeconds(at: due.addingTimeInterval(1)), 0)
+    }
+
+    func testChatOnlyDefersTransientGatewayErrors() {
+        for state in [GatewayRecovery.retrying(nil), .retrying(Date())] {
+            XCTAssertEqual(state.forChat(retryNoticeDue: false), .none)
+            XCTAssertEqual(state.forChat(retryNoticeDue: true), state)
+        }
+        for state in [GatewayRecovery.offline, .unsupported, .signIn, .none] {
+            XCTAssertEqual(state.forChat(retryNoticeDue: false), state)
+        }
+    }
+
+    func testTemporaryKeychainFailureCannotRestoreAPartialAccount() {
+        for unavailable in CredentialKey.all {
+            XCTAssertNil(KeychainStore.restoreSnapshot { key in
+                key == unavailable ? .unavailable : .found("fixture")
+            })
+        }
+        let restored = KeychainStore.restoreSnapshot { key in
+            key == CredentialKey.apiKey ? .notFound : .found("fixture")
+        }
+        XCTAssertEqual(restored?[CredentialKey.username], "fixture")
+        XCTAssertNil(restored?[CredentialKey.apiKey])
+    }
+
+    func testIntentionalSleepDropsStaleTicketWithoutFailureOrDuplicateDial() async throws {
+        let gateway = GatewaySyncClient()
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://example.invalid"))
+        var attempts = 0
+        var first: CheckedContinuation<String, Error>?
+        var second: CheckedContinuation<String, Error>?
+        gateway.start(config: config, accountID: UUID().uuidString) {
+            attempts += 1
+            return try await withCheckedThrowingContinuation { continuation in
+                if attempts == 1 { first = continuation } else { second = continuation }
+            }
+        }
+        defer {
+            gateway.stop()
+            first?.resume(throwing: CancellationError())
+            second?.resume(throwing: CancellationError())
+        }
+        let start = ContinuousClock.now
+        while first == nil && start.duration(to: .now) < .seconds(1) { await Task.yield() }
+        XCTAssertNotNil(first)
+        gateway.enterBackground()
+        gateway.pauseForBackground()
+        gateway.enterForeground()
+        gateway.enterForeground()
+        first?.resume(throwing: URLError(.networkConnectionLost))
+        first = nil
+        let returned = ContinuousClock.now
+        while attempts < 2 && returned.duration(to: .now) < .milliseconds(800) { await Task.yield() }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertNil(gateway.lastError)
+        XCTAssertNil(gateway.nextRetryAt)
+        XCTAssertFalse(gateway.isReady)
+        XCTAssertFalse(gateway.retryNoticeDue)
+    }
+
+    func testRapidNetworkRestoresWakeTheParkedSocketAndResetItsDeadline() async throws {
+        let gateway = GatewaySyncClient()
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://example.invalid"))
+        gateway.handlePathChange(.lost)
+        var attempts = 0
+        gateway.start(config: config, accountID: UUID().uuidString) {
+            attempts += 1
+            throw URLError(.cannotConnectToHost)
+        }
+        defer { gateway.stop() }
+        for count in 1...2 {
+            await Task.yield()
+            XCTAssertFalse(gateway.networkUp)
+            XCTAssertNil(gateway.nextRetryAt)
+            XCTAssertEqual(attempts, count - 1)
+            gateway.handlePathChange(.restored)
+            let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+            while (attempts < count || gateway.nextRetryAt == nil) && ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(attempts, count)
+            XCTAssertNotNil(gateway.nextRetryAt)
+            gateway.handlePathChange(.lost)
+        }
+        XCTAssertNil(gateway.nextRetryAt)
+    }
+
     func testNonDemoScopeSkipsLocalApprovalAndTracksGatewayPrompts() async {
         // 使用隔离的账本，同时按真实账号的 SessionScope 构建中枢。
         let app = AppState(client: DemoHermesClient(), demoMode: .connected)

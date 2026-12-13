@@ -8,6 +8,18 @@ import XCTest
 /// （§259 双轨合一：文本/表格并入）、QL 资格为
 /// 假一律降无预览、敏感恒锁定，逐格钉死防漂移。
 final class FileOpenRouteTests: XCTestCase {
+    func testRestoreRegisteredNameOnlyForCompatibleHashedStorageName() {
+        let leaf = String(repeating: "ab", count: 32) + ".zip"
+        let path = "/data/" + leaf
+        let name = "OneDay-source-1.0.38-373-10ad2916.zip"
+        XCTAssertEqual(FileOpenTarget.deliveryName(path: path, registered: name), name)
+        for candidate in ["../trick.zip", "trick.pdf", "/etc/secrets.zip", ".hidden.zip", "a\\b.zip", "a\nb.zip"] {
+            XCTAssertEqual(FileOpenTarget.deliveryName(path: path, registered: candidate), leaf)
+        }
+        XCTAssertEqual(FileOpenTarget.deliveryName(path: path, registered: nil), leaf)
+        XCTAssertEqual(FileOpenTarget.deliveryName(path: "/data/original.zip", registered: name), "original.zip")
+    }
+
     private func target(
         _ name: String, anchor: FileLineAnchor? = nil
     ) -> FileOpenTarget {

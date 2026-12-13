@@ -13,18 +13,7 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// 聊天页：本地会话（SwiftData）与 Session Authority 事件流。
-/// 上下文取当前会话最近 20 条；停止生成保留已生成的半截回复。
-/// 视觉定版（DESIGN-V4）：用户是浅染气泡、输入区
-/// 是浮空胶囊，流式光标是本页的签名细节。助手消息形态三度
-/// 易稿：v2 定为裸排（学 ChatGPT/Claude），0.2.5 按用户真机
-/// 对照 Muse 推翻改浅灰软填充泡（DESIGN-V4 §9 追记），
-/// 2026-11-13 割裂感 A 止血档再改判回落面（散文直落大面、
-/// 异构件才成卡，见 assistantBubble 注），填充泡口径一度
-/// 作废；2026-11-14 §225 用户点选三项全改恢复气泡（中性
-/// 浅灰容器＋纯文字内容，A1 撤泡口径作废，见 §225.2）。
-/// 0.1.3 导航（§7）：会话历史改左侧抽屉（顶栏左键＋左缘手势
-/// 唤出），顶栏中 = 会话名＋模型名副题，右 = 新建会话。
+/// 聊天页的浮层和视图修饰器。消息与输入区的配色由主题和设计令牌解析。
 
 /// 距底原始读数匣（§199）：滚动几何回调逐帧写、
 /// 落定评估（R4 事件化后为事件到场即读）的原始距
@@ -531,7 +520,8 @@ struct SelectableTextSheet: View {
                 SelectableInlineText(
                     paragraphs: [.plain(text)],
                     textStyle: .body,
-                    foreground: DesignTokens.primaryText
+                    foreground: DesignTokens.primaryText,
+                    linkColor: DesignTokens.linkText(on: DesignTokens.sheetBackground)
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(OneDayMetrics.pageGutter)

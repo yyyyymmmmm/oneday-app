@@ -1,17 +1,6 @@
 import Foundation
 
-/// 聊天模型清单与接线口径（0.3.0，DESIGN-V4 §15）。
-///
-/// 选择按会话保存，由每次提交携带，不改变服务器的全局默认模型。
-///
-/// 0.32.1（审计 F05/R2 止血，DESIGN-V4 §60）：Qwen 条
-/// 目下线——上游 Modal 应用已拆除、New API 渠道 13 已
-/// 禁用，Hermes 现只走 DeepSeek 官方；原条目把已停用
-/// 渠道包装成「冷启需唤醒」是假可用承诺，故从可选清
-/// 单隐藏、冷启/唤醒态整路拆除。已下线 id 只保留显示
-/// 名映射（历史消息的名字牌）与落回提示判定，不再可
-/// 选。正道＝模型目录改服务端下发（含状态位），见 §60
-/// 待办指针，本轮不做。
+/// 聊天模型的本地定义。服务器目录和当前选择的映射见 ModelCatalog。
 public enum ChatModels {
     public struct Item: Equatable, Sendable {
         public let id: String

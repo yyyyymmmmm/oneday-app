@@ -1,16 +1,6 @@
 import Foundation
 
-/// 侧边栏会话分组（0.3.6，DESIGN-V4 §21；调研见
-/// docs/reference/sidebar-research.md）：时间五段
-/// （今天／昨天／过去 7 天／过去 30 天／更早按月）
-/// ＋置顶组——ChatGPT 与 Claude 两家侧栏的共识粒
-/// 度。纯函数：入参为 (key, updatedAt, isPinned)
-/// 三元组与现在时刻，输出有序分组、组内按
-/// updatedAt 倒序。分界按自然日差（startOfDay 对
-/// 齐）：≤0 今天、1 昨天、2–7 过去 7 天、8–30 过
-/// 去 30 天、>30 按月（同年「M月」、跨年
-/// 「yyyy年M月」）。搜索态单组「搜索结果」：置顶
-/// 不单列、按时间序混排。
+/// 按更新时间倒序处理会话，以本地自然日划分今天、昨天、过去 7 天、过去 30 天及更早月份。搜索状态合并分组。
 public enum SidebarGrouping {
     public struct Item<Key: Hashable>: Equatable {
         public let key: Key

@@ -2,26 +2,35 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 服务器地址字段行（台账 198 收敛 S3）：连接页与
-/// 服务器详情页共用——FieldRow（标签＋聚焦高亮）＋
-/// URL 输入（关自动大写/自动更正、URL 键盘）。此前
-/// 两页各写一份同构行、聚焦态管理各行其是（连接页
-/// 一套 Field 枚举 FocusState、详情页无聚焦态），自
-/// 此聚焦归本件自持、两页同口径。
+/// Keep the user's original draft while editing. ServerConfig supplies
+/// the default scheme only when the form is submitted.
+struct ServerAddressInput: View {
+    @Binding var text: String
+
+    static func label(for text: String) -> String {
+        text.contains("://") ? L10n.string("服务器地址") : L10n.string("服务器地址（默认 HTTPS）")
+    }
+
+    var body: some View {
+        TextField(L10n.string("域名或 IP，可带端口"), text: $text)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityLabel(Self.label(for: text))
+    }
+}
+
 struct ServerAddressFieldRow: View {
     @Binding var text: String
-    var placeholder: String = "https://hermes.example.com"
     var errorMessage: String? = nil
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        FieldRow(label: "服务器地址", isActive: isFocused, errorMessage: errorMessage) {
+        FieldRow(label: ServerAddressInput.label(for: text), isActive: isFocused, errorMessage: errorMessage) {
             HStack(spacing: OneDayMetrics.spacingXS) {
-                TextField(placeholder, text: $text)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                ServerAddressInput(text: $text)
+                    .accessibilityIdentifier("server.address")
                     .focused($isFocused)
                 if !text.isEmpty {
                     Button {
@@ -49,9 +58,9 @@ struct ServerUsernameFieldRow: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        FieldRow(label: "账号", isActive: isFocused) {
+        FieldRow(label: L10n.string("账号"), isActive: isFocused) {
             HStack(spacing: OneDayMetrics.spacingXS) {
-                TextField(placeholder, text: $text)
+                TextField(L10n.string(placeholder), text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(.username)
@@ -88,26 +97,28 @@ struct ServerSecretFieldRow: View {
     @Binding var text: String
     var placeholder: String
     var demoObscured = false
+    var fieldIdentifier: String? = nil
     var onFocusChange: ((Bool) -> Void)?
 
     @State private var isRevealed = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        FieldRow(label: label, isActive: isFocused) {
+        FieldRow(label: L10n.string(label), isActive: isFocused) {
             if demoObscured {
                 Text(String(repeating: "•", count: 12))
             } else {
                 HStack(spacing: OneDayMetrics.spacingS) {
                     Group {
                         if isRevealed {
-                            TextField(placeholder, text: $text)
+                            TextField(L10n.string(placeholder), text: $text)
                         } else {
-                            SecureField(placeholder, text: $text)
+                            SecureField(L10n.string(placeholder), text: $text)
                         }
                     }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .accessibilityIdentifier(fieldIdentifier ?? "", isEnabled: fieldIdentifier != nil)
                     .focused($isFocused)
                     .onChange(of: isFocused) { _, focused in onFocusChange?(focused) }
                     Button {
@@ -121,7 +132,8 @@ struct ServerSecretFieldRow: View {
                                 height: OneDayMetrics.minTapTarget
                             )
                     }
-                    .accessibilityLabel(isRevealed ? "隐藏" : "显示")
+                    .accessibilityLabel(L10n.string(isRevealed ? "隐藏" : "显示"))
+                    .buttonStyle(.plain)
                 }
             }
         }

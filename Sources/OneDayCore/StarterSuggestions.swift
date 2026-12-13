@@ -247,10 +247,10 @@ public enum StarterSuggestionsEngine {
             rawCandidates.append((
                 StarterSuggestion(
                     key: "approvals/\(pending.token)",
-                    text: "有 \(pending.count) 条请求等我批，帮我逐条看看都要批什么",
+                    text: L10n.format("有 %lld 条请求等我批，帮我逐条看看都要批什么", pending.count),
                     symbol: "checkmark.shield",
                     tier: .actionNeeded,
-                    title: "处理 \(pending.count) 条待审批",
+                    title: L10n.format("处理 %lld 条待审批", pending.count),
                     subtitle: "逐条查看内容与风险，快速决定放行或驳回",
                     category: .urgent,
                     reasonTag: "待处理", destination: .approvals
@@ -262,10 +262,10 @@ public enum StarterSuggestionsEngine {
             rawCandidates.append((
                 StarterSuggestion(
                     key: "cronFailed/\(job.id)/\(job.token)",
-                    text: "定时任务「\(job.name)」上次运行失败了，帮我看看是什么原因",
+                    text: L10n.format("定时任务「%@」上次运行失败了，帮我看看是什么原因", job.name),
                     symbol: "exclamationmark.triangle",
                     tier: .actionNeeded,
-                    title: "排查「\(job.name)」异常",
+                    title: L10n.format("排查「%@」异常", job.name),
                     subtitle: "查看上次定时任务失败原因并给出修复方案",
                     category: .urgent,
                     reasonTag: "任务异常"
@@ -277,11 +277,11 @@ public enum StarterSuggestionsEngine {
             rawCandidates.append((
                 StarterSuggestion(
                     key: "goalBlocked/\(goal.id)/\(goal.token)",
-                    text: "目标「\(goal.title)」卡住了，帮我看看卡在哪一步、怎么往下推进",
+                    text: L10n.format("目标「%@」卡住了，帮我看看卡在哪一步、怎么往下推进", goal.title),
                     symbol: "flag",
                     tier: .actionNeeded,
                     title: "疏通卡住的目标",
-                    subtitle: "诊断「\(goal.title)」当前阻塞点与下一步动作",
+                    subtitle: L10n.format("诊断「%@」当前阻塞点与下一步动作", goal.title),
                     category: .urgent,
                     reasonTag: "受阻", destination: .goal(goal.id)
                 ),
@@ -292,17 +292,17 @@ public enum StarterSuggestionsEngine {
         // 2) 未完事项（在办目标 / 近期上下文延续 / 即将运行的定时，基分 66–78）
         if let idea = context.linkedIdea {
             rawCandidates.append((StarterSuggestion(
-                key: "goalIdea/\(idea.id)", text: "看看「\(idea.title)」怎样推动「\(idea.goalTitle)」。",
+                key: "goalIdea/\(idea.id)", text: L10n.format("看看「%@」怎样推动「%@」。", idea.title, idea.goalTitle),
                 symbol: "lightbulb", tier: .unfinished, title: idea.title,
-                subtitle: "为「\(idea.goalTitle)」准备的下一步", category: .planning,
+                subtitle: L10n.format("为「%@」准备的下一步", idea.goalTitle), category: .planning,
                 reasonTag: "相关点子", destination: .idea(idea.id)
             ), 82))
         }
 
         if let goal = context.reviewGoal {
             rawCandidates.append((StarterSuggestion(
-                key: "goalReview/\(goal.id)", text: "看看「\(goal.title)」的交付结果。",
-                symbol: "checklist", tier: .actionNeeded, title: "验收「\(goal.title)」",
+                key: "goalReview/\(goal.id)", text: L10n.format("看看「%@」的交付结果。", goal.title),
+                symbol: "checklist", tier: .actionNeeded, title: L10n.format("验收「%@」", goal.title),
                 subtitle: "看板已进入待验收，打开查看结果", category: .urgent,
                 reasonTag: "待验收", destination: .goal(goal.id)
             ), 98))
@@ -312,10 +312,10 @@ public enum StarterSuggestionsEngine {
             rawCandidates.append((
                 StarterSuggestion(
                     key: "goalActive/\(goal.id)",
-                    text: "目标「\(goal.title)」现在进展到哪了？",
+                    text: L10n.format("目标「%@」现在进展到哪了？", goal.title),
                     symbol: "target",
                     tier: .unfinished,
-                    title: "跟进「\(goal.title)」",
+                    title: L10n.format("跟进「%@」", goal.title),
                     subtitle: "汇总当前最新进展与下一步待办",
                     category: .planning,
                     reasonTag: "进行中", destination: .goal(goal.id)
@@ -350,10 +350,10 @@ public enum StarterSuggestionsEngine {
             rawCandidates.append((
                 StarterSuggestion(
                     key: "recentSession/\(session.id)",
-                    text: "接着我们上次关于「\(session.title)」的讨论，帮我梳理一下现状和下一步最该先做什么",
+                    text: L10n.format("接着我们上次关于「%@」的讨论，帮我梳理一下现状和下一步最该先做什么", session.title),
                     symbol: "bubble.left.and.text.bubble.right",
                     tier: .unfinished,
-                    title: "继续「\(shortTitle)」",
+                    title: L10n.format("继续「%@」", shortTitle),
                     subtitle: "承接上次上下文，梳理结论与下一步行动",
                     category: .continuity,
                     reasonTag: timeLabel, destination: .session(session.id)
@@ -369,7 +369,7 @@ public enum StarterSuggestionsEngine {
                     text: "接下来 24 小时有哪些定时任务要跑？帮我列一下",
                     symbol: "clock",
                     tier: .unfinished,
-                    title: "即将运行 \(context.upcomingCronCount) 个定时任务",
+                    title: L10n.format("即将运行 %lld 个定时任务", context.upcomingCronCount),
                     subtitle: "查看未来 24 小时计划与执行时间",
                     category: .planning,
                     reasonTag: "定时"

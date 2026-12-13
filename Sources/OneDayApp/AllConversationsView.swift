@@ -194,10 +194,10 @@ struct AllConversationsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                IvoryPageHeader(title: "全部对话", meta: nil)
+                IvoryPageHeader(title: L10n.string("全部对话"), meta: nil)
                     .padding(.top, 8)
                 IvoryFilterRow(
-                    options: visibleSegments.map { (title: $0.rawValue, value: $0) },
+                    options: visibleSegments.map { (title: L10n.string($0.rawValue), value: $0) },
                     selection: $segment
                 )
                 .padding(.vertical, 12)
@@ -222,7 +222,7 @@ struct AllConversationsView: View {
                     // barRoundButton），无障碍名保留原文
                     barRoundButton(
                         systemName: "checkmark",
-                        label: "完成"
+                        label: L10n.string("完成")
                     ) { onClose() }
                 }
                 .sharedBackgroundVisibility(.hidden)
@@ -701,9 +701,9 @@ struct AllConversationsView: View {
                 GridListMorphView(
                     items: mineRows,
                     isList: .constant(false),
-                    title: "我的对话",
-                    gridOverline: "网格",
-                    listOverline: "索引",
+                    title: L10n.string("我的对话"),
+                    gridOverline: L10n.string("网格"),
+                    listOverline: L10n.string("索引"),
                     showsHeader: false,
                     showsModeSwitch: false,
                     allowsSwipeToMorph: false,
@@ -948,7 +948,7 @@ final class AllConversationsStore {
             )
         } catch {
             loadError = (error as? HermesError)?.userMessage
-                ?? "名单没拉下来，请稍后再试。"
+                ?? L10n.string("名单没拉下来，请稍后再试。")
         }
         isLoading = false
     }

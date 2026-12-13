@@ -8,6 +8,10 @@ import UIKit
 import Highlightr
 #endif
 
+extension EnvironmentValues {
+    @Entry var markdownLinkBackground: Color? = nil
+}
+
 private final class MarkdownParsedDocumentBox: NSObject {
     let cleanedText: String
     let images: [MarkdownInlineImage]
@@ -91,6 +95,7 @@ struct MarkdownText: View {
     let searchHighlightQuery: String?
     let searchIsCurrentMatch: Bool
     let onOpenImageGallery: ((ImageViewerSession) -> Void)?
+    @Environment(\.markdownLinkBackground) private var linkBackground
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.legibilityWeight) private var legibilityWeight
@@ -115,6 +120,11 @@ struct MarkdownText: View {
         self.searchHighlightQuery = searchHighlightQuery
         self.searchIsCurrentMatch = searchIsCurrentMatch
         self.onOpenImageGallery = onOpenImageGallery
+    }
+
+    private var linkText: Color {
+        let surface = linkBackground ?? (textSurface == .settings ? DesignTokens.settingsSurface : DesignTokens.pageBackground)
+        return DesignTokens.linkText(on: surface)
     }
 
     var body: some View {
@@ -229,6 +239,7 @@ struct MarkdownText: View {
             paragraphs: Self.proseParagraphs(paragraphs),
             textStyle: .body,
             foreground: textSurface.text,
+            linkColor: linkText,
             dimmedForeground: textSurface.hint,
             onSelectionChange: onSelectionChange,
             allowsDirectSelection: allowsDirectSelection,
@@ -432,6 +443,7 @@ struct MarkdownText: View {
                 paragraphs: Self.quoteParagraphs(lines),
                 textStyle: .body,
                 foreground: textSurface.hint,
+                linkColor: linkText,
                 dimmedForeground: textSurface.hint,
                 onSelectionChange: onSelectionChange,
                 allowsDirectSelection: allowsDirectSelection,
@@ -473,6 +485,7 @@ struct MarkdownText: View {
                         paragraphs: [.markdown(item.text)],
                         textStyle: .body,
                         foreground: textSurface.cell,
+                        linkColor: linkText,
                         dimmedForeground: textSurface.hint,
                         onSelectionChange: onSelectionChange,
                         allowsDirectSelection: allowsDirectSelection,
@@ -729,7 +742,7 @@ struct MarkdownText: View {
     /// strong／code／link／删线）自 §392 起全仓只
     /// 在 Core 一处，App 层不再自带系统行内解析
     private func inline(_ text: String, strongFont: Font) -> Text {
-        Text(Self.cellAttributed(text, strongFont: strongFont))
+        Text(Self.cellAttributed(text, strongFont: strongFont, linkColor: linkText))
     }
 
     /// run→SwiftUI 属性串呈现映射（§392）：intent
@@ -743,7 +756,7 @@ struct MarkdownText: View {
     /// 接透传。解析失败降级在 builder 内（整段普
     /// 通 run、永不丢字）
     nonisolated static func cellAttributed(
-        _ text: String, strongFont: Font
+        _ text: String, strongFont: Font, linkColor: Color? = nil
     ) -> AttributedString {
         var result = AttributedString()
         for run in InlineRunBuilder.runs(for: text) {
@@ -773,6 +786,8 @@ struct MarkdownText: View {
             }
             if let link = run.link {
                 piece.link = link
+                piece.foregroundColor = linkColor
+                piece.underlineStyle = .single
             }
             result.append(piece)
         }
@@ -890,6 +905,8 @@ struct MarkdownText: View {
                 }
                 if let link = run.link {
                     piece.link = link
+                    piece.foregroundColor = run.foregroundColor
+                    piece.underlineStyle = run.underlineStyle
                 }
                 if let style = run.strikethroughStyle {
                     piece.strikethroughStyle = style

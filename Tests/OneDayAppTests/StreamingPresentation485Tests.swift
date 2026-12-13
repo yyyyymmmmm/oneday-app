@@ -2,14 +2,7 @@ import XCTest
 @testable import OneDayApp
 import OneDayCore
 
-/// §494（2026-11-24）流式呈现接线钉：匀速队
-/// 列（2026-12-02 换代，原发布门）与聊天页的
-/// 接线点逐点钉死——增量同点喂队列／封段·终
-/// 态·断流三拍落定／直播行四守卫与流式行键／
-/// 落定收尾整清／driveRun 武装与心跳／呈现视
-/// 图只走块级切分不复活逐词元件。
-/// 数据面行为钉在 Core 两套（StreamingBlock-
-/// ProductTests／StreamingSmoothQueueTests）
+/// 按帧发布的正文必须和卡片、工具边界及落定后的气泡保持一致。
 final class StreamingPresentation485Tests: XCTestCase {
 
     @MainActor
@@ -214,18 +207,6 @@ final class StreamingPresentation485Tests: XCTestCase {
             from: "func liveStreamingRows(",
             to: "func liveStreamRowKey()"
         )
-        // 0.51.0 改钉（判读 B2）：gen4StreamingEnabled
-        // 随 §503 gen4 特性退役摘除（退役已在 Streaming-
-        // BlockProductTests.testStreamingFeatureRetired503
-        // 落钉），令牌数组删该项，余五项不变
-        // 清扫线 G5 改钉：守卫令牌 livePartialEntryIDs
-        // .isEmpty 已换代——封段直提时间线后半截名单
-        // 常非空，现行以 hasPersistedOpenAssistantPartial()
-        // 精确判「打开段已落盘」才让位，语义同门更准
-        // 2026-12-05 再改钉（思考呈现二修）：武装令牌
-        // streamPresentationArmed 整根删除——直播行
-        // 在席改由时间线状态直判、无武装旗，令牌数组
-        // 删该项，余四项不变
         for token in [
             "hasPersistedOpenAssistantPartial()",
             "liveStreamRowKey()",

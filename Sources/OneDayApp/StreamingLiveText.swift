@@ -2,7 +2,6 @@ import Observation
 import OneDayCore
 import OneDayDesign
 import SwiftUI
-import UIKit
 
 /// 直播轮唯一容器（2026-12-05 有序部件重构）。
 ///
@@ -16,7 +15,7 @@ import UIKit
 /// 细粒度订阅：`@Observable` 按属性追踪。部件数组本体
 /// 不进观察面（正文逐字增长只写它，不惊动列表）；观察
 /// 面只有结构代次（行增删开闭）、过程代次（思考/工具
-/// 步变化）与已发布正文快照（逐字，只文字视图订）。
+/// 步变化）与已发布正文快照（仅文字视图订阅）。
 @Observable
 @MainActor
 final class ChatLiveTurnStore {
@@ -27,25 +26,17 @@ final class ChatLiveTurnStore {
     /// 只经 reducer.apply 进部件账，影子 fold 整删
     @ObservationIgnored var reducer = TurnEventReducer()
     @ObservationIgnored private var queue = StreamingSmoothQueue()
-    @ObservationIgnored private var queuedPartID: String?
     @ObservationIgnored private var publishedStructure = -1
-    @ObservationIgnored private var hasPendingOffer = false
     @ObservationIgnored private var pendingReasoningRefresh = false
     @ObservationIgnored private var lastReasoningRefresh: TimeInterval?
-    @ObservationIgnored private var lastFrameTime: TimeInterval?
-    @ObservationIgnored private var completionPart: TurnPart?
-    @ObservationIgnored private var completionGeneration = 0
     @ObservationIgnored weak var publishTicker: StreamPublishDisplayLink?
     private(set) var cardGeneration = 0
     @ObservationIgnored private var sealedPresentation: [String: String] = [:]
     @ObservationIgnored private var sealedCards: [String: [CardFence]] = [:]
     // MARK: 观察面
 
-    /// 打开段已发布正文（逐字快照，呈现层平滑口径；
-    /// 真值在部件数组的文本部件里）。**只许尾行文字视
-    /// 图读**——列表 body 路径读它会让整页每拍重算
-    /// （2026-12-06 卡顿主因），body 路径一律读下面的
-    /// hasPublishedText / publishedSegmentsSnapshot
+    /// 当前打开段按帧发布的正文。列表只观察 hasPublishedText，
+    /// 量高使用 publishedSegmentsSnapshot，避免每批增量重建整页。
     private(set) var publishedText = ""
     /// 按正文部件 id 发布的可见文本。独立气泡各自订阅
     /// 对应段，思考/工具边界不会把多段拼回一个气泡。
@@ -64,9 +55,8 @@ final class ChatLiveTurnStore {
         _ = structureGeneration
         return structureParts.contains { ($0.kind == .tool || $0.kind == .interactive) && $0.isOpen }
     }
-    /// 发布代次（StreamingLiveText 入场计划用）
+    /// 正文实际变化的次数，供显示诊断使用
     private(set) var generation = 0
-    private(set) var isFirstBatch = true
 
     /// 结构代次：行的增删与开闭。外层 body 只观察它
     private(set) var structureGeneration = 0
@@ -122,15 +112,10 @@ final class ChatLiveTurnStore {
         reducer.reset()
         publishedText = ""
         publishedSegments = [:]
-        queue.reset()
-        queuedPartID = nil
+        queue = StreamingSmoothQueue()
         publishedStructure = -1
-        hasPendingOffer = false
         pendingReasoningRefresh = false
         lastReasoningRefresh = nil
-        lastFrameTime = nil
-        completionGeneration += 1
-        completionPart = nil
         sealedPresentation = [:]
         sealedCards = [:]
         publishedSegmentsSnapshot = [:]
@@ -138,7 +123,6 @@ final class ChatLiveTurnStore {
         visibleTextPartIDs = []
         hasPublishedText = false
         generation = 0
-        isFirstBatch = true
         structureParts = []
         lastToken = ""
         structureGeneration += 1
@@ -146,21 +130,10 @@ final class ChatLiveTurnStore {
     }
 
     var needsPublishFrame: Bool {
-        pendingReasoningRefresh || hasPendingOffer || queue.hasUnpublished || publishedStructure != structureGeneration
+        pendingReasoningRefresh || queue.hasPendingFrame || publishedStructure != structureGeneration
     }
 
-    /// The first unit is immediate. Subsequent network packets only mark the
-    /// newest cumulative source pending, so one frame performs at most one
-    /// parse. Long Markdown needs fewer redraws than a short line.
-    static func frameInterval(bytes: Int, saving: Bool) -> TimeInterval {
-        if saving { return bytes > 5_000 ? 0.15 : 0.09 }
-        if bytes > 5_000 { return 0.09 }
-        if bytes > 1_500 { return 0.06 }
-        return 0.03
-    }
-
-    func publish(now: TimeInterval, flush: Bool = false, tick: Bool = false,
-                 reduceMotion: Bool? = nil) {
+    func publish(now: TimeInterval, flush: Bool = false, tick: Bool = false) {
         if pendingReasoningRefresh && (tick || flush) {
             let now = Date.timeIntervalSinceReferenceDate
             let gap = ProcessInfo.processInfo.isLowPowerModeEnabled ? 0.20 : 0.10
@@ -170,23 +143,23 @@ final class ChatLiveTurnStore {
             }
         }
         let structureChanged = publishedStructure != structureGeneration
-        if !tick && !flush && !structureChanged && completionPart == nil {
-            hasPendingOffer = true
-            publishTicker?.requestFrame()
+        let trigger: StreamingSmoothQueue.Trigger
+        if flush || structureChanged {
+            trigger = .flush
+        } else if tick {
+            guard queue.hasPendingFrame else { return }
+            trigger = .frame
+        } else {
+            // 等待显示帧期间，新文字已经追加到 reducer，无需反复唤醒同一个时钟。
+            guard !queue.hasPendingFrame else { return }
+            trigger = .delta
+        }
+        let open = turnParts.parts.last { $0.kind.isText && $0.isOpen }
+        let saving = tick && (ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+        guard let snapshot = queue.publish(open?.text ?? "", on: trigger, now: now, saving: saving) else {
+            if !tick && queue.hasPendingFrame { publishTicker?.requestFrame() }
             return
-        }
-        guard flush || !tick || needsPublishFrame else { return }
-        if tick, !flush, !structureChanged, !queue.isDraining, let lastFrameTime {
-            let power = ProcessInfo.processInfo
-            let interval = Self.frameInterval(
-                bytes: queue.publishedText.utf8.count,
-                saving: power.isLowPowerModeEnabled || power.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
-            if now >= lastFrameTime && now - lastFrameTime < interval { return }
-        }
-        let open = completionPart ?? turnParts.parts.last { $0.kind.isText && $0.isOpen }
-        if queuedPartID != open?.id {
-            queuedPartID = open?.id
-            queue.reset()
         }
         if structureChanged {
             publishedStructure = structureGeneration
@@ -198,24 +171,9 @@ final class ChatLiveTurnStore {
                 if !fence.cards.isEmpty { sealedCards[part.id] = fence.cards }
             }
         }
-        let snapshot: String?
-        if let open {
-            let offered = tick && !flush && !hasPendingOffer && !structureChanged
-                ? queue.tick(now: now)
-                : queue.offer(open.text, now: now)
-            snapshot = flush || (reduceMotion ?? UIAccessibility.isReduceMotionEnabled)
-                ? queue.flush() ?? offered : offered
-        } else {
-            snapshot = nil
-        }
-        hasPendingOffer = false
-        if queue.hasUnpublished { publishTicker?.requestFrame() }
-        guard structureChanged || snapshot != nil else { return }
-        lastFrameTime = now
         // A UI flush (tool boundary, backgrounding, loss of connection)
         // is not evidence that the server finished writing the fence.
-        let openFence = Self.presentation(of: open == nil ? "" : queue.publishedText,
-                                          streaming: !turnParts.isSettled)
+        let openFence = Self.presentation(of: snapshot, streaming: !turnParts.isSettled)
         let openText = openFence.strippedText
         var segments = sealedPresentation
         if let open, !openText.isEmpty { segments[open.id] = openText }
@@ -231,7 +189,6 @@ final class ChatLiveTurnStore {
         publishedSegmentsSnapshot = segments
         let visible = Set(segments.keys)
         if visible != visibleTextPartIDs { visibleTextPartIDs = visible }
-        isFirstBatch = queue.publishCount <= 1
         generation += 1
         refreshTextFlag()
     }
@@ -245,54 +202,6 @@ final class ChatLiveTurnStore {
             return ([], text.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return CardFence.extract(from: text)
-    }
-
-    /// The server may send the complete answer in its last frame only.
-    /// Project that answer on a copy. The reducer and persistent transcript
-    /// are still owned by the terminal handler, including on interruption.
-    func drainForCompletion(finalText: String? = nil, whileCurrent: () -> Bool) async {
-        guard !Task.isCancelled, whileCurrent(), !UIAccessibility.isReduceMotionEnabled,
-              completionPart == nil else { return }
-        var preview = turnParts
-        if let finalText, !finalText.isEmpty {
-            preview.applyTerminalOutput(finalText, now: Date().timeIntervalSinceReferenceDate)
-        }
-        guard let part = preview.parts.last(where: { $0.kind.isText && $0.isOpen }) else { return }
-        let shown = queuedPartID == part.id ? queue.publishedText : ""
-        guard part.text.hasPrefix(shown), part.text.count - shown.count > 4 else { return }
-        completionGeneration += 1
-        let ticket = completionGeneration
-        completionPart = part
-        if !structureParts.contains(where: { $0.id == part.id }) {
-            structureParts = preview.parts
-            structureGeneration += 1
-        }
-        defer {
-            if completionGeneration == ticket {
-                completionPart = nil
-                structureParts = turnParts.parts
-                publishedStructure = -1
-            }
-        }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .milliseconds(300))
-        let now = Date().timeIntervalSince1970
-        publish(now: now)
-        guard queue.unpublishedCount > 4 else { return }
-        queue.beginDrain(now: now)
-        while queue.isDraining && completionGeneration == ticket {
-            guard !Task.isCancelled && whileCurrent() else { return }
-            if clock.now >= deadline || UIAccessibility.isReduceMotionEnabled {
-                publish(now: Date().timeIntervalSince1970, flush: true)
-                return
-            }
-            do {
-                try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(30))))
-            } catch { return }
-            guard !Task.isCancelled, completionGeneration == ticket, whileCurrent() else { return }
-            // A ticker is absent during a synchronous recovery or in tests.
-            if publishTicker == nil { publish(now: Date().timeIntervalSince1970, tick: true) }
-        }
     }
 
     func joinedText(for ids: [String]) -> String {
@@ -512,23 +421,13 @@ final class ChatLiveTurnStore {
     }
 }
 
-/// 尾行局部观察壳：只订阅 `publishedText`，父级 ChatView
-/// 不因逐字增量失效
+/// 只有尾行订阅分段正文，避免让整个聊天页随每一帧重建。
 struct StreamingLiveStoreView: View {
     let store: ChatLiveTurnStore
     let partIDs: [String]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        StreamingLiveText(
-            text: store.joinedText(for: partIDs),
-            entrancePlan: StreamingEntrance.plan(
-                typewriterEnabled: true,
-                reduceMotion: reduceMotion,
-                isFirstBatchOfGeneration: store.isFirstBatch
-            ),
-            publishGeneration: store.generation
-        )
+        StreamingLiveText(text: store.joinedText(for: partIDs))
         #if DEBUG
         .onChange(of: store.generation, initial: true) { _, generation in
             if generation > 0, generation <= 8,
@@ -540,23 +439,9 @@ struct StreamingLiveStoreView: View {
     }
 }
 
-/// §494 流式正文块级呈现：已闭合块走落定同路
-/// MarkdownText；尾块 2026-12-05 起同走
-/// MarkdownText（落定不抖收口：旧散文尾块走纯
-/// 文本 Text(verbatim:)＋尖端淡入，与落定渲染
-/// 两套度量、接缝必跳；尖端淡入依赖纯文本拼
-/// 接、与 MarkdownText 冲突，随之整支退役——
-/// 其曲线 150ms／bezier(0.23, 1, 0.32, 1) 与
-/// 参照源码 REVEAL_TIMING 同值，退役只因载体
-/// 冲突、非参数之误）。
+/// 已闭合的块复用原视图，尾块与落定后的正文共用 Markdown 渲染。
 struct StreamingLiveText: View {
     let text: String
-    /// 入场计划（首批／Reduce Motion＝直显全量）；
-    /// 2026-12-05 尖端淡入退役后本视图不再消费，
-    /// 仅留作调用方契约（组装侧仍按其口径备参）
-    let entrancePlan: StreamingEntrance.Plan
-    /// 发布代次：变化即队列又推了一截目标正文
-    let publishGeneration: Int
 
     var body: some View {
         let blocks = StreamingBlockSegmenter.blocks(for: text)
@@ -585,18 +470,9 @@ struct StreamingLiveText: View {
                     )
             }
             if !tail.isEmpty {
-                tailView(for: tail)
+                MarkdownText(tail)
             }
         }
-    }
-
-    /// 尾块呈现（2026-12-05 落定不抖收口）：散文
-    /// 尾块改走 MarkdownText——与落定同渲染器同
-    /// 度量，流式结束只是停住、无换装。旧纯文本
-    /// Text(verbatim:)＋尖端淡入支整支退役（见
-    /// 文件头注）
-    private func tailView(for tail: String) -> some View {
-        MarkdownText(tail)
     }
 
     // MARK: - 行高／块几何（流式分类口径）

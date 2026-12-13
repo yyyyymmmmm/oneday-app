@@ -254,6 +254,7 @@ struct OneDayApp: App {
     private let accountContainers = AccountChatContainers()
     private let demoBootstrap: ChatModelContainerBootstrap?
     @State private var preparedBootstrap: PreparedChatBootstrap?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 运行时交互体验模式专用内存库（懒创建，退出时销毁，绝不写入本机磁盘库）
     private let interactiveDemoContainerBox = InteractiveDemoContainerBox()
     /// 语言覆盖档（§145）：设置页外观·语言 Picker
@@ -345,6 +346,14 @@ struct OneDayApp: App {
     var body: some Scene {
         WindowGroup {
             rootSceneContent
+                .overlay {
+                    if let request = appState.router.firstMeeting.request,
+                       request.owner == appState.accountGeneration, appState.phase == .connected {
+                        FirstMeetingOverlay(request: request)
+                            .id(request.id)
+                            .environment(appState)
+                    }
+                }
                 .background {
                     AppLockWindowAnchor(
                         enabled: AppLockStore.shared.isEnabled,
@@ -417,7 +426,11 @@ struct OneDayApp: App {
                     let result = await accountContainers.openAsync(accountID: owner)
                     guard !Task.isCancelled,
                           (appState.chatAccountID ?? "local") == key else { return }
-                    preparedBootstrap = PreparedChatBootstrap(owner: key, bootstrap: result)
+                    let canFade = !reduceMotion && appState.router.firstMeeting.request == nil
+                    withAnimation(canFade ? MotionTokens.pageCrossfade : nil) {
+                        preparedBootstrap = PreparedChatBootstrap(owner: key, bootstrap: result)
+                    }
+                    if result.container == nil { appState.router.firstMeeting.reset() }
                 }
         }
     }
@@ -588,6 +601,7 @@ struct RootView: View {
     /// 登录后会话对账触发闸：同键成功后不重复全量
     /// 拉；弱网失败不记账、下次触发重试；运行期新
     /// 触发合并成一次补跑（见 CoalescingTriggerGate）
+    @State private var foregroundRefresh = GatewayBackgroundPolicy.ReturnGate()
     @State private var sessionReconcileGate =
         CoalescingTriggerGate()
     /// 外观三档：Picker 写同一 AppStorage 键。根层只观察
@@ -665,7 +679,7 @@ struct RootView: View {
         // 身份跟随：回前台／连通／冷启拉 SOUL 名＋头像仓
         // （有 identity-bridge 则跟 Hermes；无桥静默保本地）
         // willEnterForeground 阶段就拨号（抄 HQ），
-        // 不等 scenePhase active；连接层 2 秒去重
+        // 连接层按实际进入后台的次数去重。
         .onReceive(
             NotificationCenter.default.publisher(
                 for: UIApplication.willEnterForegroundNotification)
@@ -674,12 +688,17 @@ struct RootView: View {
             appState.startGatewaySyncIfNeeded()
             appState.gatewaySync.enterForeground()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            appState.retryRestoreIfKeychainUnavailable()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                appState.retryRestoreIfKeychainUnavailable()
                 // 回前台：WS 重挂重读（hello 水位补帧），
                 // 历史为准走既有对账
                 appState.startGatewaySyncIfNeeded()
                 appState.gatewaySync.enterForeground()
+                guard foregroundRefresh.takeReturn() else { return }
                 Task {
                     await appState.runLifecycleOrchestrationPass(
                         trigger: "sceneActive",
@@ -689,6 +708,7 @@ struct RootView: View {
                     }
                 }
             } else if newPhase == .background {
+                foregroundRefresh.enterBackground()
                 // 切后台：立即 flush 落盘 + WS grace 保连接
                 ChatSaveCoalescer.shared.flushNow(
                     context: modelContext,
@@ -815,36 +835,29 @@ private final class InteractiveDemoContainerBox {
     }
 }
 
-/// Keep the first interactive frame branded while the persistent chat store
-/// is backed up, migrated and opened.
+/// Keep fast restores on the same background as the first interactive frame.
+/// The delay controls only the status label, never the opening of the store.
 private struct StartupPreparationView: View {
+    @State private var showProgress = false
     var body: some View {
-        VStack(spacing: 14) {
-            Image("LaunchMark")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 68, height: 68)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .accessibilityHidden(true)
-            Text(L10n.string("有天"))
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(DesignTokens.primaryText)
-            ProgressView()
-                .controlSize(.small)
-                .tint(DesignTokens.secondaryText)
-                .padding(.top, 2)
-            Text("正在准备你的工作区…")
-                .font(.footnote)
-                .foregroundStyle(DesignTokens.secondaryText)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DesignTokens.pageBackground.ignoresSafeArea())
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("startup.preparingWorkspace")
+        DesignTokens.pageBackground
+            .ignoresSafeArea()
+            .overlay {
+                if showProgress {
+                    ProgressView(L10n.string("正在准备你的工作区…"))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.pageHint)
+                        .tint(DesignTokens.accent)
+                        .accessibilityIdentifier("startup.preparingWorkspace")
+                }
+            }
+            .task {
+                do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+                showProgress = true
+            }
     }
 }
 
-/// 运行时交互体验模式顶部轻提示条（采用 safeAreaInset 不遮挡导航栏，点击一键回到连接页）。
 private struct InteractiveDemoBanner: View {
     let onConnectServer: () -> Void
 

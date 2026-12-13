@@ -65,9 +65,9 @@ struct AgentPluginsView: View {
             SettingsHeroCard(
                 symbol: "shippingbox",
                 tint: DesignTokens.systemPurple,
-                title: "插件",
+                title: L10n.string("插件"),
                 subtitle: "管理 Hermes 插件。有天插件由部署中心统一更新。",
-                statusText: installed.isEmpty ? nil : "已装 \(installed.count)",
+                statusText: installed.isEmpty ? nil : L10n.format("已装 %lld 项", Int64(installed.count)),
                 statusTone: .healthy
             )
 
@@ -137,7 +137,7 @@ struct AgentPluginsView: View {
                 get: { uninstallCandidate != nil },
                 set: { if !$0 { uninstallCandidate = nil } }
             ),
-            title: uninstallCandidate.map { "卸载插件「\(displayName($0))」？" } ?? "卸载插件？",
+            title: uninstallCandidate.map { L10n.format("卸载插件「%@」？", displayName($0)) } ?? L10n.string("卸载插件？"),
             message: uninstallConfirmMessage,
             actionTitle: "卸载"
         ) {
@@ -153,21 +153,21 @@ struct AgentPluginsView: View {
     private var uninstallConfirmMessage: String {
         guard let plugin = uninstallCandidate else { return "" }
         if OneDayPluginSpec.isBundled(plugin.name) {
-            return "将移除 Hermes 上的有天插件。动态、点子与手机操作等功能会暂停，聊天不受影响。可在部署中心重新安装。"
+            return L10n.string("将移除 Hermes 上的有天插件。动态、点子与手机操作等功能会暂停，聊天不受影响。可在部署中心重新安装。")
         }
-        return "会删掉 Hermes 上的插件文件，之后可以随时重新安装。重启 Hermes 后生效。"
+        return L10n.string("会删掉 Hermes 上的插件文件，之后可以随时重新安装。重启 Hermes 后生效。")
     }
 
     private var kpiSection: some View {
         Section {
             SettingsKPIRow(items: [
-                .init(title: "已安装", value: "\(installed.count)"),
+                .init(title: L10n.string("已安装"), value: "\(installed.count)"),
                 .init(
-                    title: "可更新",
+                    title: L10n.string("可更新"),
                     value: "\(updateCount)",
                     valueColor: updateCount > 0 ? DesignTokens.accent : nil
                 ),
-                .init(title: "精选", value: "\(catalog.filter { !$0.installed }.count)"),
+                .init(title: L10n.string("精选"), value: "\(catalog.filter { !$0.installed }.count)"),
             ])
         }
         .listRowBackground(DesignTokens.rowBackground)
@@ -178,7 +178,7 @@ struct AgentPluginsView: View {
         Section {
             VStack(spacing: OneDayMetrics.spacingSM) {
                 SettingsCapsuleSearchBar(
-                    placeholder: activeTab == .installed ? "搜索已装插件" : "搜索精选目录",
+                    placeholder: L10n.string(activeTab == .installed ? "搜索已装插件" : "搜索精选目录"),
                     text: $query
                 )
                 pluginTabSwitcher
@@ -197,10 +197,10 @@ struct AgentPluginsView: View {
                 let label: String = {
                     switch tab {
                     case .installed:
-                        return installed.isEmpty ? tab.rawValue : "\(tab.rawValue) (\(installed.count))"
+                        return installed.isEmpty ? L10n.string(tab.rawValue) : L10n.format("%@ (%lld)", L10n.string(tab.rawValue), Int64(installed.count))
                     case .catalog:
                         let count = catalog.filter { !$0.installed }.count
-                        return count == 0 ? tab.rawValue : "\(tab.rawValue) (\(count))"
+                        return count == 0 ? L10n.string(tab.rawValue) : L10n.format("%@ (%lld)", L10n.string(tab.rawValue), Int64(count))
                     }
                 }()
                 Button {
@@ -282,9 +282,9 @@ struct AgentPluginsView: View {
                 if trimmedQuery.isEmpty {
                     SettingsEmptyStateCard(
                         symbol: "shippingbox",
-                        title: "还没有安装插件",
-                        message: "切换到「精选目录」安装，或点右上角 + 用地址安装。",
-                        actionTitle: "浏览精选"
+                        title: L10n.string("还没有安装插件"),
+                        message: L10n.string("切换到「精选目录」安装，或点右上角 + 用地址安装。"),
+                        actionTitle: L10n.string("浏览精选")
                     ) {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                             activeTab = .catalog
@@ -409,7 +409,7 @@ struct AgentPluginsView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("插件「\(displayName(plugin))」的更多操作")
+                .accessibilityLabel(L10n.format("插件「%@」的更多操作", displayName(plugin)))
                 .accessibilityIdentifier("plugins.installed.\(plugin.name).more")
             }
         }
@@ -481,7 +481,7 @@ struct AgentPluginsView: View {
                 }
             } catch {
                 catalog = []
-                notice = "暂时无法读取插件目录，请稍后重试。"
+                notice = L10n.string("暂时无法读取插件目录，请稍后重试。")
             }
             if let autoState = try? await auto {
                 autoUpdate = autoState.enabled
@@ -491,13 +491,13 @@ struct AgentPluginsView: View {
             if installed.isEmpty && catalog.isEmpty {
                 errorMessage = error.userMessage
             } else {
-                notice = "插件列表刷新失败：\(error.userMessage)"
+                notice = L10n.format("插件列表刷新失败：%@", error.userMessage)
             }
         } catch {
             if installed.isEmpty && catalog.isEmpty {
                 errorMessage = L10n.string("插件市场没读出来，可能是网络或服务暂时没响应。")
             } else {
-                notice = "插件列表刷新失败，当前显示上次已加载内容。"
+                notice = L10n.string("插件列表刷新失败，当前显示上次已加载内容。")
             }
         }
     }
@@ -511,7 +511,7 @@ struct AgentPluginsView: View {
             autoUpdate = state.enabled
         } catch {
             autoUpdate = !enabled
-            notice = (error as? HermesError)?.userMessage ?? "自动更新设置失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("自动更新设置失败。")
         }
     }
 
@@ -525,7 +525,7 @@ struct AgentPluginsView: View {
             await refreshOneDayPluginState(plugin)
             await load()
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "切换插件状态失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("切换插件状态失败。")
         }
     }
 
@@ -537,11 +537,11 @@ struct AgentPluginsView: View {
             try await appState.performAdmin { client, config in
                 try await client.updateAgentPlugin(config: config, name: plugin.name)
             }
-            notice = "插件「\(plugin.name)」已更新。"
+            notice = L10n.format("插件「%@」已更新。", plugin.name)
             await refreshOneDayPluginState(plugin)
             await load()
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "更新插件失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("更新插件失败。")
         }
     }
 
@@ -570,7 +570,7 @@ struct AgentPluginsView: View {
         }
         guard appState.accountGeneration == account else { return }
         await load()
-        notice = "更新成功 \(successes) 个，失败 \(updates.count - successes) 个。"
+        notice = L10n.format("更新成功 %lld 个，失败 %lld 个。", Int64(successes), Int64(updates.count - successes))
     }
 
     private func deletePlugin(_ plugin: AgentPluginItem) async {
@@ -581,17 +581,17 @@ struct AgentPluginsView: View {
             let removed = await OneDayPluginSetupSession.shared.store.uninstall(config: config)
             guard appState.config == config else { return }
             await load()
-            notice = removed ? "已卸载有天插件。" : "暂未确认卸载完成，请检查插件状态和 Hermes 服务。"
+            notice = L10n.string(removed ? "已卸载有天插件。" : "暂未确认卸载完成，请检查插件状态和 Hermes 服务。")
             return
         }
         do {
             try await appState.performAdmin { client, config in
                 try await client.deleteAgentPlugin(config: config, name: plugin.name)
             }
-            notice = "已卸载插件「\(plugin.name)」。"
+            notice = L10n.format("已卸载插件「%@」。", plugin.name)
             await load()
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "卸载插件失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("卸载插件失败。")
         }
     }
 
@@ -606,7 +606,7 @@ struct AgentPluginsView: View {
 
     private func installCatalog(_ entry: AgentPluginCatalogEntry) async {
         guard !OneDayPluginSpec.isBundled(entry.name), !OneDayPluginSpec.isBundled(entry.identifier) else {
-            notice = "请在部署中心安装或更新有天插件。"
+            notice = L10n.string("请在部署中心安装或更新有天插件。")
             return
         }
         busyNames.insert(entry.name)
@@ -620,10 +620,10 @@ struct AgentPluginsView: View {
                     enable: true
                 )
             }
-            notice = "已安装插件「\(entry.title ?? entry.name)」。"
+            notice = L10n.format("已安装插件「%@」。", entry.title ?? entry.name)
             await load()
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "安装插件失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("安装插件失败。")
         }
     }
 
@@ -638,11 +638,11 @@ struct AgentPluginsView: View {
                     enable: true
                 )
             }
-            notice = "已安装插件「\(identifier)」。"
+            notice = L10n.format("已安装插件「%@」。", identifier)
             await load()
             return true
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "安装自定义插件失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("安装自定义插件失败。")
             return false
         }
     }

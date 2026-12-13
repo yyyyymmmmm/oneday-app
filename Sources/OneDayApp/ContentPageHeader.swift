@@ -70,6 +70,19 @@ struct ContentPageHeader<Trailing: View>: View {
     }
 }
 
+/// A header action's glyph and tap target, with the background supplied by its host.
+struct PageHeaderActionGlyph: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: HeaderButtonSpec.glyphPointSize, weight: .regular))
+            .foregroundStyle(DesignTokens.primaryText)
+            .frame(width: HeaderButtonSpec.diameter, height: HeaderButtonSpec.diameter)
+            .contentShape(Rectangle())
+    }
+}
+
 /// 页头圆盘视觉（单源）：系统玻璃盘＋字形＋命中域
 /// （与聊天顶栏侧栏按钮共用 HeaderButtonSpec）
 struct PageHeaderCircleGlyph: View {
@@ -78,16 +91,7 @@ struct PageHeaderCircleGlyph: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Image(systemName: symbol)
-                .font(.system(
-                    size: HeaderButtonSpec.glyphPointSize,
-                    weight: .regular
-                ))
-                .foregroundStyle(DesignTokens.primaryText)
-                .frame(
-                    width: HeaderButtonSpec.diameter,
-                    height: HeaderButtonSpec.diameter
-                )
+            PageHeaderActionGlyph(symbol: symbol)
                 .glassEffect(.regular, in: Circle())
             if showUnreadDot {
                 Circle()
@@ -111,6 +115,7 @@ struct PageHeaderCircleGlyph: View {
 
 /// 页头圆钮
 struct PageHeaderCircleButton: View {
+    @Environment(\.locale) private var locale
     let symbol: String
     let label: String
     var showUnreadDot: Bool = false
@@ -121,6 +126,6 @@ struct PageHeaderCircleButton: View {
             PageHeaderCircleGlyph(symbol: symbol, showUnreadDot: showUnreadDot)
         }
         .buttonStyle(.odPressable)
-        .accessibilityLabel(label)
+        .accessibilityLabel(L10n.string(label, locale: locale))
     }
 }

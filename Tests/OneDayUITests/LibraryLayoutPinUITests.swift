@@ -9,6 +9,35 @@ import XCTest
 /// 模拟器）。修法：空态分支占满内容区（frame
 /// maxHeight .infinity），根栈恒全高。
 final class LibraryLayoutPinUITests: XCTestCase {
+    @MainActor
+    func testChatArchiveNameAndActionLayout() {
+        continueAfterFailure = false
+        let names = ["OneDay-source-1.0.38-373-10ad2916.zip",
+                     "58f1a6ec960869e305448b28211105b56f4cc177d1ffe0b7171d57abc1b7e326.zip"]
+        for (index, name) in names.enumerated() {
+            let app = XCUIApplication()
+            app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans", "-appearanceMode", "light", "-chatTheme", "plain"]
+            app.launchEnvironment["OD_DEMO_ARCHIVE"] = name
+            app.launch()
+            let title = app.staticTexts["file.transfer.name"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 15))
+            XCTAssertEqual(title.label, name)
+            XCTAssertLessThan(title.frame.height, 30)
+            let save = app.buttons["file.transfer.save"].firstMatch
+            let share = app.buttons["file.transfer.share"].firstMatch
+            XCTAssertTrue(save.isHittable && share.isHittable)
+            XCTAssertEqual(save.frame.midY, share.frame.midY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(share.frame.height, 44)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = index == 0 ? "Archive" : "ArchiveHash"
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.buttons["关闭"].firstMatch.tap()
+            XCTAssertTrue(title.waitForNonExistence(timeout: 4))
+            app.terminate()
+        }
+    }
+
 
     override func setUp() {
         super.setUp()
@@ -31,7 +60,7 @@ final class LibraryLayoutPinUITests: XCTestCase {
         XCTAssertFalse(library.isHittable)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 4))
-        XCTAssertTrue(library.isHittable, "资源库出现时底栏应已回到屏内")
+        XCTAssertTrue(waitUntilHittable(library), "预览退场后底栏应回到屏内")
         let window = app.windows.firstMatch
         func swipeFromLeftEdge() {
             window.coordinate(withNormalizedOffset: .init(dx: 0.015, dy: 0.48))
@@ -44,7 +73,7 @@ final class LibraryLayoutPinUITests: XCTestCase {
         XCTAssertTrue(close.isHittable, "图片中间的横滑不退出查看器")
         swipeFromLeftEdge()
         XCTAssertTrue(close.waitForNonExistence(timeout: 4))
-        XCTAssertTrue(library.isHittable)
+        XCTAssertTrue(waitUntilHittable(library))
 
         let file = files.matching(NSPredicate(format: "identifier ENDSWITH[c] %@", ".md")).firstMatch
         for _ in 0..<3 where !file.isHittable { app.swipeUp() }
@@ -55,7 +84,109 @@ final class LibraryLayoutPinUITests: XCTestCase {
         XCTAssertTrue(detail.waitForExistence(timeout: 6))
         swipeFromLeftEdge()
         XCTAssertTrue(detail.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(library.isHittable)
+        XCTAssertTrue(waitUntilHittable(library))
+    }
+
+    @MainActor
+    func testArchiveOpensSharedFilePageWithSaveAndShare() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans", "-libraryDisplayMode", "list"]
+        app.launch()
+        let library = app.tabBars.firstMatch.buttons.element(boundBy: 4)
+        XCTAssertTrue(library.waitForExistence(timeout: 15))
+        library.tap()
+        let search = app.buttons["library.header.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let query = app.textFields["搜索文件名"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        query.typeText(".zip")
+        let archive = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH[c] %@", "/演示压缩包.zip")).firstMatch
+        XCTAssertTrue(archive.waitForExistence(timeout: 10))
+        archive.tap()
+        XCTAssertTrue(app.staticTexts["file.transfer.name"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["无法预览"].exists)
+        XCTAssertTrue(app.buttons["file.transfer.save"].isEnabled)
+        XCTAssertTrue(app.buttons["file.transfer.share"].isEnabled)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "file-transfer-archive"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        app.buttons["file.transfer.save"].tap()
+        let savePicker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"].buttons["保存"]
+        XCTAssertTrue(savePicker.waitForExistence(timeout: 10))
+
+    }
+
+    @MainActor
+    func testArchiveFilePageUsesEnglishUI() {
+        checkEnglishArchive(largeText: false)
+    }
+
+    @MainActor
+    func testArchiveActionsStackAtLargeTextInDarkMode() {
+        checkEnglishArchive(largeText: true)
+    }
+
+    @MainActor
+    private func checkEnglishArchive(largeText: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "en",
+                               "-AppleLanguages", "(zh-Hans)", "-libraryDisplayMode", "list",
+                               "-appearanceMode", largeText ? "dark" : "light"]
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        }
+        app.launch()
+        let library = app.tabBars.firstMatch.buttons.element(boundBy: 4)
+        XCTAssertTrue(library.waitForExistence(timeout: 15))
+        library.tap()
+
+        let search = app.buttons["library.header.search"]
+        XCTAssertTrue(waitUntilHittable(search))
+        search.tap()
+        let query = app.textFields["Search file names"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        query.typeText(".zip")
+        let archive = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH[c] %@", "/演示压缩包.zip")).firstMatch
+        XCTAssertTrue(archive.waitForExistence(timeout: 10))
+        archive.tap()
+
+        XCTAssertTrue(app.staticTexts["Can't preview"].waitForExistence(timeout: 6))
+        let size = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'bytes'")).firstMatch
+        XCTAssertTrue(size.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["file.transfer.save"].label, "Save to Files")
+        XCTAssertEqual(app.buttons["file.transfer.share"].label, "Share")
+        let save = app.buttons["file.transfer.save"]
+        let share = app.buttons["file.transfer.share"]
+        XCTAssertTrue(save.isHittable && share.isHittable)
+        if largeText { XCTAssertLessThan(save.frame.maxY, share.frame.minY) }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = largeText ? "file-transfer-dark-large" : "file-transfer-light"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.navigationBars.firstMatch.buttons.firstMatch.tap()
+        // The search field regains focus on return. Its keyboard covers
+        // the tab bar until the user leaves search.
+        XCTAssertTrue(query.waitForExistence(timeout: 6))
+        XCTAssertEqual(query.value as? String, ".zip")
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(waitUntilHittable(cancel))
+        cancel.tap()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitUntilHittable(library))
+    }
+
+    private func waitUntilHittable(_ element: XCUIElement) -> Bool {
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in element.exists && element.isHittable }, object: nil
+        )
+        return XCTWaiter.wait(for: [ready], timeout: 6) == .completed
     }
 
     func testLoadedGridCardsStayWithinTheirColumns() throws {
@@ -67,6 +198,17 @@ final class LibraryLayoutPinUITests: XCTestCase {
         library.tap()
         XCTAssertFalse(app.buttons["网格视图"].exists)
         XCTAssertFalse(app.buttons["列表视图"].exists)
+        let search = app.buttons["library.header.search"].firstMatch
+        let menu = app.buttons["library.header.menu"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        XCTAssertTrue(menu.isHittable)
+        XCTAssertEqual(search.frame.midY, menu.frame.midY, accuracy: 1)
+        XCTAssertEqual(search.frame.maxX, menu.frame.minX, accuracy: 2)
+        search.tap()
+        let query = app.textFields["搜索文件名"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
         selectLibraryMode("以网格显示", in: app)
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.grid.file."))
         XCTAssertTrue(cards.element(boundBy: 1).waitForExistence(timeout: 12))

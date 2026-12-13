@@ -78,7 +78,7 @@ final class SmokeGateMigrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let presetID = try XCTUnwrap(AgentAvatarPreset.all.first { $0.id != AgentAvatarPreset.defaultID }?.id)
+        let presetID = "yiriban-moon"
         let soulAt = Date(timeIntervalSince1970: 1_700_000_000)
         let name = IdentityLegacyMigration.effectiveName(
             override: nil, provenance: nil, soulName: "存量魂名", soulUpdatedAt: soulAt
@@ -102,7 +102,8 @@ final class SmokeGateMigrationTests: XCTestCase {
         ))
         let restored = AgentProfileStore(defaults: defaults, directory: directory)
         XCTAssertEqual(restored.nameCache?.name, "存量魂名")
-        XCTAssertEqual(restored.avatarCache?.selection, .preset(id: presetID))
+        XCTAssertEqual(restored.avatarCache?.selection, .preset(id: AgentAvatarPreset.defaultID))
+        XCTAssertEqual(restored.currentAvatarSelection, .default)
     }
 
     func testA2SideChatStoreReloadsLegacyMainFlags() throws {

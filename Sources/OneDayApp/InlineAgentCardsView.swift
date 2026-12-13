@@ -520,15 +520,15 @@ struct CloudComputerActionCardView: View {
                     } else {
                         VStack(spacing: 8) {
                             if store.screenshotLoading {
-                                ProgressView().tint(DesignTokens.onAccent)
+                                ProgressView().tint(DesignTokens.onMedia)
                             } else {
                                 Image(systemName: "desktopcomputer")
                                     .font(DesignTokens.titleText.weight(.light))
-                                    .foregroundStyle(DesignTokens.onAccent.opacity(0.85))
+                                    .foregroundStyle(DesignTokens.onMedia.opacity(0.85))
                             }
                             Text(card.detail)
                                 .font(.caption)
-                                .foregroundStyle(DesignTokens.onAccent.opacity(0.75))
+                                .foregroundStyle(DesignTokens.onMedia.opacity(0.75))
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 16)

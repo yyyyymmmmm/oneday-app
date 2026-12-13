@@ -411,6 +411,25 @@ final class ChatFeedChangeSetStep1Tests: XCTestCase {
         XCTAssertEqual(tracker.shadowLedger.diffCount, 0)
     }
 
+    func testReceiptRetryGraceLabelAndRemovalReconfigureOnlyTheSendingRow() {
+        let tracker = ChatFeedChangeTracker()
+        let entry = makeEntry(1, role: "user")
+        let first = entryRow(entry)
+        _ = feed(tracker, rows: [first], bases: [basis(for: entry)])
+        let states: [String?] = ["first/queued/-", "first/queued/排队中", "retry/queued/排队中", nil]
+        for stamp in states {
+            var input = basis(for: entry)
+            input.flightStamp = stamp
+            var revision = first.revision
+            if let stamp { revision.addText(stamp) }
+            let row = ChatNativeRow(key: first.key, entryID: entry.id, revision: revision,
+                                    height: first.height, makeView: { AnyView(EmptyView()) })
+            XCTAssertEqual(feed(tracker, rows: [row], bases: [input]).updated, [first.key])
+            XCTAssertTrue(feed(tracker, rows: [row], bases: [input]).updated.isEmpty)
+        }
+        XCTAssertEqual(tracker.shadowLedger.diffCount, 0)
+    }
+
     func testShadowLedgerCatchesStaleBasisDisagreement() {
         let tracker = ChatFeedChangeTracker()
         let a = makeEntry(1)

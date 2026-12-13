@@ -92,7 +92,8 @@ struct KanbanTaskDetailView: View {
                 Section {
                     if let activeRun {
                         Label(
-                            activeRun.pendingApprovals.isEmpty ? "AI 正在处理这项待办" : "AI 正在等待你的审批",
+                            L10n.string(activeRun.pendingApprovals.isEmpty
+                                ? "AI 正在处理这项待办" : "AI 正在等待你的审批"),
                             systemImage: activeRun.pendingApprovals.isEmpty ? "ellipsis" : "checkmark.shield"
                         )
                         .foregroundStyle(activeRun.pendingApprovals.isEmpty ? DesignTokens.settingsHint : DesignTokens.warning)
@@ -107,7 +108,7 @@ struct KanbanTaskDetailView: View {
                         dismiss()
                     }
                 } header: {
-                    Text(activeRun == nil ? "AI 对话" : "AI 执行").foregroundStyle(DesignTokens.pageHint)
+                    Text(L10n.string(activeRun == nil ? "AI 对话" : "AI 执行")).foregroundStyle(DesignTokens.pageHint)
                 }
                 .listRowBackground(settingsRowSurface)
             } else if task.status == "triage",
@@ -211,7 +212,7 @@ struct KanbanTaskDetailView: View {
     private func startInAssistantChat(_ task: KanbanTask) async {
         let goals = appState.sharedGoalsStore()
         guard await goals.markAssistantTask(taskID, appState: appState) else {
-            assignNotice = goals.organizer.error ?? "任务归属尚未确认，请刷新后重试。"
+            assignNotice = goals.organizer.error ?? L10n.string("任务归属尚未确认，请刷新后重试。")
             assignFailed = true
             return
         }
@@ -288,7 +289,7 @@ struct KanbanTaskDetailView: View {
                 // 标注「问题原文未取到」，不许拿任务标题
                 // 或其他文本冒充
                 if task.presentation == .blocked, let detail {
-                    Text(detail.blockDetailText ?? "问题原文未取到")
+                    Text(detail.blockDetailText ?? L10n.string("问题原文未取到"))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.settingsHint)
                 }
@@ -300,7 +301,7 @@ struct KanbanTaskDetailView: View {
 
     private func metaLine(_ label: String, _ value: String) -> some View {
         HStack(spacing: OneDayMetrics.rowInnerGap) {
-            Text(label)
+            Text(L10n.string(label))
                 .foregroundStyle(DesignTokens.settingsHint)
             Text(value)
                 .foregroundStyle(DesignTokens.settingsHint)
@@ -322,7 +323,7 @@ struct KanbanTaskDetailView: View {
                 // blocked 事件 payload.reason 为正源；
                 // 详情已到仍取不到如实标注，不冒充
                 if let detail {
-                    Text(detail.pendingQuestion ?? "问题原文未取到")
+                    Text(detail.pendingQuestion ?? L10n.string("问题原文未取到"))
                         .font(.body)
                         .foregroundStyle(DesignTokens.settingsText)
                 } else {
@@ -439,9 +440,9 @@ struct KanbanTaskDetailView: View {
     /// 档案名原样（执行方是谁要看得清）
     private func authorLabel(_ author: String) -> String {
         switch author {
-        case KanbanContract.answerAuthor: return "我"
-        case "dashboard": return "面板"
-        case "": return "执行方"
+        case KanbanContract.answerAuthor: return L10n.string("我")
+        case "dashboard": return L10n.string("面板")
+        case "": return L10n.string("执行方")
         default: return author
         }
     }
@@ -449,7 +450,7 @@ struct KanbanTaskDetailView: View {
     // MARK: - 多 Agent 看板协同：指派专家分身
 
     private func assigneeSection(_ task: KanbanTask) -> some View {
-        let currentAssignee = task.displayAssignee ?? "默认主分身"
+        let currentAssignee = task.displayAssignee ?? L10n.string("默认主分身")
         return Section {
             HStack(spacing: OneDayMetrics.spacingSM) {
                 SettingsRowIcon(symbol: "person.crop.circle.badge.checkmark", color: DesignTokens.accent)
@@ -505,10 +506,10 @@ struct KanbanTaskDetailView: View {
             await store.loadDetail(appState: appState, id: task.id)
             guard store.detail?.task.assignee == profile.name else {
                 assignFailed = true
-                assignNotice = "暂未确认任务指派结果，请刷新后查看。"
+                assignNotice = L10n.string("暂未确认任务指派结果，请刷新后查看。")
                 return
             }
-            assignNotice = "任务已指派给「\(profile.name)」。"
+            assignNotice = L10n.format("任务已指派给「%@」。", profile.name)
             Haptics.success()
         } catch {
             assignFailed = true

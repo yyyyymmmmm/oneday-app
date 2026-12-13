@@ -26,6 +26,8 @@ final class BridgeScript: @unchecked Sendable {
     /// 简报脚本值（§473 件一）：设了才出演 feedBrief，
     /// 未设维持旧桩（抛错、调用方 try? 降级）
     var feedBriefResult: BridgeBriefDoc?
+    var feedBriefSaveResult: BridgeBriefDoc?
+    var savedBriefTexts: [String] = []
     var ideasList: [BridgeIdea] = []
     /// 集合读抛错开关（缓存优先钉测，2026-12-02）：
     /// 设了则对应集合读先抛此错（出演弱网读失败），
@@ -87,6 +89,8 @@ struct ScriptedBridgeClient: OneDayBridgeClientProtocol {
     func saveFeedText(
         config: ServerConfig, text: String
     ) async throws -> BridgeBriefDoc {
+        script.savedBriefTexts.append(text)
+        if let doc = script.feedBriefSaveResult { return doc }
         throw stub
     }
 

@@ -144,24 +144,226 @@ final class ChatNativeFollowSourceTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(handle.latestDistance), 1)
     }
 
+    private func waitForFlight(
+        timeout: Duration = .seconds(1), file: StaticString = #filePath, line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
     func testFreshBubbleWaitsForDeliveryConfirmation() async throws {
         let entry = ChatEntry(role: "user", content: "Hello")
         let director = SendFlightDirector()
+        defer { director.leaveConversation() }
         director.launch(entry: entry, reduceMotion: false)
         let message = try XCTUnwrap(director.latestMessage)
         XCTAssertNil(director.confirmedMessage)
         await director.finishReceipt(message, reduceMotion: false)
         XCTAssertFalse(message.showedReceipt)
-        entry.sendStateRaw = "accepted"
+        entry.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
         XCTAssertTrue(director.confirmedMessage === message)
-        let receipt = Task { await director.finishReceipt(message, reduceMotion: false) }
-        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(director.stage, .flying)
+        try await Task.sleep(for: .milliseconds(360))
+        XCTAssertEqual(director.stage, .flying)
+        XCTAssertFalse(message.showedReceipt)
+        try await waitForFlight { message.showedReceipt }
+        XCTAssertGreaterThanOrEqual(message.launchElapsedSeconds, 0.679)
+        try await waitForFlight { director.stage == .ready }
+        XCTAssertEqual(director.flight, 0)
         XCTAssertTrue(message.showedReceipt)
         XCTAssertFalse(message.fading)
-        await receipt.value
+        let receiptTime = try XCTUnwrap(message.receiptTime)
+        entry.sendStateRaw = ChatSendState.delivered.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        try await waitForFlight(timeout: .seconds(5)) { director.latestMessage == nil }
+        XCTAssertEqual(message.receiptTime, receiptTime)
         XCTAssertTrue(message.fading)
-        XCTAssertNil(director.latestMessage)
+        XCTAssertTrue(message.receiptFinished)
+        XCTAssertEqual(director.stage, .ready)
         XCTAssertEqual(entry.content, "Hello")
+    }
+
+    func testUnconfirmedStatesNeverShowSuccessFromElapsedTime() async throws {
+        let states: [ChatSendState] = [.pending, .queued, .uploading, .linking, .sending, .failed]
+        let attempts = try states.map { state in
+            let entry = ChatEntry(role: "user", content: "等待确认")
+            let director = SendFlightDirector()
+            director.launch(entry: entry, reduceMotion: false)
+            let message = try XCTUnwrap(director.latestMessage)
+            entry.sendStateRaw = state.rawValue
+            entry.sendFailed = state == .failed
+            director.startReceiptIfConfirmed(reduceMotion: false)
+            return (state, director, message)
+        }
+        defer { for (_, director, _) in attempts { director.leaveConversation() } }
+        for _ in 0..<2 {
+            try await Task.sleep(for: .milliseconds(450))
+            for (state, director, message) in attempts {
+                XCTAssertNil(director.confirmedMessage, state.rawValue)
+                XCTAssertNil(message.receiptTime, state.rawValue)
+                XCTAssertFalse(message.showedReceipt, state.rawValue)
+            }
+        }
+    }
+
+    func testLateDeliveryUsesActualConfirmationTime() async throws {
+        let entry = ChatEntry(role: "user", content: "稍后确认")
+        entry.sendStateRaw = ChatSendState.sending.rawValue
+        let director = SendFlightDirector()
+        defer { director.leaveConversation() }
+        director.launch(entry: entry, reduceMotion: false)
+        let message = try XCTUnwrap(director.latestMessage)
+        try await Task.sleep(for: .milliseconds(860))
+        XCTAssertEqual(director.stage, .ready)
+        XCTAssertFalse(message.showedReceipt)
+        let acknowledged = ContinuousClock.now
+        entry.sendStateRaw = ChatSendState.delivered.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        try await waitForFlight { message.showedReceipt }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(message.receiptTime), acknowledged)
+        XCTAssertFalse(message.fading)
+    }
+
+    func testFailureOrWithdrawnConfirmationCancelsScheduledSuccess() async throws {
+        let attempts = try [ChatSendState.failed, .sending].map { state in
+            let entry = ChatEntry(role: "user", content: "撤回确认")
+            let director = SendFlightDirector()
+            director.launch(entry: entry, reduceMotion: false)
+            let message = try XCTUnwrap(director.latestMessage)
+            entry.sendStateRaw = ChatSendState.accepted.rawValue
+            director.startReceiptIfConfirmed(reduceMotion: false)
+            return (state, director, message)
+        }
+        defer { for (_, director, _) in attempts { director.leaveConversation() } }
+        try await Task.sleep(for: .milliseconds(100))
+        for (state, director, message) in attempts {
+            message.entry.sendStateRaw = state.rawValue
+            message.entry.sendFailed = state == .failed
+            director.startReceiptIfConfirmed(reduceMotion: false)
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        for (state, director, message) in attempts {
+            XCTAssertNil(director.confirmedMessage, state.rawValue)
+            XCTAssertEqual(director.stage, .ready, state.rawValue)
+            XCTAssertFalse(message.showedReceipt, state.rawValue)
+        }
+    }
+
+    func testTwoRapidSendsKeepIndependentReceiptsAndOnlyLatestControlsButton() async throws {
+        let director = SendFlightDirector()
+        defer { director.leaveConversation() }
+        let first = ChatEntry(role: "user", content: "第一条")
+        let second = ChatEntry(role: "user", content: "第二条")
+        first.sendStateRaw = ChatSendState.sending.rawValue
+        second.sendStateRaw = ChatSendState.sending.rawValue
+        director.launch(entry: first, reduceMotion: false)
+        let previous = try XCTUnwrap(director.latestMessage)
+        director.launch(entry: second, reduceMotion: false)
+        let current = try XCTUnwrap(director.latestMessage)
+        XCTAssertTrue(director.messages[first.id] === previous)
+        XCTAssertTrue(director.messages[second.id] === current)
+
+        first.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        try await waitForFlight { previous.showedReceipt }
+        XCTAssertTrue(director.latestMessage === current)
+        XCTAssertNil(director.confirmedMessage)
+        XCTAssertNil(current.receiptTime)
+        XCTAssertFalse(current.showedReceipt)
+
+        second.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        try await waitForFlight { current.showedReceipt }
+        XCTAssertTrue(director.confirmedMessage === current)
+        XCTAssertTrue(previous.showedReceipt)
+        XCTAssertTrue(current.showedReceipt)
+        XCTAssertEqual(director.messages.count, 2)
+    }
+
+    func testRapidRetryAndConversationChangeRejectOldCallbacks() async throws {
+        let entry = ChatEntry(role: "user", content: "原消息")
+        let director = SendFlightDirector()
+        defer { director.leaveConversation() }
+        director.launch(entry: entry, reduceMotion: false)
+        let first = try XCTUnwrap(director.latestMessage)
+        entry.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        await Task.yield()
+        entry.sendStateRaw = ChatSendState.sending.rawValue
+        director.launch(entry: entry, reduceMotion: false)
+        let retry = try XCTUnwrap(director.latestMessage)
+        XCTAssertFalse(first === retry)
+        XCTAssertNotEqual(first.attempt, retry.attempt)
+        XCTAssertNil(first.receiptTask)
+        XCTAssertNil(first.receiptTime)
+        XCTAssertEqual(director.messages.count, 1)
+        XCTAssertTrue(director.messages[entry.id] === retry)
+        entry.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: false)
+        await Task.yield()
+        director.leaveConversation()
+        XCTAssertNil(director.latestMessage)
+        XCTAssertTrue(director.messages.isEmpty)
+        XCTAssertNil(retry.receiptTask)
+        XCTAssertEqual(director.stage, .ready)
+        let next = ChatEntry(role: "user", content: "下一段对话")
+        next.sendStateRaw = ChatSendState.pending.rawValue
+        director.launch(entry: next, reduceMotion: false)
+        let current = try XCTUnwrap(director.latestMessage)
+        await director.finishReceipt(first, reduceMotion: false)
+        await director.finishReceipt(retry, reduceMotion: false)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(director.latestMessage === current)
+        XCTAssertEqual(director.stage, .ready)
+        XCTAssertFalse(first.showedReceipt)
+        XCTAssertFalse(retry.showedReceipt)
+        XCTAssertFalse(current.showedReceipt)
+    }
+
+    func testReducedMotionSkipsFlightButKeepsConfirmedReceipt() async throws {
+        let entry = ChatEntry(role: "user", content: "减弱动态")
+        entry.sendStateRaw = ChatSendState.pending.rawValue
+        let director = SendFlightDirector()
+        defer { director.leaveConversation() }
+        director.launch(entry: entry, reduceMotion: true)
+        let message = try XCTUnwrap(director.latestMessage)
+        XCTAssertEqual(director.stage, .ready)
+        XCTAssertEqual(director.flight, 0)
+        XCTAssertFalse(message.showedReceipt)
+        entry.sendStateRaw = ChatSendState.accepted.rawValue
+        director.startReceiptIfConfirmed(reduceMotion: true)
+        try await waitForFlight(timeout: .milliseconds(500)) { message.showedReceipt }
+        XCTAssertEqual(director.stage, .ready)
+        XCTAssertEqual(director.flight, 0)
+        XCTAssertFalse(message.fading)
+    }
+
+    func testReceiptDoesNotResizeBubbleDuringConfirmationFadeOrRemoval() {
+        let entry = ChatEntry(role: "user", content: "你好")
+        let message = SendFlightMessage(entry: entry)
+        message.arrived = true
+        func fitted(_ current: SendFlightMessage?, pending: String? = nil) -> CGSize {
+            let host = UIHostingController(rootView: SendFlightBubble(
+                message: current, presentationLabel: pending
+            ) { Color.clear.frame(width: 276, height: 45) })
+            return host.sizeThatFits(in: CGSize(width: 320, height: 240))
+        }
+        let baseline = fitted(nil)
+        XCTAssertEqual(baseline, CGSize(width: 276, height: 45))
+        XCTAssertEqual(fitted(message), baseline)
+        XCTAssertEqual(fitted(message, pending: "等待连接"), baseline)
+        entry.sendStateRaw = ChatSendState.accepted.rawValue
+        message.showedReceipt = true
+        XCTAssertEqual(fitted(message), baseline)
+        message.fading = true
+        XCTAssertEqual(fitted(message), baseline)
+        message.receiptFinished = true
+        XCTAssertEqual(fitted(message), baseline)
     }
 
     func testDataChangeAtBottomStaysPinned() {

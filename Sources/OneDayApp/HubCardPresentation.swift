@@ -16,26 +16,7 @@ final class HubCardProgress {
     var strength: CGFloat = 0
 }
 
-/// 中枢卡片呈现宿主（DESIGN-V4 §502）：fullScreen-
-/// Cover 内的整页卡片容器——与 TopAnchoredPanel 同
-/// 族同纪律（呈现组件单源、数值走令牌/量测、平台弹
-/// 簧），几何与手势不同故不共用本体。职责：
-/// - 入场：缩放 0.75→1.0＋上浮 34pt、弹簧沉降
-///   （量测 §2.7：≈0.36s、小过冲）；
-/// - 拖动：方向锁仲裁（横向主导归卡片、纵向归内
-///   层列表滚动，量测 §2.8），卡片平移＋缩放＋圆
-///   角＋阴影实时跟手，底层处理进度同步写共享持
-///   有者、由呈现方壳层对聊天页本体压暗＋强模糊
-///   （量测 §2.5；灰底根治——宿主内无合成背板，
-///   审计 nav-gesture-coverage-audit 问题一）；
-///   横向锁定时冻结内层滚动；
-/// - 松手：投影判定（Core HubCardTransition）→
-///   沿拖动方向飞出关闭（≈0.43s）或弹簧弹回；
-/// - ✕ 关闭：内容经 requestClose 回调走同款飞出。
-/// 全部数值口径走 Core HubCardTransition 单源，本
-/// 件不自拼近似值。飞出走完才回调 onDismissed 真
-/// 关闭（宿主以无动画事务落 showHub，防系统 cover
-/// 转场二次抢镜、即 §472 迟滞的结构性退场）。
+/// 中枢卡片的呈现容器，手势进度和关闭判定见 HubCardTransition。
 struct HubCardHost<Content: View>: View {
     /// 底层处理进度共享持有者（本件为写端）
     let progress: HubCardProgress

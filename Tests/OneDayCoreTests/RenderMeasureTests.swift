@@ -4,13 +4,7 @@ import SwiftUI
 import UIKit
 import XCTest
 
-/// 渲染量测自证（0.3.8 证据纪律）：在模拟器里离线渲染
-/// SF Symbol 与文字，按像素 alpha 取样，给出与 fixlist
-/// 同类口径的复量数——图标墨迹密度 %（紧致 alpha 包围
-/// 盒口径，另附 44pt 格口径）、字形墨高 pt、笔画宽 pt。
-/// 每项都 print 一行 MEASURE…，CI 日志可 grep 复核。
-/// 方法与口径全文记在 DESIGN-V4 §24.1。注意：本测试只
-/// 量测、不产图、不落盘，没有任何截图工作流（红线）。
+/// 记录测试环境下的渲染量测结果。实际显示效果仍需在设备上验证。
 final class RenderMeasureTests: XCTestCase {
     // MARK: - 取样基础设施
 

@@ -1,11 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 贴底单一所有者（§135，DESIGN-V4 §135）：一次发
-/// 送连发 3–5 次强制跳底是发送空屏的成因链之一——
-/// 本组钉死收口契约：复贴全局只挂一笔、至多消费一
-/// 次；同帧重复请求合并；过期代号不得消费新复贴；
-/// 切线程作废一切在途状态
+/// 验证发送和流式更新时的贴底请求不会重复触发。
 final class BottomStickTests: XCTestCase {
 
     func testFirstRequestPerformsWithGenerationOne() {

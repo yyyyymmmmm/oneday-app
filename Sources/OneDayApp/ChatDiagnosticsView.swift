@@ -31,8 +31,8 @@ struct ChatDiagnosticsView: View {
             SettingsHeroCard(
                 symbol: "doc.text.magnifyingglass",
                 tint: DesignTokens.systemIndigo,
-                title: "诊断",
-                subtitle: "列表流畅度和本机诊断。"
+                title: L10n.string("诊断"),
+                subtitle: L10n.string("列表流畅度和本机诊断。")
             )
 
             labSection
@@ -67,7 +67,7 @@ struct ChatDiagnosticsView: View {
                     }
                 }
             } header: {
-                SettingsSectionHeader("诊断留痕")
+                SettingsSectionHeader(L10n.string("诊断留痕"))
             }
             .listRowBackground(DesignTokens.rowBackground)
 
@@ -103,18 +103,18 @@ struct ChatDiagnosticsView: View {
     /// 多少，不再在出口截断）
     private func exportText() -> String {
         var sections: [String] = [
-            "卡顿探针\n\(ChatLagProbe.summaryLine())",
-            "量测台\n\(ChatNativeRowMeasureDesk.backlogLine())",
-            "气泡解析\n\(bubbleLine())",
+            L10n.string("卡顿探针") + "\n" + ChatLagProbe.summaryLine(),
+            L10n.string("量测台") + "\n" + ChatNativeRowMeasureDesk.backlogLine(),
+            L10n.string("气泡解析") + "\n" + bubbleLine(),
         ]
         let traces = ChatDiagTrace.snapshots
         if traces.isEmpty {
-            sections.append("诊断留痕\n暂无留痕")
+            sections.append(L10n.string("诊断留痕") + "\n" + L10n.string("暂无留痕"))
         } else {
             let scrubbed = traces
                 .map { FeedbackDiagnosticSnapshot.scrub($0) }
                 .joined(separator: "\n")
-            sections.append("诊断留痕（全量 \(traces.count) 条）\n\(scrubbed)")
+            sections.append(L10n.format("诊断留痕（全量 %lld 条）", Int64(traces.count)) + "\n" + scrubbed)
         }
         return sections.joined(separator: "\n\n")
     }
@@ -171,7 +171,7 @@ struct ChatDiagnosticsView: View {
             .font(.rowTitleL)
             .foregroundStyle(DesignTokens.primaryText)
         } header: {
-            SettingsSectionHeader("采集与排障")
+            SettingsSectionHeader(L10n.string("采集与排障"))
         }
         .listRowBackground(DesignTokens.rowBackground)
     }
@@ -199,9 +199,11 @@ struct ChatDiagnosticsView: View {
 
     private func bubbleLine() -> String {
         // 单套令牌（主题已退役）：AI 无泡、用户单泡、强调系统蓝。
-        return "令牌 DesignTokens（单套）"
-            + "\nAI 气泡：无（.clear），字 label"
-            + "\n用户气泡：secondarySystemBackground，字 label"
-            + "\n强调：系统蓝"
+        return [
+            L10n.string("令牌 DesignTokens（单套）"),
+            L10n.string("AI 气泡：无（.clear），字 label"),
+            L10n.string("用户气泡：secondarySystemBackground，字 label"),
+            L10n.string("强调：系统蓝"),
+        ].joined(separator: "\n")
     }
 }

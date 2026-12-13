@@ -37,38 +37,6 @@ import Foundation
 // streaming.gen4 在设备上可能残留存量值——无任何消
 // 费方（惰性残留，不读不写不清，同 188 退役键先例）。
 
-// MARK: - 流式入场计划（第 104 条）
-
-/// 流式词元入场计划（第 104 条到达减法，纯函数单点
-/// 裁定）：到达瞬间只许一个主动画——
-///
-/// - 首批（本代次尚无任一词元已显形，含指示器退场
-///   的换装拍与换代重发）：**整批直显**。指示器与正
-///   文同拍交接、不许出现「内容不可见而占位已全
-///   宽」的光标药丸帧，正文以最终落位静态出现
-/// - 开关关或 Reduce Motion：全程整批直显（Reduce
-///   Motion 优先于开关）
-/// - 其余批次：整批同拍单次轻渐显（batchFade）——
-///   同批词元共享一次 opacity 渐显，不逐词元错开、
-///   不带 blur；已显形词元永不重演
-public enum StreamingEntrance {
-    public enum Plan: Equatable, Sendable {
-        case instant
-        case batchFade
-    }
-
-    public static func plan(
-        typewriterEnabled: Bool,
-        reduceMotion: Bool,
-        isFirstBatchOfGeneration: Bool
-    ) -> Plan {
-        guard typewriterEnabled, !reduceMotion,
-              !isFirstBatchOfGeneration
-        else { return .instant }
-        return .batchFade
-    }
-}
-
 // MARK: - 流式块模型（§494 重建）
 
 /// 流式块类：与 MarkdownBlock 一一对应，分「文本

@@ -201,63 +201,15 @@ public enum SessionLedgerMerge {
         }
     }
 
-    /// 出生证明规则号：与 SessionClassifier.classify
-    /// 同链同序（谓词全同源），只多回规则号——两处
-    /// 一致性由 SessionLedgerTests 的规则↔层对照矩
-    /// 阵钉住，分类口径变更须两处同改
+    /// Project the classifier's reason without maintaining a second set of rules.
     public static func birthRule(
         id: String, source: String?, sessionKey: String?,
-        mainServerSessionID: String?,
-        linkedThreadSessionIDs: Set<String>
+        mainServerSessionID: String?, linkedThreadSessionIDs: Set<String>
     ) -> String {
-        if SideChatClassifier.isMain(
-            serverSessionID: id,
-            mainServerSessionID: mainServerSessionID
-        ) {
-            return "R0"
-        }
-        if SideChatLink.isMergeBucket(id) { return "R1" }
-        let effective = SessionSources.effectiveSource(
-            source: source, sessionKey: sessionKey
-        )
-        if linkedThreadSessionIDs.contains(id),
-           !SessionSources.isNonUserChannel(
-               effective, sessionID: id, rawSource: source) {
-            return "R2"
-        }
-        if id.hasPrefix(SessionClassifier.appSideSessionPrefix) {
-            return "R3"
-        }
-        if id.hasPrefix(SessionClassifier.aiCastSessionPrefix) {
-            return "R3b"
-        }
-        if id.hasPrefix(SideChatLink.ownSessionPrefix) {
-            return "R4"
-        }
-        if id.hasPrefix(SessionClassifier.runCastPrefix)
-            || id.hasPrefix(SessionClassifier.probeCastPrefix) {
-            return "R4b"
-        }
-        if let effective,
-           SessionSources.structuralSystem.contains(effective),
-           !SessionSources.isCanonicalLocalSession(
-               id: id, source: source
-           ) {
-            return "R5"
-        }
-        if let effective {
-            let canonical = SessionSources.canonicalPlatform(
-                effective
-            )
-            if SessionSources.platforms.contains(canonical) {
-                return "R6"
-            }
-        }
-        if let effective,
-           SessionSources.hermesSurfaces.contains(effective) {
-            return "R7"
-        }
-        return "R8/R9"
+        SessionClassifier.classification(
+            id: id, source: source, sessionKey: sessionKey,
+            mainServerSessionID: mainServerSessionID, linkedThreadSessionIDs: linkedThreadSessionIDs
+        ).rule
     }
 
     public static func records(
@@ -353,16 +305,8 @@ public enum SessionLedgerMerge {
         let origin: SessionLayer
         let rule: String
         if let session {
-            origin = SessionClassifier.classify(
-                session: session,
-                mainServerSessionID: inputs.mainServerSessionID,
-                linkedThreadSessionIDs: linked
-            )
-            rule = birthRule(
-                id: session.id, source: session.source,
-                sessionKey: session.sessionKey,
-                mainServerSessionID: inputs.mainServerSessionID,
-                linkedThreadSessionIDs: linked
+            (origin, rule) = SessionClassifier.classification(
+                session: session, mainServerSessionID: inputs.mainServerSessionID, linkedThreadSessionIDs: linked
             )
         } else if isMainThread {
             // 名单未含其关联会话的主线线程：钦定即出
@@ -443,7 +387,7 @@ public enum SessionLedgerMerge {
         session: ServerSession, segment: LedgerSegment,
         index: Int, inputs: Inputs, linked: Set<String>
     ) -> SessionRecord {
-        let origin = SessionClassifier.classify(
+        let (origin, rule) = SessionClassifier.classification(
             session: session,
             mainServerSessionID: inputs.mainServerSessionID,
             linkedThreadSessionIDs: linked
@@ -453,12 +397,7 @@ public enum SessionLedgerMerge {
             localThreadID: nil,
             serverSessionID: session.id,
             origin: origin,
-            birthRule: birthRule(
-                id: session.id, source: session.source,
-                sessionKey: session.sessionKey,
-                mainServerSessionID: inputs.mainServerSessionID,
-                linkedThreadSessionIDs: linked
-            ),
+            birthRule: rule,
             title: session.resolvedTitle(
                 firstUserMessage: inputs
                     .firstUserMessages[session.id]
@@ -495,7 +434,8 @@ public enum LedgerProjection {
                 ($0.localIndex ?? 0) < ($1.localIndex ?? 0)
             }
             .filter { record in
-                !record.isPendingDeletion && !record.archived
+                !record.isPendingDeletion && !record.archived && record.session?.isHidden != true
+                    && record.session?.isArchived != true && record.origin != .system
             }
             .filter { record in
                 DrawerSideChatFilter.threadListed(
@@ -508,7 +448,7 @@ public enum LedgerProjection {
     }
 
     /// 抽屉未收养行：现行 DrawerUnadoptedSideChats
-    /// 的投影形——无本地线程、分类 .mine、剔待删；
+    /// 的投影形——无本地线程、分类 .mine、排除归档与待删；
     /// 活动时间倒序（无日期垫底、同刻保记录原序）
     public static func drawerUnadoptedRows(
         _ records: [SessionRecord]
@@ -516,6 +456,8 @@ public enum LedgerProjection {
         let picked = records.filter {
             $0.localThreadID == nil
                 && $0.origin == .mine
+                && !$0.archived && $0.session?.isArchived != true
+                && $0.session?.isHidden != true
                 && !$0.isPendingDeletion
         }
         return picked

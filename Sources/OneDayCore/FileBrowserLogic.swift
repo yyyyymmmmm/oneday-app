@@ -34,9 +34,9 @@ public enum FileBrowserLogic {
 
         public var label: String {
             switch self {
-            case .name: return "名称"
-            case .modified: return "修改时间"
-            case .size: return "大小"
+            case .name: return L10n.string("名称")
+            case .modified: return L10n.string("修改时间")
+            case .size: return L10n.string("大小")
             }
         }
     }

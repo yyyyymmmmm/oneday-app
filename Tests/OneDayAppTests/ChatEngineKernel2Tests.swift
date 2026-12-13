@@ -5,6 +5,17 @@ import OneDayCore
 /// 内核2期钉测：引擎单驱槽、忙碌单源、旧泵/认领集零残留
 @MainActor
 final class ChatEngineKernel2Tests: XCTestCase {
+    func testSendingUsesHistoryOnlyForNewOrPendingSessionSeeds() {
+        let thread = ChatThread(title: "旁聊")
+        thread.entries = [ChatEntry(role: "user", content: "前文")]
+        let linked = "local-" + String(repeating: "a", count: 64)
+        thread.seedSyncState = .serverHeld
+        XCTAssertTrue(ChatView.sendSeedSnapshot(thread: thread, sessionID: linked).isEmpty)
+        XCTAssertEqual(ChatView.sendSeedSnapshot(thread: thread, sessionID: nil).map(\.content), ["前文"])
+        thread.seedSyncState = .pending
+        XCTAssertEqual(ChatView.sendSeedSnapshot(thread: thread, sessionID: linked).map(\.content), ["前文"])
+    }
+
     func testHistoricalCredentialReceiptsAreNeverResentOrSeeded() {
         let chat = ChatView()
         let receipt = ChatEntry(role: "user", content: "旧版自动回执")
@@ -184,6 +195,51 @@ final class ChatEngineKernel2Tests: XCTestCase {
         XCTAssertNil(ChatEngine.recordedTurn(in: history + [wrongFailure], submissionID: "k", rowID: 773))
     }
 
+    func testSingleRunCannotClaimTheLastAnswerOrFailureWithoutAnAnchor() throws {
+        let thread = ChatThread(title: "主聊")
+        let user = ChatEntry(role: "user", content: "继续")
+        user.clientMessageID = "current"
+        thread.entries = [user]
+        let entry = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "s", runID: "92",
+                                   idempotencyKey: "current", userEntryID: user.id.uuidString, submittedAt: Date())
+        let previous = SessionMessage(id: 701, role: "user", content: "继续",
+                                      timestamp: user.createdAt.timeIntervalSince1970)
+        let answer = SessionMessage(id: 702, role: "assistant", content: "上次的回答")
+        let failure = SessionMessage(id: 703, role: "assistant", content: "404", displayKind: "failed_turn")
+        for history in [[previous, answer], [previous, failure]] {
+            XCTAssertNil(AppState.recordedRunTurn(thread: thread, entry: entry, messages: history))
+        }
+        let current = SessionMessage(id: 704, role: "user", content: "继续", submissionID: "current")
+        let partial = [previous, answer, current]
+        XCTAssertNil(AppState.recordedRunTurn(thread: thread, entry: entry, messages: partial))
+        let rows = partial + [SessionMessage(id: 705, role: "assistant", content: "本次的回答")]
+        let turn = try XCTUnwrap(AppState.recordedRunTurn(thread: thread, entry: entry, messages: rows))
+        XCTAssertEqual(turn.userRowID, 704)
+        XCTAssertEqual(turn.finalText, "本次的回答")
+    }
+
+    func testRunAcceptsEitherVerifiedRowWithoutSubmissionIDButRejectsConflictingPins() {
+        let thread = ChatThread(title: "旁聊")
+        let user = ChatEntry(role: "user", content: "继续")
+        thread.entries = [user]
+        var entry = RunLedgerEntry(threadID: thread.id.uuidString, sessionID: "s", runID: "99",
+                                   idempotencyKey: "key99", userEntryID: user.id.uuidString, submittedAt: Date())
+        let rows = [
+            SessionMessage(id: 773, role: "user", content: "继续"),
+            SessionMessage(id: 774, role: "assistant", content: "404", displayKind: "failed_turn"),
+            SessionMessage(id: 775, role: "user", content: "继续"),
+            SessionMessage(id: 776, role: "assistant", content: "另一轮")
+        ]
+        entry.userRowID = "773"
+        XCTAssertEqual(AppState.recordedRunTurn(thread: thread, entry: entry, messages: rows)?.failureText, "404")
+        user.serverRowID = 775
+        XCTAssertNil(AppState.recordedRunTurn(thread: thread, entry: entry, messages: rows))
+        entry.userRowID = nil
+        XCTAssertEqual(AppState.recordedRunTurn(thread: thread, entry: entry, messages: rows)?.finalText, "另一轮")
+        user.clientMessageID = "different"
+        XCTAssertNil(AppState.recordedRunTurn(thread: thread, entry: entry, messages: rows))
+    }
+
     func testAcceptedWithoutRowRecoversOnlyUniquePendingInItsSession() throws {
         XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .accepted, rowID: nil, failure: nil))
         XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .failed, rowID: nil, failure: .sendConflict))
@@ -254,6 +310,49 @@ final class ChatEngineKernel2Tests: XCTestCase {
             engine.setSceneActive(active)
             XCTAssertEqual(engine.sceneIsActive, active)
         }
+    }
+
+    func testReplyCompletionHapticWaitsTenSecondsOfVisibleStreaming() {
+        let engine = ChatEngine()
+        let start = ContinuousClock.now
+        engine.setSceneActive(true)
+        XCTAssertNil(engine.replyCompletionVisibilityID)
+        engine.setChatVisible(true)
+        let visibilityID = engine.replyCompletionVisibilityID
+        XCTAssertFalse(engine.shouldPlayReplyCompletionHaptic(
+            visibilityID: visibilityID, since: start,
+            receivedAt: start.advanced(by: .milliseconds(9_999))))
+        XCTAssertTrue(engine.shouldPlayReplyCompletionHaptic(
+            visibilityID: visibilityID, since: start,
+            receivedAt: start.advanced(by: .seconds(10))))
+    }
+
+    func testReplyCompletionHapticDiscardsWaitWhenConversationStopsBeingVisible() {
+        let engine = ChatEngine()
+        let threadID = UUID()
+        engine.activeRunThreadID = threadID
+        engine.activeRunUserEntryID = "entry"
+        engine.setChatVisible(true)
+        engine.setSceneActive(true)
+        let start = ContinuousClock.now
+        let receivedAt = start.advanced(by: .seconds(11))
+
+        let beforeBackground = engine.replyCompletionVisibilityID
+        engine.setSceneActive(false)
+        engine.setSceneActive(true)
+        XCTAssertFalse(engine.shouldPlayReplyCompletionHaptic(
+            visibilityID: beforeBackground, since: start, receivedAt: receivedAt))
+
+        let beforeLeavingChat = engine.replyCompletionVisibilityID
+        engine.setChatVisible(false)
+        engine.setChatVisible(true)
+        XCTAssertFalse(engine.shouldPlayReplyCompletionHaptic(
+            visibilityID: beforeLeavingChat, since: start, receivedAt: receivedAt))
+
+        let beforeThreadSwitch = engine.replyCompletionVisibilityID
+        engine.focusThread(UUID())
+        XCTAssertFalse(engine.shouldPlayReplyCompletionHaptic(
+            visibilityID: beforeThreadSwitch, since: start, receivedAt: receivedAt))
     }
 
     func testResetClearsEngineState() {

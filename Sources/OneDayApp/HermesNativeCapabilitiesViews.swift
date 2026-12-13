@@ -776,7 +776,7 @@ struct WorkspaceFilesBrowserView: View {
                                     .lineLimit(1)
                                 Spacer()
                                 if let size = item.sizeBytes, !item.isDirectory {
-                                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                                    Text(L10n.fileSize(size))
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
@@ -829,7 +829,7 @@ struct WorkspaceFilesBrowserView: View {
                         Button("关闭") { editingFile = nil }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(savingFile ? "保存中…" : "保存") {
+                        Button(L10n.string(savingFile ? "保存中…" : "保存")) {
                             Task { await saveEditingFile(file) }
                         }
                         .disabled(savingFile)
@@ -883,7 +883,7 @@ struct WorkspaceFilesBrowserView: View {
             editingContent = textResp.content
             editingFile = item
         } catch {
-            errorText = (error as? HermesError)?.userMessage ?? "无法以文本打开该文件"
+            errorText = (error as? HermesError)?.userMessage ?? L10n.string("无法以文本打开该文件")
         }
     }
 
@@ -895,7 +895,7 @@ struct WorkspaceFilesBrowserView: View {
                 try await client.fsWriteText(config: config, path: item.path, content: editingContent)
             }
             Haptics.success()
-            saveNotice = "已保存到 \(item.path)"
+            saveNotice = L10n.format("已保存到 %@", item.path)
         } catch {
             errorText = (error as? HermesError)?.userMessage ?? error.localizedDescription
         }
@@ -951,11 +951,11 @@ struct NativeDisplayAndEventsView: View {
                         symbol: "antenna.radiowaves.left.and.right",
                         tint: DesignTokens.accent,
                         title: "控制权归属",
-                        value: ticket.leaseHolder ?? "观察模式"
+                        value: ticket.leaseHolder ?? L10n.string("观察模式")
                     )
                 } else {
                     SettingsPrimaryCapsuleButton(
-                        title: requestingDisplay ? "正在连接…" : "连接实时桌面",
+                        title: L10n.string(requestingDisplay ? "正在连接…" : "连接实时桌面"),
                         symbol: "play.display",
                         isLoading: requestingDisplay
                     ) {

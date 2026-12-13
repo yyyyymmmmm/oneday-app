@@ -85,11 +85,31 @@ final class ChatEngine {
     weak var appState: AppState!
     var host: Host?
     private(set) var sceneIsActive = false
+    private var chatIsVisible = false
+    private var chatVisibilityID = UUID()
+
+    var replyCompletionVisibilityID: UUID? {
+        sceneIsActive && chatIsVisible ? chatVisibilityID : nil
+    }
+
+    func setChatVisible(_ visible: Bool) {
+        chatIsVisible = visible
+        if !visible { chatVisibilityID = UUID() }
+    }
+
+    func shouldPlayReplyCompletionHaptic(
+        visibilityID: UUID?, since start: ContinuousClock.Instant,
+        receivedAt: ContinuousClock.Instant
+    ) -> Bool {
+        guard let visibilityID, visibilityID == replyCompletionVisibilityID else { return false }
+        return start.duration(to: receivedAt) >= .seconds(10)
+    }
 
     /// The host may have mounted while UIKit was inactive. A captured
     /// SwiftUI environment value is a snapshot, never a lifecycle signal.
     func setSceneActive(_ active: Bool) {
         sceneIsActive = active
+        if !active { chatVisibilityID = UUID() }
         guard active, let appState, !appState.isDemo, let thread = host?.currentThread() else { return }
         recheckRecordedTurns()
         if !appState.runLedger.entries(forThreadID: thread.id).isEmpty { kickConsumer() }
@@ -228,6 +248,7 @@ final class ChatEngine {
 
     func focusThread(_ threadID: UUID?) {
         if let oldID = activeRunThreadID, oldID != threadID {
+            chatVisibilityID = UUID()
             let departingOwner = activeRunUserEntryID
             let departingStore = foregroundStore
             consumeTask?.cancel()
@@ -267,6 +288,7 @@ final class ChatEngine {
 
     /// 账号切换/登出：引擎状态整清（原认领集清点同位）
     func reset() {
+        chatVisibilityID = UUID()
         for task in submitPumpTasks.values { task.cancel() }
         for task in outboxWakeTasks.values { task.cancel() }
         consumeTask?.cancel(); sendTask?.cancel()

@@ -114,6 +114,15 @@ final class SessionCatalogGuardTests: XCTestCase {
 
     // MARK: - ① 完整性判定：完整名单不误标
 
+    func testShortVisiblePageDoesNotTreatHiddenCountAsMissingHistory() async throws {
+        let result = try await SessionLedger.fetchAll(appState: makeAppState(pages: [
+            "exclude|0": makePage(ids: ids(1...17), total: 20)
+        ]), archived: "exclude")
+        XCTAssertEqual(result.sessions.count, 17)
+        XCTAssertTrue(result.canReuseListing)
+        XCTAssertFalse(result.isComplete, "The count does not prove that missing sessions were deleted.")
+    }
+
     func testFetchAllCompleteWhenPagesAgreeWithTotal() async throws {
         let appState = makeAppState(pages: [
             "exclude|0": makePage(ids: ids(1...100), total: 150),
@@ -980,11 +989,11 @@ struct ScriptedSessionsClient: HermesClientProtocol {
     func pairingClearPending(config: ServerConfig) async throws -> PairingClearPendingReceipt {
         throw HermesError.unreachable("离线桩")
     }
-    func toolsets(config: ServerConfig, apiKey: String) async throws -> ToolsetsListResponse {
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse {
         throw HermesError.unreachable("离线桩")
     }
 
-    func setToolsetEnabled(config: ServerConfig, apiKey: String, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
+    func setToolsetEnabled(config: ServerConfig, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
         throw HermesError.unreachable("离线桩")
     }
 

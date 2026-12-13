@@ -35,31 +35,6 @@ final class ChatAvatarRefreshTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testCelestialPresetsHaveTransparentInteriors() throws {
-        for palette in [PresenceOrbPalette.sun, .moon, .star] {
-            let icon = DynamicPresenceOrbView(diameter: 80, palette: palette)
-                .environment(\.avatarStaticFrame, true)
-            let renderer = ImageRenderer(content: icon)
-            let image = try XCTUnwrap(renderer.uiImage)
-            let bitmap = try XCTUnwrap(image.cgImage)
-            let context = try XCTUnwrap(CGContext(
-                data: nil, width: 80, height: 80, bitsPerComponent: 8,
-                bytesPerRow: 320, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            ))
-            context.draw(bitmap, in: CGRect(x: 0, y: 0, width: 80, height: 80))
-            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-            let ink = (0..<6400).filter { pixels[$0 * 4 + 3] > 100 }.count
-            XCTAssertGreaterThan(ink, 50, palette.rawValue)
-            XCTAssertLessThan(ink, 800, palette.rawValue)
-            XCTAssertLessThan(pixels[(40 * 80 + 40) * 4 + 3], 10, palette.rawValue)
-            let shot = XCTAttachment(image: image)
-            shot.name = "celestial-" + palette.rawValue
-            shot.lifetime = .keepAlways
-            add(shot)
-        }
-    }
-
     func testAvatarHistoryUsesPointerAndKeepsOneRowPerImage() {
         func item(_ id: String, current: Bool) -> IdentityAvatarState.Item {
             .init(id: id, kind: "image", presetId: nil, contentType: "image/jpeg",
@@ -135,45 +110,37 @@ final class ChatAvatarRefreshTests: XCTestCase {
 
     // MARK: - 行为测：呈现源换图语义
 
-    /// 改预置（2026-12-02）：连换两款预置，呈现源
-    ///（选择＋修订号＋解析图）必须逐次真变——聊天页
-    /// 顶簇只认这三样，源不变则任何重建键都无从谈起
-    func testPresetChangeMovesPresentationSource() {
+    func testLegacyPresetsDisplayTiantianAndRestoreItAfterAPhoto() throws {
         let store = AgentProfileStore()
-        let baseRevision = store.revision
-        store.applyAvatarFromSync(
+        for id in ["yiriban-sun", "yiriban-moon", "yiriban-star"] {
+            XCTAssertTrue(store.applyAvatarFromSync(
+                cache: IdentityAvatarCache(
+                    selection: .preset(id: id), itemID: nil, serverUpdatedAt: nil, cachedAt: Date()
+                ),
+                imageData: nil
+            ))
+            XCTAssertEqual(store.currentAvatarSelection, .default)
+        }
+        let tiantian = try XCTUnwrap(store.avatarUIImage.pngData())
+        XCTAssertTrue(store.applyAvatarFromSync(
             cache: IdentityAvatarCache(
-                selection: .preset(id: "yiriban-sun"),
-                itemID: nil, serverUpdatedAt: Date(),
-                cachedAt: Date()
+                selection: .image(itemID: "photo"), itemID: "photo", serverUpdatedAt: nil, cachedAt: Date()
+            ),
+            imageData: solidJPEG(.blue)
+        ))
+        let photoRevision = store.revision
+        XCTAssertNotEqual(store.avatarUIImage.pngData(), tiantian)
+        XCTAssertTrue(store.applyAvatarFromSync(
+            cache: IdentityAvatarCache(
+                selection: .preset(id: AgentAvatarPreset.defaultID), itemID: nil,
+                serverUpdatedAt: nil, cachedAt: Date()
             ),
             imageData: nil
-        )
-        XCTAssertEqual(
-            store.currentAvatarSelection, .preset(id: "yiriban-sun")
-        )
-        XCTAssertGreaterThan(store.revision, baseRevision)
-        let sunPNG = store.avatarUIImage.pngData()
-        XCTAssertNotNil(sunPNG)
-
-        let sunRevision = store.revision
-        store.applyAvatarFromSync(
-            cache: IdentityAvatarCache(
-                selection: .preset(id: "yiriban-moon"),
-                itemID: nil, serverUpdatedAt: Date(),
-                cachedAt: Date()
-            ),
-            imageData: nil
-        )
-        XCTAssertEqual(
-            store.currentAvatarSelection, .preset(id: "yiriban-moon")
-        )
-        XCTAssertGreaterThan(store.revision, sunRevision)
-        let moonPNG = store.avatarUIImage.pngData()
-        XCTAssertNotNil(moonPNG)
-        XCTAssertNotEqual(
-            sunPNG, moonPNG, "换预置后解析图未变，呈现源仍是旧图"
-        )
+        ))
+        XCTAssertEqual(store.currentAvatarSelection, .default)
+        XCTAssertGreaterThan(store.revision, photoRevision)
+        XCTAssertEqual(store.avatarUIImage.pngData(), tiantian)
+        XCTAssertFalse(store.hasCachedAvatarImage)
     }
 
     /// 改自定义图（2026-12-02）：新图落盘制备后呈现
@@ -229,7 +196,7 @@ final class ChatAvatarRefreshTests: XCTestCase {
             imageData: nil
         )
         XCTAssertEqual(
-            store.currentAvatarSelection, .preset(id: "yiriban-star")
+            store.currentAvatarSelection, .default
         )
         let presetRevision = store.revision
 

@@ -1,12 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 听写 tap 喂入盒（0.36.11，DESIGN-V4 §76）：本盒的
-/// 全部意义就是「在实时音频线程被调用」——结构钉子：
-/// nonisolated 终类、状态只经锁盒。本组测试以真机闪
-/// 退的同形调用面（任意后台队列并发调用、detached
-/// 任务调用）行使它：盒若带任何 actor 隔离，这组调
-/// 用形态正是入口断言的触发面，测试层先于真机暴露。
+/// 检查音频样本统计和并发读写。
 final class DictationTapFeedBoxTests: XCTestCase {
 
     /// 并发队列 256 次喂入：计数一笔不差、末帧电平可读

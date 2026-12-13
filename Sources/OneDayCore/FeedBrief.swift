@@ -1,15 +1,7 @@
 import Foundation
 
-// MARK: - 简报单层（§459，GET/PUT /meta/brief 契约）
-//
-// 0.38.0 的两层（兴趣层＋执行层）在 §459 合一层：
-// 编辑器只见一份「当前生效全文」text——服务端按
-// 单层规则出数（润色稿与当前 interest 逐字相等才
-// 出润色稿、否则出原文），保存只发 {text}（服务端
-// 折为 interest 保存、briefInterest 永不被润色覆
-// 盖）。brief/interest 字段服务端照旧出、App 只作
-// 旧桥容错回落与摘要行口径，不再进编辑器。润色状
-// 态以 polishState 如实呈现，绝不假装已润色。
+// MARK: - 动态订阅 GET / PUT /feed/brief
+// text 是当前生效内容。编辑和重新整理只使用用户保存的原文。
 
 /// 润色状态（§459 契约四值；未知值宽容折 idle）
 public enum BriefPolishState: String, Sendable, Equatable {
@@ -19,15 +11,17 @@ public enum BriefPolishState: String, Sendable, Equatable {
     case idle
 }
 
-/// 简报全文（桥 /meta/brief 读视图；PUT 回执同形另带
-/// expandStarted，只在回执里有意义、解码宽容可缺）
+/// 动态订阅的显示模型。旧版简报字段保留用于读取已有数据。
 public struct BridgeBriefDoc: Decodable, Equatable, Sendable {
-    /// 当前生效全文（§459 单层编辑器唯一绑定）
+    /// 当前生效全文，可能是 AI 整理稿。
     public let text: String
     /// text 是否为润色稿（false＝用户原文）
     public let polished: Bool
     /// 润色状态原始值（BriefPolishState 解析）
     public let polishStateRaw: String
+    public let polishHint: String?
+    public let supportsPolish: Bool
+    public var rawText: String { interest }
     /// 执行层（正式简报，旧字段、兼容保留）
     public let brief: String
     /// 兴趣层（用户原话，旧字段、兼容保留）
@@ -48,7 +42,7 @@ public struct BridgeBriefDoc: Decodable, Equatable, Sendable {
         expanding: Bool = false, expandError: String? = nil,
         expandStarted: Bool? = nil,
         text: String = "", polished: Bool = false,
-        polishStateRaw: String = "idle"
+        polishStateRaw: String = "idle", polishHint: String? = nil, supportsPolish: Bool = false
     ) {
         self.brief = brief
         self.interest = interest
@@ -60,6 +54,8 @@ public struct BridgeBriefDoc: Decodable, Equatable, Sendable {
         self.text = text
         self.polished = polished
         self.polishStateRaw = polishStateRaw
+        self.polishHint = polishHint
+        self.supportsPolish = supportsPolish
     }
 
     /// 润色状态（未知/缺失一律 idle，不猜已润色）
@@ -70,7 +66,7 @@ public struct BridgeBriefDoc: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case brief, interest, briefUpdatedAt, interestUpdatedAt
         case expanding, expandError, expandStarted
-        case text, polished, polishState
+        case text, polished, polishState, polishHint
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +98,8 @@ public struct BridgeBriefDoc: Decodable, Equatable, Sendable {
         polished = try container.decodeIfPresent(
             Bool.self, forKey: .polished
         ) ?? false
+        polishHint = try container.decodeIfPresent(String.self, forKey: .polishHint)
+        supportsPolish = false
         polishStateRaw = try container.decodeIfPresent(
             String.self, forKey: .polishState
         ) ?? "idle"
@@ -147,7 +145,7 @@ public enum FeedBriefBoard {
             != new.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 编辑器打开时见到的全文（§459）：服务端 text
+    /// 当前生效的订阅全文：服务端 text
     /// 优先；旧桥未出 text 时回落旧两层口径（兴趣层
     /// 优先、其次执行层），不许空白冒充已同步
     public static func effectiveText(_ doc: BridgeBriefDoc) -> String {
@@ -156,12 +154,7 @@ public enum FeedBriefBoard {
         return doc.brief
     }
 
-    /// 呈现层剥标记（S4）：给用户看的文本先把 Markdown
-    /// 装饰符号剥掉——逐行处理、行数与行序不变：行首
-    /// 标题 `#`、引用 `>` 剥掉，行内粗体 `**` 与代码
-    /// 标记 `` ` `` 去掉，正文与条目原样保留。编辑器
-    /// 以此形态打开与保存：存回的文件仍是技能可读
-    /// 的偏好文档（分段靠空行与条目行、不靠标记）。
+    /// 列表摘要去掉 Markdown 装饰。编辑器只读写未经转换的原文。
     public static func displayText(_ raw: String) -> String {
         raw.components(separatedBy: "\n").map { original in
             var line = original
@@ -184,26 +177,22 @@ public enum FeedBriefBoard {
         }.joined(separator: "\n")
     }
 
-    /// 润色状态极小提示（§459：只许小字如实呈现，
-    /// 不许假装已润色）：pending/error 恒出；done
-    /// 仅当 text 确为润色稿时出；idle 且原文生效
-    /// 时不出（原文即生效、无事可报）
+    /// 编辑器中的整理状态与实际生效的内容保持一致。
     public static func polishHint(_ doc: BridgeBriefDoc) -> String? {
         switch doc.polishState {
         case .pending:
-            return "正在整理成正式简报…"
+            return "AI 正在整理，当前使用原文。"
         case .error:
-            return "上次整理没成功，现在生效的是你保存的原文。"
+            let hint = doc.polishHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return hint.flatMap { $0.isEmpty ? nil : String($0.prefix(120)) }
+                ?? "整理未完成，当前使用原文。"
         case .done:
-            return doc.polished
-                ? "现在生效的是整理后的简报；你改的就是它，保存后原样生效。"
-                : nil
+            return doc.polished ? "AI 整理稿已生效，修改原文后可重新整理。" : nil
         case .idle:
             return nil
         }
     }
 }
-
 
 /// 简报保存请求（PUT /meta/brief）：§459 起编辑器
 /// 只发 {text}（服务端折为 interest 保存）；interest

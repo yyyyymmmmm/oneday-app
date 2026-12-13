@@ -248,8 +248,14 @@ public enum IdentityLegacyMigration {
                 userWon: false
             )
         }
+        // 旧本机选择将被同步到服务器，先将退役的预设 ID 转换成现行 ID。
+        let selection: AgentAvatarSelection
+        switch user {
+        case .preset(let id): selection = .preset(id: AgentAvatarPreset.resolve(id: id).id)
+        case .custom: selection = .custom
+        }
         return AvatarOutcome(
-            selection: user, aiItemID: nil, aiUpdatedAt: nil,
+            selection: selection, aiItemID: nil, aiUpdatedAt: nil,
             userWon: true
         )
     }

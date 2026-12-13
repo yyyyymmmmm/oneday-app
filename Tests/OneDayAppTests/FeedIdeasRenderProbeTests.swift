@@ -22,7 +22,7 @@ final class FeedIdeasRenderProbeTests: XCTestCase {
     @MainActor
     func testPostGalleryCombinesInlineAndAttachedPhotosOnce() throws {
         let post = BridgeFeedPost(id: "post", kind: .research, title: "标题",
-            body: "![插图](https://example.com/first.jpg)\n正文",
+            body: "![插图](https://EXAMPLE.com:443/first.jpg)![无效](https://localhost/private)\n正文",
             images: ["first", "second", "second"].map {
                 BridgeFeedImage(url: "https://example.com/\($0).jpg", sourceUrl: "")
             }, createdAt: 0)

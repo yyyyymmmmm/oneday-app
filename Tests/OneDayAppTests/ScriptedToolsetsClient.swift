@@ -5,19 +5,15 @@ import UIKit
 #endif
 @testable import OneDayApp
 
-/// 工具集脚本盒（引用型，跨客户端值拷贝存活）：ScriptedToolsetsClient
-/// 的工具集八口＋rawConfig 查它出演「服务端真值」。出演规则照 34-S
-/// 真行为验收口径：
-/// - 启停受理后真值翻转——普通集翻清单行的 enabled；config 承托集
-///   （rawConfig 里节内带 enabled 键者，生产实测 stt）翻 config 的值、
-///   清单行保持读面原样，与服务端落盘形态一致；
-/// - 各 Applies 开关关掉时只回回执不翻真值（出演「受理未生效」，
-///   供回读未确认景）；各 Error 注入非空时写口先抛它；
-/// - 任一读面脚本缺席（nil／无此键）即抛 unreachable（桩未配），
-///   与 FailingHermesClient 缺席口径一致。
+/// 模拟 Dashboard 清单和设置。关闭相应的 Applies 开关时只返回回执，
+/// 让测试验证界面是否等到回读确认才更新。
 final class ToolsetsScript: @unchecked Sendable {
     var listResponse: ToolsetsListResponse?
-    var rawConfigValue: [String: JSONValue]?
+    var nextListError: HermesError?
+    var listCalls = 0
+    var rawConfigCalls = 0
+    var loginCalls = 0
+    var loginSucceeds = false
     var toggleError: HermesError?
     var toggleApplies = true
     var panels: [String: ToolsetConfigPanel] = [:]
@@ -33,29 +29,19 @@ final class ToolsetsScript: @unchecked Sendable {
     var toggleCalls: [(name: String, enabled: Bool)] = []
     var backendSelectCalls: [String] = []
 
-    /// 出演服务端落盘：config 承托集翻 config 节 enabled（清单行
-    /// 不动），其余集翻清单行 enabled
+    /// Dashboard 把所有工具集（含 stt）的有效开关返回在列表行中。
     func applyToggle(name: String, enabled: Bool) {
-        if var raw = rawConfigValue,
-           case .object(var fields) = raw[name],
-           fields["enabled"] != nil {
-            fields["enabled"] = .bool(enabled)
-            raw[name] = .object(fields)
-            rawConfigValue = raw
-            return
-        }
         guard let list = listResponse else { return }
         let rows = list.data.map { row -> ToolsetRow in
             guard row.name == name else { return row }
             return ToolsetRow(
                 name: row.name, label: row.label,
                 description: row.description, enabled: enabled,
-                configured: row.configured, tools: row.tools
+                configured: row.configured, tools: row.tools,
+                platform: row.platform, platformLabel: row.platformLabel
             )
         }
-        listResponse = ToolsetsListResponse(
-            object: list.object, platform: list.platform, data: rows
-        )
+        listResponse = ToolsetsListResponse(data: rows)
     }
 
     /// 出演 provider 落盘：面板 active_provider 与逐行 is_active 同步翻
@@ -102,12 +88,7 @@ final class ToolsetsScript: @unchecked Sendable {
     }
 }
 
-/// 工具集脚本客户端（DESIGN §358）：自 FailingHermesClient 机械
-/// 变换生成——除工具集八口＋rawConfig 查 ToolsetsScript 脚本盒
-/// 出演真值外，其余方法与原桩同口径恒抛 unreachable。原桩本体
-/// 是 C-13 冻结面、不许长行为，故脚本行为只活在本文件；协议
-/// 增删方法时照 gen_scripted.py 同式重跑对齐（编译器以协议
-/// 一致性报错兜底）。
+/// 仅用脚本模拟 Dashboard 请求，不访问服务器。
 struct ScriptedToolsetsClient: HermesClientProtocol {
     /// 工具集脚本盒（引用型，跨值拷贝存活）
     var toolsetsScript = ToolsetsScript()
@@ -118,7 +99,10 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
     }
 
     func login(config: ServerConfig, username: String, password: String) async throws {
-        throw HermesError.unreachable("离线桩")
+        toolsetsScript.loginCalls += 1
+        guard toolsetsScript.loginSucceeds else {
+            throw HermesError.unreachable("离线桩")
+        }
     }
 
     func status(config: ServerConfig) async throws -> ServerStatus {
@@ -450,10 +434,8 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
     }
 
     func rawConfig(config: ServerConfig) async throws -> [String: JSONValue] {
-        guard let raw = toolsetsScript.rawConfigValue else {
-            throw HermesError.unreachable("离线桩")
-        }
-        return raw
+        toolsetsScript.rawConfigCalls += 1
+        throw HermesError.unreachable("离线桩")
     }
 
     func updateConfig(config: ServerConfig, newConfig: [String: JSONValue]) async throws {
@@ -582,20 +564,29 @@ struct ScriptedToolsetsClient: HermesClientProtocol {
         throw HermesError.unreachable("离线桩")
     }
 
-    func toolsets(config: ServerConfig, apiKey: String) async throws -> ToolsetsListResponse {
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse {
+        toolsetsScript.listCalls += 1
+        if let error = toolsetsScript.nextListError {
+            toolsetsScript.nextListError = nil
+            throw error
+        }
         guard let response = toolsetsScript.listResponse else {
             throw HermesError.unreachable("离线桩")
         }
         return response
     }
 
-    func setToolsetEnabled(config: ServerConfig, apiKey: String, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
+    func setToolsetEnabled(config: ServerConfig, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt {
         toolsetsScript.toggleCalls.append((name: name, enabled: enabled))
         if let error = toolsetsScript.toggleError { throw error }
         if toolsetsScript.toggleApplies {
             toolsetsScript.applyToggle(name: name, enabled: enabled)
         }
-        return ToolsetToggleReceipt(ok: true, name: name, enabled: enabled)
+        return ToolsetToggleReceipt(
+            ok: true, name: name,
+            platform: toolsetsScript.listResponse?.row(named: name)?.platform,
+            enabled: enabled
+        )
     }
 
     func toolsetConfig(config: ServerConfig, name: String) async throws -> ToolsetConfigPanel {

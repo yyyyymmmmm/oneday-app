@@ -157,7 +157,7 @@ extension ChatView {
     }
 
     /// 用户点「重试」：清阻塞 → 必要时换钥 → 立刻入泵。
-    func forceRetryOutboxEntry(_ entry: ChatEntry) {
+    func forceRetryOutboxEntry(_ entry: ChatEntry, fromComposer: Bool = false) {
         guard !entry.isVaultReceipt else { return }
         let entryID = entry.id
         guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
@@ -181,6 +181,10 @@ extension ChatView {
         sendFrameRestickLogged = false
         entry.markPendingSend(in: modelContext)
         try? modelContext.save()
+        if currentThreadID == thread.id {
+            sessionSentEntryIDs.insert(entry.id)
+            composerStore.sendFlight.launch(entry: entry, reduceMotion: !fromComposer || reduceMotion)
+        }
 
         Task { @MainActor in
             guard appState.config != nil else { return }
@@ -249,7 +253,7 @@ extension ChatView {
         if let thread {
             engine.kickPump(thread: thread)
         }
-        if announce { showNotice("已取消发送", action: .undo) }
+        if announce { showNotice(L10n.string("已取消发送"), action: .undo) }
     }
 
     /// 编辑未发送条目（台账 154；§414 改判原位）：
@@ -274,7 +278,7 @@ extension ChatView {
         // 在提交本条的瞬时窗（写回会与提交段相撞）
         guard !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id)
         else {
-            showNotice("这条正在发送中，稍等一下再编辑。")
+            showNotice(L10n.string("这条正在发送中，稍等一下再编辑。"))
             return
         }
         // 发送舱有未发完的内容时不许回收覆盖（用户
@@ -287,7 +291,7 @@ extension ChatView {
               pendingFeedQuote == nil,
               pendingSourceQuote == nil
         else {
-            showNotice("输入框里还有没发完的内容，先发掉或清空，再来编辑这条。")
+            showNotice(L10n.string("输入框里还有没发完的内容，先发掉或清空，再来编辑这条。"))
             return
         }
         let id = entry.id
@@ -315,7 +319,7 @@ extension ChatView {
                   input.isEmpty, attachments.isEmpty, pendingQuote == nil,
                   pendingFeedQuote == nil, pendingSourceQuote == nil else { return }
             guard !readFailed, expected == 0 || expected == files.count else {
-                showNotice("附件暂时无法读取，原消息已保留。请重试或重新选择附件。")
+                showNotice(L10n.string("附件暂时无法读取，原消息已保留。请重试或重新选择附件。"))
                 return
             }
             loadUnsentDraft(entry, filePayloads: files)
@@ -386,6 +390,10 @@ extension ChatView {
         unsentEditFileIDs = []
         optimisticAttachments[target.id] = imageDatas.isEmpty ? nil : imageDatas
         let retainedPaths = target.remoteFilePaths
+        if target.turnPartRole == FirstConversation.greetingRole {
+            target.turnPartRole = nil
+            firstConversation.dismissSuggestions()
+        }
         target.applyUnsentEdit(
             content: text, imageDatas: imageDatas,
             quote: quote, sourceQuote: combinedSourceQuote,
@@ -419,8 +427,7 @@ extension ChatView {
             try? modelContext.save()
         }
         appState.turnState.clear(entryID: target.id)
-        composerStore.sendFlight.launch(entry: target, reduceMotion: reduceMotion)
-        resumeOutboxEntry(target)
+        forceRetryOutboxEntry(target, fromComposer: true)
     }
 
     // MARK: - §451 发送机制换代（提交泵＋消费环）
@@ -491,7 +498,7 @@ extension ChatView {
             guard let payloads, expected == 0 || payloads.count == expected else {
                 markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
                 if currentThreadID == thread.id {
-                    showNotice("附件暂时无法读取，消息未发送。请重试或重新选择附件。", tier: .persistent)
+                    showNotice(L10n.string("附件暂时无法读取，消息未发送。请重试或重新选择附件。"), tier: .persistent)
                 }
                 return .prepareFailed
             }
@@ -518,9 +525,9 @@ extension ChatView {
                 presentSendFailure(
                     kind: .prepareFailed,
                     message: SendFailureCopy.joiningReason(
-                        head: "文件「\(failure.fileName)」没能上传，这条还没发出去：",
+                        head: L10n.format("文件「%@」没能上传，这条还没发出去：", failure.fileName),
                         reason: failure.reason,
-                        tail: "请处理后重新发送。"
+                        tail: L10n.string("请处理后重新发送。")
                     ), threadID: thread.id
                 )
                 Haptics.error()
@@ -628,9 +635,9 @@ extension ChatView {
             presentSendFailure(
                 kind: .prepareFailed,
                 message: SendFailureCopy.joiningReason(
-                    head: "会话链接失败，这条还没发出去：",
-                    reason: "服务端会话建立失败",
-                    tail: "连接恢复后，请重新发送。"
+                    head: L10n.string("会话链接失败，这条还没发出去："),
+                    reason: L10n.string("服务端会话建立失败"),
+                    tail: L10n.string("连接恢复后，请重新发送。")
                 ), threadID: thread.id
             )
             Haptics.error()
@@ -671,7 +678,7 @@ extension ChatView {
         appState.runLedger.remove(userEntryID: entry.id)
         appState.gatewaySync.requestSnapshot(sessionID)
         if currentThreadID == entry.thread?.id {
-            showNotice("投递结果待确认，已请求同步历史。请核对后再重发。", tier: .extended)
+            showNotice(L10n.string("投递结果待确认，已请求同步历史。请核对后再重发。"), tier: .extended)
         }
         return .rejected
     }
@@ -854,7 +861,7 @@ extension ChatView {
                     code: refusal.code))
             presentSendFailure(
                 kind: CanonicalFailure.kind(code: refusal.code),
-                message: "这个会话暂时无法继续，请重试或新建会话。", threadID: thread.id)
+                message: L10n.string("这个会话暂时无法继续，请重试或新建会话。"), threadID: thread.id)
             return .rejected
         case .unknown:
             // 传输未知：停泊带钟重试，同键续投安全
@@ -903,7 +910,7 @@ extension ChatView {
             if stageRefusalCodes.contains("session_read_only") {
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 markTurnFailed(entry: userEntry, failureKind: .businessRejected)
-                presentSendFailure(kind: .businessRejected, message: "此会话为只读，附件未发送。请在可写会话中发送。",
+                presentSendFailure(kind: .businessRejected, message: L10n.string("此会话为只读，附件未发送。请在可写会话中发送。"),
                                    threadID: thread.id)
                 return .rejected
             }
@@ -984,7 +991,7 @@ extension ChatView {
                 userEntry.markPendingSend(in: modelContext)
                 appState.turnState.holdUnconfirmedSteer(entryID: userEntry.id)
                 if currentThreadID == thread.id {
-                    showNotice("这条补充的送达情况暂时无法确认，已保留，未重复发送。", tier: .extended)
+                    showNotice(L10n.string("这条补充的送达情况暂时无法确认，已保留，未重复发送。"), tier: .extended)
                 }
                 return .rejected
             }
@@ -1008,7 +1015,7 @@ extension ChatView {
                 appState.runLedger.remove(userEntryID: userEntry.id)
                 userEntry.markPendingSend(in: modelContext)
                 if currentThreadID == thread.id {
-                    showNotice("正在确认这条消息是否已加入回复，请勿重复发送。", tier: .brief)
+                    showNotice(L10n.string("正在确认这条消息是否已加入回复，请勿重复发送。"), tier: .brief)
                 }
                 return .steerUnknownParked
             case .notAbsorbed:
@@ -1040,7 +1047,7 @@ extension ChatView {
             appState.runLedger.remove(userEntryID: entryID)
             markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
             presentSendFailure(kind: .prepareFailed,
-                message: L10n.string("当前服务商未确认这个模型可用。请重新选择模型或跟随服务器默认设置。"), threadID: thread.id)
+                message: L10n.string("当前服务商未确认这个模型可用。请重新选择模型或使用会话默认。"), threadID: thread.id)
             return .prepareFailed
         }
         // 回执丢失和同键冲突都可能已有副作用，只按本会话的提交标识核验，绝不重新执行。
@@ -1066,6 +1073,10 @@ extension ChatView {
             engine.scheduleRecordedTurnCheck(entryID, threadID: localThreadID)
             return .rejected
         }
+        // Only enrich a direct question. The visible message, history and
+        // submission identity keep the original text, including on retry.
+        let guide = attachments.isEmpty && fileRefs.isEmpty && userEntry.content == tail.content
+            ? AppUsageGuide.modelContext(for: userEntry.content) : nil
         var attempt = 0
         while true {
             // 重试休眠可被取消。停止后绝不再投，已经在途的回执交给对账。
@@ -1077,7 +1088,8 @@ extension ChatView {
                 return .stopped
             }
             attempt += 1
-            var apiTextOrNil = deviceSnapshot?.authorizedText().map { $0 + "\n\n" + tail.content }
+            let context = deviceSnapshot?.authorizedText() ?? guide
+            var apiTextOrNil = context.map { $0 + "\n\n" + tail.content }
             if !fileRefs.isEmpty {
                 let refs = fileRefs.joined(separator: "\n")
                 apiTextOrNil = (apiTextOrNil ?? tail.content)
@@ -1169,7 +1181,7 @@ extension ChatView {
                 if refusal.code == "session_read_only" {
                     appState.runLedger.remove(userEntryID: userEntry.id)
                     markTurnFailed(entry: userEntry, failureKind: .businessRejected)
-                    presentSendFailure(kind: .businessRejected, message: "此会话为只读，消息未发送。请在可写会话中发送。",
+                    presentSendFailure(kind: .businessRejected, message: L10n.string("此会话为只读，消息未发送。请在可写会话中发送。"),
                                        threadID: thread.id)
                     return .rejected
                 }
@@ -1226,7 +1238,7 @@ extension ChatView {
     func ensureIdempotencyKey(
         for userEntry: ChatEntry
     ) -> String {
-        if let existing = userEntry.clientMessageID {
+        if let existing = userEntry.clientMessageID, !existing.isEmpty {
             return existing
         }
         let minted = UUID().uuidString
@@ -1457,7 +1469,7 @@ extension ChatView {
                 ChatDiagTrace.record(
                     "withdraw_cancel_failed: admission \(admissionID) "
                         + "entry \(entryID.uuidString)")
-                if currentThreadID == thread.id { showNotice("未能确认撤回，请检查消息状态。") }
+                if currentThreadID == thread.id { showNotice(L10n.string("未能确认撤回，请检查消息状态。")) }
                 engine.kickConsumer()
                 return
             }
@@ -1679,7 +1691,7 @@ extension ChatView {
             }
             guard let serverPath = receipt.serverPath else {
                 throw FileUploadFailure(
-                    fileName: payload.name, reason: "服务端没有返回文件落点。"
+                    fileName: payload.name, reason: L10n.string("服务端没有返回文件落点。")
                 )
             }
             upload?.finish(index)
@@ -1941,7 +1953,7 @@ extension ChatView {
     /// 定稿流回完，不碰账本、网络与 transcript。
     /// 正常模式直接返回，零影响。
     func startDemoStreamIfNeeded() async {
-        guard DemoMode.current.isDemo, !demoStreamStarted else {
+        guard DemoMode.current == .connected, !demoStreamStarted else {
             return
         }
         for _ in 0..<80 where currentThread == nil {
@@ -2125,6 +2137,9 @@ extension ChatView {
         }
         var received = false
         var liveToolStack: [(id: String, phrase: String, category: ToolCardCategory)] = []
+        let completionWaitStarted = ContinuousClock.now
+        let completionVisibilityID = engine.replyCompletionVisibilityID
+        let connectionEpoch = appState.gatewayReadyEpoch
         // Bare requests and canonical events share the account-scoped ledger.
         // A foreground subscription must never assign another turn's requests.
         for await event in appState.gatewaySync.canonicalEvents(
@@ -2206,19 +2221,9 @@ extension ChatView {
                 }
             }
             guard let envelope = event.envelope else { continue }
+            // Apply terminal content immediately. The reducer handles the final snapshot.
+            let terminalReceivedAt = event.isTerminal ? ContinuousClock.now : nil
             if case .terminal = envelope.event { watch.finish() }
-            if case .terminal(.completed, let output) = envelope.event {
-                let store = liveTurnStore
-                await store.drainForCompletion(finalText: output) {
-                    engine.foregroundStore === store && ownsDrive(token, entry: entry)
-                        && owner == appState.accountGeneration && currentThreadID == thread.id
-                        && activeRunUserEntryID == entry.userEntryID && !Task.isCancelled
-                        && !runMachine.stopRequested
-                }
-                guard ownsDrive(token, entry: entry), owner == appState.accountGeneration,
-                      currentThreadID == thread.id, engine.foregroundStore === store,
-                      activeRunUserEntryID == entry.userEntryID else { return .endedIdle }
-            }
             let effect = liveTurnStore.applyEvent(
                 envelope, now: Self.liveNow,
                 displayReasoningStream: event.type == "reasoning.delta" && processVisibility.showReasoning)
@@ -2246,7 +2251,7 @@ extension ChatView {
                 liveToolStack.append((id: id, phrase: phrase, category: category))
                 appState.showLiveTool(
                     liveToolStack.count > 1
-                        ? "\(phrase) · \(liveToolStack.count)项" : phrase,
+                        ? L10n.format("%@ · %lld项", phrase, liveToolStack.count) : phrase,
                     category: category)
             case .toolCompleted(let id, let name, let preview, let failed):
                 completeLiveToolCard(
@@ -2255,7 +2260,7 @@ extension ChatView {
                 if let top = liveToolStack.last {
                     appState.showLiveTool(
                         liveToolStack.count > 1
-                            ? "\(top.phrase) · \(liveToolStack.count)项" : top.phrase,
+                            ? L10n.format("%@ · %lld项", top.phrase, liveToolStack.count) : top.phrase,
                         category: top.category)
                 } else if activeRunApproval == nil, visibleClarify == nil {
                     appState.liveActivityPhrase = "整理结果"
@@ -2292,20 +2297,17 @@ extension ChatView {
                 // 终局部件定格已在归约入口同帧完成
                 flushStreamPublish()
                 runMachine.apply(.statusTerminal(kind))
-                // 结束时序治本（2026-12-12，照 HQ）：
-                // 终局帧到达即同步落定——思考行结束
-                // 态、震动、直播行退场同帧完成，字完
-                // 即结束即震。旧口径终局只定格直播，
-                // 落定等对账环拉 transcript（重试
-                // 5×1s＋往返），字都出完了还挂约
-                // 2 秒才结束震动。transcript 降为事
-                // 后校正：applySettledTurn 末尾 1 秒
-                // syncTail 尾读补服务端行号/收敛，
-                // 同 HQ complete 同步封口＋1.2 秒尾
-                // 读不对账门控。账本已摘，对账环见
-                // 账空即退，不双落定
+                // A terminal frame settles immediately. The transcript only
+                // corrects persisted rows afterward and never requests a cue.
+                let completionHaptic = terminalReceivedAt.map { receivedAt in
+                    kind == .completed && connectionEpoch == appState.gatewayReadyEpoch
+                        && appState.gatewaySync.isReady
+                        && engine.shouldPlayReplyCompletionHaptic(
+                            visibilityID: completionVisibilityID, since: completionWaitStarted,
+                            receivedAt: receivedAt)
+                } ?? false
                 settleRunFromStatusOutput(
-                    thread: thread, entry: entry)
+                    thread: thread, entry: entry, completionHaptic: completionHaptic)
                 return .received
             case .none:
                 break
@@ -2636,7 +2638,7 @@ extension ChatView {
                     config: cfg, id: entry.sessionID
                 )
             }) else { return false }
-        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return false }
+        guard let current = currentFollowEntry(entry, owner: owner, token: token) else { return false }
         // 0.36.29（题 B 自愈）：段落定之前先对账补
         // 缺——存档有、本地缺的 user 条目补回（定
         // 案与口径见 healMissingUserEntries），补完
@@ -2645,27 +2647,9 @@ extension ChatView {
             thread: thread, sessionID: entry.sessionID,
             messages: history, context: modelContext
         )
-        // §451（App-4 硬门）：落定提取改锚本轮
-        // serverRowID——多轮已受理时旧「末条 user
-        // 行」锚会把后轮的段落到本轮头上（串段）。
-        // 锚解析不到且同线程还有别的未落定轮时不许
-        // 走无锚口径：本轮按未落定回对账重试（终态
-        // 证据在席时对账自会转状态合成落定兜底——
-        // 那条路按 runID 取数、不串段）
-        let anchorRowID = appState.transcriptAnchorRowID(
-            thread: thread, entry: entry, messages: messages
-        )
-        if anchorRowID == nil,
-           appState.runLedger.entries(
-               forThreadID: thread.id
-           ).count > 1 {
-            runMachine.apply(.transcriptPending)
-            return false
-        }
-        let settled = RunTranscriptSettle.settle(
-            messages: messages, anchorRowID: anchorRowID
-        )
-        guard settled.found else {
+        guard let settled = AppState.recordedRunTurn(
+            thread: thread, entry: current, messages: messages
+        ) else {
             runMachine.apply(.transcriptPending)
             return false
         }
@@ -2707,16 +2691,6 @@ extension ChatView {
         applySettledTurn(
             thread: thread, entry: entry, settled: complete
         )
-        // 回复完成通知：落定即判——失败轮不推；在看这轮
-        // 不推（viewingThreadID 由 ChatView 维护）。
-        Task {
-            await ReplyCompletedNotifier.notifyIfNeeded(
-                sessionID: entry.sessionID, threadID: thread.id,
-                runID: entry.runID,
-                finalText: settled.failed ? nil : settled.finalText,
-                appIsActive: engine.sceneIsActive
-            )
-        }
         return true
     }
 
@@ -2726,7 +2700,7 @@ extension ChatView {
     /// 直播拼装的现成品——只作兜底，正常轮次以
     /// transcript 为准
     func settleRunFromStatusOutput(
-        thread: ChatThread, entry: RunLedgerEntry
+        thread: ChatThread, entry: RunLedgerEntry, completionHaptic: Bool = false
     ) {
         guard ownsDrive(drivingRunToken, entry: entry) else { return }
         let userStopped = runMachine.stopRequested || entry.stopRequested
@@ -2754,20 +2728,8 @@ extension ChatView {
         settled.applyOrderedParts(recovered, at: Date())
         applySettledTurn(
             thread: thread, entry: entry, settled: settled,
-            unverified: true
+            unverified: true, completionHaptic: completionHaptic
         )
-        guard !failed else { return }
-        // 回复完成通知：落定即判——失败轮不推；在看这轮
-        // 不推（viewingThreadID 由 ChatView 维护）。
-        Task {
-            await ReplyCompletedNotifier.notifyIfNeeded(
-                sessionID: entry.sessionID, threadID: thread.id,
-                runID: entry.runID,
-                finalText: settled.failed ? nil : settled.finalText,
-                appIsActive: engine.sceneIsActive
-            )
-        }
-
     }
 
     /// §426（缺陷一）：提交受理同点把本轮用户条
@@ -2811,8 +2773,10 @@ extension ChatView {
             ?? ledgerEntry?.idempotencyKey
         let resolvedEntryID = ledgerEntry?.userEntryID
             ?? userEntryID
+        guard !thread.isDeleted, thread.modelContext === modelContext else { return }
         var userEntry = thread.entries.first {
-            $0.id.uuidString == resolvedEntryID
+            guard !$0.isDeleted, $0.modelContext === modelContext else { return false }
+            return $0.id.uuidString == resolvedEntryID
                 || (resolvedSubmissionID != nil
                     && $0.clientMessageID
                         == resolvedSubmissionID)
@@ -2827,8 +2791,12 @@ extension ChatView {
                             == resolvedSubmissionID)
             }
         }
-        guard let userEntry, userEntry.role == "user", userEntry.thread?.id == thread.id
+        guard let userEntry, !userEntry.isDeleted, userEntry.modelContext === modelContext,
+              userEntry.role == "user", userEntry.thread?.id == thread.id
         else { return }
+        // An edited resend can reuse this row with a fresh submission key.
+        if let submissionID, !submissionID.isEmpty,
+           let current = userEntry.clientMessageID, !current.isEmpty, current != submissionID { return }
         if case .pin(let pinned) = ReceiptRowBinding.decision(
             existingRowID: userEntry.serverRowID,
             incomingRowID: rowID) {
@@ -2856,7 +2824,8 @@ extension ChatView {
     func applySettledTurn(
         thread: ChatThread, entry: RunLedgerEntry,
         settled: SettledRunTurn,
-        unverified: Bool = false
+        unverified: Bool = false,
+        completionHaptic: Bool = false
     ) {
         guard ownsLiveRows, activeRunUserEntryID == entry.userEntryID,
               currentThreadID == thread.id else { return }
@@ -2930,7 +2899,7 @@ extension ChatView {
             )
             finishRunPresentation(failed: true)
             return
-        case .settled(let landedAssistantEntry, let texts):
+        case .settled(let landedAssistantEntry, let texts, let handledAsReply):
             if !bubbleKeys.isEmpty {
                 // Map actual visible bubbles, not equal text or the last part
                 // of a merged paragraph. Single replies need no second plan.
@@ -2969,6 +2938,13 @@ extension ChatView {
                 }
             }
             if phase == .finished {
+                if completionHaptic, !userStopped, !settled.failed,
+                   hint.status == .completed,
+                   landedAssistantEntry != nil || !settled.attachments.isEmpty,
+                   UIApplication.shared.applicationState == .active {
+                    avatarCelebration &+= 1
+                    Haptics.light()
+                }
                 if watchedTurn, let landedAssistantEntry, let text = settled.finalText, !text.isEmpty {
                     SpeechPlayer.shared.autoReadIfEnabled(
                         entryID: landedAssistantEntry.id, content: text, appState: appState
@@ -2979,7 +2955,7 @@ extension ChatView {
                     appState.noteLinkedSideChatTurnFinished()
                 }
             }
-            finishRunPresentation(failed: false)
+            finishRunPresentation(failed: false, handledAsReply: handledAsReply)
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 guard currentThreadID == thread.id else { return }
@@ -3136,7 +3112,7 @@ extension ChatView {
     /// 已给触感的路径传 failed=false 防双响；0.36.2
     /// 失败触感自 .warning 改判 .error，表 D 归位）
     func finishRunPresentation(
-        failed: Bool, cancelled: Bool = false
+        failed: Bool, cancelled: Bool = false, handledAsReply: Bool = false
     ) {
         if failed {
             Haptics.error()
@@ -3154,7 +3130,7 @@ extension ChatView {
             Task { await liveCenter.end() }
         } else {
             Task { await liveCenter.finish(failed: failed) }
-            if let runStartedAt,
+            if failed || !handledAsReply, let runStartedAt,
                Date().timeIntervalSince(runStartedAt) >= 60,
                UIApplication.shared.applicationState != .active
                 || !viewingThisRun {

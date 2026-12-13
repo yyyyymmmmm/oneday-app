@@ -1,7 +1,7 @@
 import OneDayCore
 import UIKit
 
-/// 通知授权门（权限段模板的引擎侧，连接页引导段用）：
+/// 通知设置的授权入口，发送提醒前只读取状态。
 /// UNUserNotificationCenter 没有同步读授权状态的 API
 /// （只有带回调的 getNotificationSettings，§113 已登
 /// 记），故状态一律经 NotificationEngine 的异步刷新

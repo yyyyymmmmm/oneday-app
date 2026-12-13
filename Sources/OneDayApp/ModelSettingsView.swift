@@ -6,7 +6,7 @@ import SwiftUI
 /// model choices stay in the hub and reference the same provider catalog.
 struct ModelSettingsView: View {
     @Environment(AppState.self) private var appState
-    static let defaultScopeText = L10n.string("新对话使用这里的默认模型。已有对话可单独选模型。")
+    static var defaultScopeText: String { L10n.string("新对话使用这里的默认模型。已有对话可单独选模型。") }
 
     var body: some View {
         let store = appState.sessionScope.modelSettingsStore

@@ -5,58 +5,7 @@ import os
 import Speech
 import UIKit
 
-/// 语音输入控制器（0.36.6，DESIGN-V4 §71；规格
-/// voice-input-spec-20261110.md）：端上路线唯一实现
-/// ——iOS 26 SpeechAnalyzer＋SpeechTranscriber（回退
-/// DictationTranscriber），录音只在本机处理、不出
-/// 手机；服务端无转写端点，此路不通也不许走。
-/// 纯逻辑（会话合并/电平/计时/相位守卫）在 OneDayCore
-/// 的 Dictation.swift，本类只做引擎与系统 API 接线。
-/// 交互定版：点按切换、落框可改；单次上限 5 分钟。
-/// （流式上屏与「不自动发送」两条已被 0.36.17 改判
-/// 撤销，见文件下方 0.36.17 注与 DESIGN-V4 §82。）
-/// 0.36.8 热修（DESIGN-V4 §73；诊断 voice-crash-
-/// diagnosis-20261110.md）：删语音识别授权门（官方口
-/// 径只需麦克风）、tap 格式有效性门＋installTap 传
-/// nil 格式＋管线惰性建转换器、音频会话对齐 WWDC 样
-/// 例、os.Logger 阶段面包屑、启动期引擎错误必达失败
-/// 态（根除假录音）。
-/// 0.36.11 热修三轮（DESIGN-V4 §76；.ips 实锤
-/// voice-crash-ips-20261110-2117.ips）：前两轮修的都
-/// 是 tap 的上游关口（授权门/格式门），真崩点在 tap
-/// 回调入口本身——installTap 闭包字面量生在
-/// @MainActor 上下文、继承主隔离，实时音频线程
-/// （RealtimeMessenger）第一帧 buffer 触发
-/// _swift_task_checkIsolatedSwift 断言
-/// （EXC_BREAKPOINT/SIGTRAP），与权限、格式全无关。
-/// 本轮：installTap 迁进 nonisolated 的
-/// DictationAudioPipe 由盒本人安装（闭包只捕获盒）；
-/// KVO 进度观察同形态收口（DictationProgress
-/// Observer）；requestMicrophonePermission 标
-/// nonisolated；喂入逻辑核下沉 Core 的
-/// DictationAudioFeedBox 并以任意队列调用单测钉死。
-/// 回调隔离铁律见 AGENTS.md（2026-11-10）。
-/// 0.36.17 听写改判（DESIGN-V4 §82；用户 2026-11-10
-/// 23:48 产品改判＋论坛核查 dictation-latency-forum-
-/// check-20261110.md）：不再追实时出字——引擎交付
-/// 段天生秒级节奏（外部多方实测），预热只治启动段。
-/// 录音条改 Muse 形态：录时零文字（结果照常进会
-/// 话攒稿、只是不呈现、不回写输入框）、停/发送两
-/// 钮、停后整段落字。诊断行撤下录音条，移回预备页
-/// 与失败行的阶段诊断行（沿现行载体）；
-/// reportingOptions 开 .fastResults 作内部杠杆
-/// （唯一未开的官方延迟开关），不作承诺。停后落
-/// 字计时记账已退役（复杂度清理，审计第 8 项）。
-/// 听写实现瘦身（DESIGN-V4 §299；横扫 A-07）：为已
-/// 撤销的「实时出字」目标而建的实现机器整组退役——
-/// 预热状态机＋round 令牌收成一个总闸 Bool＋单飞任
-/// 务（产物在否即就绪、取消即作废）；起步时序钟、诊
-/// 断四格、结果分型计数、末阶段/诊断串落盘与上屏诊
-/// 断行全删（其使命——定位实时出字与 tap 崩溃——均
-/// 已结案），阶段打点只留 os.Logger 系统日志。形态
-/// 与外部行为逐项不变：录音条四态、停录整段落字、
-/// 废弃不落字、权限同步门、tap/进度回调的 nonisolated
-/// 隔离形态全数保留。
+/// 管理听写授权、录音、识别和会话收尾。音频回调跨队列执行，更新界面前必须核对当前会话，停止录音时释放音频输入。
 @MainActor
 @Observable
 final class DictationController {

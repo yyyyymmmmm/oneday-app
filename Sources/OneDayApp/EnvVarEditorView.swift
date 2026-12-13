@@ -36,7 +36,7 @@ struct EnvVarEditorView: View {
                             .autocorrectionDisabled()
                             .settingsFieldLabel("键")
                     }
-                    FieldRow(label: "值") {
+                    FieldRow(label: L10n.string("值")) {
                         SecureField("输入新值", text: $value)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -56,14 +56,14 @@ struct EnvVarEditorView: View {
             .listSectionSpacing(OneDayMetrics.settingsSectionSpacing)
             .scrollContentBackground(.hidden)
             .background(DesignTokens.pageBackground)
-            .navigationTitle(existingKey == nil ? "新增环境变量" : "修改值")
+            .navigationTitle(L10n.string(existingKey == nil ? "新增环境变量" : "修改值"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "保存中…" : "保存") {
+                    Button(L10n.string(isSaving ? "保存中…" : "保存")) {
                         Task { await save() }
                     }
                     .disabled(
@@ -90,7 +90,7 @@ struct EnvVarEditorView: View {
             onSaved()
             dismiss()
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "保存失败，请稍后再试。"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("保存失败，请稍后再试。")
         }
     }
 }

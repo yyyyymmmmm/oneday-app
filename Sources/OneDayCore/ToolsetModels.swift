@@ -1,270 +1,137 @@
 import Foundation
 
-/// 工具集治理模型（Hermes 台账 34，部署包 1.4.0；DESIGN §358）：
-/// 手机会话（api_server 平台）的工具集真值面——读面
-/// GET /v1/toolsets（8642 Bearer）逐行 enabled/configured，
-/// 启停走 34-S 新端点 PUT /v1/toolsets/{name}（写
-/// platform_toolsets.api_server，对新构建的 run 立即生效、
-/// 存量 run 不受影响，34-S 真行为验收实证）；细调走 9119
-/// 会话面（provider/model/终端后端，写全局 config、全平台
-/// 生效）。字段口径以 blueprint-phase1-recon §2.1 与
-/// hermes-batch34s-execution 实测为准，逐条钉死：
-/// - 9119 既有启停写口只写 cli 平台、对手机会话不生效，
-///   本面结构上不接（接了即僵尸开关）；
-/// - config-only 集（生产实测 stt）：8642 读面 enabled 按
-///   平台集成员计、恒报 false，其真值在 config 的
-///   stt.enabled——呈现与回读判定都以 config 为准（见
-///   ToolsetStateResolution），不许显与真实相反的状态；
-/// - env 密钥只回 is_set 布尔、永不回值；录入一期不做
-///   （凭据纪律），本面只显状态。
+// MARK: - Dashboard 工具集
 
-// MARK: - 列表读面（GET /v1/toolsets）
-
-/// 一个工具集行：name 是服务端稳定键（兼 Identifiable.id
-/// 与启停/回读的比对键）；tools 是逐工具粒度清单（治理
-/// 转正的对账载体——验收按逐行＋逐 tools 对账，不按
-/// 「59 条」功能计数造行）
+/// GET /api/tools/toolsets 返回按当前档案配置的工具集。每一行标明适用平台，
+/// enabled 已由服务端按该平台或独立开关（如语音转写）计算。
 public struct ToolsetRow: Decodable, Equatable, Identifiable, Sendable {
     public let name: String
     public let label: String
     public let description: String
-    /// 平台集成员口径的启用态（config-only 集恒 false，
-    /// 真值看 ToolsetStateResolution 的合成结果）
+    public let platform: String?
+    public let platformLabel: String?
     public let enabled: Bool
-    /// 是否已配置（如所需密钥/后端就绪）
     public let configured: Bool
     public let tools: [String]
 
     public var id: String { name }
 
-    /// 呈现名：label 缺失时回落 name 本体，不编造
     public var displayLabel: String {
         label.isEmpty ? name : label
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, label, description, enabled, configured, tools
+        case name, label, description, platform, enabled, configured, tools
+        case platformLabel = "platform_label"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)
-        label = try container.decodeIfPresent(
-            String.self, forKey: .label
-        ) ?? ""
-        description = try container.decodeIfPresent(
-            String.self, forKey: .description
-        ) ?? ""
-        enabled = try container.decodeIfPresent(
-            Bool.self, forKey: .enabled
-        ) ?? false
-        configured = try container.decodeIfPresent(
-            Bool.self, forKey: .configured
-        ) ?? false
-        tools = try container.decodeIfPresent(
-            [String].self, forKey: .tools
-        ) ?? []
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .name, in: container, debugDescription: "Empty toolset name"
+            )
+        }
+        label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+        platform = try container.decodeIfPresent(String.self, forKey: .platform)
+        platformLabel = try container.decodeIfPresent(String.self, forKey: .platformLabel)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        configured = try container.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        tools = try container.decodeIfPresent([String].self, forKey: .tools) ?? []
     }
 
     public init(
         name: String, label: String = "", description: String = "",
-        enabled: Bool, configured: Bool = false, tools: [String] = []
+        enabled: Bool, configured: Bool = false, tools: [String] = [],
+        platform: String? = nil, platformLabel: String? = nil
     ) {
         self.name = name
         self.label = label
         self.description = description
+        self.platform = platform
+        self.platformLabel = platformLabel
         self.enabled = enabled
         self.configured = configured
         self.tools = tools
     }
 }
 
-/// GET /v1/toolsets 回包：{object: "list", platform:
-/// "api_server", data: [...]}；platform 是本面真值归属的
-/// 自报（非 api_server 时呈现层须警觉——本面只治手机面）
+/// Dashboard 直接返回数组。缺少清单或开关状态时解码失败，避免误报空清单或全部关闭。
 public struct ToolsetsListResponse: Decodable, Equatable, Sendable {
-    public let object: String?
-    public let platform: String?
     public let data: [ToolsetRow]
 
     public func row(named name: String) -> ToolsetRow? {
         data.first { $0.name == name }
     }
 
-    enum CodingKeys: String, CodingKey {
-        case object, platform, data
-    }
-
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        object = try container.decodeIfPresent(
-            String.self, forKey: .object
-        )
-        platform = try container.decodeIfPresent(
-            String.self, forKey: .platform
-        )
-        data = try container.decodeIfPresent(
-            [ToolsetRow].self, forKey: .data
-        ) ?? []
+        let rows = try [ToolsetRow](from: decoder)
+        guard Set(rows.map(\.name)).count == rows.count else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath, debugDescription: "Duplicate toolset name"
+            ))
+        }
+        data = rows
     }
 
-    public init(
-        object: String? = "list", platform: String? = "api_server",
-        data: [ToolsetRow]
-    ) {
-        self.object = object
-        self.platform = platform
+    public init(data: [ToolsetRow]) {
         self.data = data
     }
 }
 
-// MARK: - 状态合成（config-only 集真值）
+// MARK: - PUT /api/tools/toolsets/{name}
 
-/// 工具集有效状态合成（DESIGN §358）：8642 读面的
-/// enabled 是平台集成员口径——普通集即真值；config-only
-/// 集（config 里有自家节且节内带 enabled 键者，生产实测
-/// stt）不在平台集内、读面恒 false，真值以 config 节
-/// enabled 为准。合成规则：config 节带 enabled 键的行，
-/// 有效态＝config 值；其余行＝读面值。config 没读到
-/// （nil）时不合成、回落读面值，呈现层另行标注未确认。
-public enum ToolsetStateResolution {
-    /// 从全量 config 里抽「节内带 enabled 键」的集名→值
-    /// 映射（config-only 集的真值表）
-    public static func configBackedEnabled(
-        in config: [String: JSONValue]?
-    ) -> [String: Bool] {
-        guard let config else { return [:] }
-        var result: [String: Bool] = [:]
-        for (name, section) in config {
-            guard case .object(let fields) = section,
-                  let enabled = fields["enabled"]?.boolValue
-            else { continue }
-            result[name] = enabled
-        }
-        return result
-    }
-
-    /// 该行是否 config 承托（真值在 config 节、非平台集）
-    public static func isConfigBacked(
-        _ row: ToolsetRow, configEnabled: [String: Bool]
-    ) -> Bool {
-        configEnabled[row.name] != nil
-    }
-
-    /// 有效启用态：config 承托行以 config 为准，其余以
-    /// 读面为准
-    public static func effectiveEnabled(
-        _ row: ToolsetRow, configEnabled: [String: Bool]
-    ) -> Bool {
-        configEnabled[row.name] ?? row.enabled
-    }
-
-    /// 有效启用计数（目录副行「已启用 N/总行数」的 N）
-    public static func enabledCount(
-        in response: ToolsetsListResponse,
-        configEnabled: [String: Bool]
-    ) -> Int {
-        response.data.filter {
-            effectiveEnabled($0, configEnabled: configEnabled)
-        }.count
-    }
-}
-
-// MARK: - 启停（PUT /v1/toolsets/{name}，34-S）
-
-/// 启停请求体组装（34-S 契约：body {"enabled": bool}；
-/// 组装走 Core 纯函数、单测把守形态）
-public struct ToolsetToggleRequest: Encodable, Equatable, Sendable {
-    public let enabled: Bool
-
-    public static func set(_ enabled: Bool) -> ToolsetToggleRequest {
-        ToolsetToggleRequest(enabled: enabled)
-    }
-}
-
-/// PUT /v1/toolsets/{name} 200 回执：{ok, name, platform:
-/// "api_server", enabled}——回执只作留痕/测试钉，成败终局
-/// 以事后回读为准（见 ToolsetReadback）
+/// 服务端可能在启用时启动额外安装任务。最终启用状态仍以重新读取的工具集为准。
 public struct ToolsetToggleReceipt: Decodable, Equatable, Sendable {
     public let ok: Bool
     public let name: String
     public let platform: String?
     public let enabled: Bool
+    public let postSetupStarted: String?
 
     enum CodingKeys: String, CodingKey {
         case ok, name, platform, enabled
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        ok = try container.decodeIfPresent(
-            Bool.self, forKey: .ok
-        ) ?? false
-        name = try container.decodeIfPresent(
-            String.self, forKey: .name
-        ) ?? ""
-        platform = try container.decodeIfPresent(
-            String.self, forKey: .platform
-        )
-        enabled = try container.decodeIfPresent(
-            Bool.self, forKey: .enabled
-        ) ?? false
+        case postSetupStarted = "post_setup_started"
     }
 
     public init(
-        ok: Bool, name: String, platform: String? = "api_server",
-        enabled: Bool
+        ok: Bool, name: String, platform: String? = nil,
+        enabled: Bool, postSetupStarted: String? = nil
     ) {
         self.ok = ok
         self.name = name
         self.platform = platform
         self.enabled = enabled
+        self.postSetupStarted = postSetupStarted
     }
 }
 
-/// 工具集启停失败按服务器错误码分类。未知工具集 400
-/// unknown_toolset；enabled 非 bool 400 invalid_enabled
-/// （客户端组装恒 bool、发生即呈现层 bug，如实报）；无
-/// 鉴权 401。其余一律 .failed 如实上抛，不盲重试
+/// Dashboard 对未知工具集返回 400，客户端需重新读取列表核实。
 public enum ToolsetToggleDirective: Sendable, Equatable {
-    /// 2xx：服务端已写——进回读确认步
     case done
-    /// 400 unknown_toolset：这个集已不在服务端清单里
-    /// （多为服务端版本变化）——回读刷新对齐，不算失败
     case unknownToolset
-    /// 400 invalid_enabled：请求体形态错（客户端 bug）
     case invalidRequest
-    /// 服务端拒绝当前登录凭据（401/403）。
     case unauthorized
-    /// 其余（服务器错/未知码）：如实上抛
+    case forbidden
     case failed
 
-    public static func directive(
-        status: Int, serverCode: String?
-    ) -> ToolsetToggleDirective {
-        if (200...299).contains(status) {
-            return .done
-        }
+    public static func directive(status: Int) -> ToolsetToggleDirective {
         switch status {
-        case 400:
-            switch serverCode {
-            case "unknown_toolset": return .unknownToolset
-            case "invalid_enabled": return .invalidRequest
-            default: return .failed
-            }
-        case 401, 403:
-            return .unauthorized
-        default:
-            return .failed
+        case 200...299: return .done
+        case 400: return .unknownToolset
+        case 401: return .unauthorized
+        case 403: return .forbidden
+        case 422: return .invalidRequest
+        default: return .failed
         }
     }
 }
 
-// MARK: - 细调读面（9119 会话面）
+// MARK: - 工具集详情
 
-/// env 变量状态行：服务端只回 is_set 布尔、永不回值；
-/// default 是服务端给的缺省提示（形态不一，宽容收口为
-/// 字符串或 nil），本面只显状态不做录入
+/// 只解码环境变量名称、输入提示和是否已设置。
 public struct ToolsetEnvVar: Decodable, Equatable, Sendable {
     public let key: String
     public let prompt: String
@@ -364,9 +231,7 @@ public struct ToolsetProvider: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// GET /api/tools/toolsets/{name}/config 回包：provider
-/// 矩阵＋当前服务商。post_setup（安装长任务）二期后置，
-/// 本模型不承接
+/// 工具集的服务商列表与当前使用的服务商。
 public struct ToolsetConfigPanel: Decodable, Equatable, Sendable {
     public let name: String
     public let hasCategory: Bool
@@ -641,22 +506,12 @@ public struct TerminalBackends: Decodable, Equatable, Sendable {
 
 // MARK: - 写后回读判定
 
-/// 写后回读判定（DESIGN §358）：一切写口的成败不认回执
-/// 自报、只认事后重拉的真源——启停认合成有效态（普通集
-/// 看平台集成员、config-only 集看 config 节），细调三写
-/// 分别认面板 active_provider／目录 current／后端 active
+/// 更新后重新读取 Dashboard，按相同的工具集名称和状态确认。
 public enum ToolsetReadback {
     public static func isToggleConfirmed(
-        name: String, target: Bool,
-        in refreshed: ToolsetsListResponse,
-        configEnabled: [String: Bool]
+        name: String, target: Bool, in refreshed: ToolsetsListResponse
     ) -> Bool {
-        guard let row = refreshed.row(named: name) else {
-            return false
-        }
-        return ToolsetStateResolution.effectiveEnabled(
-            row, configEnabled: configEnabled
-        ) == target
+        refreshed.row(named: name)?.enabled == target
     }
 
     public static func isProviderConfirmed(

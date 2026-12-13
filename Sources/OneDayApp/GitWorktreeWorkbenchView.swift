@@ -33,7 +33,7 @@ struct GitWorktreeWorkbenchView: View {
                 tint: DesignTokens.accent,
                 title: "Git",
                 subtitle: "变更、提交和工作树。",
-                statusText: status.map { $0.branch.isEmpty ? "已加载" : $0.branch } ?? "待加载",
+                statusText: status.map { $0.branch.isEmpty ? L10n.string("已加载") : $0.branch } ?? L10n.string("待加载"),
                 statusTone: (status?.dirtyCount ?? 0) > 0 ? .warning : .healthy
             )
 
@@ -70,9 +70,9 @@ struct GitWorktreeWorkbenchView: View {
 
             Section {
                 Picker("视图", selection: $selectedTab) {
-                    Text("变更 (\(files.count))").tag(0)
-                    Text("分支 (\(branches.count))").tag(1)
-                    Text("Worktree (\(worktrees.count))").tag(2)
+                    Text(L10n.format("变更 (%lld)", Int64(files.count))).tag(0)
+                    Text(L10n.format("分支 (%lld)", Int64(branches.count))).tag(1)
+                    Text(L10n.format("Worktree (%lld)", Int64(worktrees.count))).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
@@ -142,13 +142,13 @@ struct GitWorktreeWorkbenchView: View {
         .sheet(isPresented: $showCommitSheet) {
             GitCommitSheet(repoPath: repoPath) {
                 await refreshAll()
-                feedbackText = "提交已完成"
+                feedbackText = L10n.string("提交已完成")
             }
         }
         .sheet(isPresented: $showAddWorktreeSheet) {
             GitAddWorktreeSheet(repoPath: repoPath) {
                 await refreshAll()
-                feedbackText = "已创建新 Worktree"
+                feedbackText = L10n.string("已创建新 Worktree")
             }
         }
     }
@@ -391,7 +391,7 @@ struct GitWorktreeWorkbenchView: View {
                 try await client.gitRevertFile(config: config, path: repoPath, file: file.path)
             }
             Haptics.success()
-            feedbackText = "已还原 \(file.path)"
+            feedbackText = L10n.format("已还原 %@", file.path)
             await refreshAll()
         } catch {
             errorText = error.localizedDescription
@@ -404,7 +404,7 @@ struct GitWorktreeWorkbenchView: View {
                 try await client.gitSwitchBranch(config: config, path: repoPath, branch: branch)
             }
             Haptics.success()
-            feedbackText = "已切换至分支 \(branch)"
+            feedbackText = L10n.format("已切换至分支 %@", branch)
             await refreshAll()
         } catch {
             errorText = error.localizedDescription
@@ -417,7 +417,7 @@ struct GitWorktreeWorkbenchView: View {
                 try await client.gitPush(config: config, path: repoPath)
             }
             Haptics.success()
-            feedbackText = "已推送至远端仓库"
+            feedbackText = L10n.string("已推送至远端仓库")
             await refreshAll()
         } catch {
             errorText = error.localizedDescription
@@ -432,7 +432,7 @@ struct GitWorktreeWorkbenchView: View {
                 )
             }
             Haptics.success()
-            feedbackText = "已移除 Worktree"
+            feedbackText = L10n.string("已移除 Worktree")
             await refreshAll()
         } catch {
             errorText = error.localizedDescription
@@ -448,7 +448,7 @@ private struct GitDiffSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView([.vertical, .horizontal]) {
-                Text(diffText.isEmpty ? "（无文本 Diff 内容）" : diffText)
+                Text(diffText.isEmpty ? L10n.string("（无文本 Diff 内容）") : diffText)
                     .font(DesignTokens.codeCaption)
                     .foregroundStyle(DesignTokens.primaryText)
                     .textSelection(.enabled)

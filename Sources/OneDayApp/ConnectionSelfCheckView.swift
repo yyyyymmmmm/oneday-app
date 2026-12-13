@@ -44,11 +44,11 @@ struct ConnectionSelfCheckView: View {
             SettingsHeroCard(
                 symbol: "antenna.radiowaves.left.and.right",
                 tint: DesignTokens.success,
-                title: "连接自检",
+                title: L10n.string("连接自检"),
                 subtitle: store.report.map {
-                    "上次自检 \($0.checkedAt.formatted(date: .abbreviated, time: .shortened))"
-                } ?? "客户端秒级只读探活：逐项验证网络连通、网关服务与接口能力。",
-                statusText: store.isRunning ? "自检中…" : (store.report?.overallWord ?? "待检测"),
+                    L10n.format("上次自检 %@", DisplayDate.dateTime($0.checkedAt))
+                } ?? L10n.string("此检查会验证网络连接、网关状态与服务能力。"),
+                statusText: L10n.string(store.isRunning ? "自检中…" : (store.report?.overallWord ?? "待检测")),
                 statusTone: store.isRunning ? .neutral : ((store.report?.warnCount ?? 0) > 0 ? .warning : (store.report != nil ? .healthy : .neutral))
             )
 
@@ -143,7 +143,7 @@ struct ConnectionSelfCheckView: View {
                 .padding(.top, 6)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                Text(status.phaseWord)
+                Text(L10n.string(status.phaseWord))
                     .font(.rowTitleL)
                     .foregroundStyle(DesignTokens.primaryText)
                 if let detail = status.detailText {
@@ -190,7 +190,7 @@ struct ConnectionSelfCheckView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(row.title)
+                    Text(L10n.string(row.title))
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.primaryText)
                     Spacer(minLength: OneDayMetrics.spacingS)
@@ -213,15 +213,16 @@ struct ConnectionSelfCheckView: View {
     }
 
     private func detailText(for row: SelfCheckRow) -> String {
-        guard let reason = row.reason else { return row.status.word }
-        return "\(row.status.word) · \(reason)"
+        let status = L10n.string(row.status.word)
+        guard let reason = row.reason else { return status }
+        return "\(status) · \(L10n.string(reason))"
     }
 
     private func accessibilityText(for row: SelfCheckRow) -> String {
-        var parts = [row.title, row.status.word]
+        var parts = [L10n.string(row.title), L10n.string(row.status.word)]
         if let value = row.value { parts.append(value) }
-        if let reason = row.reason { parts.append(reason) }
-        return parts.joined(separator: "，")
+        if let reason = row.reason { parts.append(L10n.string(reason)) }
+        return parts.formatted(.list(type: .and).locale(AppLocale.uiLocale))
     }
 
     private func dotColor(for status: SelfCheckRowStatus) -> Color {

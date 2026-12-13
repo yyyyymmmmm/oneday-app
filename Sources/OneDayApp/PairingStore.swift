@@ -112,10 +112,10 @@ final class PairingStore {
             handleLoadError(error, hadList: hadList)
         } catch {
             if hadList {
-                note = "刷新没成功，下面还是上次读到的清单。"
+                note = L10n.string("刷新没成功，下面还是上次读到的清单。")
                 noteIsProblem = true
             } else {
-                state = .failed("配对清单没读出来，请稍后再试。")
+                state = .failed(L10n.string("配对清单没读出来，请稍后再试。"))
             }
         }
     }
@@ -126,7 +126,7 @@ final class PairingStore {
             return
         }
         if hadList {
-            note = "刷新没成功：\(error.userMessage)"
+            note = L10n.format("刷新没成功：%@", error.userMessage)
             noteIsProblem = true
         } else {
             state = .failed(error.userMessage)
@@ -155,7 +155,7 @@ final class PairingStore {
             )
             return
         } catch {
-            note = "批准没成功，请稍后再试。"
+            note = L10n.string("批准没成功，请稍后再试。")
             noteIsProblem = true
             return
         }
@@ -167,7 +167,7 @@ final class PairingStore {
             ) {
                 note = nil
             } else {
-                note = "批准请求已受理，但最新清单里还没生效——下拉刷新再确认。"
+                note = L10n.string("批准请求已受理，但最新清单里还没生效——下拉刷新再确认。")
                 noteIsProblem = true
             }
         }
@@ -191,7 +191,7 @@ final class PairingStore {
             )
             return
         } catch {
-            note = "撤销没成功，请稍后再试。"
+            note = L10n.string("撤销没成功，请稍后再试。")
             noteIsProblem = true
             return
         }
@@ -203,7 +203,7 @@ final class PairingStore {
             ) {
                 note = nil
             } else {
-                note = "撤销请求已受理，但最新清单里这条还在——下拉刷新再确认。"
+                note = L10n.string("撤销请求已受理，但最新清单里这条还在——下拉刷新再确认。")
                 noteIsProblem = true
             }
         }
@@ -230,7 +230,7 @@ final class PairingStore {
             )
             return
         } catch {
-            note = "清空没成功，请稍后再试。"
+            note = L10n.string("清空没成功，请稍后再试。")
             noteIsProblem = true
             return
         }
@@ -238,11 +238,11 @@ final class PairingStore {
         if case .ready(let refreshed) = state {
             if PairingReadback.isClearConfirmed(in: refreshed) {
                 note = receipt.cleared > 0
-                    ? "已清空 \(receipt.cleared) 条待批申请。"
-                    : "待批申请已清空。"
+                    ? L10n.format("已清空 %lld 条待批申请。", Int64(receipt.cleared))
+                    : L10n.string("待批申请已清空。")
                 noteIsProblem = false
             } else {
-                note = "清空请求已受理，但最新清单里还有待批申请——下拉刷新再确认。"
+                note = L10n.string("清空请求已受理，但最新清单里还有待批申请——下拉刷新再确认。")
                 noteIsProblem = true
             }
         }
@@ -257,16 +257,16 @@ final class PairingStore {
         switch Self.directive(for: error) {
         case .gone:
             // 已过期/已被处理/已不在名单：良性，刷新对齐
-            note = "这条已经不在了（可能已过期或刚被处理），清单已刷新。"
+            note = L10n.string("这条已经不在了（可能已过期或刚被处理），清单已刷新。")
             noteIsProblem = false
             await load(operations: operations, serverBase: serverBase)
         case .platformLocked:
-            note = "这个平台尝试次数过多，已被暂时锁定，过一会儿再试。"
+            note = L10n.string("这个平台尝试次数过多，已被暂时锁定，过一会儿再试。")
             noteIsProblem = true
         case .sessionExpired:
             state = .notLoggedIn
         case .done, .failed:
-            note = "操作没成功：\(error.userMessage)"
+            note = L10n.format("操作没成功：%@", error.userMessage)
             noteIsProblem = true
         }
     }

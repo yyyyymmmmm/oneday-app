@@ -92,6 +92,22 @@ final class FeedIdeasProbeUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testEnglishContentTabsShowEnglishPageTitles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "en", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+
+        for (index, title) in [(1, "Feed"), (2, "Ideas"), (3, "Goals")] {
+            tapTab(app, index: index, label: title)
+            XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 12))
+            if index == 1 {
+                XCTAssertTrue(app.buttons["Followed topics"].firstMatch.exists)
+            }
+        }
+    }
+
     func testQuickTaskAtAccessibilitySize() {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans",
@@ -147,6 +163,54 @@ final class FeedIdeasProbeUITests: XCTestCase {
 }
 
 extension FeedIdeasProbeUITests {
+    @MainActor
+    func testFeedAboutKeepsArticleAndActionRowInPlace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-odDemoMode", "-odFeedNavigationFixture", "-appLanguage", "zh-Hans"
+        ]
+        app.launch()
+        tapTab(app, index: 1, label: "动态")
+
+        let firstID = "demo-navigation"
+        let first = app.descendants(matching: .any)["feed.post." + firstID].firstMatch
+        let firstToggle = app.buttons["feed.about.toggle." + firstID]
+        let firstDetails = app.staticTexts["feed.about.details." + firstID]
+        XCTAssertTrue(firstToggle.waitForExistence(timeout: 12))
+        XCTAssertTrue(first.isHittable)
+        let firstBodyFrame = first.frame
+        let firstToggleFrame = firstToggle.frame
+
+        firstToggle.tap()
+        XCTAssertTrue(firstDetails.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(firstDetails.frame.midY, firstToggle.frame.midY)
+        XCTAssertEqual(first.frame.minY, firstBodyFrame.minY, accuracy: 1)
+        XCTAssertEqual(first.frame.height, firstBodyFrame.height, accuracy: 1)
+        XCTAssertEqual(firstToggle.frame.midY, firstToggleFrame.midY, accuracy: 1)
+
+        let secondID = "demo-about-second"
+        let second = app.descendants(matching: .any)["feed.post." + secondID].firstMatch
+        let secondToggle = app.buttons["feed.about.toggle." + secondID]
+        let secondDetails = app.staticTexts["feed.about.details." + secondID]
+        for _ in 0..<3 where !secondToggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(secondToggle.isHittable)
+        let secondBodyFrame = second.frame
+        let secondToggleY = secondToggle.frame.midY
+
+        secondToggle.tap()
+        XCTAssertTrue(secondDetails.waitForExistence(timeout: 5))
+        XCTAssertEqual(firstToggle.label, "收起关于")
+        XCTAssertEqual(second.frame.minY, secondBodyFrame.minY, accuracy: 1)
+        XCTAssertEqual(second.frame.height, secondBodyFrame.height, accuracy: 1)
+        XCTAssertEqual(secondToggle.frame.midY, secondToggleY, accuracy: 1)
+
+        secondToggle.tap()
+        XCTAssertTrue(secondDetails.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(second.frame.minY, secondBodyFrame.minY, accuracy: 1)
+        XCTAssertEqual(secondToggle.frame.midY, secondToggleY, accuracy: 1)
+    }
+
     func testFeedArticleReturnsWithEdgeSwipe() {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoMode", "-odFeedNavigationFixture", "-appLanguage", "zh-Hans"]

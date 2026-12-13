@@ -232,11 +232,45 @@ public enum ChatThemes {
 }
 
 extension ChatTheme {
+    /// Shared by the app icon exporter and Tiantian’s feathers. Keep the
+    /// two warm palettes in bronze and plum without changing UI action colors.
+    public var brandInks: (base: UInt32, light: UInt32) {
+        switch id {
+        case "terracotta": (0x805638, 0xDEB58E)
+        case "burgundy": (0x5D396C, 0xCBA4DD)
+        default: (accentLight, accentDark)
+        }
+    }
+
     public func actionFill(dark: Bool) -> UInt32 { dark ? accentDark : accentLight }
 
     public func linkColor(dark: Bool) -> UInt32 {
         if id == ChatThemes.defaultID { return dark ? 0x85B0FF : 0x0052D9 }
         return actionFill(dark: dark)
+    }
+
+    /// Resolve the theme's link hue against the surface under the text.
+    public func linkColor(on background: UInt32, dark: Bool, increasedContrast: Bool = false) -> UInt32 {
+        let preferred = linkColor(dark: dark)
+        let minimum = increasedContrast ? 7.0 : WCAGContrast.minimumBodyTextRatio
+        if WCAGContrast.ratio(hexForeground: preferred, hexBackground: background) >= minimum {
+            return preferred
+        }
+
+        let ink = WCAGContrast.automaticText(on: background)
+        for step in UInt32(1)..<16 {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let source = (preferred >> shift) & 255
+                let target = (ink >> shift) & 255
+                return ((source * (16 - step) + target * step) / 16) << shift
+            }
+
+            let adjusted = channel(16) | channel(8) | channel(0)
+            if WCAGContrast.ratio(hexForeground: adjusted, hexBackground: background) >= minimum {
+                return adjusted
+            }
+        }
+        return ink
     }
 
     /// 用户泡底解析（明暗的唯一出口）：浅档＝同款 bubbleLight；暗档＝同款 bubbleDark

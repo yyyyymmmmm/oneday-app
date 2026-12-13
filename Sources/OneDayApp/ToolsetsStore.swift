@@ -1,19 +1,7 @@
 import Foundation
 import OneDayCore
 
-/// 工具集治理数据层（DESIGN §358；台账 34）：手机会话
-/// （api_server 平台）工具集的真值镜像＋全部写口的编排。
-/// 纪律（与 §355 命令授权区同构）：
-/// - 读面真源是 GET /v1/toolsets（8642），不是 9119 的
-///   配置面视图（那是 cli 口径）；config-only 集（stt）
-///   的真值在 config 节，经 rawConfig 合成（见
-///   ToolsetStateResolution）；
-/// - 一切写口（启停/provider/model/终端后端）成功只算
-///   受理——随即回读真源、ToolsetReadback 判定确认才
-///   算生效；未确认如实留人话、界面保持服务端原样，
-///   不本地假变；
-/// - 未连接/无凭据不是失败、更不是空清单，如实说未就绪。
-
+/// Dashboard 负责按平台和独立配置计算开关状态，修改后重新读取清单确认。
 @MainActor
 @Observable
 final class ToolsetsStore {
@@ -29,11 +17,8 @@ final class ToolsetsStore {
     private(set) var state: State = .idle
     /// 最近一次服务端清单（真源镜像，只被回读结果覆写）
     private(set) var list: ToolsetsListResponse?
-    /// config 承托集的真值表（stt 等 config-only 集）
-    private(set) var configEnabled: [String: Bool] = [:]
-    /// config 没读到：config 承托集的状态未能确认，页面
-    /// 须明示（不许拿读面假值冒充真值）
-    private(set) var configUnread = false
+    @ObservationIgnored private var listRequest = UUID()
+    @ObservationIgnored private var owner: UUID?
     /// 终端后端（列表页尾独立段；与清单分开成败——后端
     /// 读不到不拖垮工具集清单）
     private(set) var backends: TerminalBackends?
@@ -66,77 +51,62 @@ final class ToolsetsStore {
 
     // MARK: - 读
 
-/// §416 新鲜度普查豁免：清单与 config 真值同拉的编辑面，现值口径（判定表见 DESIGN §416）
-    /// 拉清单＋config 真值＋终端后端。未连接/无凭据 →
-    /// .unavailable（不冒充空清单）；清单失败 → .failed
-    /// 如实呈现；config/后端是附带真源，各自失败只降级
-    /// 对应呈现、不拖垮清单。已有清单时刷新不闪空
     func load(appState: AppState) async {
+        let generation = appState.accountGeneration
+        if owner != generation || appState.config == nil {
+            owner = generation
+            list = nil
+            backends = nil
+            backendsUnread = false
+            refreshError = nil
+            note = nil
+            detailName = nil
+            detail = Detail()
+        }
         guard appState.config != nil else {
-            state = .unavailable(
-                "还没连上服务器，连上后这里会显示手机会话能用的工具集。"
-            )
+            listRequest = UUID()
+            state = .unavailable("连接服务器后即可查看工具集。")
             return
         }
-        if case .ready = state {
-            // 刷新中保留现清单
-        } else {
-            state = .loading
-        }
+        if list == nil { state = .loading }
         do {
-            // /v1/toolsets 是网关 Bearer——走 performGateway 自动换票
-            let response = try await appState.performGateway { client, config, apiKey in
-                try await client.toolsets(config: config, apiKey: apiKey)
-            }
-            guard !Task.isCancelled else { return }
-            list = response
-            state = .ready
-            refreshError = nil
+            guard try await refreshList(appState: appState) != nil else { return }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard generation == appState.accountGeneration, !Task.isCancelled else { return }
             let failure = error as? HermesError
-            let message = failure?.userMessage ?? "工具集清单没读出来，请稍后再试。"
-            if case .ready = state, failure?.isTransient ?? true {
+            let message = failure?.userMessage ?? "暂时无法读取工具集，请稍后再试。"
+            if list != nil, failure?.isTransient ?? true {
                 refreshError = message
             } else {
+                list = nil
                 refreshError = nil
                 state = .failed(message)
             }
             return
         }
-        await reloadConfigTruth(appState: appState)
+        guard generation == appState.accountGeneration else { return }
         await reloadBackends(appState: appState)
     }
 
-    /// 只重拉清单＋config 真值（写后回读用）：失败不改
-    /// state（页面保持 ready＋旧镜像，由调用方留人话）
-    private func reloadTruth(appState: AppState) async -> Bool {
-        guard appState.config != nil else { return false }
+    /// 刷新、重试和开关回读共用同一条请求路径，旧响应不能覆盖较新的清单。
+    private func refreshList(appState: AppState) async throws -> ToolsetsListResponse? {
+        let id = UUID()
+        listRequest = id
+        let generation = appState.accountGeneration
+        let response: ToolsetsListResponse
         do {
-            list = try await appState.performGateway { client, config, apiKey in
-                try await client.toolsets(config: config, apiKey: apiKey)
+            response = try await appState.performAdmin { client, config in
+                try await client.toolsets(config: config)
             }
         } catch {
-            return false
+            guard listRequest == id, generation == appState.accountGeneration else { return nil }
+            throw error
         }
-        await reloadConfigTruth(appState: appState)
-        return true
-    }
-
-    /// config 真值附带拉取：失败置 configUnread（呈现层
-    /// 明示个别集状态未确认），不抛错
-    private func reloadConfigTruth(appState: AppState) async {
-        guard appState.config != nil else { return }
-        do {
-            let raw = try await appState.performAdmin { client, config in
-                try await client.rawConfig(config: config)
-            }
-            configEnabled = ToolsetStateResolution
-                .configBackedEnabled(in: raw)
-            configUnread = false
-        } catch {
-            configUnread = true
-        }
+        guard listRequest == id, generation == appState.accountGeneration, !Task.isCancelled else { return nil }
+        list = response
+        state = .ready
+        refreshError = nil
+        return response
     }
 
     private func reloadBackends(appState: AppState) async {
@@ -153,13 +123,12 @@ final class ToolsetsStore {
 
     // MARK: - 启停
 
-    /// 翻一个集的开关：PUT 成功只是受理——随即回读清单
-    /// ＋config 真值，合成有效态与目标一致才算生效；未
-    /// 确认/失败都如实留人话，清单保持服务端原样
     func toggle(
         _ row: ToolsetRow, to target: Bool, appState: AppState
     ) async {
-        guard !togglingNames.contains(row.name) else { return }
+        let generation = appState.accountGeneration
+        guard !togglingNames.contains(row.name), owner == generation,
+              list?.row(named: row.name) == row else { return }
         guard appState.config != nil else {
             note = "还没连上服务器，暂时改不了。"
             noteIsProblem = true
@@ -168,72 +137,61 @@ final class ToolsetsStore {
         togglingNames.insert(row.name)
         defer { togglingNames.remove(row.name) }
         note = nil
+        noteIsProblem = false
+        let receipt: ToolsetToggleReceipt
         do {
-            _ = try await appState.performGateway { client, config, apiKey in
+            receipt = try await appState.performAdmin { client, config in
                 try await client.setToolsetEnabled(
-                    config: config, apiKey: apiKey,
-                    name: row.name, enabled: target
+                    config: config, name: row.name, enabled: target
                 )
             }
-        } catch let error as HermesError {
-            await handleToggleError(error, appState: appState)
-            return
         } catch {
-            note = "开关没改成功，请稍后再试。"
+            guard generation == appState.accountGeneration, !Task.isCancelled else { return }
+            let directive: ToolsetToggleDirective
+            switch error as? HermesError {
+            case .serverError(_, let status, _), .unexpectedStatus(_, let status):
+                directive = .directive(status: status)
+            case .sessionExpired, .loginRejected:
+                directive = .unauthorized
+            default:
+                directive = .failed
+            }
+            noteIsProblem = true
+            switch directive {
+            case .unknownToolset:
+                let refreshed = try? await refreshList(appState: appState)
+                guard generation == appState.accountGeneration else { return }
+                if let refreshed, refreshed.row(named: row.name) == nil {
+                    note = "服务器已移除这个工具集，清单已更新。"
+                    noteIsProblem = false
+                } else {
+                    note = "服务器未接受这次修改，请刷新后再试。"
+                }
+            case .unauthorized:
+                note = "登录已失效，请重新登录后再试。"
+            case .forbidden:
+                note = "当前账号无权修改工具集。"
+            case .invalidRequest:
+                note = "服务器不支持这次修改，请检查服务器版本。"
+            case .done, .failed:
+                note = (error as? HermesError)?.userMessage ?? "修改失败，请稍后再试。"
+            }
+            return
+        }
+        guard generation == appState.accountGeneration, !Task.isCancelled else { return }
+        let refreshed = try? await refreshList(appState: appState)
+        guard generation == appState.accountGeneration, !Task.isCancelled else { return }
+        guard let refreshed else {
+            note = "已发送修改请求，暂时无法确认结果，请下拉刷新。"
             noteIsProblem = true
             return
         }
-        // 回读确认：重拉真源，合成有效态对上才算数
-        guard await reloadTruth(appState: appState),
-              let refreshed = list else {
-            note = "开关请求已发，但最新状态没读回来，下拉刷新再确认。"
+        guard receipt.ok, receipt.name == row.name, receipt.enabled == target,
+              receipt.platform == nil || row.platform == nil || receipt.platform == row.platform,
+              ToolsetReadback.isToggleConfirmed(name: row.name, target: target, in: refreshed) else {
+            note = "服务器未确认这次修改，已显示最新状态。"
             noteIsProblem = true
             return
-        }
-        if ToolsetReadback.isToggleConfirmed(
-            name: row.name, target: target,
-            in: refreshed, configEnabled: configEnabled
-        ) {
-            note = nil
-        } else {
-            note = "开关请求已受理，但回读状态还没变，可能还没生效——下拉刷新再确认。"
-            noteIsProblem = true
-        }
-    }
-
-    private func handleToggleError(
-        _ error: HermesError, appState: AppState
-    ) async {
-        let directive: ToolsetToggleDirective
-        switch error {
-        case .serverError(_, let status, let code):
-            directive = ToolsetToggleDirective.directive(
-                status: status, serverCode: code
-            )
-        case .unexpectedStatus(_, let status):
-            directive = ToolsetToggleDirective.directive(
-                status: status, serverCode: nil
-            )
-        case .apiKeyRejected:
-            directive = .unauthorized
-        default:
-            directive = .failed
-        }
-        switch directive {
-        case .unknownToolset:
-            // 集已不在服务端清单里：良性，刷新对齐
-            note = "这个工具集已经不在服务端的清单里了，下面已是最新清单。"
-            noteIsProblem = false
-            _ = await reloadTruth(appState: appState)
-        case .unauthorized:
-            note = "登录已失效，开关没改成。请到服务器页用密码重新登录。"
-            noteIsProblem = true
-        case .invalidRequest:
-            note = "开关请求没被服务端接受（请求形态不对），开关状态没变。"
-            noteIsProblem = true
-        case .done, .failed:
-            note = "开关没改成功：\(error.userMessage)"
-            noteIsProblem = true
         }
     }
 

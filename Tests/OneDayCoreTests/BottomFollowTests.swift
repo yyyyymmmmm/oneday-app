@@ -1,9 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 底部跟随（0.4.2，DESIGN-V4 §27）：迟滞判定与流
-/// 式节流闸的构造断言——划到底抖动的修复钉在此处：
-/// 阈值附近不许翻转、流式不许逐 token 放行滚动
+/// 覆盖贴底状态的滞后区间和内容更新时的跟随行为。
 final class BottomFollowTests: XCTestCase {
 
     // MARK: - 迟滞判定

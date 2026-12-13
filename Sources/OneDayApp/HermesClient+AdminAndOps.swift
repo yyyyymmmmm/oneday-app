@@ -1193,19 +1193,6 @@ extension HermesClient {
         ))?.detail
     }
 
-    /// 网关面失败体 {"error": {"code": …}} 的码提取：
-    /// 只作失败分型输入，取不到返回 nil（与 error-
-    /// Detail 同口径）
-    static func gatewayErrorCode(from data: Data) -> String? {
-        struct Body: Decodable {
-            struct Inner: Decodable { let code: String? }
-            let error: Inner?
-        }
-        return (try? JSONDecoder().decode(
-            Body.self, from: data
-        ))?.error?.code
-    }
-
     // MARK: - APNs 设备
 
     func registerPushToken(
@@ -1334,62 +1321,24 @@ extension HermesClient {
         }
     }
 
-    // MARK: - 工具集治理（台账 34，DESIGN §358）
+    // MARK: - Dashboard 工具集
 
-    func toolsets(
-        config: ServerConfig, apiKey: String
-    ) async throws -> ToolsetsListResponse {
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse {
         try await getJSON(
-            config: config, path: "/v1/toolsets",
-            endpoint: L10n.string("工具集接口"), bearer: apiKey
+            config: config, path: "/api/tools/toolsets",
+            endpoint: L10n.string("工具集接口")
         )
     }
 
     func setToolsetEnabled(
-        config: ServerConfig, apiKey: String,
-        name: String, enabled: Bool
+        config: ServerConfig, name: String, enabled: Bool
     ) async throws -> ToolsetToggleReceipt {
-        var request = URLRequest(
-            url: config.endpoint("/v1/toolsets/\(name)")
+        try await sendJSONDecoding(
+            config: config,
+            path: "/api/tools/toolsets/\(nativeEncodedSegment(name))",
+            method: "PUT", endpoint: L10n.string("工具集开关"),
+            body: ["enabled": .bool(enabled)]
         )
-        request.httpMethod = "PUT"
-        request.setValue(
-            "Bearer \(apiKey)", forHTTPHeaderField: "Authorization"
-        )
-        request.setValue(
-            "application/json", forHTTPHeaderField: "Content-Type"
-        )
-        // 请求体组装走 Core 纯函数（单测把守形态）
-        request.httpBody = try encoder.encode(
-            ToolsetToggleRequest.set(enabled)
-        )
-        let (data, http) = try await dataRequest(request)
-        guard (200...299).contains(http.statusCode) else {
-            if http.statusCode == 401 || http.statusCode == 403 {
-                throw HermesError.apiKeyRejected
-            }
-            // 400 unknown_toolset / invalid_enabled 连码
-            // 上行：呈现层据码分型（ToolsetToggleDirective）
-            if let code = Self.gatewayErrorCode(from: data) {
-                throw HermesError.serverError(
-                    endpoint: L10n.string("工具集开关"),
-                    status: http.statusCode, code: code
-                )
-            }
-            throw HermesError.unexpectedStatus(
-                endpoint: L10n.string("工具集开关"),
-                status: http.statusCode
-            )
-        }
-        do {
-            return try decoder.decode(
-                ToolsetToggleReceipt.self, from: data
-            )
-        } catch {
-            throw HermesError.decodingFailed(
-                endpoint: L10n.string("工具集开关")
-            )
-        }
     }
 
     func toolsetConfig(
@@ -1397,7 +1346,7 @@ extension HermesClient {
     ) async throws -> ToolsetConfigPanel {
         try await getJSON(
             config: config,
-            path: "/api/tools/toolsets/\(name)/config",
+            path: "/api/tools/toolsets/\(nativeEncodedSegment(name))/config",
             endpoint: L10n.string("工具集配置")
         )
     }
@@ -1407,7 +1356,7 @@ extension HermesClient {
     ) async throws {
         try await sendJSON(
             config: config,
-            path: "/api/tools/toolsets/\(name)/provider",
+            path: "/api/tools/toolsets/\(nativeEncodedSegment(name))/provider",
             method: "PUT",
             endpoint: L10n.string("工具集服务商"),
             body: ["provider": .string(provider)]
@@ -1419,7 +1368,7 @@ extension HermesClient {
     ) async throws -> ToolsetModelCatalog {
         try await getJSON(
             config: config,
-            path: "/api/tools/toolsets/\(name)/models",
+            path: "/api/tools/toolsets/\(nativeEncodedSegment(name))/models",
             endpoint: L10n.string("工具集模型")
         )
     }
@@ -1429,7 +1378,7 @@ extension HermesClient {
     ) async throws {
         try await sendJSON(
             config: config,
-            path: "/api/tools/toolsets/\(name)/model",
+            path: "/api/tools/toolsets/\(nativeEncodedSegment(name))/model",
             method: "PUT",
             endpoint: L10n.string("工具集模型"),
             body: ["model": .string(model)]

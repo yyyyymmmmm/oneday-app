@@ -34,7 +34,7 @@ struct EnvVarDetailView: View {
                 }
                 valueRow
             } header: {
-                SettingsSectionHeader("变量")
+                SettingsSectionHeader(L10n.string("变量"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -53,7 +53,7 @@ struct EnvVarDetailView: View {
 
                 }
             } header: {
-                SettingsSectionHeader("操作")
+                SettingsSectionHeader(L10n.string("操作"))
             }
             .listRowBackground(DesignTokens.rowBackground)
             .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -84,9 +84,9 @@ struct EnvVarDetailView: View {
         }
         .confirmAlert(
             isPresented: $showDeleteConfirm,
-            title: "删除这个环境变量？",
-            message: "依赖它的功能会立即失效；变量目录条目仍在，可随时重新设置。",
-            actionTitle: "删除"
+            title: L10n.string("删除这个环境变量？"),
+            message: L10n.string("依赖它的功能会立即失效；变量目录条目仍在，可随时重新设置。"),
+            actionTitle: L10n.string("删除")
         ) {
             Task { await deleteVar() }
         }
@@ -105,7 +105,7 @@ struct EnvVarDetailView: View {
                     .textSelection(.enabled)
                     .lineLimit(2)
             } else {
-                Text(entry.isSet ? (entry.redactedValue ?? "已设置") : "未设置")
+                Text(entry.isSet ? (entry.redactedValue ?? L10n.string("已设置")) : L10n.string("未设置"))
                     .font(DesignTokens.codeCaption)
                     .foregroundStyle(DesignTokens.secondaryText)
             }
@@ -121,7 +121,7 @@ struct EnvVarDetailView: View {
     /// settingsRowHeight
     private func listKeyValueRow(_ label: String, value: String) -> some View {
         HStack(spacing: OneDayMetrics.spacingSM) {
-            Text(label)
+            Text(L10n.string(label))
                 .font(.body)
                 .foregroundStyle(DesignTokens.primaryText)
                 .lineLimit(1)
@@ -147,7 +147,7 @@ struct EnvVarDetailView: View {
                     .foregroundStyle(DesignTokens.secondaryText)
                     .frame(width: OneDayMetrics.iconSlot, alignment: .leading)
                     .accessibilityHidden(true)
-                Text(title)
+                Text(L10n.string(title))
                     .font(.rowTitleL)
                     .foregroundStyle(DesignTokens.primaryText)
                 Spacer()
@@ -166,7 +166,7 @@ struct EnvVarDetailView: View {
                 try await client.revealEnvVar(config: config, key: entry.key)
             }
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "明文拉取失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("明文拉取失败。")
         }
     }
 
@@ -178,7 +178,7 @@ struct EnvVarDetailView: View {
             onChange()
             dismiss()
         } catch {
-            notice = (error as? HermesError)?.userMessage ?? "删除失败，请稍后再试。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("删除失败，请稍后再试。")
         }
     }
 }

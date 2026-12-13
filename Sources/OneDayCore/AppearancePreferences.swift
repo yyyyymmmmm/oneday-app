@@ -8,6 +8,8 @@ public enum AppearanceStorageKeys {
     public static let appearanceMode = "appearanceMode"
     public static let chatTheme = "chatTheme"
     public static let avatarSize = "avatarSize"
+    public static let showTopBarAvatar = "appearance.showTopBarAvatar"
+    public static let showTopBarNameCapsule = "appearance.showTopBarNameCapsule"
     public static let chatBubbleStyle = "chatBubbleStyle"
     public static let chatTextSize = "chatTextSize"
     /// 自定义 AI 气泡背景色覆盖（hex 整数，未设＝跟随主题）

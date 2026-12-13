@@ -1,65 +1,48 @@
 # OneDay 维护手册
 
-发版、验收与构建陷阱的唯一口径。回退见 [release-rollback-runbook.md](release-rollback-runbook.md)，出包门真机路径清单见 [lifecycle-acceptance-checklist.md](lifecycle-acceptance-checklist.md)。
+本手册说明发版检查、构建和产物核对。每次发版按[真机验收清单](lifecycle-acceptance-checklist.md)逐项记录结果。故障处理见[回退手册](release-rollback-runbook.md)。
 
-## 出包口径（2026-12-12 改版，2026-12-05「构建即出」作废）
+## 1. 合入前检查
 
-**真机路径清单逐项实测才许出包**（lifecycle-acceptance-checklist.md
-A–D，覆盖升级装包连真服逐项勾选留痕）；定向测试只跑改过套件
-（全限定名＋xcresult 项数对账），全量定期跑不卡包，但不许拿
-模拟器绿/定向绿替代真机清单。机器门
-`Scripts/ci/release_gate.py` 每包必绿，合 main 前 `--strict`。
+1. 核对本次变更范围、分支和工作区状态。多人同时修改同一文件时，合并后复核调用处、测试和资源是否匹配。
+2. 从仓库根目录执行以下检查。发版时运行 `release_gate.py`，合入 `main` 前加 `--strict`。
 
-一包的固定动作：
+```sh
+python3 -B Scripts/ci/release_gate.py
+python3 -B Scripts/ci/check_symbol_motion.py
+python3 -B Scripts/ci/check_design_tokens.py
+python3 -B Scripts/validate_i18n.py --check-code
+```
 
-1. 各线分支合入整合树，冲突逐处说明；语义抽查（同文件多线改动时核关键接缝在位）。
-2. 机器门：`Scripts/ci/release_gate.py` 与 `check_symbol_motion.py` EXIT=0；真机清单 A–D 逐项勾选留痕。
-3. 构建：模拟器 Debug、Release（generic iOS 无签名），两构建绿。
-4. 升版单独一笔：`Project.swift` 四处版本号（`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 与两处 Info.plist 镜像值）同步改。
-5. 无签名 Release IPA 既定配方打包，**四点验读 IPA 本体**（不看日志打印）：
-   - `CFBundleVersion` / `CFBundleShortVersionString` 与目标一致；
-   - 默认图标及 7 个备用图标齐全，备用清单见 [Project.swift](../Project.swift)；
-   - 权限串无乱码（`�` 计数为 0）；
-   - 二进制标记在（如「晨蓝」；中文串用 `LC_ALL=C grep -a` 查，`strings` 查不到 Swift 中文串）。
-6. 落交付目录后回读 MD5＋字节数与打包机一致，才算交付。
-7. 先生真机裁决后合 `main` 并推送，删已合分支与 worktree。
+[发版检查脚本](../Scripts/ci/release_gate.py)校验版本号、清单中的关键项目及部分硬编码和旧接口。严格模式还会检查 `ChatRowBuilder.rows` 在流式和落定两种状态下的调用。脚本只检查清单内容，真机结果由测试人员填写。若改动清单关键项，同步核对脚本中的 `required`。
 
-## 真机验收（每包必看）
+涉及部署包时另跑 `python3 -B Scripts/verify-kit-zip.py`，检查当前工作区源码、清单与对应 ZIP。线上发布时间和插件升级条件见[部署说明](deploy.md)。
 
-- 生成中连续引导两次，核对引导与回复顺序。主聊与旁聊来回切换，思考、工具和最终回答留在原会话。
-- 展开思考后跟随新步骤，上滑阅读暂停跟随，回到底部继续。收起后可再展开。最终答复下方不重复显示进度。
-- 键盘升起时离底位置不跳；视口宽度变化（旋转/分屏）离底不被拽走。
-- Dashboard 密码登录后完成[会话握手](spec/01-ws-connection-handshake.md)。个人签名构建验证前台重连，APNs 送达仅在具备推送权限的构建中验证。
-- 抽屉、设置、外观各开一遍无闪退；深色模式与最大字号各看一帧。
+## 2. 构建与测试
 
-## 常见坑
+- 在 [Project.swift](../Project.swift) 同步维护 `MARKETING_VERSION`、`CURRENT_PROJECT_VERSION` 以及 App 和扩展各自的 `CFBundleShortVersionString`、`CFBundleVersion`。工程与 `Derived/InfoPlists` 由 Tuist 生成。
+- 新工作区先运行 `tuist install`，再运行 `tuist generate --no-open`。打开 `OneDay.xcworkspace`，选择 `OneDayApp`，验证模拟器 Debug 与通用 iOS 设备的无签名 Release 构建。
+- 对改动涉及的套件执行定向测试。使用 `-only-testing:测试目标/套件名` 时，从 `.xcresult` 核对套件、执行数、跳过项与失败项。构建成功或测试命令退出正常时，仍需确认目标用例实际执行。
+- [iOS 工作流](../.github/workflows/ios-native.yml)区分构建测试包和运行测试。定时或手动触发时运行测试，手动触发时另产出无签名 IPA。实际验证范围以对应任务和结果包为准。
 
-- **Tuist generate 污染 Derived plist**：经隧道远程 generate 偶发把 `Derived/InfoPlists/OneDayApp-Info.plist` 的中文串写坏。打包后必须读 IPA 本体 plist 验 `�=0`；污染则从干净源修复后重打。
-- **使用本次生成的 Info.plist**：`Derived/` 是 Tuist 生成目录。以当前 [Project.swift](../Project.swift) 重新生成工程，并从最终安装包验读版本号和权限说明。
-- **新 worktree 先 `tuist install` 再 generate**，且 generate 带 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`、PATH 含 `/opt/homebrew/bin`。
-- **测试计数看 xcresult 包，不看日志**：`xcodebuild -only-testing` 套件名不匹配会静默跳过还报 SUCCEEDED。验证集名单从上一版 xcresult 提取全限定名（目标/套件），并以总项数对账。
-- **模拟器 UI 探针先设定位**（`simctl location set`），否则 App 卡在设备会话初始化。
-- **构建机磁盘**：DerivedData 与模拟器是磁盘大头；每线收工清自家 DerivedData、关自家模拟器。
-- **服务端重启纪律**：重启 Hermes 容器前查在飞会话为 0，不在用户对话中途重启。
-- **配置回滚只摘自己加的行**，不整份恢复 config 备份（并发线可能已更新其他行）。
+## 3. 真机与交付
 
-## 分支与 worktree 纪律
+1. 按[验收清单 A–D](lifecycle-acceptance-checklist.md)在存量设备覆盖升级并连接真实服务。记录构建号、日期、设备、服务版本和结果。重点检查存量主聊与旁聊、引导和排队、离线重连、附件与本次改动的页面。个人签名包验证前台恢复，具备推送权限的构建另验 [APNs](../backend/PUSH.md)。
+2. 核对深色外观、大字号、键盘与旋转时的阅读位置。图标调整时检查默认「信息蓝」和所有备用主题。主题列表、备用图标声明、缩略图与编译后的图标信息应一致，详见[图标测试](../Tests/OneDayAppTests/AppIconBitmapTests.swift)。
+3. 解压最终 IPA，验读主应用与扩展的 `Info.plist`。检查包标识、版本号、构建号、图标清单和权限文案，排查乱码和缺失资源。交付后复核文件大小与校验值。
+4. 保留签名包、对应代码版本及 dSYM。重启 Hermes 前确认没有正在执行的会话。涉及实例配置的调整应保留其他并行变更，按[服务端说明](../backend/README.md)备份数据。
 
-- `main` 唯一长命分支，永远可构建。
-- 一线一分支一 worktree（`work/<topic>`），同分支同时只有一个写者；并行靠 worktree 隔离。
-- 合 main 后删分支＋worktree；不留无主分支。
-- 服务端按[部署文档](../backend/README.md)使用官方 Hermes 和 OneDay 插件。
-
-## 目录地图
+## 目录索引
 
 | 路径 | 内容 |
-| :--- | :--- |
-| `Sources/OneDayApp` | SwiftUI App：连接、聊天、抽屉、中枢、动态/点子、文件、设置、外观 |
-| `Sources/OneDayCore` | API 模型、会话事件与回执、传输、部署包解析（无 UI） |
-| `Sources/OneDayDesign` | 设计令牌与共享组件（数值走令牌不直写） |
-| `Sources/OneDayWidgets` | 小组件 |
-| `App/Resources` | 资产目录（图标、角色、连接器品牌图）＋部署包 zip |
-| `Tests/` | OneDayAppTests / OneDayCoreTests / OneDayUITests |
-| `hermes-native-skills-cn/` | 部署包母本（技能、提示词、模板）——改动走母本同步流程 |
-| `docs/` | 用户、工程、运维文档及设计档案（`DESIGN-V4.md` 保留代码注释引用的历史节号） |
-| `Scripts/` | CI 校验、i18n、部署包校验等脚本 |
+| --- | --- |
+| [Sources/OneDayApp](../Sources/OneDayApp/) | SwiftUI 应用、页面与交互状态 |
+| [Sources/OneDayCore](../Sources/OneDayCore/) | API 模型、会话事件与回执、传输、部署包解析 |
+| [Sources/OneDayDesign](../Sources/OneDayDesign/) | 设计令牌和共享组件，参见[设计规范](../DESIGN.md) |
+| [Sources/OneDayWidgets](../Sources/OneDayWidgets/) | 实时活动扩展 |
+| [App/Resources](../App/Resources/) | 图标、角色、品牌图等资源及本地化文件 |
+| [Tests](../Tests/) | OneDayAppTests、OneDayCoreTests、OneDayUITests |
+| [Scripts](../Scripts/) | CI、翻译、反馈接收及部署包检查 |
+| [Distribution/Hodie](../Distribution/Hodie/) | 部署包清单和各版本 ZIP |
+| [hermes-native-skills-cn](../hermes-native-skills-cn/) 与 [plugin/oneday](../plugin/oneday/) | 部署包与插件源码 |
+| [docs](README.md) | 使用指南、开发和运维文档 |

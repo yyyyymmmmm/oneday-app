@@ -1179,8 +1179,10 @@ struct FileChip: View {
     let pendingUpload: PendingUpload?
     let onOpen: () -> Void
 
-    init(path: String, pendingUpload: PendingUpload? = nil, onOpen: @escaping () -> Void) {
+    private let name: String
+    init(path: String, registeredName: String? = nil, pendingUpload: PendingUpload? = nil, onOpen: @escaping () -> Void) {
         self.path = path
+        self.name = FileOpenTarget.deliveryName(path: path, registered: registeredName)
         self.pendingUpload = pendingUpload
         self.onOpen = onOpen
     }
@@ -1191,10 +1193,6 @@ struct FileChip: View {
     @State private var thumbnail: UIImage?
 
     private var store: ChatFileStore { .shared }
-
-    private var name: String {
-        (path as NSString).lastPathComponent
-    }
 
     /// 策略表用的合成条目：只有路径与（已回填的）大
     /// 小是实测，其余按名称口径推导——与 FileOpen-

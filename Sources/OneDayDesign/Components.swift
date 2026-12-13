@@ -156,14 +156,14 @@ public struct IconTile: View {
 /// 禁止大写 eyebrow（Hallmark Floor 9 / Impeccable 禁令）。
 public struct SectionLabel: View {
     private let title: String
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     public init(_ title: String) {
         self.title = title
     }
 
     public var body: some View {
-        Text(title)
+        Text(L10n.string(title, locale: locale))
             .font(.sectionLabel)
             .foregroundStyle(DesignTokens.secondaryText)
     }
@@ -171,11 +171,12 @@ public struct SectionLabel: View {
 
 /// 设置页组头（台账 198 收敛 B7）：与 SectionLabel
 /// 同字阶同色，差别只在 textCase(nil)——设置页组题
-/// 是中文源串、经调用方 L10n 取词后传入，不许被系
+/// 接受目录键或已解析的标题，不许被系
 /// 统大写化。此前设置首页/外观页/支持组三页各写一
 /// 份同口径私有助手，自此单源；手搓管理面的组头仍
 /// 走 SectionLabel，两者分工按承载（List 页用本件）
 public struct SettingsSectionHeader: View {
+    @Environment(\.locale) private var locale
     private let title: String
 
     public init(_ title: String) {
@@ -183,7 +184,7 @@ public struct SettingsSectionHeader: View {
     }
 
     public var body: some View {
-        Text(title)
+        Text(L10n.string(title, locale: locale))
             .font(.sectionLabel)
             .foregroundStyle(DesignTokens.pageHint)
             .textCase(nil)
@@ -350,63 +351,46 @@ public struct FieldRow<Content: View>: View {
     }
 }
 
-/// 主按钮：填充深档＋白字，每屏至多一个（定版 §3.5）。
-/// 禁用态＝填充降至 35%，不整钮降透明。
-/// 渐变源：Ivory 强调蓝（uiAccent）；原 Ghost Glyph CTA 渐变已退役。
+/// A disabled action uses a matched pair of surface and text colors.
 public struct PrimaryButtonStyle: ButtonStyle {
-    /// Ivory CTA 渐变：强调蓝 → 强调蓝 82%（自上而下）。
-    fileprivate static let ivoryCTAGradient = LinearGradient(
-        colors: [
-            DesignTokens.accent,
-            DesignTokens.accent.opacity(0.82),
-        ],
-        startPoint: .top, endPoint: .bottom
-    )
-    /// 禁用态 CTA：同一渐变降至 35% 不透明。
-    fileprivate static let ivoryCTAGradientDisabled = LinearGradient(
-        colors: [
-            DesignTokens.accent.opacity(0.35),
-            DesignTokens.accent.opacity(0.35 * 0.82),
-        ],
-        startPoint: .top, endPoint: .bottom
-    )
-
     public init() {}
 
     private var isLoading = false
 
-    fileprivate init(isLoading: Bool) { self.isLoading = isLoading }
+    private var compact = false
+
+    fileprivate init(isLoading: Bool, compact: Bool) {
+        self.isLoading = isLoading
+        self.compact = compact
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
-        PrimaryButtonBody(configuration: configuration, isLoading: isLoading)
+        PrimaryButtonBody(configuration: configuration, isLoading: isLoading, compact: compact)
     }
 
     private struct PrimaryButtonBody: View {
         let configuration: Configuration
         let isLoading: Bool
+        let compact: Bool
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
+            let active = isEnabled || isLoading
             HStack(spacing: OneDayMetrics.spacingS) {
                 if isLoading { ProgressView().tint(DesignTokens.onAccent).accessibilityHidden(true) }
                 configuration.label
             }
                 .font(DesignTokens.bodyText.weight(.semibold))
-                .foregroundStyle(DesignTokens.onAccent)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: OneDayMetrics.primaryButtonHeight)
-                .background(
-                    // Ivory Tide 2026-12-06：主操作改强调蓝实色（无渐变胶囊）＋同色光晕
-                    isEnabled || isLoading
-                        ? AnyShapeStyle(DesignTokens.accent)
-                        : AnyShapeStyle(DesignTokens.accent.opacity(0.35)),
-                    in: Capsule(style: .continuous)
-                )
+                .multilineTextAlignment(.center)
+                .foregroundStyle(active ? DesignTokens.onAccent : DesignTokens.disabledActionText)
+                .padding(.horizontal, OneDayMetrics.spacingL)
+                .padding(.vertical, OneDayMetrics.spacingS)
+                .frame(maxWidth: .infinity, minHeight: compact ? OneDayMetrics.settingsRowHeight : OneDayMetrics.primaryButtonHeight)
+                .background(active ? DesignTokens.accent : DesignTokens.disabledActionFill, in: Capsule())
+                .contentShape(Capsule())
                 .shadow(
-                    color: DesignTokens.accent.opacity(
-                        isEnabled ? 0.42 : 0
-                    ),
+                    color: DesignTokens.accent.opacity(isEnabled && !compact ? 0.42 : 0),
                     radius: 18,
                     y: 10
                 )
@@ -431,8 +415,8 @@ public extension ButtonStyle where Self == PrimaryButtonStyle {
 
 public extension View {
     /// Apply to a Button; keep the action label visible and prevent repeat submissions.
-    func primaryAction(isLoading: Bool) -> some View {
-        buttonStyle(PrimaryButtonStyle(isLoading: isLoading)).disabled(isLoading)
+    func primaryAction(isLoading: Bool, compact: Bool = false) -> some View {
+        buttonStyle(PrimaryButtonStyle(isLoading: isLoading, compact: compact)).disabled(isLoading)
     }
 }
 
@@ -477,9 +461,7 @@ public extension ButtonStyle where Self == SecondaryButtonStyle {
     static var odSecondary: SecondaryButtonStyle { SecondaryButtonStyle() }
 }
 
-/// 行/钮按压态（0.2.2 动效专项）：.plain 行默认无任何按压反馈，
-/// 本样式补齐——按下时轻降透明＋微缩，松手弹簧回位。只服务
-/// 状态感知（让用户看清点中了），参数见 DESIGN-V4。
+/// 统一可按控件的按下反馈，并遵循减弱动态效果设置。
 public struct PressableButtonStyle: ButtonStyle {
     public init() {}
 
@@ -628,7 +610,7 @@ public struct DataBar: View {
     }
 }
 
-// MARK: - 视觉纪律组件（0.3.0，DESIGN-V4 §14）
+// MARK: - 通用文字与布局组件
 
 /// 独立数字读数：字阶由消费方给，默认保留原字体字重；
 /// 显式指定字重时深色降一档，避免数字比邻近文字过重。

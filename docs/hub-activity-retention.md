@@ -8,10 +8,10 @@
 
 ## 服务器活动与本机回执
 
-- 本机直接保存当前账号已收到的执行证据。回执保存在 `OneDay-activities-<hash>.json`，包含请求前 400 字、结果前 1200 字及可用的工具步骤和文件信息。设备端模型可生成标题和摘要。步骤结果和终态仍以实际回执为准。
+- 本机按当前账号记录实际收到的执行证据。仅有 `_thinking` 的工具步骤不计入任务。回执保存在 `OneDay-activities-<hash>.json`，包含请求前 400 字、结果前 1200 字及可用的工具步骤和文件信息。设备端模型可生成标题和摘要。步骤结果和终态仍以实际回执为准。
 - 启用 OneDay 插件后，App 通过 `GET /api/plugins/oneday/activity/runs` 读取服务器活动。插件从会话和消息派生工具活动，必要时用事件记录补充，粒度可能是整个会话。`basis=approximate` 表示该列表不能证明某一条聊天是否送达。客户端过滤没有执行证据的普通聊天和空工具记录。服务器活动与本机回执的会话 ID 和运行 ID 都相同时只显示一次。
 - 活动接口返回 404 或 405 时，App 用 `GET /api/plugins/oneday/context` 确认插件和活动功能是否可用。没有插件或插件未提供活动功能且没有服务器缓存时，中枢只展示本机记录，空状态也限定为本机。此时停止轮询，下拉刷新或重新打开可发现新安装的插件。列表不会遍历聊天记录来推断任务。用户主动查看某项活动时，详情页可读取相关会话并按回合或工具调用 ID 补齐步骤。
-- 服务器活动按账号缓存在 Application Support 的 `OneDay-gateway-activity-<hash>.json`。已声明活动功能却无法读取、登录失效、网络故障或先前可用的服务消失时，页面说明同步状态，保留可用的本机记录及服务器缓存。
-- 本机缓存随 App 沙盒移除。完整消息和会话历史由 Hermes 管理。消息确认使用[聊天回执](chat-turn-contract.md)。
+- 活动页可见时，每 15 秒尝试同步服务器记录。只显示本机记录且没有同步异常时跳过轮询。服务器活动按账号缓存在 Application Support 的 `OneDay-gateway-activity-<hash>.json`。已声明活动功能却无法读取、登录失效、网络故障或先前可用的服务消失时，页面说明同步状态，保留可用的本机记录及服务器缓存。
+- 本机缓存随 App 沙盒移除。完整消息和会话历史由 Hermes 管理。消息确认使用[聊天回执](chat-turn-contract.md)。完成提醒另按[回复通知偏好](spec/03-segmentation.md#回复触感与提醒)判断，长时间聊天本身不会产生额外的任务完成提醒。
 
 实现见 [LedgerStore](../Sources/OneDayApp/LedgerStore.swift)、[HubLedgerSection](../Sources/OneDayApp/HubLedgerSection.swift) 与[插件活动查询](../plugin/oneday/feed_ideas.py)。

@@ -18,6 +18,32 @@ import OneDayCore
 /// 测只覆盖两件的缺口）
 @MainActor
 final class SettingsRouteInboxStructureTests: XCTestCase {
+    func testChatUsesHelpArticlesInTheCurrentLanguage() throws {
+        for article in AppUsageGuide.articles {
+            let context = try XCTUnwrap(AppUsageGuide.modelContext(for: article.question))
+            XCTAssertTrue(context.contains(article.answer))
+        }
+        for (question, expected) in [
+            ("怎么添加一台新服务器", "add-server"),
+            ("怎麼新增伺服器？", "add-server"),
+            ("How do I enable calendar permissions?", "device-access"),
+            ("设备权限在哪里开", "device-access"),
+            ("下载的文件去哪了", "save-file"),
+            ("Où sont enregistrés les fichiers ?", "save-file")
+        ] {
+            XCTAssertEqual(AppUsageGuide.article(for: question)?.id, expected, question)
+        }
+    }
+
+    func testGuideSkipsCommandsAndUnrelatedMessages() {
+        for message in ["看看我的日历", "服务器帮我加一条记录", "帮我下载文件", "这个怎么用",
+                        "/how do I add a server", "翻译下面这句\n怎么开启设备权限？",
+                        "怎么在服务器上添加数据库", "翻译：如何打开设备权限？",
+                        "How do I download a file using Python?"] {
+            XCTAssertNil(AppUsageGuide.modelContext(for: message), message)
+        }
+    }
+
 
     private func repoRoot() -> URL {
         URL(fileURLWithPath: #filePath)

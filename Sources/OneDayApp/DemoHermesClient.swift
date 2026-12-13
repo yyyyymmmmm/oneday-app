@@ -31,6 +31,15 @@ import UIKit
 /// （WriteGateClient 内 DemoWriteGateClient 为 C-13 前
 /// 存量、同冻）。
 struct DemoHermesClient: HermesClientProtocol {
+    /// The welcome screen, provider editor and connection test read different projections.
+    private var hasNoModel: Bool {
+        #if DEBUG
+        DemoMode.current == .connectPage && ProcessInfo.processInfo.arguments.contains("-odDemoUnconfigured")
+        #else
+        false
+        #endif
+    }
+
     func health(config: ServerConfig) async throws -> HealthResponse {
         decode(HealthResponse.self, #"{"status": "ok", "platform": "hermes-agent", "version": "0.23.0"}"#)
     }
@@ -64,7 +73,10 @@ struct DemoHermesClient: HermesClientProtocol {
     }
 
     func configSummary(config: ServerConfig) async throws -> ServerConfigSummary {
-        decode(ServerConfigSummary.self, """
+        if hasNoModel {
+            return decode(ServerConfigSummary.self, #"{"model":null,"providers":{},"toolsets":["hermes-cli"]}"#)
+        }
+        return decode(ServerConfigSummary.self, """
         {
             "model": "deepseek-chat",
             "providers": {"deepseek": {}},
@@ -77,7 +89,7 @@ struct DemoHermesClient: HermesClientProtocol {
     /// 演示上游候选（与网关别名 hermes-agent 分开：选择器里
     /// 只该出现这一组，含一个别名 deepseek-chat 供标注演示）
     func modelOptions(config: ServerConfig) async throws -> [String] {
-        ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"]
+        hasNoModel ? [] : ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"]
     }
 
     /// 演示回执（§153）：与生产定型同构——一行网关
@@ -91,7 +103,10 @@ struct DemoHermesClient: HermesClientProtocol {
     /// 个量级复现「目录撑爆枢纽」的生产条件，3 条的
     /// 小目录永远测不出溢出
     func modelOptionsRaw(config: ServerConfig) async throws -> JSONValue {
-        .object([
+        if hasNoModel {
+            return .object(["model": .null, "providers": .array([])])
+        }
+        return .object([
             "model": .string("deepseek-flash"),
             "provider": .string("custom"),
             "providers": .array([
@@ -173,7 +188,9 @@ struct DemoHermesClient: HermesClientProtocol {
     func mainModelAssignment(
         config: ServerConfig, providerNames: [String]
     ) async throws -> MainModelAssignment {
-        MainModelAssignment(owner: .gateway, model: "deepseek-flash")
+        hasNoModel
+            ? MainModelAssignment(owner: .unknown, model: nil)
+            : MainModelAssignment(owner: .gateway, model: "deepseek-flash")
     }
 
     func uploadCrashReports(config: ServerConfig, apiKey: String, reports: [CrashReportRecord]) async throws -> CrashReportsUploadReceipt { throw HermesError.demoLimitReached }
@@ -725,8 +742,8 @@ struct DemoHermesClient: HermesClientProtocol {
     func pairingApprove(config: ServerConfig, platform: String, requestID: String) async throws -> PairingApproveReceipt { throw HermesError.demoLimitReached }
     func pairingRevoke(config: ServerConfig, platform: String, userID: String) async throws { throw HermesError.demoLimitReached }
     func pairingClearPending(config: ServerConfig) async throws -> PairingClearPendingReceipt { throw HermesError.demoLimitReached }
-    func toolsets(config: ServerConfig, apiKey: String) async throws -> ToolsetsListResponse { throw HermesError.demoLimitReached }
-    func setToolsetEnabled(config: ServerConfig, apiKey: String, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt { throw HermesError.demoLimitReached }
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse { throw HermesError.demoLimitReached }
+    func setToolsetEnabled(config: ServerConfig, name: String, enabled: Bool) async throws -> ToolsetToggleReceipt { throw HermesError.demoLimitReached }
     func toolsetConfig(config: ServerConfig, name: String) async throws -> ToolsetConfigPanel { throw HermesError.demoLimitReached }
     func selectToolsetProvider(config: ServerConfig, name: String, provider: String) async throws { throw HermesError.demoLimitReached }
     func toolsetModels(config: ServerConfig, name: String) async throws -> ToolsetModelCatalog { throw HermesError.demoLimitReached }
@@ -853,7 +870,10 @@ struct DemoHermesClient: HermesClientProtocol {
              "entries": [
                 {"name": "weekly.md", "path": "/opt/data/reports/weekly.md",
                  "is_directory": false, "size": 3110, "mtime": 1794054788.0,
-                 "mime_type": "text/markdown"}
+                 "mime_type": "text/markdown"},
+                {"name": "演示压缩包.zip", "path": "/opt/data/reports/演示压缩包.zip",
+                 "is_directory": false, "size": 22, "mtime": 1794054688.0,
+                 "mime_type": "application/zip"}
              ]}
             """)
         case "/opt/data/cache/scratch", "/opt/data/audio_cache":
@@ -922,6 +942,10 @@ struct DemoHermesClient: HermesClientProtocol {
         }
         if path.hasSuffix(".png") {
             return Self.placeholderPNG(label: (path as NSString).lastPathComponent)
+        }
+        if path == "/opt/data/reports/演示压缩包.zip" {
+            // ZIP end-of-central-directory record for an empty archive.
+            return Data([0x50, 0x4B, 0x05, 0x06] + Array(repeating: 0, count: 18))
         }
         if path.hasSuffix(".md") {
             return Data("# 演示文件\n\n这是演示模式的文本预览样本。\n".utf8)

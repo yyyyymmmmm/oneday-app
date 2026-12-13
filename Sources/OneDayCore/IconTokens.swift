@@ -1,13 +1,6 @@
 import Foundation
 
-/// 图标变体令牌（0.3.7，DESIGN-V4 §22.5）：框架图标
-/// （底栏/抽屉名单/导航行/顶栏与抽屉圆钮）一律 outline
-/// 变体＋regular 字重——禁 .fill、禁 semibold。实测依
-/// 据：0.3.6 真机底栏图标墨迹密度 55%/45%（实心砖），
-/// Muse 同位 13–21%（细线）；观感目标靠 outline＋
-/// regular 达成。内容缩略图与品牌图标豁免（内容有色
-/// 原则），不在本令牌约束内。本表是令牌数值源，视图
-/// 层字形配置按此落值，单测钉住。
+/// 界面图标尺寸共用定义。文本字阶由 TypeRole 管理。
 public enum FrameworkIcon {
     /// 框架字形字重（CSS 量纲）：恒 regular
     public static let weightGrade = 400
@@ -22,16 +15,7 @@ public enum FrameworkIcon {
     /// 20261121.md）
     public static let glyphSizeRange: ClosedRange<CGFloat> = 20...24
 
-    // MARK: - 0.23.0 单源化（视觉审计 G3）
-    // 本表自本版起是全 App 框架字形尺寸的唯一源：旧三
-    // 源（本表／OneDayMetrics 的 navGlyph·tabGlyph·
-    // 框架图标尺寸的现行定义见下表。逐项对账见 DESIGN-V4 §50。
-    // 字重分位口径：0.22.0 定版为底栏/抽屉名单字形
-    // light、设置 regular；0.24.0（用户 2026-11-10 指
-    // 令：符号字重与文字同档）把抽屉名单/设置行字形
-    // 改 regular——本轮范围只及设置与抽屉两面，底栏
-    // 字形 light 是 0.22.0 探针定版、不在本轮范围，
-    // 保留；本表只管尺寸，字重在各消费点按注记。
+    // MARK: - 各位置图标尺寸
 
     /// 底栏字形：22（0.3.6 立宪带 21–22 上沿；原
     /// OneDayMetrics.tabGlyph 同值迁入）

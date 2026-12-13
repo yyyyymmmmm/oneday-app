@@ -61,7 +61,7 @@ struct WebhooksView: View {
 
             if let oneTime = store.oneTimeSecret {
                 Section {
-                    Text("订阅「\(oneTime.name)」的密钥只显示这一次，关掉就再也看不到（服务端之后只说有没有）。发事件时用它签名：")
+                    Text(L10n.format("订阅「%@」的密钥只显示一次。请保存它，并用它为发送的事件签名。", oneTime.name))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                     Text(oneTime.secret)

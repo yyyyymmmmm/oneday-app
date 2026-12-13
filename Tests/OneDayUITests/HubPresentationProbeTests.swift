@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// §449 探针（改前/改后同法同判据，基线与落码后各跑一轮对账）：
 /// ①第 5 条：中枢开页时底栏在场与否——判据＝底栏元素帧
@@ -47,6 +48,28 @@ final class HubPresentationProbeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAvatarSettingsOffersCharacterAndPhotosOnly() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans"]
+        app.launch()
+        for label in ["topbar.identityCapsule", "编辑头像与名称", "更换虚拟形象"] {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 12), label)
+            button.tap()
+        }
+        let preset = app.buttons["avatar.tiantian"].firstMatch
+        XCTAssertTrue(preset.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["avatar.photos"].firstMatch.isHittable)
+        XCTAssertFalse(app.staticTexts["状态动效预览"].exists)
+        XCTAssertFalse(app.buttons["待命"].exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Avatar"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     func testConnectedPresetSurvivesRelaunch() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OD_AVATAR_PROBE"] == "1")
         let app = XCUIApplication()
@@ -57,23 +80,15 @@ final class HubPresentationProbeTests: XCTestCase {
         }
         app.launch()
         openEditor()
-        let initial = app.buttons["昼夜自动，已选"].firstMatch
-        try XCTSkipUnless(initial.exists, "仅在能恢复原预设的设备上测试")
-        app.buttons["星星"].firstMatch.tap()
-        app.buttons["完成"].firstMatch.tap()
-        app.buttons["关闭"].firstMatch.tap()
-        Thread.sleep(forTimeInterval: 4)
+        let tiantian = app.buttons["avatar.tiantian"].firstMatch
+        XCTAssertTrue(tiantian.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["avatar.photos"].firstMatch.exists)
+        let selected = tiantian.isSelected
         app.terminate()
         app.launch()
         openEditor()
-        XCTAssertTrue(app.buttons["星星，已选"].firstMatch.exists)
-        if app.buttons["昼夜自动"].firstMatch.exists {
-            app.buttons["昼夜自动"].firstMatch.tap()
-        }
-        XCTAssertTrue(initial.exists)
-        app.buttons["完成"].firstMatch.tap()
-        app.buttons["关闭"].firstMatch.tap()
-        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(tiantian.waitForExistence(timeout: 6))
+        XCTAssertEqual(tiantian.isSelected, selected)
     }
 
     /// 手动真机联调会创建临时旁聊，常规测试套件跳过。
@@ -299,6 +314,61 @@ final class HubPresentationProbeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testHubAuditShowsEnglishWithChineseSystemLocale() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "en", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+
+        let hub = app.buttons["topbar.identityCapsule"].firstMatch
+        XCTAssertTrue(waitUntilHittable(hub, timeout: 15))
+        hub.tap()
+        let identity = app.buttons["hub.segment.identity"]
+        XCTAssertTrue(waitUntilHittable(identity, timeout: 8))
+        XCTAssertEqual(identity.label, "Identity")
+
+        app.buttons["hub.segment.audit"].tap()
+        XCTAssertTrue(app.staticTexts["Review required"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Approval history"].exists)
+    }
+
+    @MainActor
+    func testModelPickerStartsCompactAndSearchesCollapsedProviders() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "en", "-AppleLanguages", "(en)"]
+        app.launch()
+
+        let hub = app.buttons["topbar.identityCapsule"].firstMatch
+        XCTAssertTrue(waitUntilHittable(hub, timeout: 15))
+        hub.tap()
+        let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Select model")).firstMatch
+        XCTAssertTrue(waitUntilHittable(picker, timeout: 8))
+        picker.tap()
+
+        let controls = app.descendants(matching: .any)
+        let all = controls.matching(NSPredicate(format: "label BEGINSWITH %@", "All models")).firstMatch
+        let provider = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Default Provider")).firstMatch
+        XCTAssertTrue(waitUntilHittable(all, timeout: 8))
+        XCTAssertTrue(controls.matching(NSPredicate(format: "label CONTAINS %@", "Use chat default")).firstMatch.exists)
+        XCTAssertFalse(provider.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "conversation-model-compact"
+        shot.lifetime = .keepAlways
+        add(shot)
+        all.tap()
+        XCTAssertTrue(waitUntilHittable(provider, timeout: 5))
+        all.tap()
+        XCTAssertTrue(provider.waitForNonExistence(timeout: 5))
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(waitUntilHittable(search, timeout: 5))
+        search.tap()
+        search.typeText("maverick")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "llama-4-maverick")).firstMatch
+        XCTAssertTrue(waitUntilHittable(result, timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "llama-4-scout")).firstMatch.exists)
+    }
+
     func testIdentityOverviewOpensStructuredDocument() {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoMode"]
@@ -358,16 +428,40 @@ final class HubPresentationProbeTests: XCTestCase {
     }
 
     @MainActor
+    func testAttachmentPanelRespectsEnglishWithChineseSystemLocale() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-odDemoMode", "-appLanguage", "en", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+
+        let attachmentButton = app.buttons["Add attachment"].firstMatch
+        XCTAssertTrue(waitUntilHittable(attachmentButton, timeout: 12))
+        attachmentButton.tap()
+
+        XCTAssertTrue(app.staticTexts["Library"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["View All"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Add File"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Add Video"].firstMatch.isHittable)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "attachment-panel-en"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
     func testAttachmentSheetShowsLibraryAndActions() {
         let app = openAttachmentPanel(appearance: "light")
-        XCTAssertTrue(app.staticTexts["照片"].exists)
-        XCTAssertTrue(app.buttons["拍照"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["资源库"].exists)
+        XCTAssertTrue(app.buttons["查看全部"].isHittable)
+        let camera = app.buttons["attachmentPanel.camera"].firstMatch
+        XCTAssertTrue(camera.exists)
         let file = app.buttons["添加文件"].firstMatch
         let video = app.buttons["添加视频"].firstMatch
         XCTAssertTrue(file.isHittable)
         XCTAssertTrue(video.isHittable)
         XCTAssertGreaterThanOrEqual(file.frame.height, 44)
-        XCTAssertEqual(file.frame.midY, video.frame.midY, accuracy: 2)
+        XCTAssertLessThan(camera.frame.maxY, file.frame.minY)
+        XCTAssertLessThan(file.frame.maxY, video.frame.minY)
+        XCTAssertEqual(file.frame.width, video.frame.width, accuracy: 2)
         XCTAssertGreaterThan(video.frame.maxY, app.frame.maxY - 100)
         captureAttachmentPanel(name: "Attachment panel light")
 
@@ -385,8 +479,42 @@ final class HubPresentationProbeTests: XCTestCase {
     }
 
     @MainActor
+    func testAttachmentPanelPhotoSelection() throws {
+        let app = openAttachmentPanel(appearance: "light", theme: "terracotta")
+        let photo = app.buttons.matching(identifier: "attachmentPanel.photo").firstMatch
+        let grantAccess = app.buttons["显示最近照片"]
+        if grantAccess.exists {
+            grantAccess.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let allow = springboard.alerts.buttons.matching(NSPredicate(
+                format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
+                "完全访问", "所有照片", "Full Access"
+            )).firstMatch
+            XCTAssertTrue(allow.waitForExistence(timeout: 8), springboard.debugDescription)
+            allow.tap()
+        }
+        guard photo.waitForExistence(timeout: 6) else {
+            throw XCTSkip("需要在模拟器相册中导入测试图片")
+        }
+        XCTAssertTrue(app.staticTexts["资源库"].exists)
+        XCTAssertFalse(grantAccess.exists)
+        let confirmation = app.buttons["添加 1 个附件"].firstMatch
+        XCTAssertFalse(confirmation.exists)
+        photo.tap()
+        XCTAssertTrue(waitUntilHittable(confirmation, timeout: 5))
+        XCTAssertGreaterThan(confirmation.frame.minY, app.buttons["添加视频"].frame.maxY)
+        captureAttachmentPanel(name: "Attachment panel selected")
+        photo.tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        photo.tap()
+        XCTAssertTrue(waitUntilHittable(confirmation, timeout: 5))
+        confirmation.tap()
+        XCTAssertTrue(app.staticTexts["资源库"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testAttachmentPanelDarkMode() {
-        let app = openAttachmentPanel(appearance: "dark")
+        let app = openAttachmentPanel(appearance: "dark", theme: "burgundy")
         XCTAssertTrue(app.buttons["添加文件"].firstMatch.isHittable)
         captureAttachmentPanel(name: "Attachment panel dark")
     }
@@ -406,9 +534,13 @@ final class HubPresentationProbeTests: XCTestCase {
         }
         let file = app.buttons["添加文件"].firstMatch
         let video = app.buttons["添加视频"].firstMatch
-        for _ in 0..<4 where !video.isHittable { scroll.swipeUp() }
+        // A sliver of the button can be hittable while its label is clipped.
+        for _ in 0..<4 where !video.isHittable || video.frame.maxY > scroll.frame.maxY + 1 {
+            scroll.swipeUp()
+        }
         XCTAssertTrue(video.isHittable)
         XCTAssertTrue(file.isHittable)
+        XCTAssertLessThanOrEqual(video.frame.maxY, scroll.frame.maxY + 1)
         XCTAssertLessThan(file.frame.maxY, video.frame.minY)
         XCTAssertGreaterThanOrEqual(file.frame.height, 44)
         captureAttachmentPanel(name: "Attachment panel accessibility landscape")
@@ -416,11 +548,13 @@ final class HubPresentationProbeTests: XCTestCase {
 
     @MainActor
     private func openAttachmentPanel(
-        appearance: String, contentSize: String? = nil, orientation: UIDeviceOrientation = .portrait
+        appearance: String, theme: String = "messageBlue", contentSize: String? = nil,
+        orientation: UIDeviceOrientation = .portrait
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-odDemoMode", "-appLanguage", "zh-Hans",
-                               "-AppleLanguages", "(zh-Hans)", "-appearanceMode", appearance]
+                               "-AppleLanguages", "(zh-Hans)", "-appearanceMode", appearance,
+                               "-chatTheme", theme]
         if let contentSize {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", contentSize]
         }
@@ -433,7 +567,7 @@ final class HubPresentationProbeTests: XCTestCase {
         let attach = app.buttons["添加附件"].firstMatch
         XCTAssertTrue(waitUntilHittable(attach, timeout: 8))
         attach.tap()
-        let panelTitle = app.staticTexts["照片"].firstMatch
+        let panelTitle = app.staticTexts["资源库"].firstMatch
         XCTAssertTrue(panelTitle.waitForExistence(timeout: 6), app.debugDescription)
         return app
     }
@@ -625,6 +759,241 @@ final class HubPresentationProbeTests: XCTestCase {
 /// Explicit opt-in on the configured physical phone. Deployment requires a separate
 /// opt-in and a checked official release. Each test states its own allowed actions.
 final class ConnectedAccountChecks: XCTestCase {
+    /// Only enabled on a signed-in phone with existing server chats.
+    @MainActor func testSideChatsRestoredAfterLaunchReadOnly() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_VERIFY_SIDE_RESTORE"] == "1")
+        enum Fault: Error { case noDrawer, noServerRows }
+        let app = XCUIApplication()
+        app.activate()
+        let drawer = app.buttons["drawer.open"].firstMatch
+        let newChat = app.buttons["新建会话"].firstMatch
+        let rows = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "drawer.row.side."))
+        let remote = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "drawer.row.side.server."))
+        let waitUntil = Date().addingTimeInterval(40)
+        while Date() < waitUntil && !newChat.exists && !drawer.exists { Thread.sleep(forTimeInterval: 0.15) }
+        guard !app.alerts.firstMatch.exists, !app.sheets.firstMatch.exists else { throw Fault.noDrawer }
+        let wasOpen = newChat.exists && newChat.isHittable
+        if !wasOpen {
+            guard drawer.exists && drawer.isHittable else { throw Fault.noDrawer }
+            drawer.tap()
+        }
+        guard newChat.waitForExistence(timeout:8) else { throw Fault.noDrawer }
+        defer {
+            if !wasOpen && newChat.exists && newChat.isHittable && !app.alerts.firstMatch.exists {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx:0.98,dy:0.5)).tap()
+            }
+        }
+        guard remote.firstMatch.waitForExistence(timeout:24) else { throw Fault.noServerRows }
+        Thread.sleep(forTimeInterval:0.5)
+        let all = rows.allElementsBoundByIndex
+        let unique = Set(all.map { $0.identifier }).count
+        print("SIDECHECK rows=\(all.count) unique=\(unique) server=\(remote.count)")
+        XCTAssertEqual(all.count,unique)
+        XCTAssertFalse(app.staticTexts["还没有旁聊"].exists)
+        #endif
+    }
+
+    /// Read-only on a signed-in phone. Do not inspect messages, tool names, toggle values or credentials.
+    @MainActor
+    func testConnectedSettingsAndToolsetsReadOnly() throws {
+        #if targetEnvironment(simulator) || targetEnvironment(macCatalyst)
+        throw XCTSkip("Requires a physical iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_VERIFY_TOOLSETS"] == "1")
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone && !ProcessInfo.processInfo.isiOSAppOnMac)
+        enum CheckFailure: Error {
+            case signedInChatRequired, settingsUnavailable, sectionOrder, developerUnavailable
+            case retiredShortcutVisible, listEndNotReached, toolsUnavailable, noToolRows, gatewayNotRunning
+        }
+        let app = XCUIApplication()
+        // A fresh process excludes a previous demo launch. Language is a process-only override.
+        app.launchArguments = ["-appLanguage", "zh-Hans"]
+        app.launch()
+        let drawer = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label IN %@", "drawer.open", ["会话列表", "会话列表，有未读回复"]
+        )).firstMatch
+        let composer = app.textViews["composerField"].firstMatch
+        let settings = app.buttons["设置"].firstMatch
+        let close = app.buttons["关闭设置"].firstMatch
+        let developerBar = app.navigationBars["开发者"].firstMatch
+        let toolsBar = app.navigationBars["工具集"].firstMatch
+        let window = app.windows.firstMatch
+        func visible(_ element: XCUIElement, timeout: TimeInterval = 6) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            repeat {
+                if element.exists && element.isHittable { return true }
+                Thread.sleep(forTimeInterval: 0.15)
+            } while Date() < deadline
+            return false
+        }
+        func scroll(up: Bool) {
+            // Overlapping viewports, away from switches and the interactive back edge.
+            let low = window.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.76))
+            let high = window.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.48))
+            (up ? low : high).press(forDuration: 0.08, thenDragTo: up ? high : low,
+                                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        func back(from bar: XCUIElement, to parent: String) -> Bool {
+            let back = bar.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR label IN %@", "BackButton", [parent, "返回", "Back"]
+            )).firstMatch
+            guard visible(back) else { return false }
+            back.tap()
+            return bar.waitForNonExistence(timeout: 6)
+        }
+        func returnToChat() -> Bool {
+            guard !app.alerts.firstMatch.exists else { return false }
+            if toolsBar.exists {
+                guard back(from: toolsBar, to: "开发者"), developerBar.waitForExistence(timeout: 6) else { return false }
+            }
+            if developerBar.exists {
+                guard back(from: developerBar, to: "设置"), visible(close) else { return false }
+            }
+            if close.exists && close.isHittable {
+                close.tap()
+                guard close.waitForNonExistence(timeout: 6) else { return false }
+            }
+            // The settings sheet leaves the drawer open. Only tap its exposed dismissal strip.
+            if !drawer.exists && visible(settings) && !app.alerts.firstMatch.exists {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+            }
+            return visible(drawer) && composer.waitForExistence(timeout: 5)
+        }
+        guard composer.waitForExistence(timeout: 25), visible(drawer),
+              !app.staticTexts["体验模式 · 模拟数据不会写入本机"].firstMatch.exists,
+              !app.buttons["停止生成"].firstMatch.exists, !app.alerts.firstMatch.exists,
+              !app.buttons["chat.retryConnection"].firstMatch.exists,
+              !app.buttons["chat.openServer"].firstMatch.exists else { throw CheckFailure.signedInChatRequired }
+        drawer.tap()
+        defer { XCTAssertTrue(returnToChat(), "Expected to return to the original chat.") }
+        guard visible(settings) else { throw CheckFailure.settingsUnavailable }
+        settings.tap()
+        guard visible(close) else { throw CheckFailure.settingsUnavailable }
+
+        // Compare the first two section anchors without reading out the account's usage.
+        let usage = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Token 用量")).firstMatch
+        let appearance = app.buttons["外观"].firstMatch
+        let anchors = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ OR label IN %@ OR label BEGINSWITH %@",
+            "Token 用量", ["外观", "连接器", "记忆", "支持"], "应用锁"
+        ))
+        guard visible(usage), visible(appearance),
+              anchors.element(boundBy: 0).frame == usage.frame,
+              anchors.element(boundBy: 1).frame == appearance.frame,
+              usage.frame.midY < appearance.frame.midY else { throw CheckFailure.sectionOrder }
+        let developer = app.buttons["开发者"].firstMatch
+        for _ in 0..<14 {
+            if developer.exists && developer.isHittable { break }
+            scroll(up: true)
+        }
+        if ProcessInfo.processInfo.environment["HODIE_VERIFY_RUNNING_GATEWAY"] == "1" {
+            let server = app.buttons["服务器"].firstMatch
+            guard visible(server) else { throw CheckFailure.settingsUnavailable }
+            server.tap()
+            let serverBar = app.navigationBars["服务器"].firstMatch
+            guard serverBar.waitForExistence(timeout: 8) else { throw CheckFailure.settingsUnavailable }
+            let gateway = app.descendants(matching: .any)["server.gatewayStatus"].firstMatch
+            for _ in 0..<8 {
+                if gateway.exists && gateway.isHittable { break }
+                scroll(up: true)
+            }
+            let running = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
+                "server.gatewayStatus", "运行中", "运行中")).firstMatch
+            guard visible(gateway), running.waitForExistence(timeout: 10) else {
+                throw CheckFailure.gatewayNotRunning
+            }
+            gateway.tap()
+            let gatewayBar = app.navigationBars["消息平台网关"].firstMatch
+            let runningStatus = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "运行中")).firstMatch
+            guard gatewayBar.waitForExistence(timeout: 8), runningStatus.waitForExistence(timeout: 10),
+                  back(from: gatewayBar, to: "服务器"), running.waitForExistence(timeout: 10),
+                  back(from: serverBar, to: "设置") else { throw CheckFailure.gatewayNotRunning }
+        }
+        guard visible(developer) else { throw CheckFailure.developerUnavailable }
+        developer.tap()
+        let tools = app.buttons["工具集"].firstMatch
+        guard developerBar.waitForExistence(timeout: 8), visible(app.buttons["日志"].firstMatch) else {
+            throw CheckFailure.developerUnavailable
+        }
+        let retired = app.buttons.matching(NSPredicate(
+            format: "label IN %@ OR label BEGINSWITH '连接' OR label BEGINSWITH '体检'",
+            ["主会话", "实时桌面", "工作区", "Git", "本地模型"]
+        ))
+        let last = app.buttons["委派"].firstMatch
+        var lastY: CGFloat?
+        var reachedEnd = false
+        // Check each viewport and require the last surviving row to stop moving after a drag.
+        for _ in 0..<14 {
+            guard !retired.firstMatch.exists else { throw CheckFailure.retiredShortcutVisible }
+            if last.exists && last.isHittable {
+                let y = last.frame.midY
+                if let lastY, abs(lastY - y) < 1 { reachedEnd = true; break }
+                lastY = y
+            }
+            scroll(up: true)
+        }
+        guard reachedEnd else { throw CheckFailure.listEndNotReached }
+        for _ in 0..<14 {
+            if tools.exists && tools.isHittable { break }
+            scroll(up: false)
+        }
+        guard visible(tools) else { throw CheckFailure.toolsUnavailable }
+        tools.tap()
+        guard toolsBar.waitForExistence(timeout: 8) else { throw CheckFailure.toolsUnavailable }
+        let dataRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "tools.enabled.")
+        ).firstMatch
+        if !dataRow.waitForExistence(timeout: 35) {
+            for _ in 0..<3 where !dataRow.exists { scroll(up: true) }
+        }
+        guard dataRow.exists else { throw CheckFailure.noToolRows }
+        #endif
+    }
+
+    /// Manually enabled with the device owner present. Never type into the composer or accept requests.
+    func testConnectedChatReturnsFromShortAndLongBackground() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a connected iPhone.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HODIE_VERIFY_CHAT_RESUME"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        let nodes = app.descendants(matching: .any)
+        let drawer = nodes.matching(NSPredicate(format: "identifier == %@ OR label IN %@",
+            "drawer.open", ["会话列表", "会话列表，有未读回复", "Conversations"])).firstMatch
+        let composer = app.textViews["composerField"].firstMatch
+        guard composer.waitForExistence(timeout: 12), !app.buttons["停止生成"].firstMatch.exists else {
+            print("Chat preflight: drawer=\(drawer.exists) composer=\(composer.exists) login=\(app.secureTextFields.firstMatch.exists) alert=\(app.alerts.firstMatch.exists) sheet=\(app.sheets.firstMatch.exists)")
+            throw XCTSkip("Idle chat required.")
+        }
+        let headerVisible = drawer.exists
+        print("Chat preflight: header=\(headerVisible) composer=\(composer.exists)")
+        let connection = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier IN %@ OR label IN %@", ["chat.retryConnection", "chat.openServer"],
+                        ["正在重新连接服务器", "等待网络恢复", "登录已失效", "服务器未启用新版会话协议"])
+        ).firstMatch
+        func checkReturn() {
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            XCTAssertFalse(connection.waitForExistence(timeout: 5))
+            XCTAssertTrue(composer.exists)
+            if headerVisible { XCTAssertTrue(drawer.exists) }
+        }
+        checkReturn()
+        for seconds in [2.0, 28.0] {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+            Thread.sleep(forTimeInterval: seconds)
+            app.activate()
+            checkReturn()
+        }
+        #endif
+    }
+
     /// Real account, read only. Do not attach UI trees, profile names, addresses or screenshots.
     func testHodieReleaseOnDevice() throws {
         #if targetEnvironment(simulator)

@@ -2,31 +2,8 @@ import SwiftUI
 import XCTest
 @testable import OneDayApp
 
-/// 第 82/104 条钉测的收窄留档（2026-11-30 修过期单测批）：
-/// 本文件原有三组断言——① TokenFlow 落位层动画作用域源码
-/// 守护、② TokenFlowArranger 缓存语义、③ 打字动画开关落
-/// 位。①② 的被测本体（TokenFlow／StreamingTokenView／
-/// TokenFlowArranger）已随流式块级重建（§494）整套退役
-/// （Core StreamingBlockProduct 文件头明记「TokenFlow 元
-/// 件本体早已退役」），断言无的放矢、且类型引用致
-/// OneDayAppTests 编译不过，两组整组删除；第 104 条的入
-/// 场调度 presence 钉（StreamingText.swift 内须有
-/// StreamingEntrance.plan／defaultsKey 消费）已随入场消费
-/// 点迁移与 §503 改判失效，一并删除。
-///
-/// 仅保留 ③ 的 §503 改判钉：打字动画开关退役口径在现行
-/// 代码里仍成立——外观页无「回复呈现」节、ChatView 无
-/// ChatStreamingFeature、入场计划恒传 true（消费点已自
-/// ChatView 迁至 StreamingLiveText.swift，本钉随迁改点
-/// 达）、键名字面量只许出现在 Core 定义处。
+/// 打字动画开关和逐字播放路径都已移除。
 final class StreamingTokenScopeTests: XCTestCase {
-
-    /// §503 改判：第 104 条的打字动画开关随「回复
-    /// 呈现」整节退役——外观页不再有该节与两开关
-    /// 写口；入场计划恒传 true（定死常开，消费点现
-    /// 在 StreamingLiveText.swift），流式回滚开关
-    /// （ChatStreamingFeature）在 ChatView 与 Core
-    /// 均不存在
     func testTypewriterSwitchRetired503() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -47,16 +24,12 @@ final class StreamingTokenScopeTests: XCTestCase {
         let chat = Self.stripComments(
             try String(contentsOf: chatURL, encoding: .utf8))
         XCTAssertFalse(chat.contains("ChatStreamingFeature"))
-        // 入场计划恒传 true 的点达：消费点已迁
-        // StreamingLiveText.swift（ChatLiveStreamStore
-        // 装配处），不再住 ChatView
         let liveURL = root
             .appendingPathComponent(
                 "Sources/OneDayApp/StreamingLiveText.swift")
         let live = Self.stripComments(
             try String(contentsOf: liveURL, encoding: .utf8))
-        XCTAssertTrue(live.contains("StreamingEntrance.plan("))
-        XCTAssertTrue(live.contains("typewriterEnabled: true"))
+        XCTAssertFalse(live.contains("typewriterEnabled:"))
     }
 
     // MARK: - 源码守护工具（与 ChatCarrierEdgeEffectTests 同式）

@@ -35,14 +35,13 @@ final class BriefEditorTopPanel482Tests: XCTestCase {
         text.components(separatedBy: needle).count - 1
     }
 
-    /// 编辑器作用域（FeedBriefEditorView 起 → Kicker
-    /// 扩展前）：呈现与文案断言只许在此范围内计数
+    /// 编辑器作用域（FeedBriefEditorView 起 → FeedAboutDisclosure 前）：呈现与文案断言只许在此范围内计数
     private func editorScope() throws -> String {
         let feed = try fileText("OneDayApp/FeedView.swift")
         guard let start = feed.range(
             of: "struct FeedBriefEditorView: View {"
         ), let end = feed.range(
-            of: "// MARK: - Kicker", range: start.upperBound..<feed.endIndex
+            of: "private struct FeedAboutDisclosure", range: start.upperBound..<feed.endIndex
         ) else {
             throw XCTSkip("编辑器作用域定位失败，断言跳过")
         }
@@ -125,34 +124,28 @@ final class BriefEditorTopPanel482Tests: XCTestCase {
 
     // MARK: - 文案简化与说明文字清零（12:09 亲令）
 
-    func testHeaderCopyIsTwoLinesOnly() throws {
+    func testHeaderNamesTopicAndExplainsManualRefresh() throws {
         let scope = try editorScope()
         XCTAssertTrue(scope.contains("Text(\"关注话题\")"))
-        XCTAssertTrue(scope.contains("有新内容时，动态会自动更新。"))
+        XCTAssertTrue(scope.contains("下拉刷新可让助手查找新动态"))
         XCTAssertFalse(
             scope.contains("我的简报"),
             "旧导航标题「我的简报」已弃"
         )
     }
 
-    func testAuxiliaryTextsRemoved() throws {
+    func testOriginalAndReadOnlyPolishedDraftAreSeparate() throws {
         let scope = try editorScope()
-        XCTAssertFalse(
-            scope.contains("保存后原样生效"),
-            "保存说明 footer 是说明性文字，已删"
-        )
-        XCTAssertFalse(
-            scope.contains("正在整理成正式简报"),
-            "润色在飞弱提示是辅助文字，已删"
-        )
-        XCTAssertFalse(
-            scope.contains("FeedBriefBoard.polishHint"),
-            "润色弱提示取值已删（expandError 回执单独保留）"
-        )
-        // 错误回执保留（功能必需）：保存失败 briefError
-        // 与上次整理失败 expandError 两行在页头件内
+        XCTAssertTrue(scope.contains("TextEditor(text: $text)"))
+        XCTAssertTrue(scope.contains("baselineText = doc.rawText"))
+        XCTAssertTrue(scope.contains("Text(doc.text)"))
+        XCTAssertTrue(scope.contains("feed.brief.polished"))
+        XCTAssertTrue(scope.contains("FeedBriefBoard.polishHint(doc)"))
+        XCTAssertTrue(scope.contains("doc.supportsPolish && doc.polishState == .idle"))
+        XCTAssertTrue(scope.contains("store.noteBriefDraft(text, serverText: baselineText)"))
+        XCTAssertTrue(scope.contains("await save(doc.rawText)"))
         XCTAssertTrue(scope.contains("store.briefError"))
-        XCTAssertTrue(scope.contains("上次整理没成功"))
+        XCTAssertFalse(scope.contains("await save(doc.text)"))
     }
 
     // MARK: - 触感接线（表 D 既有语义，只接线）
@@ -177,7 +170,7 @@ final class BriefEditorTopPanel482Tests: XCTestCase {
     @MainActor
     func testHeaderHeightPinnedFromMeasurement() {
         let header = FeedBriefPanelHeader(
-            briefError: nil, expandError: nil
+            briefError: nil
         )
         let host = UIHostingController(rootView: header)
         let width = 402

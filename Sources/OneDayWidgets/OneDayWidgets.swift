@@ -4,12 +4,7 @@ import OneDayDesign
 import SwiftUI
 import WidgetKit
 
-/// OneDay 扩展入口：只承载实时活动呈现面
-/// （锁屏＋灵动岛），不放桌面小组件。视觉守
-/// 自家定版：晨蓝、浅色面、几何环标（圆环缺口
-/// ＋右上一点，矢量绘制不依赖资产目录）。
-/// 机制对位大厂/OpenBot：等待态徽标、终态
-/// 收尾、整轮已用时、点按深链回 App。
+/// 锁屏与灵动岛共用品牌标记的单色轮廓。
 @main
 struct OneDayWidgets: WidgetBundle {
     var body: some Widget {
@@ -17,28 +12,15 @@ struct OneDayWidgets: WidgetBundle {
     }
 }
 
-/// 晨蓝环标：蓝底圆角＋白粗环留缺口＋右上一点
-/// （与 App 图标同构，扩展内矢量重绘）
-struct RingMark: View {
-    var size: CGFloat = 28
+private struct ActivityMark: View {
+    let size: CGFloat
+
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(DesignTokens.accent)
-            Circle()
-                .trim(from: 0.08, to: 0.92)
-                .stroke(DesignTokens.highlightWhite, style: StrokeStyle(
-                    lineWidth: size * 0.14, lineCap: .round
-                ))
-                .rotationEffect(.degrees(-38))
-                .frame(width: size * 0.58, height: size * 0.58)
-            Circle()
-                .fill(DesignTokens.highlightWhite)
-                .frame(width: size * 0.16, height: size * 0.16)
-                .offset(x: size * 0.24, y: -size * 0.24)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        SwallowMark()
+            .fill(DesignTokens.onAccent)
+            .frame(width: size, height: size)
+            .background(DesignTokens.accent, in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -47,10 +29,10 @@ struct RunLiveActivityWidget: Widget {
         ActivityConfiguration(
             for: RunLiveActivityAttributes.self
         ) { context in
-            // 锁屏面：浅色底＋环标＋任务名＋状态＋整轮计时
+            // 锁屏面：浅色底＋飞燕＋任务名＋状态＋整轮计时
             HStack(spacing: 10) {
                 ZStack(alignment: .topTrailing) {
-                    RingMark(size: 36)
+                    ActivityMark(size: 36)
                     if context.state.phase == .approval {
                         Circle()
                             .fill(DesignTokens.warning)
@@ -98,7 +80,7 @@ struct RunLiveActivityWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     ZStack(alignment: .topTrailing) {
-                        RingMark(size: 30)
+                        ActivityMark(size: 30)
                         if context.state.phase == .approval {
                             Circle()
                                 .fill(DesignTokens.warning)
@@ -136,7 +118,7 @@ struct RunLiveActivityWidget: Widget {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                RingMark(size: 20)
+                ActivityMark(size: 20)
             } compactTrailing: {
                 if context.state.phase == .approval {
                     Image(systemName: "exclamationmark.circle.fill")
@@ -155,7 +137,7 @@ struct RunLiveActivityWidget: Widget {
                         .frame(maxWidth: 44)
                 }
             } minimal: {
-                RingMark(size: 18)
+                ActivityMark(size: 18)
             }
             .widgetURL(URL(string: context.state.phase == .approval
                 ? "oneday://approvals" : "oneday://chat"))

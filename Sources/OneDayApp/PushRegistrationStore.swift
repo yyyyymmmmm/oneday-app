@@ -21,16 +21,21 @@ typealias PushUploadFunction = @Sendable (
 final class PushRegistrationCenter: @unchecked Sendable {
     static let shared = PushRegistrationCenter()
 
+    struct Tap: Sendable {
+        let route: PushNotificationRoute
+        let replyScope: String?
+    }
+
     private let lock = NSLock()
     private var tokenHandler: (@Sendable (Data) -> Void)?
     private var failureHandler: (@Sendable (String) -> Void)?
-    private var routeHandler: (@Sendable (PushNotificationRoute) -> Void)?
-    private var bufferedRoute: PushNotificationRoute?
+    private var routeHandler: (@Sendable (Tap) -> Void)?
+    private var bufferedRoute: Tap?
 
     static func attach(
         onToken: @escaping @Sendable (Data) -> Void,
         onFailure: @escaping @Sendable (String) -> Void,
-        onRoute: @escaping @Sendable (PushNotificationRoute) -> Void
+        onRoute: @escaping @Sendable (Tap) -> Void
     ) {
         shared.attach(
             onToken: onToken, onFailure: onFailure, onRoute: onRoute
@@ -40,7 +45,7 @@ final class PushRegistrationCenter: @unchecked Sendable {
     private func attach(
         onToken: @escaping @Sendable (Data) -> Void,
         onFailure: @escaping @Sendable (String) -> Void,
-        onRoute: @escaping @Sendable (PushNotificationRoute) -> Void
+        onRoute: @escaping @Sendable (Tap) -> Void
     ) {
         lock.lock()
         tokenHandler = onToken
@@ -68,13 +73,14 @@ final class PushRegistrationCenter: @unchecked Sendable {
         handler?(failureDescription)
     }
 
-    static func deliver(route: PushNotificationRoute) {
+    static func deliver(route: PushNotificationRoute, replyScope: String? = nil) {
+        let tap = Tap(route: route, replyScope: replyScope)
         shared.lock.lock()
         if let handler = shared.routeHandler {
             shared.lock.unlock()
-            handler(route)
+            handler(tap)
         } else {
-            shared.bufferedRoute = route
+            shared.bufferedRoute = tap
             shared.lock.unlock()
         }
     }
@@ -136,10 +142,10 @@ final class PushRegistrationStore {
     private(set) var phase: PushRegistrationPhase = .idle
     private(set) var permission: DevicePermissionState = .notDetermined
     private(set) var snapshot: PushRegistrationSnapshot?
-    /// 没能落点的点按路由（如 run 完成推送的会话落点，
-    /// 缺口登记见 §397.6）：如实记账待接，不假装已达
     private(set) var receipt: PushTokenRegisteredResponse?
-    private(set) var pendingRoute: PushNotificationRoute?
+    private var pendingTap: PushRegistrationCenter.Tap?
+    var pendingRoute: PushNotificationRoute? { pendingTap?.route }
+    @ObservationIgnored private var boundRouteGeneration: UUID?
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let registerAction: @MainActor () -> Void
@@ -180,7 +186,7 @@ final class PushRegistrationStore {
         receipt = nil
         hasCurrentToken = false
         phase = .idle
-        pendingRoute = nil
+        pendingTap = nil
     }
 
     private static let snapshotKey = "push.registration.snapshot.v1"
@@ -236,8 +242,10 @@ final class PushRegistrationStore {
                     box.value?.recordFailure(description: description)
                 }
             },
-            onRoute: { route in
-                Task { @MainActor in box.value?.handleRoute(route) }
+            onRoute: { tap in
+                Task { @MainActor in
+                    box.value?.handleRoute(tap.route, replyScope: tap.replyScope)
+                }
             }
         )
     }
@@ -366,13 +374,43 @@ final class PushRegistrationStore {
 
     // MARK: 点按落点
 
+    /// 冷启动等对应账号的主界面挂载，应用锁解除时再试。推送登记的网络同步
+    /// 可以更早或更晚完成，不能把它当作聊天路由已就绪的信号。
+    func bindRoutes(appState: AppState, isLocked: Bool) {
+        self.appState = appState
+        boundRouteGeneration = appState.accountGeneration
+        consumePendingReply(isLocked: isLocked)
+    }
+
+    func handleRoute(_ route: PushNotificationRoute, replyScope: String? = nil) {
+        pendingTap = .init(route: route, replyScope: replyScope)
+        if replyScope != nil {
+            consumePendingReply(isLocked: AppLockStore.shared.isLocked)
+        } else if let router = appState?.router {
+            dispatch(route, to: router)
+        }
+    }
+
+    private func consumePendingReply(isLocked: Bool) {
+        guard let tap = pendingTap, let scope = tap.replyScope,
+              let appState, boundRouteGeneration == appState.accountGeneration,
+              appState.phase == .connected else { return }
+        // 在主隔离真正交给路由时复核。系统回调、解锁与切号之间都可能换账号。
+        guard !appState.isDemo, appState.chatAccountID != nil,
+              scope == ServerStorageScope.shared.activeHash else {
+            pendingTap = nil
+            return
+        }
+        guard !isLocked else { return }
+        pendingTap = nil
+        dispatch(tap.route, to: appState.router)
+    }
+
     /// 点按落点分发：审批→枢纽审批段并开枢纽；
     /// 会话→pendingChatSessionID 真打开该会话；
     /// 动态→动态格（单帖定位/失败回动态页）。
     /// 全部走既有 AppRouter 通道，不另建第二套。
-    func handleRoute(_ route: PushNotificationRoute) {
-        pendingRoute = route
-        guard let router = appState?.router else { return }
+    private func dispatch(_ route: PushNotificationRoute, to router: AppRouter) {
         switch route {
         case .approval:
             router.requestHubDestination(.approvalHome)
@@ -385,9 +423,8 @@ final class PushRegistrationStore {
         case .feedHome:
             router.requestHubDestination(.feedHome)
         case .messages:
-            router.hubMessagesRequested = true
             router.mainTabSwitchRequest = .chat
-            router.hubOpenRequested = true
+            router.messageHistoryRequested = true
         case .none:
             break
         }

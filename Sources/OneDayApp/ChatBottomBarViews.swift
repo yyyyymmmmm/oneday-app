@@ -13,12 +13,24 @@ import SwiftUI
 final class ChatComposerStore {
     var text: String = ""
     let sendFlight = SendFlightDirector()
+    var suggestedAccess: DeviceSourceID?
+
+    /// 复用输入行的防抖，只识别明确询问。此处不访问设备、不改变授权。
+    func updateAccessSuggestion(for settledDraft: String) {
+        guard text == settledDraft, !text.isEmpty, text.utf8.count <= 240 else { return }
+        let intent = ClientDeviceContextInjector.detectIntent(in: text)
+        if intent.calendar { suggestedAccess = .calendar }
+        else if intent.reminders { suggestedAccess = .reminders }
+        else if intent.location { suggestedAccess = .location }
+        else if suggestedAccess != nil { suggestedAccess = nil }
+    }
 }
 
 /// 孤立的斜杠命令 / @提及 / 常驻分身面板槽位：
 /// 内部直接观察 `composerStore.text`，不让 `ChatView.bottomBar` 读取输入文本。
 struct ChatSlashMentionPaletteSlot: View {
     let composerStore: ChatComposerStore
+    let accessApp: AppState?
     let activeResidents: [ResidentSubagent]
     let isLoadingMentionRoster: Bool
     let mentionProfilesProvider: () -> [ProfileItem]
@@ -59,6 +71,11 @@ struct ChatSlashMentionPaletteSlot: View {
                     onDismiss: onDismissResident,
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let accessApp, let source = composerStore.suggestedAccess, !draft.isEmpty {
+                DeviceAccessSuggestion(appState: accessApp, source: source) {
+                    composerStore.suggestedAccess = nil
+                }
+                .id(accessApp.accountGeneration)
             }
         }
         .animation(
@@ -94,6 +111,7 @@ struct ChatStandardComposerRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var linkPreviewDebounceTask: Task<Void, Never>?
     @State private var charge: CGFloat = 0
+    @GestureState private var pullDistance: CGFloat = 0
     private var sendFlight: SendFlightDirector { composerStore.sendFlight }
 
     private var canPickMode: Bool {
@@ -136,10 +154,12 @@ struct ChatStandardComposerRowView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: composerStore.text) { _, newValue in
             linkPreviewDebounceTask?.cancel()
+            if composerStore.suggestedAccess != nil { composerStore.suggestedAccess = nil }
             linkPreviewDebounceTask = Task {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
                 linkPreviewProvider.detectAndFetch(from: newValue)
+                composerStore.updateAccessSuggestion(for: newValue)
             }
         }
         .onDisappear {
@@ -157,12 +177,16 @@ struct ChatStandardComposerRowView: View {
     /// 空输入出麦克风；有字出发送；生成中且空输入出停止。
     /// 单槽位切换，宽度不变。
     private var trailingControl: some View {
-        let showStop = trailingState == .stop && (sendFlight.stage == .ready || sendFlight.finishedFlying)
-        let showPlane = !showStop && (canSend || sendFlight.stage != .ready)
+        let showStop = trailingState == .stop
+        let showPlane = canSend || sendFlight.stage != .ready
+        let pull = charge * (1 + min(pullDistance / 70, 1) * 0.9)
         return ZStack {
             // 与命中层分开，清稿、打开菜单或切换麦克风均不重建飞行图层。
-            SendPaperPlaneGlyph(stage: sendFlight.stage, charge: charge, flight: sendFlight.flight, armed: canSend)
-                .opacity(showPlane ? 1 : 0)
+            SendPaperPlaneGlyph(stage: sendFlight.stage, charge: pull, flight: sendFlight.flight,
+                                armed: canSend)
+                .opacity(showPlane && !checkingBudget ? 1 : 0)
+                .animation(reduceMotion ? nil : SendFlightMotion.dock, value: showPlane)
+                .zIndex(1)
             if canSend {
                 sendButton
             } else if showStop {
@@ -177,7 +201,7 @@ struct ChatStandardComposerRowView: View {
                 }
                 .buttonStyle(.odPressable)
                 .accessibilityLabel("停止生成")
-            } else if !showPlane {
+            } else {
                 micButton
             }
         }
@@ -242,6 +266,11 @@ struct ChatStandardComposerRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlanePressStyle(charge: $charge, reduceMotion: reduceMotion))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 3).updating($pullDistance) { value, distance, _ in
+                distance = hypot(value.translation.width, value.translation.height)
+            }
+        )
         .disabled(checkingBudget)
         .accessibilityLabel(
             checkingBudget ? "正在核对预算"
@@ -713,16 +742,7 @@ struct ChatComposerCardView: View {
             .animation(revealAnimation(showing: attachmentsCount > 0), value: attachmentsCount)
             composerRowView
         }
-        // 第 1 修（P0 键盘不弹）的聚焦保底层：整卡背景
-        // 命中域内点按（文本区外的卡面空隙，含引用块
-        // 段的空隙）经焦点句柄聚焦文本视图。根因与定
-        // 位见 DESIGN-V4 §26.7：焦点机器代码 0.3.8→
-        // 0.4.0 逐字未动（diff 实证），回归随底栏可见化
-        // 同批出现——文本视图自身触摸成为单点故障，本
-        // 层把「点输入栏必弹键盘」改成双通道构造（文本
-        // 视图直触＋卡面点按），不再依赖单一路径的环境
-        // 状态。0.4.1 起本层挂在 composerRow 上，0.36.19
-        // 随玻璃施加点上移到卡层、命中域扩到整卡
+        // 点按输入卡的空白区域也要聚焦文本视图，避免只有文字区域能唤起键盘。
         .background {
             Color.clear
                 .contentShape(composerShape)

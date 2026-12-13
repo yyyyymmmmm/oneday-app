@@ -3033,6 +3033,20 @@ struct ChatNativeRowHeightComposer {
 
     // MARK: - 空态族
 
+    /// The first reply already serves as the introduction. There is no
+    /// empty-state heading, caption or space after the final card.
+    func firstConversationCardsHeight(_ titles: [String]) -> CGFloat {
+        let width = max(80, contentWidth - 2 * DesignTokens.pageMargin - 56)
+        let gap = CGFloat(max(0, titles.count - 1)) * OneDayMetrics.spacingS
+        return titles.reduce(gap) { height, title in
+            let text = weightedHeight(
+                title, .headline, .semibold, width: width,
+                lineLimit: sizeCategory.isAccessibilityCategory ? 4 : 2
+            )
+            return height + max(OneDayMetrics.minTapTarget, text + 24)
+        }
+    }
+
     /// 空态建议条段高：与 ChatView.emptyStateSuggestions
     /// 同文量测——顶距 34＋各卡（标题 title3 semibold
     /// 限 2 行／AX 4 行＋副标 subheadline 限 2 行，卡内

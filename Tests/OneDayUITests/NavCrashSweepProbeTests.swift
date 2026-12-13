@@ -11,8 +11,7 @@ import UIKit
 /// - 注意：本文件不与 317 的 ServerDoubleTapProbeTests 冲突
 ///   （不同文件名、不同用例）；双击用坐标连点，复现「第二下
 ///   落在推页过渡期内」的真机场景。
-/// - 寻址修正（318 合流首轮实跑后）：「部署包」「本地模型」不在
-///   设置根页，在「开发者」页（运行组／工作台组）；反馈入口在
+/// - 「部署中心」在设置首页，「本地模型」通过设置搜索直达。反馈入口在
 ///   设置根页「帮助」→「反馈与支持」主题→「提交反馈」。
 ///   演示模式不播种动态数据，动态帖用例无帖时跳过。
 final class NavCrashSweepProbeTests: XCTestCase {
@@ -105,18 +104,60 @@ final class NavCrashSweepProbeTests: XCTestCase {
     }
 
     /// 本地模型推页：同病页（体内仓库文件列表含 NavigationStack）。
-    /// 路径：设置 → 开发者 → 本地模型。
+    /// 路径：设置搜索 → 本地模型。开发者页撤下入口后，搜索仍能直达。
     func testLocalModelsPushNoCrash() {
         let app = launchDemo()
         defer { app.terminate() }
-        openDeveloperTools(app)
-        let row = scrollToRow(app, label: LABEL.localModelsRow)
-        XCTAssertTrue(row.exists, "本地模型行应在场")
+        openSettings(app)
+        let search = app.searchFields["搜索设置"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText(LABEL.localModelsRow)
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", LABEL.localModelsRow)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "设置搜索应能直达本地模型")
         row.tap()
         XCTAssertTrue(
             app.navigationBars[LABEL.localModelsRow].waitForExistence(timeout: 10),
             "本地模型页应出现"
         )
+        assertAlive(app)
+    }
+
+    func testSettingsStartsWithUsageThenPreferences() {
+        let app = launchDemo()
+        defer { app.terminate() }
+        openSettings(app)
+        let usage = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Token 用量")).firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 8))
+        let appearance = app.buttons["外观"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 8))
+        XCTAssertLessThan(usage.frame.midY, appearance.frame.midY)
+        // 小屏上后续分组可能还没加载。已加载的首行都应排在应用偏好之后。
+        for title in ["连接器", "记忆", "应用锁", "支持"] {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+            if row.exists { XCTAssertGreaterThan(row.frame.midY, appearance.frame.midY, title) }
+        }
+    }
+
+    func testDeveloperMenuExcludesRetiredShortcuts() {
+        let app = launchDemo()
+        defer { app.terminate() }
+        openDeveloperTools(app)
+        XCTAssertTrue(app.buttons["日志"].firstMatch.waitForExistence(timeout: 8))
+        let removed = ["连接", "体检", "主会话", "实时桌面", "工作区", "Git", LABEL.localModelsRow]
+        // 连接和体检原先带检查结果，系统会将结果拼进按钮标签。
+        let shortcuts = app.buttons.matching(NSPredicate(
+            format: "label IN %@ OR label BEGINSWITH '连接' OR label BEGINSWITH '体检'", removed
+        ))
+        let end = app.buttons["委派"].firstMatch
+        for _ in 0..<8 where !end.isHittable {
+            XCTAssertEqual(shortcuts.count, 0)
+            app.swipeUp()
+        }
+        XCTAssertTrue(end.isHittable)
+        // 若旧工作台入口回归，会出现在委派之后。
+        app.swipeUp()
+        XCTAssertEqual(shortcuts.count, 0)
         assertAlive(app)
     }
 
@@ -196,8 +237,9 @@ final class NavCrashSweepProbeTests: XCTestCase {
     /// 进开发者页：设置根页点「开发者」行，等导航栏出现。
     private func openDeveloperTools(_ app: XCUIApplication, line: UInt = #line) {
         openSettings(app)
-        let row = scrollToRow(app, label: LABEL.developerRow)
-        XCTAssertTrue(row.exists, "开发者行应在场", line: line)
+        let row = app.buttons[LABEL.developerRow].firstMatch
+        for _ in 0..<9 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.isHittable, "开发者行应在场", line: line)
         row.tap()
         XCTAssertTrue(
             app.navigationBars[LABEL.developerRow].waitForExistence(timeout: 10),

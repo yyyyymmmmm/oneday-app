@@ -17,14 +17,17 @@ InfoPlist.xcstrings：
    处），豁免失效（键已改净或已删除）即报错，强制
    逐条销账清零。
 
---check-code 追加代码层抽查：报告 Sources 下仍
-未被目录键覆盖的中文 UI 字面量条数（仅统计、恒
-返回 0——覆盖面基线见 DESIGN §107）。
+--check-code 追加 SwiftUI 源码抽查，列出 String Catalog
+未收录的中文界面字面量及所在位置。动态文案和实际界面
+仍需分别核查。
 """
+import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 LANGS = ("zh-Hans", "zh-Hant", "en", "fr")
@@ -53,7 +56,7 @@ SOURCE_EXEMPTIONS = {
     # 台账记录者标签（LedgerBoard.actorWord），D3-12 未列。
     "对账": "台账记录者标签，留台账后续面对账",
     # 连接器说明文，审计计数内但 D3-12 未点名。
-    "智能体可调用：按你在对话里的确认设定真闹钟（定点或倒计时），响铃穿透静音与专注模式；也能查看闹钟列表、取消它设过的闹钟。系统闹钟不带标题，标题由 OneDay 记在这台手机上对账": "连接器说明文，留连接器下一包对账",
+    "智能体可调用：按你在对话里的确认设定真闹钟（定点或倒计时），响铃穿透静音与专注模式；也能查看闹钟列表、取消它设过的闹钟。系统闹钟不带标题，标题由 有天 记在这台手机上对账": "连接器说明文，留连接器下一包对账",
 }
 
 
@@ -119,13 +122,65 @@ def check_catalog(path: Path) -> list[str]:
     return errors
 
 
+def normalized_key(key: str) -> str:
+    # The lightweight Swift extractor uses %arg when the compiler type is unknown.
+    return PH.sub("%arg", key)
+
+
+def report_unlisted_swift_strings(catalog_keys: set[str]) -> None:
+    sources = sorted(
+        path
+        for module in ("OneDayApp", "OneDayCore", "OneDayDesign")
+        for path in (ROOT / "Sources" / module).rglob("*.swift")
+    )
+    signatures = {normalized_key(key) for key in catalog_keys}
+    with TemporaryDirectory(prefix="oneday-localization-") as output:
+        try:
+            subprocess.run(
+                [
+                    "xcrun", "xcstringstool", "extract", "--SwiftUI",
+                    "--modern-localizable-strings", "-s", "string", "-s", "format",
+                    "--omit-empty-stringsdata", "-o", output, *map(str, sources),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"无法执行 Swift 文案抽查：{error}")
+            return
+
+        missing = set()
+        extracted = sorted(Path(output).glob("*.stringsdata"))
+        for path in extracted:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            source = Path(data["source"]).relative_to(ROOT)
+            for item in data["tables"].get("Localizable", []):
+                key = item["key"]
+                if not re.search(r"[㐀-鿿]", key):
+                    continue
+                if normalized_key(key) not in signatures:
+                    missing.add((str(source), item["location"]["startingLine"], key))
+        print(f"Swift 文案抽查：{len(extracted)} 个源文件，{len(missing)} 处候选漏项")
+        for source, line, key in sorted(missing):
+            print(f" - {source}:{line} {key!r}")
+
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-code", action="store_true", help="列出 Swift 界面文案候选漏项")
+    args = parser.parse_args()
     errors = []
     total = 0
+    catalog_keys: set[str] = set()
     for name in ("Localizable.xcstrings", "InfoPlist.xcstrings"):
         path = ROOT / "App" / "Resources" / name
         data = json.loads(path.read_text(encoding="utf-8"))
-        total += len(data.get("strings", {}))
+        keys = data.get("strings", {})
+        total += len(keys)
+        if name == "Localizable.xcstrings":
+            catalog_keys.update(keys)
         errors += check_catalog(path)
     for stale in sorted(set(SOURCE_EXEMPTIONS) - USED_EXEMPTIONS):
         errors.append(
@@ -137,6 +192,8 @@ def main() -> int:
             print(" -", e)
         return 1
     print(f"校验通过：{total} 键 × 四语（zh-Hans/zh-Hant/en/fr）全覆盖、占位符一致、无行话引入")
+    if args.check_code:
+        report_unlisted_swift_strings(catalog_keys)
     return 0
 
 

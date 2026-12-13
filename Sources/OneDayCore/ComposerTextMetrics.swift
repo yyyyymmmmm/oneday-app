@@ -1,20 +1,31 @@
 // 发送舱量测链是 iOS 输入面专属（UIFont/TextKit）。
 import UIKit
 
-/// 发送舱文本量测（0.2.9 纯逻辑定案，DESIGN-V4 §13）：
-/// 行数由 TextKit（NSLayoutManager）在与实际布局完全相
-/// 同的字体与宽度下数出，胶囊高只由 ComposerLayout 纯
-/// 函数决定——高度链上不存在第二权威。
-///
-/// 同源的构造：①字体单一来源在此，ComposerTextView 的
-/// 正文字体取自这里，量测与渲染共用同一 UIFont；②宽度
-/// 同源——文本视图的实际布局宽＝容器宽 − ComposerLayout
-/// .horizontalChrome（132，逐项对应 ChatView 的边距与
-/// 键宽定义），sizeThatFits 把布局提议宽原样喂给本量
-/// 测，量测宽≡布局宽，不存在另一套宽度；③排版参数与
-/// 文本视图本体一致（lineFragmentPadding 0、无容器内边
-/// 距、按词缠绕），数出的行数就是视图里渲染的行数。
+/// 输入框文本量测的共用参数，布局与原生文本视图需要使用相同的内边距和行高。
 public enum ComposerTextMetrics {
+    /// 每个布局或文本视图各自持有，仅保留最近一次排版结果。
+    /// 宽度不取整。组合输入可能产生等价但编码不同的文字，需按原文比较。
+    public struct MeasurementCache<Value> {
+        private var entry: (
+            text: String, width: CGFloat, category: UIContentSizeCategory, value: Value
+        )?
+
+        public init() {}
+
+        public mutating func value(
+            for text: String, width: CGFloat, category: UIContentSizeCategory,
+            measure: () -> Value
+        ) -> Value {
+            if let entry, entry.width == width, entry.category == category,
+               entry.text.utf8.elementsEqual(text.utf8) {
+                return entry.value
+            }
+            let result = measure()
+            entry = (text, width, category, result)
+            return result
+        }
+    }
+
     /// 正文字体基准（.large 档）：17pt 系统字体。
     /// 0.2.9 定案时为 16pt；2026-11-15 第 84 条行
     /// 高回规格包主线裁升 Body 17 与聊天正文同档
@@ -54,16 +65,7 @@ public enum ComposerTextMetrics {
         UITraitCollection.current.preferredContentSizeCategory
     }
 
-    // MARK: - 几何单一事实源（0.3.3，DESIGN-V4 §18）
-    // 真机第 4/5 条定因方向：量测栈与视图排版栈的几何参
-    // 数此前各写各的（inset/padding 在量测侧与视图侧分
-    // 别字面），且 iOS 26 的 UITextView 默认排版栈与量测
-    // 用的显式 TextKit-1 栈可能分家——光标矩形与行原点
-    // 由视图的栈决定、行数由量测的栈决定，两栈不同源时
-    // 「行数对、光标错位」。本节起几何只有这一份：量测
-    // 容器、视图容器、占位符原点全读这里；视图由
-    // makeTextView() 以显式 TextKit-1 栈构造，与量测同
-    // 类同参（几何一致性由 ComposerGeometryTests 把守）。
+    // MARK: - 文本容器几何
 
     /// 文本容器内边距：零——间距由 SwiftUI 侧布局承担
     public static let textContainerInset: UIEdgeInsets = .zero

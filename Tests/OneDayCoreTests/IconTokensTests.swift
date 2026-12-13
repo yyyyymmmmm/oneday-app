@@ -1,9 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 图标变体令牌（0.3.7，DESIGN-V4 §22.5）：框架图标
-/// outline＋regular、禁 fill；底栏符号源恒取线条体
-/// 一侧（TabBarSymbols.normal），与令牌同口径把守。
+/// 核对图标尺寸和变体。
 final class IconTokensTests: XCTestCase {
     func testFrameworkIconToken() {
         XCTAssertEqual(FrameworkIcon.weightGrade, 400)

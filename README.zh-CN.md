@@ -1,95 +1,112 @@
-# Hodie（有天）— 开源版 Muse，跑在你自己的 Hermes 上
+<img src="docs/reference/oneday-mark.svg" width="88" alt="有天折纸飞燕">
 
-[English](README.md) · **简体中文**
+# Hodie（有天）
 
-![iOS 26](https://img.shields.io/badge/iOS-26-black)
-![Swift 6](https://img.shields.io/badge/Swift-6.0-orange)
-![SwiftUI](https://img.shields.io/badge/UI-SwiftUI-blue)
-![License: MIT](https://img.shields.io/badge/License-MIT-green)
-![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)
+[English](README.md) · **简体中文** · [文档索引](docs/README.md) · [贡献指南](CONTRIBUTING.md)
 
-**Hodie（有天）是开源版 Muse：住在你自己的 [Hermes](https://github.com/NousResearch/hermes-agent) 服务器上的个人 AI 助手。**
+有天是连接自有 [Hermes](https://github.com/NousResearch/hermes-agent) 服务器的原生 iPhone 客户端。在对话里交代任务，随时查看进度，决定是否批准操作，再从资源库取回文件。需要亲自操作时，可以接管云电脑桌面。
 
-原生 iOS App，跑在**官方原装 Hermes（镜像版本见 [Compose](backend/compose.yaml)）+ 本仓 有天插件**（`plugin/oneday`）之上——不改官方源码、无补丁、无自建镜像。助手名叫**天天**——记住你说过的每一句「有天我会……」，在合适的时候把它递回你手边，陪你把「有天」过成「这一天」。
+**iOS 26 及以上** · 简体中文、繁体中文、英文、法文 · [部署服务器](docs/deploy.md) · [从源码构建](docs/deploy.md#2-build-the-ios-app)
 
-品牌标记是蓝色几何环标：环没有合拢，像一句没说完的「有天……」，缺口旁一点是落下的句号。视觉角色**一日伴**（胸口日轮的毛毡角色）用于头像与空态，不作 App 图标。品牌故事与权利边界见 [`BRAND.md`](BRAND.md)。
+<table>
+  <tr>
+    <th>对话</th>
+    <th>动态</th>
+    <th>资源库</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/chat.png"><img src="docs/screenshots/chat.png" width="224" alt="对话首页显示天天、继续上次对话和快捷建议"></a></td>
+    <td><a href="docs/screenshots/feed.png"><img src="docs/screenshots/feed.png" width="224" alt="按订阅主题整理的动态列表"></a></td>
+    <td><a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="224" alt="资源库以网格显示文件，并可按类型和来源筛选"></a></td>
+  </tr>
+</table>
 
-> App 版本和构建号见 [Project.swift](Project.swift)，插件兼容范围见[插件说明](plugin/oneday/README.md)。
+<sub>iPhone 真机截图。点图查看原图。</sub>
 
-## 功能
+<details>
+<summary>更多界面</summary>
 
-- **边思考边回复**。点按过程行可以展开或收起。展开后跟随新步骤，向上翻阅时暂停跟随。
-- **主聊和旁聊**。生成中发送普通文本时默认尝试引导当前回复。长按发送按钮可为本条选择「排队发送」。
-- **中枢**。查看审批、待处理事项和有执行记录的任务。普通问候留在聊天页。
-- **登录**。使用 Hermes Dashboard 地址、账号和密码。个人签名构建可正常聊天，不启用 APNs 远程通知。
-- **部署中心** 从 GitHub 获取[发布包与校验清单](Distribution/Hodie/)，按需安装插件、技能、模板和定时任务。
-- 自带模型与提供商、语音听写、设备连接器（按数据集隐私开关）、备用 App 图标、iOS 26 Liquid Glass、EN / 简 / 繁 / FR。
+<table>
+  <tr>
+    <th>点子</th>
+    <th>目标</th>
+    <th>中枢</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/ideas.png"><img src="docs/screenshots/ideas.png" width="224" alt="按主题分类的点子和推荐理由入口"></a></td>
+    <td><a href="docs/screenshots/goals.png"><img src="docs/screenshots/goals.png" width="224" alt="目标页面包含待办入口和分类清单"></a></td>
+    <td><a href="docs/screenshots/hub.png"><img src="docs/screenshots/hub.png" width="224" alt="天天的中枢页面显示连接状态和预定任务"></a></td>
+  </tr>
+</table>
 
-## 架构
+<table>
+  <tr>
+    <th>连接检查</th>
+    <th>设置</th>
+    <th>关于</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/connecting.png"><img src="docs/screenshots/connecting.png" width="224" alt="服务器连接页显示地址、可达性、凭据和服务信息的检查进度"></a></td>
+    <td><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="224" alt="设置页面显示 Token 用量、应用偏好和连接选项"></a></td>
+    <td><a href="docs/screenshots/about.png"><img src="docs/screenshots/about.png" width="224" alt="关于页面显示有天的版本、发布记录和项目链接"></a></td>
+  </tr>
+</table>
 
-| 目录 | 职责 |
-|---|---|
-| `Sources/OneDayApp` | 登录、发件箱、聊天、中枢、设置和原生列表 |
-| `Sources/OneDayCore` | 会话事件与回执、忙时发送策略、气泡分段 |
-| `Sources/OneDayDesign`、`Sources/OneDayWidgets` | 通用组件和小组件 |
-| `hermes-native-skills-cn`、`plugin/oneday` | 统一部署包的源文件 |
+</details>
 
-## 服务端契约
+## 连接自己的 Hermes
 
-登录 [Hermes Dashboard](backend/README.md) 后，App 取得一次性票据，连接 `/api/ws`。`gateway.ready` 确认 Session Authority，`client.hello` 成功后建立或恢复会话。普通消息用 `prompt.submit` 提交，以 `prompt.receipt` 核对回执。符合条件的补充消息通过 `session.redirect` 引导当前回复。
+1. 确认手机可以访问 [Hermes Dashboard](backend/README.md)，服务器已开启密码登录和 WebSocket。官方镜像版本见 [Compose 示例](backend/compose.yaml)。
+2. 输入域名或 IP，例如 `hermes.example.com`。可以加端口，也可以粘贴完整网址。默认使用 HTTPS。填写账号和密码，点「验证并连接」。
+3. 首次连接后点「开始对话」。如果还没有默认模型，选择「配置模型」或「稍后设置」。稍后设置会跳过首次问候。之后登录同一台服务器会直接进入工作台。
 
-有天插件在 `/api/plugins/oneday/` 下提供动态、点子、收件箱、活动和记忆等服务。`context` 返回功能可用性。基础聊天直接走 Dashboard。
+聊天使用 Dashboard 自带的接口。动态、点子和手机设备请求等功能需要在「设置 → 部署中心」选装。请先核对服务器和档案，再从 GitHub 获取[发布清单](Distribution/Hodie/hodie-kit.json)及部署包，或导入可信的本地包。只读挂载的更新方式见[后端说明](backend/README.md)。
 
-[接口清单](docs/API-SURFACE.md) · [聊天契约](docs/chat-turn-contract.md) · [分段与思考](docs/spec/03-segmentation.md)
+[上手指南](docs/getting-started.md) · [手动安装中文部署包](hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md)
 
-## 快速开始
+## 常用功能
 
-1. 按[后端开发与部署](backend/README.md)安装 Hermes。
+- **聊天**。主聊和旁聊分别保留记录。展开过程行可查看工具调用。回复过程中发送符合条件的文字可以引导当前回答。想让天天稍后单独处理这条消息，长按发送按钮，选「排队发送」。
+- **中枢**。查看待审批的操作和活动记录，切换本次对话使用的模型。选择器优先显示服务器默认、当前选择和此账号最近手选的最多三个可用模型。
+- **回复提醒**。进入「设置 → 通知 → 回复完成通知」，将默认的「仅后台」改为「始终」，在其他页面也能收到新回复提示。点按提示可返回对应对话。
+- **头像**。在中枢点头像，选「更换虚拟形象」，可使用[天天](docs/brand/tiantian.md)或从相册选择照片。天天的羽色随主题变化，开启「减少动态效果」时静止。助手名称优先使用服务器上的名字，未设置时显示「天天」。
+- **设备权限**。聊天中询问日历、提醒事项或位置时，输入框旁可能出现管理访问权限的入口。也可以在「设置 → 设备权限」分别管理系统权限和助手访问权限。
+- **资源库**。聊天附件和资源库文件共用文件页。可直接预览文档。遇到 ZIP 等无法预览的文件，点「保存到“文件”」或「分享」。
+- **云电脑**。在设置中填写 Simular Box API 密钥连接托管云电脑，或添加 SSH 主机。从聊天接管托管桌面后，可将操作交还给天天。
+- **App 图标**。打开「设置 → 外观 → App 图标」，左右滑动或点选三排缩略图预览。15 款图标都使用折纸飞燕造型，默认配色为「信息蓝」。点「使用此图标」才会更换主屏幕图标。切换聊天主题时保留当前图标。
 
-2. 构建 Hodie（有天）：`tuist install && tuist generate`（Xcode 26＋Tuist，方案 OneDayApp）
-3. 填写 Dashboard 的 HTTPS 地址、账号和密码，点「验证并连接」。也可以先点「先体验一下（无需服务器）」。
-4. 可选：**设置 → 部署中心** 安装所需功能。
+<p>
+  <img src="App/Resources/Assets.xcassets/IconThumb-Default.imageset/thumb-504.png" width="56" alt="信息蓝">
+  <img src="App/Resources/Assets.xcassets/IconThumb-PineInk.imageset/thumb-504.png" width="56" alt="松烟">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Wheat.imageset/thumb-504.png" width="56" alt="麦穗">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Mauve.imageset/thumb-504.png" width="56" alt="藕荷">
+  <img src="App/Resources/Assets.xcassets/IconThumb-MidnightIndigo.imageset/thumb-504.png" width="56" alt="午夜靛">
+  <img src="App/Resources/Assets.xcassets/IconThumb-Ebony.imageset/thumb-504.png" width="56" alt="乌木">
+</p>
 
-**完整路径：** [Getting started](docs/getting-started.md) · [Deploy](docs/deploy.md)
+## 服务器兼容性
 
-## 构建与发版
+基础聊天直接使用 Dashboard。App 获取一次性票据后连接 `/api/ws`，在 `gateway.ready` 中确认 Session Authority，并完成 `client.hello` 握手，再创建或恢复会话。普通消息通过 `prompt.submit` 提交，符合条件的引导消息使用 `session.redirect`。断线后通过 `prompt.receipt` 核对受理状态。详见[握手规范](docs/spec/01-ws-connection-handshake.md)、[聊天契约](docs/chat-turn-contract.md)和[消息渲染](docs/spec/03-segmentation.md)。
 
-- 对照[真机验收清单](docs/lifecycle-acceptance-checklist.md)验证安装包，测试通知时记录签名类型。
-- 版本号在 `Project.swift`，升版单独一笔。
-- 发版清单、真机验收、构建产物与测试结果的验读方法见 [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)；回退见 [release-rollback-runbook.md](docs/release-rollback-runbook.md)。
+[有天插件](plugin/oneday/README.md)通过 `/api/plugins/oneday/context` 返回可用功能。升级时请核对[兼容性说明](docs/version-compatibility-contract.md)和[接口清单](docs/API-SURFACE.md)。个人签名构建可正常聊天，不支持 APNs 远程推送。远程推送需要具备推送权限的签名和[推送服务](backend/PUSH.md)。
 
-## 分支纪律
+## 从源码构建
 
-- `main` 唯一长命分支，永远可构建。
-- 一线一分支一 worktree（`work/<topic>`），同分支同时只有一个写者。
-- 构建绿才合 main；合后删分支与 worktree，不留无主分支。
-- Hermes 本体永不打补丁：服务端 有天功能只进插件（`plugin/oneday`）；升级 = 换钉住的原装 tag + 跑 parity 审计。
+在 macOS 上安装 Xcode 26 和 [Tuist](https://github.com/tuist/tuist)，然后在仓库根目录运行以下命令。
 
-## 文档
+```sh
+tuist install
+tuist generate --no-open
+open OneDay.xcworkspace
+```
 
-| 文档 | 用途 |
-| :--- | :--- |
-| [docs/](docs/README.md) | 索引（用户/工程/运维/存档） |
-| [Getting started](docs/getting-started.md) | 首次连接与首聊 |
-| [Deploy](docs/deploy.md) | Hermes＋App＋部署包 |
-| [API surface](docs/API-SURFACE.md) | 客户端↔Hermes 契约 |
-| [Maintenance](docs/MAINTENANCE.md) | 发版清单、验收、构建陷阱 |
-| [Release / rollback](docs/release-rollback-runbook.md) | 故障恢复、IPA、服务端回退 |
-| [隐私政策](docs/PRIVACY-POLICY.md) · [用户协议](docs/USER-AGREEMENT.md) | 法务 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献者构建 |
-| [hermes-native-skills-cn/](hermes-native-skills-cn/) | kit 母本＋[5 分钟上手](hermes-native-skills-cn/QUICKSTART-新用户5分钟上手.md) |
+选择 **OneDayApp** 方案和 iOS 26 的 iPhone 模拟器，运行 App。真机安装需要为 App 和实时活动扩展配置签名。构建目标、Swift 版本和构建号见 [Project.swift](Project.swift)。
 
-## 环境要求
+[工程结构与测试](CONTRIBUTING.md) · [界面设计](DESIGN.md) · [维护手册](docs/MAINTENANCE.md) · [真机验收](docs/lifecycle-acceptance-checklist.md) · [回退指南](docs/release-rollback-runbook.md)
 
-- 设备可达的 Hermes 服务器
-- iPhone **iOS 26+**
-- 构建：**Xcode 26**＋[Tuist](https://tuist.dev)
+## 许可与政策
 
-## 贡献
-
-见 [CONTRIBUTING.md](CONTRIBUTING.md)，优先 `good first issue` / `help wanted`。
-
-## 许可
-
-- **源代码：** [MIT](LICENSE)
-- **品牌 / 一日伴：** 保留权利——[BRAND.md](BRAND.md)（MIT 不转授这些资产）
+- 源代码使用 [MIT 许可](LICENSE)。
+- 折纸飞燕、天天及旧版角色一日伴的使用范围见[品牌说明](BRAND.md)。源代码许可不涵盖品牌图形。
+- 来自 LobeHub 的图标适用[第三方许可](App/Resources/LobeHub-Icons-LICENSE.txt)。
+- [隐私政策](docs/PRIVACY-POLICY.md) · [用户协议](docs/USER-AGREEMENT.md)

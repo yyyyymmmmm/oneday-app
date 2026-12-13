@@ -362,6 +362,27 @@ final class DeviceLeaseContractTests: XCTestCase {
         XCTAssertTrue(ClientDeviceContextInjector.detectIntent(in: "我的待办有哪些").reminders)
     }
 
+    func testOnlyCurrentDirectQueriesOfferOptionalDeviceAccess() {
+        let store = ChatComposerStore()
+        let cases: [(String, DeviceSourceID?)] = [
+            ("我今天有什么安排？", .calendar),
+            ("Show my reminders", .reminders),
+            ("我现在在哪里", .location),
+            ("帮我创建明天的日程", nil),
+            ("请不要读取我的提醒事项", nil),
+            ("她说「我今天有什么安排」", nil),
+            ("整理文件", nil)
+        ]
+        for (text, expected) in cases {
+            store.text = text
+            store.updateAccessSuggestion(for: text)
+            XCTAssertEqual(store.suggestedAccess, expected, text)
+            XCTAssertEqual(store.text, text)
+        }
+        store.updateAccessSuggestion(for: "我现在在哪里")
+        XCTAssertNil(store.suggestedAccess, "旧草稿的防抖回调不得显示授权建议")
+    }
+
     func testDeviceSnapshotCannotCrossAccountsOrUseMissingGrant() {
         let otherAccount = ClientDeviceContextInjector.Snapshot(
             text: "private", sources: [.calendar], namespace: DevicePreferences.namespace + "-previous")

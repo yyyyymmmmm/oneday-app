@@ -11,7 +11,7 @@ enum PackageInstallError: Error {
     var message: String {
         switch self {
         case .readbackMismatch:
-            return "包已上传，但核对没对上（服务器上的包大小和手机里的不一致），已停下、没有继续导入。"
+            return L10n.string("包已上传，但核对没对上（服务器上的包大小和手机里的不一致），已停下、没有继续导入。")
         }
     }
 }
@@ -69,9 +69,9 @@ struct ProfilesView: View {
             if !profiles.isEmpty {
                 DisclosureGroup("统计") {
                     SettingsKPIRow(items: [
-                        .init(title: "配置档案", value: "\(profiles.count)"),
-                        .init(title: "当前使用", value: activeName ?? "default", valueColor: DesignTokens.accent),
-                        .init(title: "运行中网关", value: "\(profiles.filter { $0.gatewayRunning == true }.count)"),
+                        .init(title: L10n.string("配置档案"), value: "\(profiles.count)"),
+                        .init(title: L10n.string("当前使用"), value: activeName ?? "default", valueColor: DesignTokens.accent),
+                        .init(title: L10n.string("运行中网关"), value: "\(profiles.filter { $0.gatewayRunning == true }.count)"),
                     ])
                 }
                 .foregroundStyle(DesignTokens.primaryText)
@@ -82,7 +82,7 @@ struct ProfilesView: View {
                         profileRow(profile)
                     }
                 } header: {
-                    SettingsSectionHeader("配置档案")
+                    SettingsSectionHeader(L10n.string("配置档案"))
                 } footer: {
                     Text("每个档案拥有独立的人设、模型、技能与记忆库；左滑可删除或导出档案包（当前使用中与默认档案不可删除）。")
                         .font(.footnote)
@@ -94,7 +94,7 @@ struct ProfilesView: View {
                 Section {
                     PersonaEntryRow()
                 } header: {
-                    SettingsSectionHeader("当前档案人设")
+                    SettingsSectionHeader(L10n.string("当前档案人设"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -112,7 +112,7 @@ struct ProfilesView: View {
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
             } else {
                 Section {
-                    SettingsInlineLoadingRow(message: "正在读取档案…")
+                    SettingsInlineLoadingRow(message: L10n.string("正在读取档案…"))
                 }
                 .listRowBackground(DesignTokens.rowBackground)
                 .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -189,11 +189,11 @@ struct ProfilesView: View {
                 get: { deleteTarget != nil },
                 set: { if !$0 { deleteTarget = nil } }
             ),
-            title: "删除档案？",
+            title: L10n.string("删除档案？"),
             message: deleteTarget.map {
-                "将删除档案「\($0.name)」的配置与记忆，此操作不可恢复。"
+                L10n.format("将删除档案「%@」的配置与记忆，此操作不可恢复。", $0.name)
             },
-            actionTitle: "删除"
+            actionTitle: L10n.string("删除")
         ) {
             if let profile = deleteTarget {
                 Task { await deleteProfile(profile) }
@@ -294,10 +294,10 @@ struct ProfilesView: View {
             parts.append(model)
         }
         if let count = profile.skillCount {
-            parts.append("技能 \(count)")
+            parts.append(L10n.format("技能 %lld", Int64(count)))
         }
         if profile.gatewayRunning == true {
-            parts.append("网关运行中")
+            parts.append(L10n.string("网关运行中"))
         }
         return parts.isEmpty ? "—" : parts.joined(separator: " · ")
     }
@@ -317,7 +317,7 @@ struct ProfilesView: View {
             activeName = try await active
             errorMessage = nil
         } catch {
-            errorMessage = (error as? HermesError)?.userMessage ?? "档案没读出来，可能是网络或服务暂时没响应"
+            errorMessage = (error as? HermesError)?.userMessage ?? L10n.string("档案没读出来，可能是网络或服务暂时没响应")
         }
     }
 
@@ -328,7 +328,7 @@ struct ProfilesView: View {
             }
             activeName = profile.name
             appState.refreshAfterProfileSwitch()
-            notice = "已切换到档案 \(profile.name)。"
+            notice = L10n.format("已切换到档案 %@。", profile.name)
         } catch {
             // 回执不明先回读当前档案名定性（审计
             // 9d 同族）：已切过去就是已生效
@@ -340,15 +340,15 @@ struct ProfilesView: View {
                 if let active, active == profile.name {
                     activeName = profile.name
                     appState.refreshAfterProfileSwitch()
-                    notice = "已切换到档案 \(profile.name)。"
+                    notice = L10n.format("已切换到档案 %@。", profile.name)
                 } else if active != nil {
                     notice = (error as? HermesError)?.userMessage
-                        ?? "切换失败，请稍后再试。"
+                        ?? L10n.string("切换失败，请稍后再试。")
                 } else {
-                    notice = "切换回执未确认，当前档案也没读回来，请稍后刷新核对。"
+                    notice = L10n.string("切换回执未确认，当前档案也没读回来，请稍后刷新核对。")
                 }
             } else {
-                notice = (error as? HermesError)?.userMessage ?? "切换失败，请稍后再试。"
+                notice = (error as? HermesError)?.userMessage ?? L10n.string("切换失败，请稍后再试。")
             }
         }
     }
@@ -369,22 +369,22 @@ struct ProfilesView: View {
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await load()
                 if profiles.contains(where: { $0.name == name }) {
-                    notice = "已新建档案 \(name)。"
+                    notice = L10n.format("已新建档案 %@。", name)
                     return true
                 }
                 if errorMessage != nil {
-                    notice = "创建回执未确认，名单也没读回来，请稍后刷新核对。"
+                    notice = L10n.string("创建回执未确认，名单也没读回来，请稍后刷新核对。")
                     return false
                 }
             }
-            notice = (error as? HermesError)?.userMessage ?? "档案创建失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("档案创建失败。")
             return false
         }
         await load()
         let confirmed = profiles.contains { $0.name == name }
         notice = confirmed
-            ? "已新建档案 \(name)。"
-            : "已提交创建，但列表里还没出现，请下拉刷新核对。"
+            ? L10n.format("已新建档案 %@。", name)
+            : L10n.string("已提交创建，但列表里还没出现，请下拉刷新核对。")
         return confirmed
     }
 
@@ -405,30 +405,30 @@ struct ProfilesView: View {
                 if let name, !name.isEmpty {
                     await load()
                     if profiles.contains(where: { $0.name == name }) {
-                        notice = "已导入档案 \(name)。"
+                        notice = L10n.format("已导入档案 %@。", name)
                         return true
                     }
                     if errorMessage != nil {
-                        notice = "导入回执未确认，名单也没读回来，请稍后刷新核对。"
+                        notice = L10n.string("导入回执未确认，名单也没读回来，请稍后刷新核对。")
                         return false
                     }
                 } else {
-                    notice = "导入回执未确认，请在列表里核对新档案是否出现。"
+                    notice = L10n.string("导入回执未确认，请在列表里核对新档案是否出现。")
                     return false
                 }
             }
-            notice = (error as? HermesError)?.userMessage ?? "档案导入失败。"
+            notice = (error as? HermesError)?.userMessage ?? L10n.string("档案导入失败。")
             return false
         }
         await load()
         if let name, !name.isEmpty {
             let confirmed = profiles.contains { $0.name == name }
             notice = confirmed
-                ? "已导入档案 \(name)。"
-                : "已提交导入，但列表里还没出现目标档案，请下拉刷新核对。"
+                ? L10n.format("已导入档案 %@。", name)
+                : L10n.string("已提交导入，但列表里还没出现目标档案，请下拉刷新核对。")
             return confirmed
         }
-        notice = "已提交导入，请在列表里核对新档案是否出现。"
+        notice = L10n.string("已提交导入，请在列表里核对新档案是否出现。")
         return true
     }
 
@@ -487,14 +487,14 @@ struct ProfilesView: View {
             return false
         } catch {
             notice = (error as? HermesError)?.userMessage
-                ?? "装包失败，请稍后再试。"
+                ?? L10n.string("装包失败，请稍后再试。")
             return false
         }
         await load()
         let confirmed = profiles.contains { $0.name == name }
         notice = confirmed
-            ? "已装入档案 \(name)。"
-            : "已提交装包，但列表里还没出现目标档案，请下拉刷新核对。"
+            ? L10n.format("已装入档案 %@。", name)
+            : L10n.string("已提交装包，但列表里还没出现目标档案，请下拉刷新核对。")
         return confirmed
     }
 
@@ -510,21 +510,21 @@ struct ProfilesView: View {
             if ReceiptAmbiguity.isAmbiguous(error) {
                 await load()
                 if errorMessage != nil {
-                    notice = "删除回执未确认，名单也没读回来，请稍后刷新核对。"
+                    notice = L10n.string("删除回执未确认，名单也没读回来，请稍后刷新核对。")
                 } else if !profiles.contains(where: { $0.name == profile.name }) {
-                    notice = "已删除档案 \(profile.name)。"
+                    notice = L10n.format("已删除档案 %@。", profile.name)
                 } else {
-                    notice = (error as? HermesError)?.userMessage ?? "档案删除失败。"
+                    notice = (error as? HermesError)?.userMessage ?? L10n.string("档案删除失败。")
                 }
             } else {
-                notice = (error as? HermesError)?.userMessage ?? "档案删除失败。"
+                notice = (error as? HermesError)?.userMessage ?? L10n.string("档案删除失败。")
             }
             return
         }
         await load()
         notice = profiles.contains { $0.name == profile.name }
-            ? "已提交删除，但列表里仍有这个档案，请下拉刷新核对。"
-            : "已删除档案 \(profile.name)。"
+            ? L10n.string("已提交删除，但列表里仍有这个档案，请下拉刷新核对。")
+            : L10n.format("已删除档案 %@。", profile.name)
     }
 }
 
@@ -580,7 +580,7 @@ struct CreateProfileSheet: View {
                 }
                 if failed {
                     Section {
-                        InlineError("创建没有确认成功，请关闭后在列表里核对，或稍后重试。")
+                        InlineError(L10n.string("创建没有确认成功，请关闭后在列表里核对，或稍后重试。"))
                     }
                 }
             }
@@ -711,8 +711,8 @@ struct ImportProfileSheet: View {
                     Section {
                         InlineError(
                             mode == .serverPath
-                                ? "导入失败，请核对路径后重试。"
-                                : "装包失败，请关闭后在列表里核对，或稍后重试。"
+                                ? L10n.string("导入失败，请核对路径后重试。")
+                                : L10n.string("装包失败，请关闭后在列表里核对，或稍后重试。")
                         )
                     }
                 }
@@ -807,7 +807,7 @@ struct ImportProfileSheet: View {
                 }
                 .buttonStyle(.settingsRow)
                 .springSwipeActions(trailing: [
-                    .destructive("删除副本", doneTitle: "已删除") {
+                    .destructive(L10n.string("删除副本"), doneTitle: L10n.string("已删除")) {
                         AgentPackageLibrary.delete(
                             fileName: item.fileName
                         )
@@ -826,7 +826,7 @@ struct ImportProfileSheet: View {
                 Label("从文件选择档案包", systemImage: "folder")
             }
             if pickFailed {
-                InlineError("这个文件读不出来，换一个包再试。")
+                InlineError(L10n.string("这个文件读不出来，换一个包再试。"))
             }
         }
         if selectedData != nil {
@@ -838,13 +838,13 @@ struct ImportProfileSheet: View {
                     )
                     LabeledContent(
                         "文件",
-                        value: "\(manifest.fileCount) 个 · \(byteText(manifest.totalFileBytes))"
+                        value: L10n.format("%lld 个 · %@", Int64(manifest.fileCount), byteText(manifest.totalFileBytes))
                     )
                     LabeledContent(
                         "内容",
                         value: [
-                            manifest.hasSoul ? "有人设" : nil,
-                            manifest.hasConfig ? "有配置" : nil,
+                            manifest.hasSoul ? L10n.string("有人设") : nil,
+                            manifest.hasConfig ? L10n.string("有配置") : nil,
                         ].compactMap { $0 }
                             .joined(separator: " · ")
                             .ifEmpty("—")
@@ -855,7 +855,7 @@ struct ImportProfileSheet: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
                 if !localSizeAllowed {
-                    InlineError("包超过 25MB，手机上传通道装不了（与文件上传同一上限）。")
+                    InlineError(L10n.string("包超过 25MB，手机上传通道装不了（与文件上传同一上限）。"))
                 }
             }
             Section("装到这台服务器") {
@@ -885,9 +885,7 @@ struct ImportProfileSheet: View {
     }
 
     private func byteText(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(
-            fromByteCount: bytes, countStyle: .file
-        )
+        L10n.fileSize(bytes)
     }
 
     private func refreshLocalPackages() {
@@ -1046,7 +1044,7 @@ struct ProfileExportSheet: View {
                         .buttonStyle(.odPrimary)
                         .disabled(isDownloading)
                         if downloadFailed {
-                            InlineError("下载没成功，包还在服务器上（路径见上），稍后再试。")
+                            InlineError(L10n.string("下载没成功，包还在服务器上（路径见上），稍后再试。"))
                         }
                     }
                 } else {
@@ -1055,7 +1053,7 @@ struct ProfileExportSheet: View {
                         .foregroundStyle(DesignTokens.primaryText)
                 }
             } else if failed {
-                InlineError("导出失败，请稍后再试。")
+                InlineError(L10n.string("导出失败，请稍后再试。"))
             } else {
                 HStack(spacing: OneDayMetrics.spacingS) {
                     ProgressView()

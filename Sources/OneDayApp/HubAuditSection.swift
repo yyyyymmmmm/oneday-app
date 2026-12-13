@@ -314,7 +314,7 @@ struct HubAuditSection: View {
                             Text(req.userName)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(DesignTokens.pageText)
-                            Text("\(req.platform) · 申请码 \(req.requestID)")
+                            Text(L10n.format("%@ · 申请码 %@", req.platform, String(describing: req.requestID)))
                                 .font(.footnote)
                                 .foregroundStyle(DesignTokens.pageHint)
                                 .lineLimit(1)
@@ -442,7 +442,7 @@ struct HubAuditSection: View {
         guard owner == appState.accountGeneration else { return }
         switch outcome {
         case .sent:
-            notice = choice == "deny" ? "已拒绝此操作。" : "已批准继续执行。"
+            notice = L10n.string(choice == "deny" ? "已拒绝此操作。" : "已批准继续执行。")
             Haptics.success()
         case .deliveredAfterReconcile:
             notice = L10n.string("此请求已结束等待")
@@ -469,11 +469,11 @@ struct HubAuditSection: View {
             guard owner == appState.accountGeneration else { return }
             await loadPairing()
             guard owner == appState.accountGeneration else { return }
-            notice = "已批准 \(req.userName)（\(req.platform)）。"
+            notice = L10n.format("已批准 %@（%@）。", req.userName, req.platform)
             Haptics.success()
         } catch {
             guard owner == appState.accountGeneration else { return }
-            errorText = (error as? HermesError)?.userMessage ?? "批准失败，请下拉刷新重试。"
+            errorText = (error as? HermesError)?.userMessage ?? L10n.string("批准失败，请下拉刷新重试。")
             Haptics.error()
         }
     }
@@ -495,11 +495,11 @@ struct HubAuditSection: View {
             guard owner == appState.accountGeneration else { return }
             await loadPairing()
             guard owner == appState.accountGeneration else { return }
-            notice = "已撤销 \(user.userName) 的访问权限。"
+            notice = L10n.format("已撤销 %@ 的访问权限。", user.userName)
             Haptics.success()
         } catch {
             guard owner == appState.accountGeneration else { return }
-            errorText = (error as? HermesError)?.userMessage ?? "撤销失败，请下拉刷新重试。"
+            errorText = (error as? HermesError)?.userMessage ?? L10n.string("撤销失败，请下拉刷新重试。")
             Haptics.error()
         }
     }
@@ -515,17 +515,17 @@ struct HubAuditSection: View {
             guard owner == appState.accountGeneration else { return }
             await loadPairing()
             guard owner == appState.accountGeneration else { return }
-            notice = "已清空待批配对申请。"
+            notice = L10n.string("已清空待批配对申请。")
             Haptics.success()
         } catch {
             guard owner == appState.accountGeneration else { return }
-            errorText = (error as? HermesError)?.userMessage ?? "清空失败，请稍后重试。"
+            errorText = (error as? HermesError)?.userMessage ?? L10n.string("清空失败，请稍后重试。")
             Haptics.error()
         }
     }
 
     private func quietRow(_ text: String) -> some View {
-        Text(text)
+        Text(L10n.string(text))
             .font(.body)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)

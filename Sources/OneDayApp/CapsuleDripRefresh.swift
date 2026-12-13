@@ -161,7 +161,7 @@ final class CapsuleDripController: ObservableObject {
 
     private func triggerRefresh(now: Date, onRefresh: @escaping () async -> Void) {
         phase = .refreshing(since: now, taskDone: false, minEnd: now.addingTimeInterval(DripK.minSpinnerSeconds))
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.9)
+        Haptics.impact(.rigid, intensity: 0.9)
         Task { [weak self] in
             await onRefresh()
             await MainActor.run { [weak self] in

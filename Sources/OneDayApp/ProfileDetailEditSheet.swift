@@ -104,7 +104,7 @@ struct ProfileDetailEditSheet: View {
                             Text(profile.name)
                                 .font(.headline)
                                 .foregroundStyle(DesignTokens.primaryText)
-                            Text(isActive ? "当前活跃分身 · 独立记忆与技能隔离" : "独立分身 · 可按任务委派或切换")
+                            Text(L10n.string(isActive ? "当前活跃分身 · 独立记忆与技能隔离" : "独立分身 · 可按任务委派或切换"))
                                 .font(.caption)
                                 .foregroundStyle(DesignTokens.secondaryText)
                         }
@@ -112,7 +112,7 @@ struct ProfileDetailEditSheet: View {
                     .padding(.vertical, 2)
                 }
 
-                Section(profile.isDefault == true ? "显示名称" : "分身名称") {
+                Section(L10n.string(profile.isDefault == true ? "显示名称" : "分身名称")) {
                     TextField("输入名称", text: $editedName)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -194,7 +194,7 @@ struct ProfileDetailEditSheet: View {
                     Button("取消") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "保存中…" : "保存") {
+                    Button(L10n.string(isSaving ? "保存中…" : "保存")) {
                         Task { await saveAll() }
                     }
                     .disabled(!hasAnyChange || nameConflict || isSaving || isAutoDescribing)
@@ -211,6 +211,10 @@ struct ProfileDetailEditSheet: View {
         .fullscreenPopBridge()
     }
 
+    private func localizedFieldList(_ keys: [String]) -> String {
+        keys.map { L10n.string($0) }.joined(separator: L10n.string("、"))
+    }
+
     private func autoDescribe() async {
         isAutoDescribing = true
         inlineError = nil
@@ -224,10 +228,10 @@ struct ProfileDetailEditSheet: View {
             if result.ok, let desc = result.description, !desc.isEmpty {
                 editedDescription = desc
             } else {
-                inlineError = result.reason ?? "自动生成简介未返回结果，请稍后重试或手动填写。"
+                inlineError = result.reason ?? L10n.string("自动生成简介未返回结果，请稍后重试或手动填写。")
             }
         } catch {
-            inlineError = (error as? HermesError)?.userMessage ?? "自动生成简介失败。"
+            inlineError = (error as? HermesError)?.userMessage ?? L10n.string("自动生成简介失败。")
         }
     }
 
@@ -273,8 +277,8 @@ struct ProfileDetailEditSheet: View {
             }
 
             let summary = savedItems.isEmpty
-                ? "分身配置已更新。"
-                : "已更新分身「\(currentTargetName)」的\(savedItems.joined(separator: "、"))。"
+                ? L10n.string("分身配置已更新。")
+                : L10n.format("已更新分身「%@」的%@。", currentTargetName, localizedFieldList(savedItems))
             await onSaved(summary)
             dismiss()
         } catch {
@@ -286,7 +290,7 @@ struct ProfileDetailEditSheet: View {
                await reconcileSaveAllFailure() {
                 return
             }
-            inlineError = (error as? HermesError)?.userMessage ?? "保存分身配置失败，请重试。"
+            inlineError = (error as? HermesError)?.userMessage ?? L10n.string("保存分身配置失败，请重试。")
         }
     }
 
@@ -299,7 +303,7 @@ struct ProfileDetailEditSheet: View {
             try await client.profiles(config: config)
         }
         guard let list else {
-            inlineError = "保存回执未确认，档案名单也没读回来，请稍后核对。"
+            inlineError = L10n.string("保存回执未确认，档案名单也没读回来，请稍后核对。")
             return true
         }
         var intended: [String] = []
@@ -337,15 +341,17 @@ struct ProfileDetailEditSheet: View {
             }
         }
         if !intended.isEmpty, landed.count == intended.count {
-            let summary = "已更新分身「\(effectiveName)」的\(landed.joined(separator: "、"))。"
+            let summary = L10n.format("已更新分身「%@」的%@。", effectiveName, localizedFieldList(landed))
             await onSaved(summary)
             dismiss()
             return true
         }
         if !landed.isEmpty {
             let missing = intended.filter { !landed.contains($0) }
-            inlineError = "部分已保存（\(landed.joined(separator: "、"))），"
-                + "未确认（\(missing.joined(separator: "、"))），请核对后重试。"
+            inlineError = L10n.format(
+                "部分已保存（%@），未确认（%@），请核对后重试。",
+                localizedFieldList(landed), localizedFieldList(missing)
+            )
             return true
         }
         return false

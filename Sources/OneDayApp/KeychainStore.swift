@@ -70,6 +70,19 @@ enum KeychainStore {
         case unavailable
     }
 
+    /// 缺项可以继续判断登录方式。任何一项暂不可读时，不用半份凭据切账号。
+    static func restoreSnapshot(read: (String) -> ReadResult) -> [String: String]? {
+        var values: [String: String] = [:]
+        for key in CredentialKey.all {
+            switch read(key) {
+            case .found(let value): values[key] = value
+            case .notFound: continue
+            case .unavailable: return nil
+            }
+        }
+        return values
+    }
+
     static func readResult(account: String) -> ReadResult {
         #if DEBUG
         if HostedAppTests.active {
@@ -212,8 +225,11 @@ enum KeychainStore {
     }
 
     static func readPasswordSession() -> PasswordSessionTokens? {
-        guard let text = read(account: CredentialKey.passwordSession),
-              let data = text.data(using: .utf8) else {
+        decodePasswordSession(read(account: CredentialKey.passwordSession))
+    }
+
+    static func decodePasswordSession(_ text: String?) -> PasswordSessionTokens? {
+        guard let data = text?.data(using: .utf8) else {
             return nil
         }
         return try? JSONDecoder().decode(

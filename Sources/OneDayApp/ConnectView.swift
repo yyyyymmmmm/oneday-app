@@ -2,15 +2,11 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 大厂级纯原生 Hermes 极简连接线（去陪伴化 · 冷感靛蓝 · 流体光球一镜到底）：
-/// - 单屏直达连接表单，零毛绒插画、零三幕叙事阻力；
-/// - 同一颗 `DynamicPresenceOrbView` 流体光球通过 `matchedGeometryEffect` 串联
-///   登录（`.idle`）→ 真实四步校验（`.connecting`）→ 就绪（`.milestone`）；
-/// 使用 Dashboard 账号登录，允许离线体验。
+/// Connect a Dashboard account, or explore a local demo without credentials.
 struct ConnectView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Page {
         case login, connecting, success, firstRunSetup, help
@@ -20,18 +16,7 @@ struct ConnectView: View {
         case waiting, active, done, failed
     }
 
-    /// 主强调色（浅色 DesignTokens.accent，深色 DesignTokens.accent）
-    private var indigoAccent: Color {
-        colorScheme == .dark
-            ? DesignTokens.accent
-            : DesignTokens.accent
-    }
-
-    private var indigoTextAccent: Color {
-        colorScheme == .dark
-            ? DesignTokens.accent
-            : DesignTokens.accent
-    }
+    private static let formWidth: CGFloat = 460
 
     @State private var page: Page = .login
     @State private var helpReturn: Page = .login
@@ -42,7 +27,8 @@ struct ConnectView: View {
     @State private var formError: String?
     @State private var stepStates: [OnboardingStep: StepState] = [:]
     @State private var failure: OnboardingFailure?
-    @State private var serviceInfo: ConnectionServiceInfo?
+    @State private var hasDefaultModel: Bool?
+    @State private var hasSeenIntroduction = false
     @State private var showSelfCheck = false
     @State private var isConnecting = false
     @State private var legalSheet: LegalDocumentView.Kind?
@@ -59,14 +45,7 @@ struct ConnectView: View {
 
     var body: some View {
         ZStack {
-            connectAtmosphere
-                .ignoresSafeArea()
-                .animation(
-                    MotionTokens.resolved(
-                        MotionTokens.pageCrossfade, reduceMotion: reduceMotion
-                    ),
-                    value: page
-                )
+            DesignTokens.pageBackground.ignoresSafeArea()
 
             ZStack {
                 switch page {
@@ -74,10 +53,15 @@ struct ConnectView: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             loginPage
+                                .frame(maxWidth: Self.formWidth)
                                 .padding(.horizontal, OneDayMetrics.pageGutter)
-                                .padding(.bottom, OneDayMetrics.spacingXL)
+                                .padding(.vertical, OneDayMetrics.spacingL)
                         }
+                        .defaultScrollAnchor(.center, for: .alignment)
                         .scrollDismissesKeyboard(.interactively)
+                        .onChange(of: formError) { _, error in
+                            if error != nil { proxy.scrollTo("serverAddress", anchor: .top) }
+                        }
                         .onChange(of: passwordFocused) { _, focused in
                             if focused { revealLoginAction(proxy) }
                         }
@@ -89,29 +73,33 @@ struct ConnectView: View {
                 case .connecting:
                     ScrollView {
                         connectingPage
+                            .frame(maxWidth: Self.formWidth)
                             .padding(.horizontal, OneDayMetrics.pageGutter)
-                            .padding(.bottom, OneDayMetrics.spacingXL)
+                            .padding(.vertical, OneDayMetrics.spacingL)
                     }
+                    .defaultScrollAnchor(.center, for: .alignment)
                     .transition(.opacity)
                 case .success:
-                    ScrollView {
-                        successPage
-                            .padding(.horizontal, OneDayMetrics.pageGutter)
-                            .padding(.bottom, OneDayMetrics.spacingXL)
-                    }
+                    FirstMeetingView(
+                        hasDefaultModel: hasDefaultModel,
+                        showIntroduction: !hasSeenIntroduction,
+                        configure: {
+                            hasSeenIntroduction = true
+                            goToPage(.firstRunSetup)
+                        }
+                    )
                     .transition(.opacity)
                 case .firstRunSetup:
-                    FirstRunOnboardingView { shouldLaunchFirstWowChat in
-                        if shouldLaunchFirstWowChat {
-                            appState.router.pendingFirstWowOnboarding = true
-                        }
-                        appState.activatePreparedConnection()
+                    FirstRunOnboardingView { configured in
+                        if configured { hasDefaultModel = true }
+                        goToPage(.success)
                     }
                     .padding(.horizontal, OneDayMetrics.pageGutter)
                     .transition(.opacity)
                 case .help:
                     ScrollView {
                         helpPage
+                            .frame(maxWidth: Self.formWidth)
                             .padding(.horizontal, OneDayMetrics.pageGutter)
                             .padding(.bottom, OneDayMetrics.spacingXL)
                     }
@@ -122,7 +110,7 @@ struct ConnectView: View {
         }
         .onAppear {
             if DemoMode.current == .connectPage {
-                serverText = "https://your-hermes.example.com"
+                serverText = "your-hermes.example.com"
                 username = "admin"
                 password = "demo-password"
             } else {
@@ -172,135 +160,96 @@ struct ConnectView: View {
             }
             .fullscreenPopBridge()
         }
-
-    }
-
-    // MARK: - 冷感靛蓝极简背景氛围（克制中性底 + 顶部微弱冷光）
-
-    private var connectAtmosphere: some View {
-        ZStack {
-            DesignTokens.pageBackground
-            RadialGradient(
-                colors: [
-                    indigoAccent.opacity(colorScheme == .dark ? 0.22 : 0.10),
-                    Color(red: 0.220, green: 0.741, blue: 0.973)
-                        .opacity(colorScheme == .dark ? 0.08 : 0.04),
-                    Color.clear,
-                ],
-                center: .init(x: 0.5, y: 0.14),
-                startRadius: 16,
-                endRadius: 420
-            )
-            .allowsHitTesting(false)
-        }
     }
 
     private func goToPage(_ next: Page) {
         page = next
     }
 
-    // MARK: - 主连接页（单屏极简：顶部流体光球 + 登录卡片 + 体验模式）
+    // MARK: - 登录
 
     private var loginPage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            loginHero
-                .frame(maxWidth: .infinity)
-                .padding(.top, OneDayMetrics.spacingXL)
+        VStack(spacing: OneDayMetrics.spacingL) {
+            VStack(spacing: OneDayMetrics.spacingS) {
+                connectionMark(size: 88)
+                Text(L10n.string("有天"))
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(DesignTokens.pageText)
+                    .accessibilityAddTraits(.isHeader)
+                Text("使用 Hermes Dashboard 的账号和密码登录。")
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.formHint)
+            }
+            .multilineTextAlignment(.center)
 
-            if let expiredNotice = appState.authExpiredNotice,
-               !expiredNotice.isEmpty {
-                authExpiredBanner(expiredNotice)
-                    .padding(.top, OneDayMetrics.spacingL)
+            if let notice = appState.authExpiredNotice, !notice.isEmpty {
+                Label(L10n.string(notice), systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(DesignTokens.pageText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             passwordFields
                 .disabled(isConnecting)
-                .padding(.top, OneDayMetrics.spacingXL)
 
-            noticeRow("使用 Hermes Dashboard 的账号和密码登录。")
-            .padding(.top, OneDayMetrics.spacingM)
+            VStack(spacing: OneDayMetrics.spacingS) {
+                Button("验证并连接", action: submit)
+                    .buttonStyle(.odPrimary)
+                    .disabled(!canSubmit)
+                    .accessibilityIdentifier("connect.submit")
+                    .id("loginAction")
 
-            connectionButton
-                .padding(.top, OneDayMetrics.spacingXL)
-                .id("loginAction")
-
-            Button {
-                Haptics.selection()
-                appState.enterInteractiveDemo()
-            } label: {
-                Text("先体验一下（无需服务器）")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: OneDayMetrics.minTapTarget)
-                    .background(
-                        DesignTokens.pageBackground.opacity(colorScheme == .dark ? 0.72 : 0.94),
-                        in: Capsule(style: .continuous)
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(DesignTokens.primaryText.opacity(0.10), lineWidth: 1)
-                    }
-            }
-            .disabled(isConnecting)
-            .accessibilityIdentifier("connect.tryDemo")
-            .buttonStyle(.odPressable)
-            .padding(.top, OneDayMetrics.spacingS)
-
-            connectLegalConsent
-                .padding(.top, OneDayMetrics.spacingM)
-
-            if failure != nil, !isConnecting {
-                Button("查看连接自检") { showSelfCheck = true }
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(indigoTextAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: OneDayMetrics.minTapTarget)
-                    .padding(.top, OneDayMetrics.spacingXS)
+                Button {
+                    Haptics.selection()
+                    appState.enterInteractiveDemo()
+                } label: {
+                    Text("先体验一下（无需服务器）")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(DesignTokens.linkText)
+                        .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.odPressable)
+                .disabled(isConnecting)
+                .accessibilityIdentifier("connect.tryDemo")
             }
 
-            Button {
-                helpReturn = .login
-                goToPage(.help)
-            } label: {
-                Text("还没有部署或连接遇到问题？查看指南")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: OneDayMetrics.minTapTarget)
+            VStack(spacing: OneDayMetrics.spacingS) {
+                if failure != nil {
+                    selfCheckButton
+                }
+                Button {
+                    helpReturn = .login
+                    goToPage(.help)
+                } label: {
+                    Label("连接指南", systemImage: "questionmark.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DesignTokens.pageText)
+                        .frame(minHeight: OneDayMetrics.minTapTarget)
+                        .contentShape(Rectangle())
+                }
+                .disabled(isConnecting)
+                .buttonStyle(.odPressable)
+                .accessibilityLabel(L10n.string("还没有部署或连接遇到问题？查看指南"))
+                .accessibilityIdentifier("connect.guide")
+                connectLegalConsent
             }
-            .disabled(isConnecting)
-            .buttonStyle(.odPressable)
-            .padding(.top, OneDayMetrics.spacingXS)
         }
     }
 
-    private var loginHero: some View {
-        VStack(spacing: OneDayMetrics.spacingM) {
-            DynamicPresenceOrbView(diameter: 84, motion: .idle)
-                .matchedGeometryEffect(id: "connectOrb", in: connectHeroNS)
-                .padding(.top, OneDayMetrics.spacingXS)
-
-            VStack(spacing: OneDayMetrics.spacingXS) {
-                Text(L10n.string("有天"))
-                    .font(.largeTitle.weight(.bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(DesignTokens.primaryText)
-                Text("直连你的 Hermes，掌控个人 AI 工作台。")
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(L10n.string("有天，直连你的 Hermes 个人 AI 工作台"))
+    private func connectionMark(size: CGFloat) -> some View {
+        SwallowMark()
+            .fill(DesignTokens.linkText.gradient)
+            .matchedGeometryEffect(id: "connectMark", in: connectHeroNS)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 
     private var connectLegalConsent: some View {
         Text(connectLegalAttributed)
             .font(.caption)
-            .foregroundStyle(DesignTokens.secondaryText)
+            .foregroundStyle(DesignTokens.formHint)
+            .tint(DesignTokens.linkText)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .environment(
@@ -318,7 +267,6 @@ struct ConnectView: View {
                     }
                 }
             )
-            .accessibilityElement(children: .combine)
     }
 
     private var connectLegalAttributed: AttributedString {
@@ -328,43 +276,21 @@ struct ConnectView: View {
         text.append(AttributedString(" "))
         var privacy = AttributedString(L10n.string("《隐私政策》"))
         privacy.link = URL(string: "oneday://legal/privacy")
-        privacy.foregroundColor = indigoTextAccent
+        privacy.foregroundColor = DesignTokens.linkText
+        privacy.underlineStyle = .single
         text.append(privacy)
-        text.append(AttributedString("与"))
+        text.append(AttributedString(L10n.string("与")))
         var terms = AttributedString(L10n.string("《用户协议》"))
         terms.link = URL(string: "oneday://legal/terms")
-        terms.foregroundColor = indigoTextAccent
+        terms.foregroundColor = DesignTokens.linkText
+        terms.underlineStyle = .single
         text.append(terms)
         return text
     }
 
-    private var connectionButton: some View {
-        let title = "验证并连接"
-        return Button(action: submit) {
-            Text(L10n.string(title))
-                .font(.body.weight(.semibold))
-                .foregroundStyle(DesignTokens.onAccent)
-                .frame(maxWidth: .infinity)
-                .frame(height: OneDayMetrics.primaryButtonHeight)
-                .background(
-                    indigoAccent.opacity(canSubmit ? 1 : 0.38),
-                    in: Capsule(style: .continuous)
-                )
-                .shadow(
-                    color: canSubmit ? indigoAccent.opacity(0.24) : .clear,
-                    radius: 10,
-                    y: 4
-                )
-        }
-        .buttonStyle(.odPressable)
-        .disabled(!canSubmit)
-        .accessibilityIdentifier("connect.submit")
-        .accessibilityLabel(L10n.string(title))
-    }
-
     private func revealLoginAction(_ proxy: ScrollViewProxy) {
         withAnimation(MotionTokens.resolved(MotionTokens.swap, reduceMotion: reduceMotion)) {
-            proxy.scrollTo("loginAction")
+            proxy.scrollTo("loginAction", anchor: .bottom)
         }
     }
 
@@ -372,165 +298,77 @@ struct ConnectView: View {
         VStack(spacing: 0) {
             ServerAddressFieldRow(text: $serverText, errorMessage: formError)
                 .onChange(of: serverText) { formError = nil }
+                .id("serverAddress")
             GroupDivider(inset: OneDayMetrics.spacingM)
             ServerUsernameFieldRow(text: $username)
             GroupDivider(inset: OneDayMetrics.spacingM)
             ServerSecretFieldRow(
-                label: "密码", text: $password,
-                placeholder: "面板登录密码", onFocusChange: { passwordFocused = $0 }
+                label: "密码", text: $password, placeholder: "面板登录密码",
+                fieldIdentifier: "connect.password", onFocusChange: { passwordFocused = $0 }
             )
+            .textContentType(.password)
+            .submitLabel(.go)
+            .onSubmit { if canSubmit { submit() } }
         }
-        .odSettingsGroup()
+        .tint(DesignTokens.linkText(on: DesignTokens.settingsSurface))
+        .connectionSurface()
     }
 
-    private func authExpiredBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: OneDayMetrics.spacingS) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: FrameworkIcon.composerGlyphSize))
-                .foregroundStyle(DesignTokens.danger)
-            Text(L10n.string(text))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryText)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(OneDayMetrics.spacingSM)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            DesignTokens.dangerSurface.opacity(colorScheme == .dark ? 0.35 : 0.88),
-            in: RoundedRectangle(
-                cornerRadius: OneDayMetrics.fieldCorner, style: .continuous
-            )
-        )
-        .overlay {
-            RoundedRectangle(
-                cornerRadius: OneDayMetrics.fieldCorner, style: .continuous
-            )
-            .strokeBorder(DesignTokens.danger.opacity(0.24), lineWidth: 1)
-        }
-    }
+    // MARK: - 服务器校验
 
-    private func noticeRow(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: OneDayMetrics.spacingS) {
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: FrameworkIcon.composerGlyphSize))
-                .foregroundStyle(indigoAccent)
-            Text(L10n.string(text))
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineSpacing(2)
-        }
-        .padding(OneDayMetrics.spacingSM)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            indigoAccent.opacity(colorScheme == .dark ? 0.14 : 0.06),
-            in: RoundedRectangle(
-                cornerRadius: OneDayMetrics.fieldCorner, style: .continuous
-            )
-        )
-        .overlay {
-            RoundedRectangle(
-                cornerRadius: OneDayMetrics.fieldCorner, style: .continuous
-            )
-            .strokeBorder(indigoAccent.opacity(0.14), lineWidth: 1)
-        }
-    }
-
-    private func backButton(_ label: String, action: @escaping () -> Void)
-        -> some View
-    {
-        Button(action: action) {
-            HStack(spacing: OneDayMetrics.spacingMicro) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: FrameworkIcon.composerGlyphSize, weight: .semibold))
-                Text(L10n.string(label))
-                    .font(.callout.weight(.medium))
-            }
-            .foregroundStyle(indigoTextAccent)
-            .frame(minHeight: OneDayMetrics.minTapTarget)
-        }
-        .buttonStyle(.odPressable)
-    }
-
-    // MARK: - 连接中页（流体光球 .connecting 态 + 四步真实检查）
-
+    @ViewBuilder
     private var connectingPage: some View {
-        Group {
-            if let failure {
-                failureFace(failure)
-            } else {
-                VStack(spacing: 0) {
-                    DynamicPresenceOrbView(diameter: 108, motion: .connecting)
-                        .matchedGeometryEffect(id: "connectOrb", in: connectHeroNS)
-                        .frame(height: 152)
-                        .padding(.top, OneDayMetrics.spacingXXL)
-
-                    Text("正在连接服务器")
-                        .font(.title.weight(.bold))
-                        .tracking(-0.3)
-                        .foregroundStyle(DesignTokens.primaryText)
-                        .padding(.top, OneDayMetrics.spacingM)
-
-                    Text("正在校验服务器连通性与账号权限。")
-                        .font(.callout)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, OneDayMetrics.spacingXS)
-
-                    stepsList
-                        .padding(.top, OneDayMetrics.spacingXL)
-
-                    Text("每一步均以服务器真实响应为准，通常在数秒内完成。")
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, OneDayMetrics.spacingM)
-                }
-                .frame(maxWidth: .infinity)
+        if let failure {
+            failureFace(failure)
+        } else {
+            VStack(spacing: OneDayMetrics.spacingL) {
+                connectionMark(size: 112)
+                Text("正在连接服务器")
+                    .font(.title.bold())
+                    .foregroundStyle(DesignTokens.pageText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                stepsList
             }
         }
     }
 
     private var stepsList: some View {
         VStack(spacing: 0) {
-            ForEach(
-                Array(OnboardingStep.allCases.enumerated()),
-                id: \.element.rawValue
-            ) { index, step in
-                if index > 0 {
+            ForEach(OnboardingStep.allCases, id: \.rawValue) { step in
+                if step != .addressFormat {
                     GroupDivider(inset: OneDayMetrics.spacingM)
                 }
-                HStack(spacing: OneDayMetrics.spacingS) {
-                    stepIcon(stepStates[step] ?? .waiting)
-                        .frame(width: 18, alignment: .center)
-                    Text(step.label())
-                        .font(.callout)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Spacer()
-                    switch stepStates[step] ?? .waiting {
-                    case .done:
-                        Text("通过")
-                            .font(.footnote)
-                            .foregroundStyle(indigoTextAccent)
-                    case .failed:
-                        Text("失败")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.danger)
-                    case .active:
-                        Text(step == .serviceInfo
-                            ? "完成登录"
-                            : "检查中")
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    case .waiting:
-                        EmptyView()
+                let state = stepStates[step] ?? .waiting
+                HStack(spacing: OneDayMetrics.spacingSM) {
+                    stepIcon(state)
+                        .frame(width: OneDayMetrics.spacingL)
+                        .accessibilityHidden(true)
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: OneDayMetrics.spacingXS))
+                        : AnyLayout(HStackLayout(spacing: OneDayMetrics.spacingS))
+                    layout {
+                        Text(step.label())
+                            .font(.body)
+                            .foregroundStyle(DesignTokens.settingsText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        switch state {
+                        case .done: Text("通过")
+                        case .failed: Text("失败")
+                        case .active: Text("检查中")
+                        case .waiting: EmptyView()
+                        }
                     }
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.formFieldHint)
                 }
                 .padding(.horizontal, OneDayMetrics.spacingM)
-                .frame(minHeight: OneDayMetrics.minTapTarget)
+                .padding(.vertical, OneDayMetrics.spacingS)
+                .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                .accessibilityElement(children: .combine)
             }
         }
-        .odSettingsGroup()
+        .connectionSurface()
     }
 
     @ViewBuilder
@@ -538,108 +376,88 @@ struct ConnectView: View {
         switch state {
         case .done:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: FrameworkIcon.composerGlyphSize))
-                .foregroundStyle(indigoAccent)
+                .foregroundStyle(DesignTokens.linkText(on: DesignTokens.settingsSurface))
         case .failed:
             Image(systemName: "xmark.circle.fill")
-                .font(.system(size: FrameworkIcon.composerGlyphSize))
                 .foregroundStyle(DesignTokens.danger)
         case .active:
-            ProgressView()
-                .tint(indigoAccent)
-                .frame(width: 18, height: 18)
+            ProgressView().tint(DesignTokens.linkText(on: DesignTokens.settingsSurface))
         case .waiting:
             Image(systemName: "circle")
-                .font(.system(size: FrameworkIcon.composerGlyphSize))
-                .foregroundStyle(DesignTokens.tertiaryText)
+                .foregroundStyle(DesignTokens.formFieldHint)
         }
     }
 
     private func failureFace(_ failure: OnboardingFailure) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            orb(systemImage: "exclamationmark.triangle.fill", isDanger: true)
-            Text(failure.headline())
-                .font(.title.weight(.bold))
-                .tracking(-0.3)
-                .foregroundStyle(DesignTokens.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: OneDayMetrics.spacingL) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.largeTitle)
+                .foregroundStyle(DesignTokens.danger)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.danger)
-                        .accessibilityHidden(true)
-                    Text("可能的原因")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.danger)
-                }
+            VStack(spacing: OneDayMetrics.spacingSM) {
+                Text(failure.headline())
+                    .font(.title.bold())
+                    .foregroundStyle(DesignTokens.pageText)
+                    .accessibilityAddTraits(.isHeader)
                 Text(failure.advice())
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.body)
+                    .foregroundStyle(DesignTokens.formHint)
             }
-            .padding(OneDayMetrics.spacingSM)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                DesignTokens.dangerSurface.opacity(colorScheme == .dark ? 0.35 : 0.85),
-                in: RoundedRectangle(cornerRadius: OneDayMetrics.fieldCorner, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: OneDayMetrics.fieldCorner, style: .continuous)
-                    .strokeBorder(DesignTokens.danger.opacity(0.20), lineWidth: 1)
-            }
-            .padding(.top, OneDayMetrics.spacingL)
+            .multilineTextAlignment(.center)
 
-            Button { submit() } label: {
-                Text("重新连接")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(DesignTokens.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: OneDayMetrics.primaryButtonHeight)
-                    .background(
-                        indigoAccent,
-                        in: Capsule(style: .continuous)
-                    )
+            // Correcting credentials is more useful than sending the same rejected password again.
+            VStack(spacing: OneDayMetrics.spacingS) {
+                if failure.kind == .credentialRejected || failure.kind == .rateLimited {
+                    editButton.buttonStyle(.odPrimary)
+                    retryButton.foregroundStyle(DesignTokens.pageText).buttonStyle(.odPressable)
+                } else {
+                    retryButton.buttonStyle(.odPrimary)
+                    editButton.foregroundStyle(DesignTokens.pageText).buttonStyle(.odPressable)
+                }
             }
-            .buttonStyle(.odPressable)
-            .padding(.top, OneDayMetrics.spacingXL)
 
-            Button { goToPage(.login) } label: {
-                Text("修改连接信息")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: OneDayMetrics.minTapTarget)
-                    .background(
-                        DesignTokens.pageBackground.opacity(colorScheme == .dark ? 0.65 : 0.92),
-                        in: Capsule(style: .continuous)
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(DesignTokens.primaryText.opacity(0.10), lineWidth: 1)
-                    }
-            }
-            .buttonStyle(.odPressable)
-            .padding(.top, OneDayMetrics.spacingS)
-
-            HStack(spacing: OneDayMetrics.spacingM) {
-                Button("查看连接帮助") {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: OneDayMetrics.spacingS))
+                : AnyLayout(HStackLayout(spacing: OneDayMetrics.spacingM))
+            layout {
+                Button {
                     helpReturn = .connecting
                     goToPage(.help)
+                } label: {
+                    Text("查看连接帮助").frame(minHeight: OneDayMetrics.minTapTarget)
                 }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(indigoTextAccent)
-                .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget)
-
-                Button("查看连接自检") { showSelfCheck = true }
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(indigoTextAccent)
-                    .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget)
+                selfCheckButton
             }
-            .padding(.top, OneDayMetrics.spacingS)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(DesignTokens.linkText)
+            .buttonStyle(.odPressable)
         }
-        .padding(.top, OneDayMetrics.spacingXXL)
+    }
+
+    private var editButton: some View {
+        Button { goToPage(.login) } label: {
+            Text("修改连接信息").frame(minHeight: OneDayMetrics.minTapTarget)
+        }
+    }
+
+    private var retryButton: some View {
+        Button(action: submit) {
+            Text("重新连接").frame(minHeight: OneDayMetrics.minTapTarget)
+        }
+        .disabled(isConnecting)
+    }
+
+    private var selfCheckButton: some View {
+        Button {
+            showSelfCheck = true
+        } label: {
+            Text("查看连接自检")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(DesignTokens.linkText)
+                .frame(minHeight: OneDayMetrics.minTapTarget)
+        }
+        .buttonStyle(.odPressable)
     }
 
     private var selfCheckTarget: ConnectionSelfCheckView.Target? {
@@ -649,252 +467,128 @@ struct ConnectView: View {
         return ConnectionSelfCheckView.Target(config: config, checkSession: false)
     }
 
-    private func orb(systemImage: String, isDanger: Bool = false) -> some View {
-        Image(systemName: systemImage)
-            .font(.system(size: FrameworkIcon.largeGlyphSize))
-            .foregroundStyle(isDanger ? DesignTokens.danger : indigoAccent)
-            .frame(width: 70, height: 70)
-            .background(
-                isDanger ? DesignTokens.dangerSurface : indigoAccent.opacity(0.12),
-                in: RoundedRectangle(
-                    cornerRadius: OneDayMetrics.containerCorner,
-                    style: .continuous
-                )
-            )
-            .padding(.bottom, OneDayMetrics.spacingXL)
-            .accessibilityHidden(true)
-    }
-
-    // MARK: - 成功页（微粒聚环揭晓 + 冷感靛蓝 CTA）
-
-    private var successPage: some View {
-        VStack(spacing: 0) {
-            LoginParticleRingView {
-                if page == .success {
-                    appState.activatePreparedConnection()
-                }
-            }
-                .frame(height: 340)
-                .padding(.top, OneDayMetrics.spacingXL)
-
-            Text("已连接，准备就绪")
-                .font(.title.weight(.bold))
-                .tracking(-0.4)
-                .foregroundStyle(DesignTokens.primaryText)
-                .multilineTextAlignment(.center)
-
-
-
-            Text(L10n.format(
-                "%@ 实例在线，现在可以开始工作。", appState.agentDisplayName
-            ))
-            .font(.callout)
-            .foregroundStyle(DesignTokens.secondaryText)
-            .multilineTextAlignment(.center)
-            .padding(.top, OneDayMetrics.spacingXS)
-
-
-            if let serviceInfo {
-                VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
-                    HStack(spacing: OneDayMetrics.spacingS) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: FrameworkIcon.fileGlyphSize))
-                            .foregroundStyle(indigoAccent)
-                        Text(serviceInfo.host)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryText)
-                    }
-                    let line = serviceInfo.summaryLine()
-                    if !line.isEmpty {
-                        Text(line)
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                }
-                .padding(OneDayMetrics.spacingM)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    DesignTokens.pageBackground.opacity(colorScheme == .dark ? 0.65 : 0.94),
-                    in: RoundedRectangle(
-                        cornerRadius: OneDayMetrics.fieldCorner,
-                        style: .continuous
-                    )
-                )
-                .overlay {
-                    RoundedRectangle(
-                        cornerRadius: OneDayMetrics.fieldCorner,
-                        style: .continuous
-                    )
-                    .strokeBorder(indigoAccent.opacity(0.14), lineWidth: 1)
-                }
-                .padding(.top, OneDayMetrics.spacingXL)
-
-            }
-
-            VStack(spacing: OneDayMetrics.spacingXS) {
-                Button {
-                    appState.activatePreparedConnection()
-                } label: {
-                    Text("进入工作台")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: OneDayMetrics.minTapTarget)
-                }
-                .buttonStyle(.borderedProminent)
-                Button("配置模型与权限") { goToPage(.firstRunSetup) }
-                    .frame(minHeight: OneDayMetrics.minTapTarget)
-            }
-            .padding(.top, OneDayMetrics.spacingXL)
-
-
-        }
-        .frame(maxWidth: .infinity)
-
-    }
-
-    // MARK: - 帮助页（冷感靛蓝极简指南）
+    // MARK: - 连接帮助
 
     private var helpPage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            backButton("返回") { goToPage(helpReturn) }
-
-            HStack(alignment: .center, spacing: OneDayMetrics.spacingM) {
-                DynamicPresenceOrbView(diameter: 48, motion: .idle)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                    Text("连接指南")
-                        .font(.title.weight(.bold))
-                        .tracking(-0.3)
-                        .foregroundStyle(DesignTokens.primaryText)
-                    Text("了解如何部署并连接到你的 Hermes 实例。")
-                        .font(.subheadline)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: OneDayMetrics.spacingL) {
+            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
+                Button {
+                    goToPage(helpReturn)
+                } label: {
+                    Label("返回", systemImage: "chevron.backward")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(DesignTokens.linkText)
+                        .frame(minHeight: OneDayMetrics.minTapTarget)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.odPressable)
+                .accessibilityIdentifier("connect.guide.back")
+                Text("连接指南")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(DesignTokens.pageText)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .padding(.top, OneDayMetrics.spacingS)
 
-            helpGroupTitle("连接说明")
             VStack(spacing: 0) {
                 helpRow(
                     systemImage: "server.rack", title: "服务器地址",
-                    detail: "填可公网或局域网直达的 Hermes 地址（如 https://hermes.example.com），不要结尾斜杠，也别填 localhost。"
+                    detail: "填写手机能访问的域名或 IP，例如 hermes.example.com 或 192.168.1.8:9119。默认使用 HTTPS。仅支持 HTTP 的服务器需写明 http://。"
                 )
-                GroupDivider()
+                GroupDivider(inset: OneDayMetrics.spacingM)
                 helpRow(
                     systemImage: "person.crop.circle", title: "密码登录",
                     detail: "使用 Hermes Dashboard 的账号和密码登录。"
                 )
             }
-            .helpIndigoCard()
+            .connectionSurface()
 
-            helpGroupTitle("还没有部署？")
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingM) {
+            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
+                helpGroupTitle("还没有部署？")
                 Text("Hermes 是 Nous Research 开源的个人 AI 智能体，运行在你自己的服务器或 Mac 上。启动 Dashboard 并开启密码登录后，即可回到这里连接。")
                     .font(.callout)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .foregroundStyle(DesignTokens.formHint)
                 Link(destination: URL(string: "https://github.com/NousResearch/hermes-agent")!) {
                     HStack(spacing: OneDayMetrics.spacingXS) {
                         Text("打开 Hermes 官方仓库")
-                        Image(systemName: "arrow.up.forward.square")
+                        Image(systemName: "arrow.up.forward")
                             .font(.caption)
+                            .accessibilityHidden(true)
                     }
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(indigoTextAccent)
-                }
-            }
-            .padding(OneDayMetrics.spacingM)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .helpIndigoCard()
-
-            helpGroupTitle("反馈")
-            VStack(spacing: 0) {
-                Button {
-                    Haptics.selection()
-                    showFeedbackSheet = true
-                } label: {
-                    HStack(spacing: OneDayMetrics.spacingM) {
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: FrameworkIcon.fileGlyphSize))
-                            .foregroundStyle(indigoAccent)
-                        VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                            Text("应用内提交反馈")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Text("免登录直达，自动附带脱敏设备与版本信息")
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(indigoTextAccent.opacity(0.75))
-                    }
-                    .padding(.horizontal, OneDayMetrics.spacingM)
-                    .frame(minHeight: 54)
+                    .foregroundStyle(DesignTokens.linkText)
+                    .frame(minHeight: OneDayMetrics.minTapTarget)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-
-                GroupDivider()
-
-                Link(destination: URL(string: "https://github.com/yyyyymmmmm/oneday-app/issues")!) {
-                    HStack(spacing: OneDayMetrics.spacingM) {
-                        Image(systemName: "text.bubble")
-                            .font(.system(size: FrameworkIcon.fileGlyphSize))
-                            .foregroundStyle(indigoAccent)
-                        VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
-                            Text("在 GitHub 提交公开议题")
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(DesignTokens.primaryText)
-                            Text("适合开发者追踪开源进展")
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.secondaryText)
-                        }
-                        Spacer()
-                        Image(systemName: "arrow.up.forward.square")
-                            .font(.caption)
-                            .foregroundStyle(indigoTextAccent.opacity(0.7))
-                    }
-                    .padding(.horizontal, OneDayMetrics.spacingM)
-                    .frame(minHeight: 54)
-                }
             }
-            .helpIndigoCard()
 
-            Text("请勿在公开议题中粘贴密钥、服务器地址或个人数据。")
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-                .padding(.top, OneDayMetrics.spacingS)
+            VStack(alignment: .leading, spacing: OneDayMetrics.spacingS) {
+                helpGroupTitle("反馈")
+                VStack(spacing: 0) {
+                    Button {
+                        Haptics.selection()
+                        showFeedbackSheet = true
+                    } label: {
+                        helpRow(
+                            systemImage: "paperplane", title: "应用内提交反馈",
+                            detail: "免登录直达，自动附带脱敏设备与版本信息",
+                            indicator: "chevron.right"
+                        )
+                    }
+                    .buttonStyle(.settingsRow)
+                    GroupDivider(inset: OneDayMetrics.spacingM)
+                    Link(destination: URL(string: "https://github.com/yyyyymmmmm/oneday-app/issues")!) {
+                        helpRow(
+                            systemImage: "text.bubble", title: "在 GitHub 提交公开议题",
+                            detail: "适合开发者追踪开源进展", indicator: "arrow.up.forward"
+                        )
+                    }
+                }
+                .connectionSurface()
+                Text("请勿在公开议题中粘贴密钥、服务器地址或个人数据。")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.formHint)
+            }
         }
+        .accessibilityAction(.escape) { goToPage(helpReturn) }
     }
 
     private func helpGroupTitle(_ title: String) -> some View {
         Text(L10n.string(title))
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(indigoTextAccent.opacity(0.9))
-            .padding(.top, OneDayMetrics.spacingXL)
-            .padding(.bottom, OneDayMetrics.spacingS)
+            .font(.headline)
+            .foregroundStyle(DesignTokens.pageText)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func helpRow(
-        systemImage: String, title: String, detail: String
+        systemImage: String, title: String, detail: String, indicator: String? = nil
     ) -> some View {
-        HStack(alignment: .top, spacing: OneDayMetrics.spacingM) {
-            Image(systemName: systemImage)
-                .font(.system(size: FrameworkIcon.fileGlyphSize))
-                .foregroundStyle(indigoAccent)
-            VStack(alignment: .leading, spacing: OneDayMetrics.spacingMicro) {
+        HStack(alignment: .firstTextBaseline, spacing: OneDayMetrics.spacingSM) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: systemImage)
+                    .font(.body)
+                    .foregroundStyle(DesignTokens.linkText(on: DesignTokens.settingsSurface))
+                    .frame(width: OneDayMetrics.spacingL)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
                 Text(L10n.string(title))
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryText)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(DesignTokens.settingsText)
                 Text(L10n.string(detail))
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.formFieldHint)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let indicator {
+                Image(systemName: indicator)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DesignTokens.formFieldHint)
+                    .accessibilityHidden(true)
             }
         }
+        .multilineTextAlignment(.leading)
         .padding(OneDayMetrics.spacingM)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     // MARK: - 提交（四步真实检查）
@@ -937,17 +631,14 @@ struct ConnectView: View {
                 for step in OnboardingStep.allCases {
                     stepStates[step] = .done
                 }
-                serviceInfo = info
-                Haptics.success()
-                let offer = FirstRunOnboardingPersistence.shouldOfferSetup(
+                password = ""
+                hasDefaultModel = info.hasDefaultModel
+                if FirstRunOnboardingPersistence.shouldOfferSetup(
                     for: config.baseString, previousServer: previousServer
-                )
-                if !appState.isDemo {
-                    FirstRunOnboardingPersistence.markCompleted(for: config.baseString)
-                }
-                if offer {
+                ) {
                     goToPage(.success)
                 } else {
+                    Haptics.success()
                     appState.activatePreparedConnection()
                 }
             } catch let failureError as OnboardingFailure {
@@ -969,35 +660,11 @@ struct ConnectView: View {
     }
 }
 
-private struct HelpIndigoCardModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                DesignTokens.pageBackground.opacity(colorScheme == .dark ? 0.72 : 0.94),
-                in: RoundedRectangle(
-                    cornerRadius: OneDayMetrics.fieldCorner,
-                    style: .continuous
-                )
-            )
-            .overlay {
-                RoundedRectangle(
-                    cornerRadius: OneDayMetrics.fieldCorner,
-                    style: .continuous
-                )
-                .strokeBorder(
-                    DesignTokens.accent
-                        .opacity(colorScheme == .dark ? 0.26 : 0.12),
-                    lineWidth: 1
-                )
-            }
-    }
-}
-
 private extension View {
-    /// 帮助页信息卡：冷感中性卡面 + 克制靛蓝轻描边
-    func helpIndigoCard() -> some View {
-        modifier(HelpIndigoCardModifier())
+    func connectionSurface() -> some View {
+        background(
+            DesignTokens.settingsSurface,
+            in: RoundedRectangle(cornerRadius: OneDayMetrics.fieldCorner, style: .continuous)
+        )
     }
 }

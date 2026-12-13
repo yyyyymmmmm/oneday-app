@@ -54,17 +54,17 @@ struct OneDayPluginSetupEmptyState: View {
     private var detail: String {
         switch session.store.state {
         case .installedDisabled:
-            return "有天插件已安装，启用后即可使用\(featureName)。"
+            return L10n.format("有天插件已安装，启用后即可使用%@。", L10n.string(featureName))
         case .updateAvailable:
-            return "请在部署中心更新有天，完成后再打开此功能。"
+            return L10n.string("请在部署中心更新有天，完成后再打开此功能。")
         default:
-            return "请在部署中心安装有天插件，安装后即可使用\(featureName)。聊天不受影响。"
+            return L10n.format("请在部署中心安装有天插件，安装后即可使用%@。聊天不受影响。", L10n.string(featureName))
         }
     }
 
     var body: some View {
         ContentUnavailableView {
-            Label("\(featureName)需要有天插件", systemImage: "shippingbox")
+            Label(L10n.format("%@需要有天插件", L10n.string(featureName)), systemImage: "shippingbox")
         } description: {
             Text(detail)
         } actions: {

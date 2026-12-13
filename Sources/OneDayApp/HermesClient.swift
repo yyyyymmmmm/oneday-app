@@ -616,24 +616,10 @@ protocol HermesClientProtocol: Sendable {
 
     // MARK: 工具集治理（台账 34，DESIGN §358）
 
-    /// GET /v1/toolsets（Bearer）：api_server 平台真值
-    /// 清单——手机会话实际能用的工具集逐行 enabled/
-    /// configured/tools（9119 的 /api/tools/toolsets 是
-    /// 配置面视图、enabled 按 cli 等配置平台计，不作
-    /// 本面真源）
-    func toolsets(
-        config: ServerConfig, apiKey: String
-    ) async throws -> ToolsetsListResponse
-    /// PUT /v1/toolsets/{name}（Bearer，34-S 新端点，
-    /// 部署包 1.4.0）{enabled}：启停写 platform_
-    /// toolsets.api_server（config-only 集镜像写自家
-    /// config 节 enabled）；对新构建的 run 立即生效、
-    /// 存量 run 不受影响。未知集 400 unknown_toolset
-    /// 等错误连码上行供 ToolsetToggleDirective 分型；
-    /// 成败终局以事后清单回读为准、不认回执自报
+    /// Dashboard 工具集清单和开关共用当前登录会话。
+    func toolsets(config: ServerConfig) async throws -> ToolsetsListResponse
     func setToolsetEnabled(
-        config: ServerConfig, apiKey: String,
-        name: String, enabled: Bool
+        config: ServerConfig, name: String, enabled: Bool
     ) async throws -> ToolsetToggleReceipt
     /// GET /api/tools/toolsets/{name}/config（9119 会
     /// 话）：细调面板——provider 矩阵＋各 provider 的

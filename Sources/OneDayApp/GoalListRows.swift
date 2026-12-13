@@ -236,18 +236,18 @@ struct GoalIntroView: View {
         [
             (
                 "bubble.left.and.text.bubble.right",
-                "对话中一起厘清目标",
-                "天天会通过几个简短问题，帮你把「\(category.title)」想法落成清晰、可衡量的目标。"
+                L10n.string("对话中一起厘清目标"),
+                L10n.format("天天会通过几个简短问题，帮你把「%@」想法落成清晰、可衡量的目标。", category.title)
             ),
             (
                 "checklist",
-                "自动沉淀行动与进展",
-                "聊定后自动生成目标档案，后续对话里的相关任务和进展都会自动归档到这条目标下。"
+                L10n.string("自动沉淀行动与进展"),
+                L10n.string("聊定后自动生成目标档案，后续对话里的相关任务和进展都会自动归档到这条目标下。")
             ),
             (
                 "chart.line.uptrend.xyaxis",
-                "持续追踪与定期复盘",
-                "随时可以在目标页查看当前节奏，并结合每日动态与点子持续推进。"
+                L10n.string("持续追踪与定期复盘"),
+                L10n.string("随时可以在目标页查看当前节奏，并结合每日动态与点子持续推进。")
             ),
         ]
     }
@@ -461,7 +461,7 @@ struct GoalRowView: View {
                         .multilineTextAlignment(.leading)
                     if let category = goal.category
                         ?? store.organizationRows.first(where: { $0.id == goal.id })?.category {
-                        Text(category.title + (goal.category == nil ? " · 建议" : ""))
+                        Text(category.title + (goal.category == nil ? L10n.string(" · 建议") : ""))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(DesignTokens.secondaryText)
                             .padding(.horizontal, 8)
@@ -588,14 +588,14 @@ struct GoalOrganizerView: View {
                         } label: {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44)
                         }
-                        .accessibilityLabel(Text("整理\(title(row))"))
+                        .accessibilityLabel(L10n.format("整理%@", title(row)))
                     }
                 }
                 .onMove(perform: reorder)
                 if rows.isEmpty && layout.ready { Text("这里还没有事项").foregroundStyle(.secondary) }
             }
         }
-        .navigationTitle(parent.flatMap { layout.records[$0]?.folderName ?? store.goal(id: $0)?.title } ?? "我的清单")
+        .navigationTitle(parent.flatMap { layout.records[$0]?.folderName ?? store.goal(id: $0)?.title } ?? L10n.string("我的清单"))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 EditButton()
@@ -665,7 +665,7 @@ struct GoalOrganizerView: View {
         if left < changed.position && changed.position < right {
             Task { await layout.save(changed, app: app, board: board) }
         } else {
-            layout.error = "相邻事项的位置已重合，请先将其中一项移至末尾。"
+            layout.error = L10n.string("相邻事项的位置已重合，请先将其中一项移至末尾。")
         }
     }
 }

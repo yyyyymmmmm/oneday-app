@@ -1,54 +1,47 @@
-# Getting started
+# Getting started with Hodie
 
-Hodie is the iOS client. Your agent runs on a **Hermes** server you control. This page gets a first-time user from zero to a working chat.
+Hodie runs on iOS 26 or later. You can explore the interface with sample data before connecting a Hermes server.
 
-## What you need
+## Install and open
 
-1. A reachable **Hermes** instance ([NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)) with Dashboard password login, WebSocket support and a configured model.
-2. An **iPhone with iOS 26+**, or Xcode 26 + Tuist if you build from source.
-3. Your Dashboard **username/password**.
+Use a signed build from your release channel, or [build from source](deploy.md#2-build-the-ios-app) with Xcode and Tuist. On the connection screen, tap **Try it first (no server needed)** for the demo. The demo cannot verify a real server, API key or remote desktop.
 
-Server-side install and networking details: [deploy.md](deploy.md).
+## Connect to Hermes
 
-## Install the app
+<img src="screenshots/connect-en.png" alt="Hodie sign-in form with server address, account and password fields" width="240">
 
-| Path | How |
-| :--- | :--- |
-| From source | `tuist install && tuist generate` → open the workspace → scheme `OneDayApp` → Run. See [deploy.md § Build the iOS app](deploy.md#2-build-the-ios-app). |
-| TestFlight / IPA | Use a signed build from your release channel when available. |
+1. Check that your Hermes Dashboard accepts password sign-in. If you run it behind a reverse proxy, check the [Dashboard and WebSocket setup](deploy.md#1-deploy-hermes).
+2. Enter a Dashboard domain or IP (optionally with a port), username and password. You can paste a full URL. HTTPS is the default. Only include `http://` for an HTTP-only server on a trusted network. **Connection guide** on the sign-in screen has setup instructions and a feedback option.
+3. Tap **Verify and connect**. Hodie uses the Dashboard session to request a one-time chat ticket.
+4. On first connection, the welcome screen waits for your choice. If you see **Set up a model**, choose a provider and model, then return to the welcome screen. **Set up later** opens the workspace without requesting a greeting. You’ll need a working model to chat.
+5. Tap **Start chatting** to open **First meeting**. Hodie asks the assistant to greet you and ask what to call you. This request contains no calendar, reminder or location details. The assistant may take a moment to reply.
+6. When the reply arrives, try **Plan my day**, **What can you do?** or **Let’s chat**. Tap a suggestion to put it in the composer, edit it and tap Send. You can also type your own message.
 
-## First launch
+Hodie uses your assistant’s server name when available. The fallback name is **Tiantian**. Signing in again to a server you’ve already used normally takes you straight to your workspace.
 
-On the login screen, choose **先体验一下（无需服务器）** for a local demo, or connect your own agent:
+Basic chat uses the native Dashboard. For tools that depend on the optional plugin, see [feature requirements](spec/04-plugin-capabilities.md). Open **Settings → Deployment Center** to check the plugin or [install a kit](deploy.md#3-deployment-center). Installing the plugin and applying skills, templates or schedules are separate actions.
 
-1. Enter your Hermes Dashboard HTTPS address, username and password.
-2. Tap **验证并连接**. The app obtains a one-time ticket for chat from your signed-in Dashboard session.
-3. Open chat and send a message or select a suggested conversation starter.
+## Choose what to share
 
-For data handling, see the [privacy policy](PRIVACY-POLICY.md). Personal Team builds support chat without APNs remote notifications.
+You can sign in without granting access to your calendar, reminders, location or notifications. When you ask about a schedule, task or place, a **Manage access** shortcut may appear above the composer. You can dismiss it and continue typing. Opening the shortcut lets you review iOS access and decide whether the assistant can read that data.
 
-## First chat checklist
+To change these choices later, open **Settings → Device permissions**. Calendar and reminder edits need a separate grant in the relevant detail screen. For alerts, open **Settings → Notifications**. Tap **Allow Notifications** if asked, or **Open in Settings** if you previously denied access.
 
-- Send a short message. Verify that the response appears once in the same conversation and remains after reopening it.
-- During a long reply, send a short text correction to guide the current reply. To send a separate message after it finishes, long-press Send and choose Queue.
-- A read-only conversation keeps its history. Switch to a writable conversation to send. If a message is awaiting confirmation, allow reconnection to finish before trying again.
-- If the agent asks for a dangerous action, use the in-chat **approval** card.
-- Open **资源库 / File library** to confirm the workspace is reachable.
-- In **Settings**, check monthly token usage or manage connectors, device permissions and skills. To install the optional Chinese kit, search Settings for **部署包**. See the [deployment guide](deploy.md#3-quick-deploy-kit-optional-chinese-bootstrap).
+## Common tasks
 
-## Messages and reminders
+| Task | What to do |
+| --- | --- |
+| Guide a reply in progress | Send a short correction while the reply is streaming. For a separate message, long-press Send and choose the queue action. If the connection is recovering, wait for confirmation before sending again. |
+| Review work | Open the hub at the top of Chat. Review tool requests under **Review** and deliveries under **Work**. The bell opens **Message records**. Reading a message leaves the underlying request pending. |
+| Save a file | Open an attachment or a file in **Library**. For a file such as a ZIP, use the save or share action on the file page. |
+| Add a remote computer | Open **Settings → Cloud computer** and tap **+**. The hosted desktop takes a Simular Box API key. SSH and private hosts need a name, address, username, port and key. Saving SSH settings does not test a login. |
+| Choose an avatar | Open the Hub, tap your assistant’s avatar, then **Change avatar**. Select [Tiantian](brand/tiantian.md) to preview activity animations or **Choose from Photos** to use your own picture. |
+| Change the Home Screen icon | Go to **Settings → Appearance → App icon**. Swipe or tap any of the 15 thumbnails. Tap **Use this icon** to apply it. Chat theme changes leave your chosen icon in place. |
+| Choose when to receive reply alerts | Open **Settings → Notifications → Reply completed notifications**. The default is background only. Remote push depends on signing and [server configuration](../backend/PUSH.md). |
+| Change the app language | Open **Settings → Language**. The app supports English, Simplified Chinese, Traditional Chinese and French, plus following the system. |
 
-- Tap the assistant at the top of chat to open the hub. The count shows actionable tool approvals and tasks awaiting review. Approve tools under **审核** and review deliveries in **工作**.
-- Open the tray in the hub to revisit **消息记录**. Reading messages does not resolve outstanding approvals or accept tasks.
-- Use **设置 → 通知 → 回复完成通知** for reply reminders and **设置 → 外观 → 外观模式** for the system, light and dark appearances.
-- **插件** manages individual Hermes extensions. **部署包** applies the selected skills, templates, settings and schedules. Installing the OneDay plugin alone does not require applying the deployment kit.
+## If the connection drops
 
-## Languages
+Check the connection status at the top of Chat. When the phone is offline, restore network access. If the Dashboard session expired, open **Settings → Server** to sign in again. For the exact handshake and reconnect behavior, see [connection setup](spec/01-ws-connection-handshake.md).
 
-The app UI ships **English, Simplified Chinese, Traditional Chinese, and French**. Repository docs: English README + [README.zh-CN.md](../README.zh-CN.md); this `docs/` tree is mixed EN / ZH by audience (see [docs README](README.md)).
-
-## Next reading
-
-- [Deploy](deploy.md) — Hermes, CI build, kit installation, rollback
-- [API surface](API-SURFACE.md) — what the client calls
-- [Contributing](../CONTRIBUTING.md) — local build for contributors
+[Documentation index](README.md) · [Privacy policy](PRIVACY-POLICY.md) · [中文说明](../README.zh-CN.md)

@@ -57,16 +57,20 @@ extension AppState {
     /// 起一轮（或搭在飞的一轮）并等它落地；落 stamp
     /// 只在本轮有应答时（成功口径见 fetchModelCatalog）
     private func awaitOneModelCatalogLoad() async {
-        if let task = modelCatalogLoadTask {
+        if let task = modelCatalogLoadTask, modelCatalogAttemptEpoch == modelCatalogEpoch {
             await task.value
             return
         }
+        // 旧账号的请求即使尚未返回，也不能占用新账号的首次加载。
+        modelCatalogLoadTask?.cancel()
+        let owner = accountGeneration
         let epochAtStart = modelCatalogEpoch
         let keyAtStart = config?.baseString
         modelCatalogAttemptEpoch = epochAtStart
         let task = Task { @MainActor in
+            guard owner == self.accountGeneration, epochAtStart == self.modelCatalogEpoch else { return }
             let answered = await self.fetchModelCatalog()
-            if answered {
+            if answered, owner == self.accountGeneration, epochAtStart == self.modelCatalogEpoch {
                 self.modelCatalogLoadedAt = Date()
                 self.modelCatalogLoadedForConfig = keyAtStart
                 self.modelCatalogLoadedEpoch = epochAtStart
@@ -74,7 +78,8 @@ extension AppState {
         }
         modelCatalogLoadTask = task
         await task.value
-        modelCatalogLoadTask = nil
+        // 取消不保证请求立即结束。旧轮收尾时保留后续轮次的并发复用。
+        if modelCatalogAttemptEpoch == epochAtStart { modelCatalogLoadTask = nil }
     }
 
     /// Profiles share the dashboard endpoint. Invalidate before fetching the new display flags.

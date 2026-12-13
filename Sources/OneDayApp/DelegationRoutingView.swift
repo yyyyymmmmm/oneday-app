@@ -144,7 +144,7 @@ struct DelegationRoutingView: View {
     private func backendSection(_ routing: DelegationRouting) -> some View {
         Section {
             if let blocked = routing.blockedReason, !blocked.isEmpty {
-                Text("现行后端在这台机器上跑不了：\(blocked)子任务会被拒绝，先换一个能用的后端。")
+                Text(L10n.format("当前后端无法在此设备运行：%@。请先选择可用的后端。", blocked))
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.danger)
             }
@@ -212,7 +212,7 @@ struct DelegationRoutingView: View {
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
-                    Text(route.model.isEmpty ? "未选模型" : route.model)
+                    Text(route.model.isEmpty ? L10n.string("未选模型") : route.model)
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }

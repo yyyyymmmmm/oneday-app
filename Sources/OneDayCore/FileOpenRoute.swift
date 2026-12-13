@@ -132,6 +132,22 @@ public struct FileOpenTarget: Equatable, Sendable, Identifiable {
         )
     }
 
+    /// A delivery may use a SHA-256 as its storage basename. Keep the actual
+    /// path for fetching and use the registered name only for this one case.
+    public static func deliveryName(path: String, registered: String?) -> String {
+        let leaf = (path as NSString).lastPathComponent
+        let stem = (leaf as NSString).deletingPathExtension
+        guard let registered, !registered.isEmpty, registered.utf8.count <= 255,
+              BridgeDelivery.isCatalogSHAID(stem.lowercased()),
+              !registered.hasPrefix("."), !registered.contains("/"), !registered.contains("\\"),
+              !registered.contains(":"), registered.rangeOfCharacter(from: .controlCharacters) == nil,
+              registered.trimmingCharacters(in: .whitespacesAndNewlines) == registered,
+              (leaf as NSString).pathExtension.lowercased() == (registered as NSString).pathExtension.lowercased(),
+              !SensitiveFilePolicy.isSensitive(fileName: leaf),
+              !SensitiveFilePolicy.isSensitive(fileName: registered) else { return leaf }
+        return registered
+    }
+
     /// 仅有服务器路径时构造（聊天文件牌）：名称取
     /// 路径末段，大小/时间待元数据缓存回填
     public init(path: String, anchor: FileLineAnchor? = nil) {
@@ -193,6 +209,8 @@ public enum FileOpenRoute: Equatable, Sendable {
     case infoOnly
     /// 敏感文件：中间页锁定分支（不渲染、不给下载）
     case locked
+
+    public var isTransfer: Bool { self == .saveOnly || self == .infoOnly || self == .locked }
 
     public static func resolve(
         target: FileOpenTarget, canPreview: Bool = true

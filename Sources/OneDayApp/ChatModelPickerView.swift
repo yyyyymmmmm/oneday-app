@@ -2,23 +2,11 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
-/// 顶栏模型选择面（§153 B1）：系统 List 分段——段头
-/// ＝服务商（网关段「默认服务商」），段内模型行＝执
-/// 行模型名＋来源/默认小字，当前本会话执行行带系统
-/// checkmark。顶部搜索跨组过滤（Core filtered 唯一
-/// 口径）。页脚一句作用域人话（报告 §四：比 Studio
-/// 多做一步——「只对这条对话生效」写在明处）。点行
-/// 即落本会话账并更新勾选，用户点完成或下拉关闭（回调由 ChatView 注入）；本面
-/// 不读不写服务端默认、不发网络请求。分组为空（清
-/// 单未就绪）时呈安静空态，不拿假数据冒充。
-/// §158 增补：分组可折叠（段头可点、账与设置面同
-/// 源）、回执内置行收进「未配置的服务商」组默认收
-/// 起、组头长按可隐藏（网关组与内置组；隐藏＝本机
-/// 呈现治理，写入走宿主回调 hideGroup，确认口径在
-/// 宿主侧）。
+/// 本对话的模型选择。首屏放默认、当前和最近使用，搜索始终覆盖全部可见服务商。
 struct ChatModelPickerView: View {
     let groups: [ChatModelGroup]
     let current: ChatModelChoice
+    let recent: [ChatModelChoice]
     let onSelect: (ChatModelChoice) -> Void
     var followsDefault = false
     var followDefault: (() -> Void)?
@@ -30,7 +18,10 @@ struct ChatModelPickerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.settingsRowSurface) private var settingsRowSurface
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
+    @State private var showsAllModels = false
+    @State private var detent: PresentationDetent = .medium
     // 不加 private：普通 private 存储属性会让成员初始化器变 private（CI Xcode 26.6），跨文件构造即报错
     var disclosure = ModelProviderDisclosure()
 
@@ -69,42 +60,106 @@ struct ChatModelPickerView: View {
         return result
     }
 
+    @ViewBuilder
+    private var quickChoices: some View {
+        Section {
+            if let followDefault {
+                ModelListRow(
+                    title: L10n.string("使用会话默认"),
+                    subline: followsDefault && current.isDefault ? current.model : nil,
+                    isCurrent: followsDefault, titleLineLimit: 2, onSelect: followDefault
+                )
+            }
+            if !followsDefault {
+                if groups.contains(where: { group in group.choices.contains { $0.id == current.id } }) {
+                    row(current, origin: current.providerField)
+                } else {
+                    // 保留用户原选择。已隐藏或下架时不提供重复选择入口。
+                    ModelListRow(
+                        title: current.model, subline: L10n.string("当前选择不在列表中"),
+                        titleLineLimit: 2
+                    )
+                }
+            }
+        } footer: {
+            Text("只对这条对话生效")
+                .font(.footnote)
+                .foregroundStyle(DesignTokens.pageHint)
+        }
+        .settingsSectionRows(settingsRowSurface)
+
+        if !recent.isEmpty && !showsAllModels {
+            Section("最近使用") {
+                ForEach(recent) { choice in
+                    row(choice, origin: choice.providerField)
+                }
+            }
+            .settingsSectionRows(settingsRowSurface)
+        }
+    }
+
+    private var providerRows: some View {
+        ForEach(displayGroups) { display in
+            groupHeader(display)
+            if !disclosure.collapsed(display.id, searching: isSearching) {
+                ForEach(display.rows) { item in
+                    row(item.choice, origin: item.originTitle)
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if !isSearching, let followDefault {
-                    Section {
-                        ModelListRow(title: L10n.string("跟随服务器默认"), isCurrent: followsDefault, onSelect: followDefault)
+                if !isSearching { quickChoices }
+                if groups.isEmpty {
+                    ContentUnavailableView(
+                        "还没有可用的模型",
+                        systemImage: "cpu",
+                        description: Text("连接服务器后，这里会列出全部服务商的模型。")
+                    )
+                    .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
+                    .listRowBackground(Color.clear)
+                } else if isSearching {
+                    if displayGroups.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        Section { providerRows }
+                            .settingsSectionRows(settingsRowSurface)
                     }
-                    .listRowBackground(settingsRowSurface)
-                }
-                Section {
-                    ForEach(displayGroups) { display in
-                        groupHeader(display)
-                        if !disclosure.collapsed(display.id, searching: isSearching) {
-                            ForEach(display.rows) { item in
-                                row(item.choice, origin: item.originTitle)
-                            }
+                } else {
+                    Section {
+                        DisclosureGroup(isExpanded: $showsAllModels) {
+                            providerRows
+                        } label: {
+                            Label("全部模型", systemImage: "square.grid.2x2")
+                                .foregroundStyle(DesignTokens.settingsText)
                         }
                     }
+                    .settingsSectionRows(settingsRowSurface)
                 }
-                .listRowBackground(settingsRowSurface)
                 Section {
                     NavigationLink { ModelSettingsView() } label: {
                         Label("管理模型与服务商", systemImage: "slider.horizontal.3")
                             .foregroundStyle(DesignTokens.settingsText)
                     }
-                } footer: {
-                    Text("只对这条对话生效")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.pageHint)
                 }
-                .listRowBackground(settingsRowSurface)
+                .settingsSectionRows(settingsRowSurface)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background { ThemedPageBackground() }
-            .onChange(of: query) { disclosure.resetSearch() }
+            .settingsListLayout(minimumRowHeight: OneDayMetrics.settingsNavigationRowHeight)
+            .onAppear {
+                if !recent.isEmpty || typeSize.isAccessibilitySize { detent = .large }
+            }
+            .onChange(of: showsAllModels) {
+                if showsAllModels { detent = .large }
+            }
+            .onChange(of: query) {
+                disclosure.resetSearch()
+                if isSearching { detent = .large }
+            }
             .searchable(
                 text: $query,
                 placement: .navigationBarDrawer(displayMode: .always),
@@ -117,24 +172,11 @@ struct ChatModelPickerView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .overlay {
-                if groups.isEmpty {
-                    ContentUnavailableView(
-                        "还没有可用的模型",
-                        systemImage: "cpu",
-                        description: Text("连接服务器后，这里会列出全部服务商的模型。")
-                    )
-                    .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
-                } else if displayGroups.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .foregroundStyle(DesignTokens.pageText, DesignTokens.pageHint)
-                }
-            }
         }
         .fullscreenPopBridge()
         .tint(DesignTokens.accent)
         .presentationBackground(DesignTokens.pageBackground)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         // §489（HIG 批 A／P1-02）：可调 sheet 补抓手
         //（HIG Sheets：Include a grabber in a resizable sheet）
         .presentationDragIndicator(.visible)
@@ -228,13 +270,15 @@ struct ChatModelPickerView: View {
         for choice: ChatModelChoice, origin: String?
     ) -> String? {
         var parts: [String] = []
-        if let label = choice.sourceLabel {
+        if let provider = choice.providerField, provider.hasPrefix("custom:") {
+            parts.append(L10n.format("直连 · %@", String(provider.dropFirst("custom:".count))))
+        } else if let label = choice.sourceLabel {
             parts.append(L10n.string(label))
         } else if let origin {
             parts.append(origin)
         }
         if choice.isDefault {
-            parts.append(L10n.string("默认"))
+            parts.append(L10n.string("档案默认"))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -265,13 +309,14 @@ struct ModelProviderDisclosure: DynamicProperty {
 
     func row(_ title: String, count: Int, searching: Bool) -> some View {
         let closed = collapsed(title, searching: searching)
+        let isSystemGroup = title == ChatModelGroups.gatewayGroupTitle || title == ProviderGroupVisibility.builtinBucketTitle
         return Button {
             withAnimation(MotionTokens.resolved(MotionTokens.swap, reduceMotion: reduceMotion)) {
                 set([title], collapsed: !closed, searching: searching)
             }
         } label: {
             HStack {
-                Text(title).foregroundStyle(DesignTokens.settingsText)
+                Text(isSystemGroup ? L10n.string(title) : title).foregroundStyle(DesignTokens.settingsText)
                 Text(count, format: .number).foregroundStyle(DesignTokens.settingsHint)
                 Spacer()
                 Image(systemName: closed ? "chevron.forward" : "chevron.down")
@@ -282,6 +327,6 @@ struct ModelProviderDisclosure: DynamicProperty {
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-        .accessibilityValue(closed ? "已折叠" : "已展开")
+        .accessibilityValue(closed ? L10n.string("已折叠") : L10n.string("已展开"))
     }
 }

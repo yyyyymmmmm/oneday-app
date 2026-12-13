@@ -89,7 +89,14 @@ public enum SessionHistoryImport {
         let metadata = value["display_metadata"] as? [String: Any]
         if kind == "hidden" || value["phase"] as? String == "analysis" || isNotice(kind) { return true }
         if metadata?["model_only"] as? Bool == true || value["model_only"] as? Bool == true { return true }
-        return value["role"] as? String == "user" || (kind == "steer" && value["role"] == nil)
+        if value["role"] as? String == "user" || (kind == "steer" && value["role"] == nil) { return true }
+        // 无角色的终态回执可能重放完整控制帧。不要把用户引用的助手正文或任意分片当作控制帧。
+        guard value["role"] == nil else { return false }
+        for key in ["final_response", "output", "message", "display_content", "text"] {
+            if let body = value[key] as? String, body.utf8.count >= 64,
+               isRecoveryEnvelope(role: "user", content: body) { return true }
+        }
+        return false
     }
 
     /// 旧版消息没有 display_kind 时，只认任务自身的帧头和网关同时写入的完整脚注。
@@ -99,6 +106,39 @@ public enum SessionHistoryImport {
         let footer = "\n\n" + noticeFooter
         guard text.hasSuffix(footer) else { return nil }
         return String(text.dropLast(footer.count))
+    }
+
+    /// Hermes 有时用两个换行合并相邻的 user 行，同时丢失 display_kind。
+    /// 通知正文可以包含空行、命令、终端控制字符。完整消费每一帧后才能判定整条是内部输入。
+    private static func isControlSequence(_ text: String) -> Bool {
+        if recoveryMessages.contains(text) || text == noticeFooter { return true }
+        guard text.contains(noticeFooter) || text.contains("\n\n") || text.contains("\r\n") else { return false }
+        let normalized = text.contains("\r\n") ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        var rest = normalized[...]
+        while !rest.isEmpty {
+            if rest.hasPrefix("[IMPORTANT: ") || rest.hasPrefix("[Background process ")
+                || rest.hasPrefix("[ASYNC DELEGATION") {
+                guard let end = rest.range(of: "\n\n" + noticeFooter) else { return false }
+                rest = rest[end.upperBound...]
+            } else {
+                let end = rest.range(of: "\n\n")?.lowerBound ?? rest.endIndex
+                let frame = String(rest[..<end])
+                guard frame == noticeFooter || recoveryMessages.contains(frame) else { return false }
+                rest = rest[end...]
+            }
+            if rest.isEmpty { return true }
+            guard rest.hasPrefix("\n\n") else { return false }
+            rest = rest.drop(while: \.isNewline)
+        }
+        return true
+    }
+
+    /// 列表接口可能只给截断的开头。完整正文只在上面的协议解析器里判定。
+    static func isClippedControlHeader(_ text: String) -> Bool {
+        guard text.count >= 20, !text.contains(where: \.isNewline) else { return false }
+        let headers = ["[IMPORTANT: Background process ", "[Background process proc_", noticeFooter]
+        return headers.contains { $0.hasPrefix(text) || text.hasPrefix($0) }
+            || recoveryMessages.contains { $0.hasPrefix(text) }
     }
 
     private static func preservedTasks(_ text: String) -> Bool {
@@ -111,9 +151,8 @@ public enum SessionHistoryImport {
         guard role == "user", let first = content.first(where: { !$0.isWhitespace }),
               first == "[" || first == "Y" || first == "C" else { return false }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if recoveryMessages.contains(text) { return true }
         // 旧本地缓存重新对账之前，原始的伪用户行也不能成为下一轮的锚点。
-        if notificationBody(text) != nil || delegationReceipt(for: text) != nil { return true }
+        if isControlSequence(text) || delegationReceipt(for: text) != nil { return true }
         if text.hasPrefix("[System:"), text.hasSuffix("]") {
             return text.hasPrefix("[System: Your previous tool call ")
                 || text.hasPrefix("[System: The active model for this chat has changed to ")
@@ -125,7 +164,8 @@ public enum SessionHistoryImport {
 
     public static func isVisibleMessage(_ message: SessionMessage) -> Bool {
         message.displayKind != "hidden"
-            && (isSteerRow(message) || !isRecoveryEnvelope(role: message.role, content: message.content))
+            && (isSteerRow(message) || message.submissionID?.isEmpty == false
+                || !isRecoveryEnvelope(role: message.role, content: message.content))
     }
 
     /// 忙时补充保留在同一轮。仅依据服务端分类识别，普通用户原文可能在讨论协议。
@@ -152,7 +192,8 @@ public enum SessionHistoryImport {
     /// 单条历史行统一投影。模型专用行在解析正文、工具和思考前就被标为隐藏。
     static func project(
         role: String, kind: String?, content: String,
-        displayContent: String? = nil, apiContent: String? = nil, metadata: [String: JSONValue] = [:]
+        displayContent: String? = nil, apiContent: String? = nil, metadata: [String: JSONValue] = [:],
+        submissionID: String? = nil
     ) -> (role: String, kind: String?, text: String) {
         if kind == "hidden" || metadata["model_only"]?.boolValue == true {
             return (role, "hidden", "")
@@ -169,6 +210,9 @@ public enum SessionHistoryImport {
             }
             return (role, kind, displayContent ?? body ?? content)
         }
+        // 有提交凭据的原话可能正是在向助手反馈泄漏的日志，不能按文本样式吞掉它。
+        let submitted = role == "user" && submissionID?.isEmpty == false && !isNotice(kind)
+        if submitted, isRecoveryEnvelope(role: role, content: shown) { return (role, kind, shown) }
         if kind == delegationKind || ((role == "user" || role == "system") &&
             (kind == nil || kind == "internal_notification")) {
             let legacy = delegationReceipt(for: content) ?? displayContent.flatMap { delegationReceipt(for: $0) }
@@ -179,9 +223,16 @@ public enum SessionHistoryImport {
                 return ("system", delegationKind, label)
             }
         }
-        if isNotice(kind) || (role == "user" && notificationBody(content) != nil) {
+        if isNotice(kind) {
             let label = metadata["display_text"]?.stringValue ?? displayContent ?? ""
-            return ("system", label.isEmpty ? "hidden" : kind, label)
+            guard !label.isEmpty, !isRecoveryEnvelope(role: "user", content: label) else {
+                return ("system", "hidden", "")
+            }
+            return ("system", kind, label)
+        }
+        if !submitted, (role == "user" || role == "system"),
+           isRecoveryEnvelope(role: "user", content: shown) {
+            return (role, "hidden", "")
         }
         guard role == "user" else { return (role, kind, shown) }
         // 空投影也不能回退到模型输入。

@@ -30,9 +30,9 @@ final class MultiGatewayStore {
 
     var instances: [SavedGatewayInstance] = []
 
-    private let defaults: UserDefaults
+    private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
         load()
     }
@@ -110,11 +110,11 @@ final class MultiGatewayStore {
 
     func delete(id: UUID) {
         instances.removeAll { $0.id == id }
-        if save() { KeychainStore.delete(account: Self.keyName(id)) }
+        if save(), defaults != nil { KeychainStore.delete(account: Self.keyName(id)) }
     }
 
     private func load() {
-        guard let data = defaults.data(forKey: Self.storageKey),
+        guard let data = defaults?.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([SavedGatewayInstance].self, from: data) else { return }
         let needsMigration = decoded.contains { !$0.apiKey.isEmpty }
         instances = decoded.map { saved in
@@ -130,6 +130,7 @@ final class MultiGatewayStore {
     /// Verify each legacy key in Keychain before replacing the old metadata archive.
     @discardableResult
     private func save() -> Bool {
+        guard let defaults else { return true }
         var metadata = instances
         for index in metadata.indices {
             let item = metadata[index]
@@ -156,18 +157,11 @@ final class MultiGatewayStore {
 struct MultiGatewaySection: View {
     @Environment(AppState.self) private var appState
     @Environment(\.settingsRowSurface) private var settingsRowSurface
-    let onSwitched: (String) -> Void
+    let store: MultiGatewayStore
+    let onAdd: () -> Void
+    let onSelect: (SavedGatewayInstance) -> Void
 
-    @State private var store = MultiGatewayStore.shared
-    @State private var switchingID: UUID?
     @State private var switchError: String?
-    @State private var showAddSheet = false
-    @State private var newName = ""
-    @State private var newAddress = ""
-    @State private var newNote = ""
-    @State private var loginTarget: SavedGatewayInstance?
-    @State private var loginName = ""
-    @State private var loginPassword = ""
 
     var body: some View {
         Section {
@@ -191,10 +185,7 @@ struct MultiGatewaySection: View {
                                 .truncationMode(.middle)
                         }
                         Spacer(minLength: OneDayMetrics.spacingS)
-                        if switchingID == item.id {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else if isActive {
+                        if isActive {
                             Image(systemName: "checkmark")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(DesignTokens.accent)
@@ -205,7 +196,7 @@ struct MultiGatewaySection: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(switchingID != nil || appState.isDemo)
+                .accessibilityIdentifier("server.saved.\(item.id.uuidString)")
                 .springSwipeActions(trailing: [
                     .destructive(doneTitle: "已删除", isEnabled: !isActive) {
                         store.delete(id: item.id)
@@ -215,10 +206,8 @@ struct MultiGatewaySection: View {
             }
 
             Button {
-                newName = ""
-                newAddress = ""
-                newNote = ""
-                showAddSheet = true
+                Haptics.impact(.soft)
+                onAdd()
             } label: {
                 HStack(spacing: OneDayMetrics.spacingSM) {
                     Image(systemName: "plus")
@@ -228,8 +217,10 @@ struct MultiGatewaySection: View {
                         .font(.rowTitleL)
                         .foregroundStyle(DesignTokens.accent)
                 }
-                .frame(minHeight: OneDayMetrics.settingsRowHeight)
+                .frame(maxWidth: .infinity, minHeight: OneDayMetrics.settingsRowHeight, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.settingsRow)
         } header: {
             SettingsSectionHeader(L10n.string("已保存的服务器"))
         } footer: {
@@ -248,105 +239,174 @@ struct MultiGatewaySection: View {
                 isPasswordSession: appState.hasDashboardAuth
             )
         }
-        .sheet(item: $loginTarget, onDismiss: { loginPassword = "" }) { item in
-            NavigationStack {
-                Form {
-                    Text(item.serverAddress)
-                    TextField("用户名", text: $loginName).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $loginPassword)
-                }
-                .navigationTitle("登录 Dashboard")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { loginTarget = nil }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("登录") {
-                            guard let config = ServerConfig(rawInput: item.serverAddress) else { return }
-                            let name = loginName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let password = loginPassword
-                            loginTarget = nil
-                            switchingID = item.id
-                            Task {
-                                defer { switchingID = nil }
-                                do {
-                                    _ = try await appState.connectWithPassword(config: config, username: name, password: password)
-                                    appState.activatePreparedConnection()
-                                    var signedIn = item
-                                    signedIn.username = name
-                                    signedIn.lastConnectedAt = Date()
-                                    _ = store.upsert(signedIn)
-                                    onSwitched(config.baseString)
-                                } catch {
-                                    switchError = (error as? OnboardingFailure)?.advice() ?? error.localizedDescription
-                                }
-                            }
-                        }
-                        .disabled(loginPassword.isEmpty || loginName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-            .presentationDetents([.medium])
-        }
-        .multiDetentSheet(isPresented: $showAddSheet, initialDetent: .half) {
-            NavigationStack {
-                Form {
-                    Section("服务器信息") {
-                        TextField("名称（如：家庭 Mac / 东京 VPS）", text: $newName)
-                            .settingsFieldLabel("名称")
-                        TextField("Dashboard 地址（https://...）", text: $newAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .settingsFieldLabel("Dashboard 地址")
-                        TextField("备注（可选）", text: $newNote)
-                            .settingsFieldLabel("备注")
-                    }
-                }
-                .settingsFormLayout()
-                .navigationTitle("添加服务器")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showAddSheet = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            let trimmedAddress = newAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmedAddress.isEmpty else { return }
-                            let normalized = ServerConfig(rawInput: trimmedAddress)?.baseString ?? trimmedAddress
-                            let saved = store.upsert(
-                                SavedGatewayInstance(
-                                    name: trimmedName.isEmpty ? (ServerConfig(rawInput: trimmedAddress)?.host ?? normalized) : trimmedName,
-                                    serverAddress: normalized,
-                                    apiKey: "",
-                                    note: newNote.trimmingCharacters(in: .whitespacesAndNewlines)
-                                )
-                            )
-                            showAddSheet = false
-                            if saved { Haptics.success() } else {
-                                switchError = L10n.string("网关凭据未能保存至钥匙串，请重试。")
-                                Haptics.error()
-                            }
-                        }
-                        .disabled(newAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-        }
     }
 
     private func switchTo(_ item: SavedGatewayInstance) {
         switchError = nil
         guard ServerConfig(rawInput: item.serverAddress) != nil else {
-            switchError = "服务器地址无效"
+            switchError = L10n.string("服务器地址无效")
             Haptics.error()
             return
         }
-        // 已保存的旧 API 密钥不能换取 Dashboard 聊天票据。
-        loginName = item.username ?? ""
-        loginPassword = ""
-        loginTarget = item
+        onSelect(item)
+    }
+}
+
+/// The fields belong to the presented view so keyboard changes don't rebuild the presenter.
+struct SavedGatewayLoginView: View {
+    let server: SavedGatewayInstance
+    let signIn: (ServerConfig, String, String) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var username: String
+    @State private var password = ""
+    @State private var isSigningIn = false
+    @State private var errorMessage: String?
+
+    init(
+        server: SavedGatewayInstance,
+        signIn: @escaping (ServerConfig, String, String) async throws -> Void
+    ) {
+        self.server = server
+        self.signIn = signIn
+        _username = State(initialValue: server.username ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(server.serverAddress)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    TextField("用户名", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("server.login.username")
+                        .settingsFieldLabel("用户名")
+                    SecureField("密码", text: $password)
+                        .accessibilityIdentifier("server.login.password")
+                        .settingsFieldLabel("密码")
+                    if isSigningIn {
+                        ProgressView("正在连接…")
+                    }
+                } footer: {
+                    if let errorMessage {
+                        Text(errorMessage).foregroundStyle(DesignTokens.danger)
+                    }
+                }
+                .disabled(isSigningIn)
+            }
+            .settingsFormLayout()
+            .navigationTitle("登录 Dashboard")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        password = ""
+                        dismiss()
+                    }
+                    .disabled(isSigningIn)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("登录") { Task { await submit() } }
+                        .disabled(isSigningIn || trimmedUsername.isEmpty || password.isEmpty)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSigningIn)
+    }
+
+    private var trimmedUsername: String {
+        username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func submit() async {
+        let name = trimmedUsername
+        guard !isSigningIn, !name.isEmpty, !password.isEmpty,
+              let config = ServerConfig(rawInput: server.serverAddress) else { return }
+
+        isSigningIn = true
+        errorMessage = nil
+        defer { isSigningIn = false }
+        do {
+            try await signIn(config, name, password)
+            Haptics.success()
+            dismiss()
+        } catch {
+            errorMessage = (error as? OnboardingFailure)?.advice() ?? error.localizedDescription
+            Haptics.error()
+        }
+    }
+}
+
+/// Adds a bookmark. Selecting it later opens the Dashboard sign-in flow.
+struct AddSavedGatewayView: View {
+    let store: MultiGatewayStore
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var address = ""
+    @State private var note = ""
+    @State private var saveError: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("名称（如：家庭 Mac / 东京 VPS）", text: $name)
+                        .settingsFieldLabel("名称")
+                    ServerAddressInput(text: $address)
+                        .accessibilityIdentifier("server.add.address")
+                        .settingsFieldLabel("\(ServerAddressInput.label(for: address))")
+                    TextField("备注（可选）", text: $note)
+                        .settingsFieldLabel("备注")
+                } header: {
+                    Text("服务器信息")
+                } footer: {
+                    if let saveError {
+                        Text(saveError).foregroundStyle(DesignTokens.danger)
+                    } else {
+                        Text("保存后，可从服务器列表选择并登录。")
+                    }
+                }
+            }
+            .settingsFormLayout()
+            .navigationTitle("添加服务器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: save)
+                        .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onChange(of: address) { _, _ in saveError = nil }
+        }
+    }
+
+    private func save() {
+        guard let config = ServerConfig(rawInput: address) else {
+            saveError = L10n.string("服务器地址看起来不对，检查一下再试。")
+            Haptics.error()
+            return
+        }
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instance = SavedGatewayInstance(
+            name: trimmedName.isEmpty ? config.host : trimmedName,
+            serverAddress: config.baseString,
+            apiKey: "",
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        guard store.upsert(instance) else {
+            saveError = L10n.string("无法保存服务器，请重试。")
+            Haptics.error()
+            return
+        }
+
+        Haptics.success()
+        dismiss()
     }
 }

@@ -17,7 +17,8 @@ extension ChatEntry {
     var historyDisplayContent: String {
         guard role == "user", serverRowID != nil else { return content }
         if turnPartRole == "steer" { return SessionHistoryImport.steerBody(in: content) ?? content }
-        return clientMessageID == nil ? SessionHistoryImport.projectedUserBody(content) : content
+        return clientMessageID == nil && turnPartRole != "submitted"
+            ? SessionHistoryImport.projectedUserBody(content) : content
     }
 }
 
@@ -479,7 +480,13 @@ enum SessionHistoryInserter {
             // 与真源镜像随条目出生即在位，呈现构建时
             // 同步已知、无异步补钉翻转）
             chatEntry.serverRowID = item.serverRowID
-            if item.isSteer { chatEntry.turnPartRole = "steer" }
+            if item.isSteer {
+                chatEntry.turnPartRole = "steer"
+            } else if item.role == "user", item.submissionID?.isEmpty == false,
+                      SessionHistoryImport.isRecoveryEnvelope(role: "user", content: item.content) {
+                // 明确提交的协议样例跨重启仍是用户原话，不将远端提交号写入本机发件箱。
+                chatEntry.turnPartRole = "submitted"
+            }
             if item.toolCard != nil {
                 chatEntry.turnOwnerID = ownerID
                 chatEntry.turnPartRole = "tool"

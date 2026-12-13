@@ -693,7 +693,7 @@ struct PadlockLockScreen: View {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { pressed = false }
                         if abs(v.translation.width) < 8 && abs(v.translation.height) < 8 {
                             it.tap()
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Haptics.impact(.medium)
                         }
                     }
             )

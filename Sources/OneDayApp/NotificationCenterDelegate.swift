@@ -13,8 +13,7 @@ import UserNotifications
 ///    的 interruptionLevel 判，不依赖对方内部实现；
 /// ② didReceive：userInfo 经 Core 解析器成路由（批
 ///    4b payload 契约），交转接盒转 PushRegistration-
-///    Store 落点；本地通知不带路由键，一律 .none＝只
-///    打开 App，不假装有落点。
+///    Store 落点；本地回复保留账号范围到实际跳转时校验。
 /// 回调均为 nonisolated 系统域入口：只碰 Sendable 值与
 /// 纯函数解析，不碰任何 actor 隔离状态（回调隔离铁律）。
 /// 无可变状态（两回调只读入参、只转交 Sendable 值），
@@ -34,6 +33,11 @@ final class NotificationCenterDelegate: NSObject,
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        // A background reply can arrive just as its app becomes active.
+        // Foreground banners belong to the in-app presenter.
+        if let scope = notification.request.content.userInfo["reply_scope"] as? String {
+            return scope == ServerStorageScope.shared.activeHash ? [.list] : []
+        }
         if notification.request.content.interruptionLevel
             == .passive {
             return [.list]
@@ -45,9 +49,10 @@ final class NotificationCenterDelegate: NSObject,
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let route = PushNotificationRouteResolver.resolve(
-            userInfo: response.notification.request.content.userInfo
-        )
-        PushRegistrationCenter.deliver(route: route)
+        let userInfo = response.notification.request.content.userInfo
+        let scope = userInfo["reply_scope"] as? String
+        guard userInfo["reply_scope"] == nil || scope?.isEmpty == false else { return }
+        let route = PushNotificationRouteResolver.resolve(userInfo: userInfo)
+        PushRegistrationCenter.deliver(route: route, replyScope: scope)
     }
 }

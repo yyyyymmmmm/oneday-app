@@ -139,7 +139,7 @@ struct BoxTerminalView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let exitCode = response.exitCode, exitCode != 0 {
-                    Text("退出码 \(exitCode)")
+                    Text(L10n.format("退出码 %lld", Int64(exitCode)))
                         .font(.footnote)
                         .foregroundStyle(DesignTokens.danger)
                 }

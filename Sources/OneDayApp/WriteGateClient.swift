@@ -47,6 +47,12 @@ final class DemoWriteGateClient: WriteGateClientProtocol, @unchecked Sendable {
     private var decidedRecords: [WriteGateDecisionRecord]
 
     init() {
+        // A first connection has no pre-existing approvals or decision history.
+        if DemoMode.current == .connectPage {
+            records = []
+            decidedRecords = []
+            return
+        }
         decidedRecords = [
             WriteGateDecisionRecord(
                 id: "demo-decided-1", subsystem: .memory, action: "append",

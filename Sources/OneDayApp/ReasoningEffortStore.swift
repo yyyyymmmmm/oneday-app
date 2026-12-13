@@ -311,7 +311,7 @@ struct ReasoningEffortSheet: View {
                         .buttonStyle(.plain)
                     }
                 } header: {
-                    SettingsSectionHeader("推理强度 · \(modelName)")
+                    SettingsSectionHeader(L10n.format("推理强度 · %@", modelName))
                 } footer: {
                     Text("推理档位按模型保存。未单独设置时沿用 Hermes 配置。现有对话可能保留自己的设置。")
                 }

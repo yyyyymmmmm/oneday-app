@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""符号动效登记核查（DESIGN-V4 §247.1）。
+"""符号动效登记核查。
 
 全仓符号动效接入点只许出现在登记册
 （Sources/OneDayDesign/SymbolMotionRegistry.swift）
@@ -10,8 +10,7 @@
   → 未登记接入点，判红；
 - 登记册有条目、源码接入点已消失（或条数过剩）
   → 过期条目，判红；
-- 白名单未落项（无代码接入点）不在本脚本范围，
-  账在 DESIGN-V4 §247.1。
+- 检查仅覆盖源码中使用的动效和登记册中的条目。
 
 扫描原语（计数口径＝出现次数）：
 - ``symbolEffect(``——含 .symbolEffect 修饰符与

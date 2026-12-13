@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import OneDayCore
 
@@ -17,16 +18,10 @@ final class SessionClassificationTests: XCTestCase {
         source: String? = nil,
         sessionKey: String? = nil
     ) -> ServerSession {
-        ServerSession(
-            id: id, source: source, sessionKey: sessionKey,
-            displayName: nil, serverTitle: nil, titleSource: nil,
-            isArchived: nil, isPinned: nil, model: nil, profile: nil,
-            startedAt: nil, endedAt: nil, endReason: nil,
-            messageCount: nil, toolCallCount: nil,
-            inputTokens: nil, outputTokens: nil,
-            runtimeRevision: nil, runtimeGeneration: nil,
-            parentSessionID: nil, lastActivityDescription: nil, sessionCwd: nil
-        )
+        var row = ["id": id]
+        row["source"] = source
+        row["session_key"] = sessionKey
+        return try! JSONDecoder().decode(ServerSession.self, from: JSONEncoder().encode(row))
     }
 
     /// 便捷口：main 传 nil＝用默认钦定（mainSession）；
@@ -622,8 +617,7 @@ final class SessionClassificationTests: XCTestCase {
     // canonical 本地会话（2026-12-12 真机「主线和
     // 旁聊没有跟上」）：session.create 铸 local-、
     // 出生 gui、首轮 submit 后 source 改写 local。
-    // 关联旁聊须升 .mine、未关联归 Hermes 频道，
-    // 不许落系统层；kanban 形态不借此放宽
+    // 重新登录时本地尚无绑定，服务端普通会话也必须归入旁聊。
     func testCanonicalLocalSessionClassification() {
         let id = "local-99a3c397c625e3f9529fa43e1e730d631099518560d34433faa9c05d0c0dff1e"
         XCTAssertEqual(
@@ -634,10 +628,12 @@ final class SessionClassificationTests: XCTestCase {
             classify(session(id: id, source: "gui"), linked: [id]),
             .mine
         )
-        XCTAssertEqual(
-            classify(session(id: id, source: "local")),
-            .channel(ChannelRegistry.hermesChannelID)
-        )
+        for source in ["local", "gui"] {
+            let item = session(id: id, source: source)
+            XCTAssertEqual(classify(item), .mine)
+            XCTAssertEqual(classify(item, main: id), .main)
+            XCTAssertEqual(classify(item, main: id, linked: [id]), .main)
+        }
         XCTAssertEqual(
             classify(session(id: "local-k", source: "kanban")),
             .system
@@ -646,6 +642,22 @@ final class SessionClassificationTests: XCTestCase {
             id: id, source: "local"))
         XCTAssertFalse(SessionSources.isCanonicalLocalSession(
             id: "agent:main:local:dm:1", source: "local"))
+    }
+
+    func testUnlinkedCanonicalSideRequiresAnExactUserSessionIdentity() {
+        let digest = String(repeating: "a", count: 64)
+        let short = String(digest.dropLast())
+        for id in ["local-", "local-a", "local-" + short, "local-" + digest + "0",
+                   "local-" + short + "g", "remote-" + digest] {
+            for source in ["gui", "local"] {
+                XCTAssertNotEqual(classify(session(id: id, source: source)), .mine)
+            }
+        }
+        let id = "local-" + digest
+        XCTAssertEqual(classify(session(id: id, source: "kanban")), .system)
+        XCTAssertEqual(classify(session(id: id, source: "telegram")), .channel("telegram"))
+        XCTAssertNotEqual(classify(session(id: id, source: nil)), .mine)
+        XCTAssertNotEqual(classify(session(id: id, source: "api_server")), .mine)
     }
 
     // MARK: - 分筐与频道成员

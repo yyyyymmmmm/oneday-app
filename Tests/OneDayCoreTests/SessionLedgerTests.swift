@@ -69,6 +69,77 @@ final class SessionLedgerTests: XCTestCase {
 
     // MARK: - 合并形态
 
+    private func canonicalSession(_ number: Int, source: String = "local",
+                                  fields: [String: Any] = [:]) throws -> ServerSession {
+        let suffix = String(number, radix: 16)
+        let id = "local-" + String(repeating: "0", count: 64 - suffix.count) + suffix
+        var row: [String: Any] = [
+            "id": id, "source": source, "session_key": "agent:main:local:dm:" + id,
+            "title": "Conversation \(number)", "message_count": 2,
+            "started_at": 1_800_000_000 + number, "archived": 0, "hidden": 0
+        ]
+        row.merge(fields) { _, new in new }
+        let data = try JSONSerialization.data(withJSONObject: row)
+        return try JSONDecoder().decode(ServerSession.self, from: data)
+    }
+
+    func testColdLoginRestoresSixteenSideChatsFromSeventeenVisibleSessions() throws {
+        let visible = try (1...17).map { try canonicalSession($0, source: $0.isMultiple(of: 2) ? "gui" : "local") }
+        let main = visible[5]
+        let side = visible.filter { $0.id != main.id }
+        let records = SessionLedgerMerge.records(
+            visible: visible, archived: [], localThreads: [], inputs: makeInputs(mainServerSessionID: main.id)
+        )
+        let rows = LedgerProjection.drawerSideRows(records)
+        XCTAssertEqual(records.count, 17)
+        XCTAssertEqual(records.filter { $0.origin == .main }.compactMap(\.serverSessionID), [main.id])
+        XCTAssertEqual(rows.count, 16)
+        XCTAssertEqual(rows.compactMap(\.serverSessionID), side.reversed().map(\.id))
+        XCTAssertTrue(rows.allSatisfy { $0.localThreadID == nil && $0.origin == .mine && $0.birthRule == "R3c" })
+        let partition = SessionClassifier.partition(
+            sessions: visible, mainServerSessionID: main.id, linkedThreadSessionIDs: []
+        )
+        XCTAssertEqual(partition.main.map(\.id), [main.id])
+        XCTAssertEqual(partition.mine.map(\.id), side.map(\.id))
+        XCTAssertTrue(partition.hermesChannelSessions.isEmpty)
+    }
+
+    func testAdoptedCanonicalSideAppearsOnceAlongsideUnadoptedSessions() throws {
+        let main = try canonicalSession(1)
+        let adopted = try canonicalSession(2)
+        let remote = try canonicalSession(3, source: "gui")
+        let thread = makeThread(sessionID: adopted.id)
+        let records = SessionLedgerMerge.records(
+            visible: [main, adopted, remote], archived: [], localThreads: [thread],
+            inputs: makeInputs(mainServerSessionID: main.id)
+        )
+        let rows = LedgerProjection.drawerSideRows(records)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.compactMap(\.localThreadID), [thread.id])
+        XCTAssertEqual(rows.filter { $0.serverSessionID == adopted.id }.map(\.birthRule), ["R2"])
+        XCTAssertEqual(LedgerProjection.drawerUnadoptedRows(records).compactMap(\.serverSessionID), [remote.id])
+    }
+
+    func testColdLoginKeepsHiddenChildArchivedAndPendingSessionsOutOfDrawer() throws {
+        let side = try canonicalSession(1)
+        let pending = try canonicalSession(2)
+        let visible = try [
+            side, pending,
+            canonicalSession(3, fields: ["hidden": 1]),
+            canonicalSession(4, source: "gui", fields: ["hidden": true]),
+            canonicalSession(5, fields: ["parent_session_id": side.id]),
+            canonicalSession(6, fields: ["archived": true]),
+            canonicalSession(7, source: "kanban"),
+            canonicalSession(8, source: "telegram")
+        ]
+        let archived = try [canonicalSession(9), canonicalSession(10, fields: ["archived": 1])]
+        let records = SessionLedgerMerge.records(
+            visible: visible, archived: archived, localThreads: [], inputs: makeInputs(pending: [pending.id])
+        )
+        XCTAssertEqual(LedgerProjection.drawerSideRows(records).compactMap(\.serverSessionID), [side.id])
+        XCTAssertEqual(LedgerProjection.drawerUnadoptedRows(records).compactMap(\.serverSessionID), [side.id])
+    }
+
     /// 线程＋其关联会话合并为一条记录（不双出）
     func testMergeLinksThreadAndSessionIntoOneRecord() {
         let session = makeSession(

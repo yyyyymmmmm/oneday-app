@@ -87,7 +87,7 @@ struct ProviderCredentialPoolView: View {
                             }
                         }
                         .springSwipeActions(trailing: [
-                            .destructive("移除", doneTitle: "已移除") {
+                            .destructive(L10n.string("移除"), doneTitle: L10n.string("已移除")) {
                                 Task { await deletePoolEntry(provider: group.provider, index: entry.index) }
                             },
                         ])
@@ -190,7 +190,7 @@ private struct AddCredentialPoolKeySheet: View {
                     Button("取消") { dismiss() }.disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? "添加中…" : "添加") {
+                    Button(L10n.string(saving ? "添加中…" : "添加")) {
                         Task { await save() }
                     }
                     .disabled(

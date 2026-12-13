@@ -509,6 +509,46 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertEqual(methods, ["session.resume", "prompt.resume_queue", "session.resume"])
     }
 
+    func testOpeningChatAndSendingShareOneResumePerSession() async {
+        let gateway = GatewaySyncClient()
+        var calls: [String: Int] = [:]
+        gateway.rpcResponderOverride = { method, params in
+            XCTAssertEqual(method, "session.resume")
+            guard let id = params["session_id"] as? String else { return .unknown }
+            calls[id, default: 0] += 1
+            await Task.yield()
+            return .result(["session_id": id, "stored_session_id": id, "info": ["model": id]])
+        }
+        let first = Task { await gateway.attach(storedSessionID: "a") }
+        let second = Task { await gateway.attach(storedSessionID: "a") }
+        let separate = Task { await gateway.attach(storedSessionID: "b") }
+        let (a, b, c) = await (first.value, second.value, separate.value)
+        XCTAssertEqual(a?.storedID, "a")
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(c?.storedID, "b")
+        XCTAssertEqual(calls, ["a": 1, "b": 1])
+        _ = await gateway.refreshSnapshot(storedSessionID: "a")
+        XCTAssertEqual(calls["a"], 2)
+    }
+
+    func testOnlyInteractiveChatsWithoutAModelFollowProfile() async {
+        let gateway = GatewaySyncClient()
+        gateway.rpcResponderOverride = { method, params in
+            XCTAssertEqual(method, "session.create")
+            let key = params["request_id"] as? String
+            XCTAssertEqual(params["follow_profile_config"] as? Bool, key == "new" ? true : nil)
+            return .result(["session_id": "runtime", "stored_session_id": "stored",
+                            "info": ["model": "deepseek-flash"]])
+        }
+        _ = await gateway.createCanonicalSession(title: nil, model: nil, provider: nil, requestID: "new")
+        XCTAssertEqual(gateway.sessionDefaultModel(storedSessionID: "stored"), "deepseek-flash")
+        XCTAssertNil(gateway.sessionDefaultModel(storedSessionID: "other"))
+        _ = await gateway.createCanonicalSession(title: nil, model: "chosen", provider: "p", requestID: "fixed")
+        _ = await gateway.createCanonicalSession(title: nil, model: nil, provider: nil, requestID: "worker", hidden: true)
+        gateway.stop()
+        XCTAssertNil(gateway.sessionDefaultModel(storedSessionID: "stored"))
+    }
+
     func testCreateKeepsStableRequestIDWhenFirstReceiptWasLost() async {
         let gateway = GatewaySyncClient()
         let id = UUID().uuidString
@@ -528,6 +568,40 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertEqual(accepted?.storedID, "stored")
         XCTAssertEqual(gateway.attachedSession(storedSessionID: "stored")?.runtimeID, "runtime")
         XCTAssertEqual(sent, [id, id])
+    }
+
+    func testStoppedGatewayCannotRestartOnForegroundOrNetworkRecovery() throws {
+        let config = try XCTUnwrap(ServerConfig(rawInput: "https://logout-\(UUID().uuidString).invalid"))
+        let gateway = GatewaySyncClient()
+        let prefix = "gatewayWatermarks.\(config.canonicalAddress)."
+        let defaults = UserDefaults.standard
+        let account = UUID().uuidString
+        let oldKey = prefix + account
+        let unscoped = prefix + ".repairs"
+        defer {
+            gateway.stop()
+            defaults.removeObject(forKey: oldKey)
+            defaults.removeObject(forKey: oldKey + ".repairs")
+            defaults.removeObject(forKey: unscoped)
+        }
+        // Starting a loop loads the pending repairs synchronously, before any
+        // ticket is issued. A legacy unscoped repair must never be adopted.
+        defaults.set(["legacy"], forKey: unscoped)
+        gateway.start(config: config, accountID: account) { throw CancellationError() }
+        gateway.requestSnapshot("s", mark: .init(seq: 8, epoch: "old"))
+        let ticket = try XCTUnwrap(gateway.snapshotTicket(for: "s"))
+        XCTAssertTrue(gateway.snapshotPersisted("s", ticket: ticket))
+        gateway.stop()
+        XCTAssertEqual(gateway.replayEpoch(for: "s"), "")
+        gateway.handlePathChange(.lost)
+        gateway.handlePathChange(.restored)
+        XCTAssertNil(gateway.snapshotTicket(for: "legacy"))
+        gateway.stop()
+        gateway.enterForeground()
+        XCTAssertNil(gateway.snapshotTicket(for: "legacy"))
+
+        gateway.start(config: config, accountID: account) { throw CancellationError() }
+        XCTAssertEqual(gateway.replayEpoch(for: "s"), "old")
     }
 
     func testOutstandingSnapshotSurvivesRestartAndRejectsStaleTicketsAcrossAccounts() throws {
@@ -628,6 +702,21 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertTrue(gateway.acceptReady(try ready(true, true)))
         XCTAssertFalse(gateway.sendUnsupported)
         XCTAssertFalse(gateway.isReady, "client.hello has not completed")
+    }
+
+    func testLongStreamReplaysNewestThousandInOrderAcrossBufferCompaction() async {
+        let gateway = GatewaySyncClient()
+        for seq in 1...1600 {
+            gateway.ingestFrameForTesting(["method": "event", "params": [
+                "type": "message.delta", "session_id": "s", "admission_id": "a", "seq": seq,
+                "payload": ["delta": "文"],
+            ]])
+        }
+        var sequences: [Int] = []
+        for await event in gateway.canonicalEvents(storedSessionID: "s", admissionID: "a") {
+            if let seq = event.seq { sequences.append(seq) }
+        }
+        XCTAssertEqual(sequences, Array(601...1600))
     }
 
     func testDisconnectedSubscriptionReplaysOnlyMatchingAdmissionThenEnds() async {

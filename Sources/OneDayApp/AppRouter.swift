@@ -267,6 +267,7 @@ struct GoalTaskHandoffRequest: Equatable, Sendable, Identifiable {
 @MainActor
 @Observable
 final class AppRouter {
+    let replyNotifications = ReplyCompletedNotifier()
     /// 跨页深链（总览 → 智能体格/设置格二级页）：目标页消费后置 nil
     var pendingAgentRoute: AgentRoute?
     var pendingSettingsRoute: SettingsRoute?
@@ -394,7 +395,7 @@ final class AppRouter {
     /// Requested 同式。枢纽 sheet 本体长在聊天页（胶囊
     /// 入口同处），不在抽屉另立第二份承载
     var hubOpenRequested = false
-    var hubMessagesRequested = false
+    var messageHistoryRequested = false
     /// 聊天抽屉开合的语义状态（0.2.2 立；0.4.5 改口径，
     /// §30）：壳层 ContentView 是执行者（覆盖式动画与跟手
     /// 状态在壳层），任何视图想开/关抽屉只写这里、壳层
@@ -525,13 +526,15 @@ final class AppRouter {
     /// 抽屉刚删掉的线程 id（DrawerView 写，ChatView 若
     /// 正显示该线程则置空 currentThreadID 并清零）
     var drawerDeletedThreadID: UUID?
-    /// 首次登录引导完成后的「初次见面」首聊惊艳请求：
-    /// ConnectView 完成模型配置实测与权限预热后置位，
-    /// ChatView 消费后自动新建独立旁聊并走现行发送链生成首轮问候，随即清零。
+    let firstMeeting = FirstMeetingTransition()
+    /// 用户主动开始且聊天已上屏后，由 ChatView 消费一次。
     var pendingFirstWowOnboarding = false
 
     /// 切换服务器或退出登录时清空全部跨服务器导航意图，防止旧服深链误触发在新服上
     func resetForServerSwitch() {
+        firstMeeting.reset()
+        pendingFirstWowOnboarding = false
+        replyNotifications.reset()
         pendingAgentRoute = nil
         pendingSettingsRoute = nil
         settingsSheetRequested = false
@@ -544,7 +547,7 @@ final class AppRouter {
         pendingOpenChannelID = nil
         channelViewingOrigin = nil
         cronCreateRequested = false
-        hubMessagesRequested = false
+        messageHistoryRequested = false
         hubDestinationRequest = nil
         hubApprovalFocusID = nil
         monitorDeepLink = nil

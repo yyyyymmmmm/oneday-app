@@ -4,7 +4,7 @@ import XCTest
 /// §494（2026-11-24）流式块级切分重建钉测：切
 /// 块分类／规范源确定性／尾块与闭合前缀／**追
 /// 加生长下闭合块冻结**／闭合前缀重解析往返／
-/// 表格尾部重分类只动尾块／开关缺省／落定映射
+/// 表格尾部重分类只动尾块／落定映射
 /// 首占规则。§247 原套件（§409 步 D 随簇退役）
 /// 按现行树解析核复原：解析源已换 Markdown-
 /// Parser.parse（§417），断言口径逐项同原版；
@@ -180,39 +180,6 @@ final class StreamingBlockProductTests: XCTestCase {
         }
     }
 
-    // MARK: - 开关与落定映射（存量件回归）
-
-    /// §503 退役钉：流式呈现开关（ChatStreaming-
-    /// Feature）整件删除——呈现定死常开、无回滚
-    /// 开关可读；入场计划的裁定行为不变（开关参
-    /// 数由调用方恒传 true，Reduce Motion 恒压过
-    /// 与首批直显两条沿 §104 口径由其他用例钉住）
-    func testStreamingFeatureRetired503() {
-        // 退役后类型不存在即编译期事实；本用例钉
-        // 入场计划在「恒开」入参下的三路裁定不漂移
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: false,
-                isFirstBatchOfGeneration: false
-            ),
-            .batchFade
-        )
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: true,
-                isFirstBatchOfGeneration: false
-            ),
-            .instant
-        )
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: false,
-                isFirstBatchOfGeneration: true
-            ),
-            .instant
-        )
-    }
-
     func testSettleMapFirstClaimantWins() {
         var map = StreamingSettleMap()
         let first = UUID()
@@ -223,28 +190,5 @@ final class StreamingBlockProductTests: XCTestCase {
             entryID: second, streamRowKey: "stream-u1"))
         XCTAssertEqual(map.rowKey(for: first), "stream-u1")
         XCTAssertNil(map.rowKey(for: second))
-    }
-
-    func testEntrancePlanHonorsFirstBatchAndReduceMotion() {
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: false,
-                isFirstBatchOfGeneration: true),
-            .instant)
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: true,
-                isFirstBatchOfGeneration: false),
-            .instant)
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: false, reduceMotion: false,
-                isFirstBatchOfGeneration: false),
-            .instant)
-        XCTAssertEqual(
-            StreamingEntrance.plan(
-                typewriterEnabled: true, reduceMotion: false,
-                isFirstBatchOfGeneration: false),
-            .batchFade)
     }
 }

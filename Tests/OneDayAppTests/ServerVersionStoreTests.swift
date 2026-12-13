@@ -147,6 +147,46 @@ final class ServerVersionStoreTests: XCTestCase {
         )
     }
 
+    func testStatusOnlyRefreshDropsStaleGatewayWithoutCheckingUpdates() async throws {
+        let store = ServerVersionStore()
+        await store.load(config: testConfig, fetchers: .init(
+            status: { _ in try self.status(#"{"gateway_running":false,"gateway_state":"stopped"}"#) },
+            updateCheck: { try self.check(self.managedCheckJSON) },
+            updateReceipt: { throw UpdateReceiptError.absent }
+        ))
+        XCTAssertEqual(store.status?.gatewayRunning, false)
+        await store.load(config: testConfig, fetchers: .init(
+            status: { _ in throw HermesError.unreachable("offline") },
+            updateCheck: { XCTFail("Unexpected check"); throw CancellationError() },
+            updateReceipt: { XCTFail("Unexpected receipt"); throw CancellationError() }
+        ), statusOnly: true)
+        XCTAssertNil(store.status)
+        XCTAssertTrue(store.statusFailed)
+        XCTAssertFalse(store.readingStatus)
+        XCTAssertNotNil(store.check)
+        XCTAssertEqual(store.receiptState, .absent)
+    }
+
+    func testLateServerStatusCannotReplaceNewerLoad() async throws {
+        let store = ServerVersionStore()
+        let other = try XCTUnwrap(ServerConfig(rawInput: "https://other.invalid"))
+        await store.load(config: testConfig, fetchers: .init(
+            status: { _ in
+                await store.load(config: other, fetchers: .init(
+                    status: { _ in try self.status(self.productionStatusJSON) },
+                    updateCheck: { try self.check(self.managedCheckJSON) },
+                    updateReceipt: { throw UpdateReceiptError.absent }
+                ))
+                return try self.status(#"{"gateway_running":false,"gateway_state":"stopped"}"#)
+            },
+            updateCheck: { XCTFail("Old account check"); throw CancellationError() },
+            updateReceipt: { XCTFail("Old account receipt"); throw CancellationError() }
+        ))
+        XCTAssertEqual(store.status?.gatewayRunning, true)
+        XCTAssertEqual(store.receiptState, .absent)
+        XCTAssertFalse(store.isLoading)
+    }
+
     /// 回执在位：摘要原话直达 present
     func testLoadReceiptPresent() async throws {
         let store = ServerVersionStore()

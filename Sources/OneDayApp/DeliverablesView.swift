@@ -1,4 +1,3 @@
-import QuickLook
 import OneDayCore
 import OneDayDesign
 import SwiftData
@@ -45,8 +44,6 @@ struct DeliverablesView: View {
     /// 阅读页）退役，统一先进文件打开页
     @State private var previewEntry: WorkspaceFileEntry?
     @State private var catalogRoute: CatalogRoute?
-    @State private var catalogPreview: FileShareItem?
-    @State private var catalogShare: FileShareItem?
 
     private struct CatalogRoute: Identifiable {
         let entry: WorkspaceFileEntry
@@ -230,7 +227,7 @@ struct DeliverablesView: View {
             .navigationDestination(item: $previewEntry) { entry in
                 FileOpenContent(
                     target: FileOpenTarget(entry: entry),
-                    origin: .serverFile
+                    origin: .serverFile, filePart: entry.filePart
                 )
             }
             .navigationDestination(item: $systemFilesRoute) { route in
@@ -288,7 +285,7 @@ struct DeliverablesView: View {
                     get: { pendingDelete != nil },
                     set: { if !$0 { pendingDelete = nil } }
                 ),
-                title: "删除「\(pendingDelete?.entry.name ?? "")」？",
+                title: L10n.format("删除「%@」？", pendingDelete?.entry.name ?? ""),
                 message: "删除后无法恢复。",
                 actionTitle: "删除"
             ) {
@@ -301,7 +298,7 @@ struct DeliverablesView: View {
                 }
                 pendingDelete = nil
             }
-            .sheet(item: $catalogRoute) { route in
+            .filePresentation(item: $catalogRoute, target: { FileOpenTarget(entry: $0.entry) }) { route in
                 catalogTransfer(route)
             }
             .sheet(item: $shareItem) { item in
@@ -315,7 +312,7 @@ struct DeliverablesView: View {
             }
             .confirmAlert(
                 isPresented: $showBatchDeleteConfirm,
-                title: "删除所选 \(selectedPaths.count) 个文件？",
+                title: L10n.format("删除所选 %lld 个文件？", selectedPaths.count),
                 message: "删除后无法恢复。",
                 actionTitle: "删除"
             ) {
@@ -329,7 +326,7 @@ struct DeliverablesView: View {
     // MARK: - 页大标题（§473 件四②）
 
     private var selectionButton: some View {
-        Button(isSelecting ? "取消" : "选择") {
+        Button(L10n.string(isSelecting ? "取消" : "选择")) {
             withAnimation(
                 MotionTokens.resolved(
                     MotionTokens.swap, reduceMotion: reduceMotion
@@ -375,16 +372,15 @@ struct DeliverablesView: View {
     /// ＝放大镜（开搜索行）＋菜单钮（下四组功能）
     private func identityHeader(_ snapshot: LibraryListSnapshot) -> some View {
         ContentPageHeader(title: "资源库", showHub: $showHub) {
-            HStack(spacing: OneDayMetrics.spacingS) {
-                // §452.9：搜索钮——放大镜图标钮与菜单
-                // 钮同排同级（点开顶栏下原地展开搜索
-                // 行＋取消，见 searchFieldRow）
-                PageHeaderCircleButton(
-                    symbol: "magnifyingglass",
-                    label: "搜索"
-                ) {
+            HStack(spacing: 0) {
+                Button {
                     toggleSearch()
+                } label: {
+                    PageHeaderActionGlyph(symbol: "magnifyingglass")
                 }
+                .buttonStyle(.odPressable)
+                .accessibilityLabel("搜索")
+                .accessibilityIdentifier("library.header.search")
                 // §4.1/§4.2：右上菜单钮——组1 显示、组2 排序（每组单
                 // 选）、组3 系统文件、组4 上传文件
                 // （OneDay 扩展，规格标注）。两组单选改
@@ -443,10 +439,13 @@ struct DeliverablesView: View {
                         }
                     }
                 } label: {
-                    PageHeaderCircleGlyph(symbol: "ellipsis")
+                    PageHeaderActionGlyph(symbol: "ellipsis")
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("资源库菜单")
+                .accessibilityIdentifier("library.header.menu")
             }
+            .glassEffect(.regular, in: Capsule())
         }
     }
 
@@ -522,19 +521,18 @@ struct DeliverablesView: View {
                     .buttonStyle(.odPressable)
                 }
                 Menu {
-                    Button(LibrarySourceFilter.all.label) {
+                    Button(L10n.string(LibrarySourceFilter.all.label)) {
                         sourceFilter = LibrarySourceFilter.all.rawValue
                     }
-                    Button(LibrarySourceFilter.agent.label) {
+                    Button(L10n.string(LibrarySourceFilter.agent.label)) {
                         sourceFilter = LibrarySourceFilter.agent.rawValue
                     }
-                    Button(LibrarySourceFilter.user.label) {
+                    Button(L10n.string(LibrarySourceFilter.user.label)) {
                         sourceFilter = LibrarySourceFilter.user.rawValue
                     }
                 } label: {
                     chipLabel(
-                        title: sourceFilter.isEmpty
-                            ? "全部来源" : sourceFilter,
+                        title: L10n.string(LibrarySourceFilter(rawValue: sourceFilter)?.label ?? LibrarySourceFilter.all.label),
                         selected: !sourceFilter.isEmpty
                     )
                 }
@@ -654,7 +652,7 @@ struct DeliverablesView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
-                Text(title)
+                Text(L10n.string(title))
             }
             .font(.subheadline)
             .foregroundStyle(DesignTokens.primaryText)
@@ -858,7 +856,7 @@ struct DeliverablesView: View {
     ) -> some View {
         let selected = isSelecting && selectedPaths.contains(entry.path)
         let title = DeliverableFileType.displayTitle(forFileName: entry.name)
-        let source = LibrarySourceFilter.displayLabel(for: snapshot.deliverable(for: entry))
+        let source = L10n.string(LibrarySourceFilter.displayLabel(for: snapshot.deliverable(for: entry)))
         let tag = typeTag(for: entry)
         return ZStack(alignment: isList ? .trailing : .bottomTrailing) {
             Button {
@@ -911,13 +909,13 @@ struct DeliverablesView: View {
         for entry: WorkspaceFileEntry
     ) -> String {
         switch entry.mediaKind {
-        case .image: return "图片"
-        case .video: return "视频"
-        case .audio: return "音频"
+        case .image: return L10n.string("图片")
+        case .video: return L10n.string("视频")
+        case .audio: return L10n.string("音频")
         case nil: break
         }
         if DocumentTextKind.kind(forFileName: entry.name) != nil {
-            return "文本"
+            return L10n.string("文本")
         }
         return DeliverableFileType.label(forFileName: entry.name)
     }
@@ -993,66 +991,10 @@ struct DeliverablesView: View {
     }
 
     private func catalogTransfer(_ route: CatalogRoute) -> some View {
-        let store = FileDownloadStore.shared
-        return NavigationStack {
-            FilePartCardView(part: route.part) { url in
-                finishCatalogTransfer(route, url: url)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(route.entry.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { catalogRoute = nil }
-                }
-            }
-        }
-        .sheet(item: $catalogPreview) { item in
-            NavigationStack {
-                QuickLookPreview(url: item.url)
-                    .navigationTitle(route.entry.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { catalogPreview = nil }
-                        }
-                    }
-            }
-        }
-        .sheet(item: $catalogShare) { item in
-            FileShareSheet(url: item.url)
-        }
-        .task {
-            if let url = store.localURL(for: route.part) {
-                finishCatalogTransfer(route, url: url)
-            } else if case .idle = store.state(for: route.part.fileID) {
-                store.start(route.part, appState: appState)
-            }
-        }
-        .onChange(of: store.state(for: route.part.fileID)) { _, phase in
-            if case .downloaded(let url) = phase {
-                finishCatalogTransfer(route, url: url)
-            }
-        }
-    }
-
-    private func finishCatalogTransfer(_ route: CatalogRoute, url: URL) {
-        guard catalogRoute?.id == route.id else { return }
-        if route.action == .preview && QLPreviewController.canPreview(url as NSURL) {
-            catalogPreview = FileShareItem(url: url)
-        } else {
-            switch route.action {
-            case .copyText:
-                catalogRoute = nil
-                Task { await copyText(route.entry) }
-            case .exportPDF:
-                catalogRoute = nil
-                Task { await exportPDF(route.entry) }
-            default:
-                catalogShare = FileShareItem(url: url)
-            }
-        }
+        FileOpenView(
+            target: FileOpenTarget(entry: route.entry), origin: .serverFile,
+            filePart: route.part, initialAction: route.action
+        )
     }
 
     /// 条目打开分流：先写上次打开记录；图片直达查
@@ -1063,8 +1005,8 @@ struct DeliverablesView: View {
         among siblings: [WorkspaceFileEntry]
     ) {
         openHistory.record(path: entry.path)
-        if let part = entry.filePart {
-            catalogRoute = CatalogRoute(entry: entry, part: part, action: .preview)
+        if entry.filePart != nil {
+            previewEntry = entry
             return
         }
         let isSVG = (entry.name as NSString).pathExtension.lowercased() == "svg"
@@ -1080,37 +1022,6 @@ struct DeliverablesView: View {
         } else {
             // §125：非光栅图片（含 SVG / HTML / 文本 / Office）一律进统一打开页渲染
             previewEntry = entry
-        }
-    }
-
-    /// 影音网格预取（§144）：以刚露面的格为锚，向后
-    /// 6 格（2 行）的图片/视频先把 360 档/海报暖进缩
-    /// 略缓存（FileThumbnailStore 自带去重与并发闸，
-    /// 已缓存的格零成本跳过）；滚动中只做占位→360
-    /// 的单向填充，不阻塞布局
-    private func prefetchMedia(
-        after entry: WorkspaceFileEntry,
-        among sorted: [WorkspaceFileEntry]
-    ) {
-        guard let index = sorted.firstIndex(
-            where: { $0.path == entry.path }) else { return }
-        let upcoming = sorted
-            .dropFirst(index + 1).prefix(6)
-            .filter {
-                $0.filePart == nil && ($0.mediaKind == .image || $0.mediaKind == .video)
-            }
-        guard !upcoming.isEmpty else { return }
-        Task {
-            for next in upcoming {
-                _ = await FileThumbnailStore.shared.thumbnail(
-                    for: next, targetPixelSize: 360,
-                    loader: FileThumbnailStore.originalLoader(
-                        appState: appState, path: next.path),
-                    renditionLoader: FileThumbnailStore
-                        .renditionLoader(
-                            appState: appState, path: next.path)
-                )
-            }
         }
     }
 
@@ -1133,17 +1044,17 @@ struct DeliverablesView: View {
             guard let text = FileTextExtractor.plainText(
                 from: data, entry: entry
             ) else {
-                presentToast("「\(entry.name)」没能读出文字。", isError: true)
+                presentToast(L10n.format("「%@」没能读出文字。", entry.name), isError: true)
                 Haptics.error()
                 return
             }
             UIPasteboard.general.string = text
-            presentToast("已复制「\(entry.name)」的文字。")
+            presentToast(L10n.format("已复制「%@」的文字。", entry.name))
             Haptics.success()
         } catch {
             presentToast(
                 (error as? HermesError)?.userMessage
-                    ?? "文件没读出来，可能是网络或服务暂时没响应",
+                    ?? L10n.string("文件没读出来，可能是网络或服务暂时没响应"),
                 isError: true
             )
             Haptics.error()
@@ -1175,7 +1086,7 @@ struct DeliverablesView: View {
                     for: text, kind: kind
                 )
             ) else {
-                presentToast("导出 PDF 失败，请稍后再试。", isError: true)
+                presentToast(L10n.string("导出 PDF 失败，请稍后再试。"), isError: true)
                 Haptics.error()
                 return
             }
@@ -1185,7 +1096,7 @@ struct DeliverablesView: View {
         } catch {
             presentToast(
                 (error as? HermesError)?.userMessage
-                    ?? "导出 PDF 失败，请稍后再试。",
+                    ?? L10n.string("导出 PDF 失败，请稍后再试。"),
                 isError: true
             )
             Haptics.error()
@@ -1945,7 +1856,7 @@ struct DeliverablesView: View {
             consumeRevealIfReady()
         case .noConfig, .failedNoData:
             if deliverables == nil {
-                loadError = "产出目录没读出来，可能是网络或服务暂时没响应"
+                loadError = L10n.string("产出目录没读出来，可能是网络或服务暂时没响应")
             }
         case .keptAfterFailure, .alreadyInFlight:
             break
@@ -2055,7 +1966,7 @@ struct DeliverablesView: View {
         } catch {
             presentToast(
                 (error as? HermesError)?.userMessage
-                    ?? "下载失败，请稍后再试。",
+                    ?? L10n.string("下载失败，请稍后再试。"),
                 isError: true
             )
         }
@@ -2167,9 +2078,7 @@ struct Deliverable: Identifiable, Equatable {
 
     var subtitle: String {
         let size = entry.size.map {
-            ByteCountFormatter.string(
-                fromByteCount: $0, countStyle: .file
-            )
+            L10n.fileSize($0)
         }
         let date = AdminFormat.short(entry.modifiedAt)
         return [source, size, date]

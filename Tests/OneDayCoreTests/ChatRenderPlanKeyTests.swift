@@ -1,10 +1,7 @@
 import OneDayCore
 import XCTest
 
-/// 渲染计划缓存键（§135，DESIGN-V4 §135）：缓存的
-/// 正确性全在失效条件上——本组逐项钉死：集合、形
-/// 态、时刻、线程、跨日任一变化键必变；无关的输入
-/// 顺序变化键不变（否则缓存永不命中、等于没做）
+/// 检查影响渲染结果的状态能否正确使缓存失效。
 final class ChatRenderPlanKeyTests: XCTestCase {
     private let threadA = UUID()
     private let threadB = UUID()

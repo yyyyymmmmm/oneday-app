@@ -67,6 +67,7 @@ final class GatewaySyncClient {
         // Keep only the surface classification. The rest of info can include a private system prompt.
         var isLocalChat = false
         var hasActivitySnapshot = false
+        var defaultModel: String?
         func redirectTarget(_ id: String?, run: RunLedgerEntry?) -> RunLedgerEntry? {
             BusySendPolicy.redirectTarget(
                 target: id, session: storedID, generation: generation, running: running,
@@ -85,11 +86,19 @@ final class GatewaySyncClient {
         }
     }
     private var attached: [String: AttachedSession] = [:]
+    @ObservationIgnored private var openingSessions: [String: (UUID, Task<AttachOutcome, Never>)] = [:]
+
+    private func discardSessionBindings() {
+        for (_, task) in openingSessions.values { task.cancel() }
+        openingSessions.removeAll()
+        attached.removeAll()
+    }
     private static func hasActivitySnapshot(_ response: [String: Any], _ snapshot: CanonicalSessionSnapshot) -> Bool {
         response["running"] is Bool && response["queue_held"] is Bool &&
             (response["pending"] as? [Any])?.count == snapshot.pending.count
     }
-    private var eventBuffer: [CanonicalLiveEvent] = []
+    @ObservationIgnored private var eventBuffer: ArraySlice<CanonicalLiveEvent> = []
+    @ObservationIgnored private var pendingBookSave: Task<Void, Never>?
     private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
     /// 事件流收口口：socket 断开/stop 时 finish 全部
     /// 订阅流，消费者（前台 follow/后台哨兵）随即醒来
@@ -195,8 +204,6 @@ final class GatewaySyncClient {
     /// 回帧先于续体登记到达时的暂存（id → result，nil=error 帧）
     private var earlyResults: [Int: GatewayRPCResultBox] = [:]
     private var backgroundGraceTask: Task<Void, Never>?
-    private var lastConfig: ServerConfig?
-    private var ticketProvider: (() async throws -> String)?
     // 重连治本状态（抄 HQ GatewayConnection）：
     // attempt 阶梯档、everReady、stableOpen 起点、
     // 拨号代次/起点、backgroundClosed/networkUp
@@ -209,9 +216,16 @@ final class GatewaySyncClient {
     private var lastDialFailedAt: Date?
     private var lastCallerDialAt: Date?
     private var lastPathRedialAt: Date?
-    private var lastEnterForegroundAt: Date?
+    private var foregroundGate = GatewayBackgroundPolicy.ReturnGate()
+    private(set) var resumingAfterPause = false
+    private(set) var retryNoticeDue = false
+    @ObservationIgnored private var retryNoticeTask: Task<Void, Never>?
+    @ObservationIgnored private var healthCheck: Task<Void, Never>?
+    var onDiscardTicket: (() -> Void)?
     private var backgroundClosed = false
-    private var networkUp = true
+    private(set) var networkUp = true
+    /// Deadline of the current backoff. A manual wake or path change invalidates it.
+    private(set) var nextRetryAt: Date?
     private var lastInboundAt: Date?
     private var readyWaiters:
         [UUID: CheckedContinuation<Bool, Never>] = [:]
@@ -220,6 +234,7 @@ final class GatewaySyncClient {
     private var loopWakeToken: UUID?
     private var helloTask: Task<Void, Never>?
     #if canImport(UIKit)
+    private var backgroundLease: UUID?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
 
@@ -238,19 +253,15 @@ final class GatewaySyncClient {
     /// （5 秒节流，抄 HQ），不在 start 里乱踢。
     func start(
         config: ServerConfig,
-        accountID: String = "",
+        accountID: String,
         ticket: @escaping () async throws -> String
     ) {
         // 水位按实例+账号隔离：同服切号不许共用
         // hello 水位（旧号 seq 会让新号回放误判截断）
         let key = "gatewayWatermarks.\(config.canonicalAddress)"
             + ".\(accountID)"
-        lastConfig = config
-        ticketProvider = ticket
         if loopTask != nil, bookKey == key { return }
         stop()
-        lastConfig = config
-        ticketProvider = ticket
         bookKey = key
         loadBook()
         for sessionID in UserDefaults.standard.stringArray(forKey: key + ".repairs") ?? [] {
@@ -262,6 +273,7 @@ final class GatewaySyncClient {
     }
 
     func stop() {
+        if pendingBookSave != nil { saveBook() }
         dialEpoch += 1
         loopTask?.cancel()
         loopTask = nil
@@ -276,16 +288,29 @@ final class GatewaySyncClient {
         isReady = false
         sessionAuthority = false
         sendUnsupported = false
+        lastError = nil
+        lastDialFailedAt = nil
+        lastCallerDialAt = nil
+        lastPathRedialAt = nil
+        foregroundGate = .init()
+        resumingAfterPause = false
+        clearRetryNotice()
+        healthCheck?.cancel()
+        healthCheck = nil
+        onDiscardTicket?()
         attempt = 0
         everReady = false
         socketOpenedAt = nil
         dialStartedAt = nil
         backgroundClosed = false
-        attached = [:]
+        discardSessionBindings()
         // 切号/切实例隔离：上一实例的事件缓冲不许
         // 带进新连接——存量 id 同形（oneday-main-*）
         // 时旧帧会被回放进新账号的轮次
         eventBuffer = []
+        bookKey = nil
+        book = GatewayWatermarkBook()
+        gate = GatewaySessionsChangedGate()
         snapshotTickets = [:]
         snapshotMarks = [:]
         snapshotPlans = [:]
@@ -365,6 +390,9 @@ final class GatewaySyncClient {
         guard sessionAuthority else { return }
         if socketOpenedAt == nil { socketOpenedAt = Date() }
         everReady = true
+        resumingAfterPause = false
+        lastDialFailedAt = nil
+        clearRetryNotice()
         sendUnsupported = false
         isReady = true
         lastError = nil
@@ -393,13 +421,9 @@ final class GatewaySyncClient {
     /// 同一记（单连接），冻结超 40 秒的拨号丢弃重拨
     /// （后台挂起残局，抄 HQ frozenDial）。
     func reconnectNow(forced: Bool) {
-        guard loopTask != nil else {
-            if let config = lastConfig,
-               let ticket = ticketProvider {
-                start(config: config, ticket: ticket)
-            }
-            return
-        }
+        // Only AppState can start a loop with the active account. Network
+        // callbacks may wake a parked loop but cannot revive a signed-out one.
+        guard loopTask != nil else { return }
         if forced, everReady { attempt = 0 }
         guard !backgroundClosed, networkUp else { return }
         if isReady, isConnected { return }
@@ -417,8 +441,16 @@ final class GatewaySyncClient {
     /// 使迟到的票据/帧作废，cancel socket 解开泵，
     /// 唤醒循环立即重拨，不等票据超时。
     private func abandonDial() {
+        if pendingBookSave != nil { saveBook() }
         dialEpoch += 1
         dialStartedAt = nil
+        socketOpenedAt = nil
+        discardSessionBindings()
+        helloTask?.cancel()
+        helloTask = nil
+        healthCheck?.cancel()
+        healthCheck = nil
+        onDiscardTicket?()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         isConnected = false
@@ -438,14 +470,17 @@ final class GatewaySyncClient {
         case .none:
             return
         case .lost:
+            clearRetryNotice()
             networkUp = false
             lastError = "与服务器的连接已断开，正在重连"
             abandonDial()
             wakeReadyWaiters(false)
         case .restored:
+            let wasOffline = !networkUp
             networkUp = true
             let now = Date()
-            if let last = lastPathRedialAt,
+            // A second loss can park the loop again within 15 seconds.
+            if !wasOffline, let last = lastPathRedialAt,
                now.timeIntervalSince(last) < 15 { return }
             lastPathRedialAt = now
             reconnectNow(forced: true)
@@ -459,104 +494,110 @@ final class GatewaySyncClient {
                 reconnectNow(forced: true)
                 return
             }
-            Task { [weak self] in
-                let alive = await Self.ping(socket, timeout: 10)
-                guard let self, !alive,
-                      self.socket === socket else { return }
-                self.lastError = "与服务器的连接已断开，正在重连"
-                socket.cancel(with: .goingAway, reason: nil)
-            }
+            verifyConnection(socket, timeout: 10)
         }
     }
 
-    /// 切后台：grace 内保连接（bg task 保 25 秒，抄
-    /// HQ）；超 grace 关 socket 并置 backgroundClosed，
-    /// 后台不拨号（mayDial 闸）——删旧「断 socket 后
-    /// 循环后台继续乱拨」。会话 cookie 刷回 Keychain
-    /// 由 AppState 在 scene background 同拍做。
+    /// 真实断线只起一个提示计时器。重试次数和退避截止时间的变化不重置它。
+    private func scheduleRetryNotice() {
+        guard !foregroundGate.backgrounded, networkUp, !isReady, !retryNoticeDue, retryNoticeTask == nil else { return }
+        retryNoticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(GatewayBackgroundPolicy.retryBannerDelay)) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.retryNoticeTask = nil
+            self.retryNoticeDue = !self.isReady && self.networkUp && !self.foregroundGate.backgrounded
+        }
+    }
+
+    private func clearRetryNotice() {
+        retryNoticeTask?.cancel()
+        retryNoticeTask = nil
+        retryNoticeDue = false
+    }
+
     func enterBackground() {
-        backgroundGraceTask?.cancel()
-        beginBackgroundTask()
-        backgroundGraceTask = Task { [weak self] in
-            try? await Task.sleep(
-                for: .seconds(GatewayBackgroundPolicy.graceSeconds)
-            )
-            guard !Task.isCancelled, let self else { return }
-            if GatewayBackgroundPolicy.onGraceExpired(
-                stillBackground: true
-            ) == .disconnect {
-                self.backgroundClosed = true
-                self.dialEpoch += 1
-                self.socket?.cancel(with: .goingAway, reason: nil)
-                self.socket = nil
-                self.isConnected = false
-                self.isReady = false
-                self.sessionAuthority = false
-                self.helloTask?.cancel()
-                self.helloTask = nil
-                self.failAllPending()
-                self.finishAllStreams()
-                self.wakeReadyWaiters(false)
-                self.endBackgroundTask()
+        guard loopTask != nil, !foregroundGate.backgrounded else { return }
+        if pendingBookSave != nil { saveBook() }
+        foregroundGate.enterBackground()
+        clearRetryNotice()
+        healthCheck?.cancel()
+        healthCheck = nil
+        #if canImport(UIKit)
+        let lease = UUID()
+        backgroundLease = lease
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "gateway-grace") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard self?.backgroundLease == lease else { return }
+                self?.pauseForBackground()
             }
+        }
+        if backgroundTaskID == .invalid { pauseForBackground(); return }
+        #endif
+        backgroundGraceTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(GatewayBackgroundPolicy.graceSeconds)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.pauseForBackground()
         }
     }
 
-    /// 回前台（willEnterForeground 即触发，见
-    /// OneDayApp）：取消 grace；backgroundClosed 或
-    /// 未连 → reconnectNow 强制重拨（阶梯清零、打断
-    /// 退避）；旗说连着 → ping 探活 5 秒，不回即
-    /// cancel 进重连。不再 stop/start 硬重启。
+    /// 正常休眠不计为失败。提前到期和正常到期共用同一次收尾。
+    func pauseForBackground() {
+        guard !backgroundClosed, foregroundGate.backgrounded else { return }
+        backgroundClosed = true
+        backgroundGraceTask?.cancel()
+        backgroundGraceTask = nil
+        lastDialFailedAt = nil
+        lastError = nil
+        attempt = 0
+        abandonDial()
+        // Retire idle pooled connections only after the grace window, as in HQ.
+        // flush leaves credentials, cookies, and in-flight requests intact.
+        OneDayHTTPTransport.shared.immediateSession.flush {}
+        OneDayHTTPTransport.shared.standardSession.flush {}
+        wakeReadyWaiters(false)
+        endBackgroundTask()
+    }
+
+    /// willEnterForeground 先唤醒，scenePhase.active 仅作兜底。
     func enterForeground() {
-        // willEnterForeground 与 scenePhase active
-        // 双触发去重 2 秒（抄 HQ becameActive 去重）
-        let now = Date()
-        if let last = lastEnterForegroundAt,
-           now.timeIntervalSince(last) < 2,
-           !backgroundClosed { return }
-        lastEnterForegroundAt = now
+        guard loopTask != nil, foregroundGate.takeReturn() else { return }
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
         endBackgroundTask()
-        let wasBackgroundClosed = backgroundClosed
+        resumingAfterPause = backgroundClosed
         backgroundClosed = false
-        guard loopTask != nil else {
-            if let config = lastConfig,
-               let ticket = ticketProvider {
-                start(config: config, ticket: ticket)
-            }
-            return
-        }
-        if wasBackgroundClosed || !isConnected || !isReady {
+        if !isConnected || !isReady {
             reconnectNow(forced: true)
+            if lastError != nil { scheduleRetryNotice() }
         } else if let socket {
-            // 旗说连着可能是后台期间半开：回前台先
-            // ping 探活，不回即 cancel 走 pump 收口重连
-            Task { [weak self] in
-                let alive = await Self.ping(socket, timeout: 5)
-                guard let self, !alive, self.socket === socket
-                else { return }
-                self.lastError = "与服务器的连接已断开，正在重连"
-                socket.cancel(with: .goingAway, reason: nil)
-            }
+            verifyConnection(socket, timeout: 5)
         }
     }
 
-    private func beginBackgroundTask() {
-        #if canImport(UIKit)
-        guard backgroundTaskID == .invalid else { return }
-        backgroundTaskID = UIApplication.shared
-            .beginBackgroundTask(withName: "gateway-grace") {
-                [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.endBackgroundTask()
-                }
-            }
-        #endif
+    private func probe(_ task: URLSessionWebSocketTask, timeout: Double) async -> Bool {
+        let before = lastInboundAt
+        let pong = await Self.ping(task, timeout: timeout)
+        return GatewayBackgroundPolicy.connectionIsAlive(pong: pong, before: before, after: lastInboundAt)
+    }
+
+    private func verifyConnection(_ task: URLSessionWebSocketTask, timeout: Double) {
+        guard healthCheck == nil, !foregroundGate.backgrounded else { return }
+        healthCheck = Task { [weak self] in
+            guard let self else { return }
+            let alive = await self.probe(task, timeout: timeout)
+            guard !Task.isCancelled, self.socket === task else { return }
+            self.healthCheck = nil
+            guard !alive else { self.lastInboundAt = Date(); return }
+            self.lastError = "与服务器的连接已断开，正在重连"
+            task.cancel(with: .goingAway, reason: nil)
+        }
     }
 
     private func endBackgroundTask() {
         #if canImport(UIKit)
+        backgroundLease = nil
         guard backgroundTaskID != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTaskID)
         backgroundTaskID = .invalid
@@ -588,8 +629,7 @@ final class GatewaySyncClient {
                     - Date().timeIntervalSince(failed)
                 if wait > 0 {
                     await sleepLoop(seconds: wait)
-                    if Task.isCancelled { break }
-                    if !mayDial { continue }
+                    continue
                 }
             }
             dialStartedAt = Date()
@@ -599,6 +639,8 @@ final class GatewaySyncClient {
                     config: config, ticket: ticket, epoch: epoch)
             } catch {
                 if Task.isCancelled { break }
+                // 主动休眠、换网或废弃握手使旧代失效。不能记为失败或令新连接等待退避。
+                guard epoch == dialEpoch else { continue }
                 // 泵退出已写明人话原因时不覆盖成系统英文
                 if lastError == nil
                     || (error as? URLError)?.code
@@ -606,6 +648,10 @@ final class GatewaySyncClient {
                     lastError = error.localizedDescription
                 }
             }
+            guard !Task.isCancelled, epoch == dialEpoch else { continue }
+            resumingAfterPause = false
+            healthCheck?.cancel()
+            healthCheck = nil
             // stableOpen 重置（抄 HQ）：开满 5 秒断开
             // 阶梯清零；接上即死继续爬梯。旧口径
             // attempt 永不重置整删。
@@ -624,13 +670,14 @@ final class GatewaySyncClient {
             isReady = false
             sessionAuthority = false
             socket = nil
-            attached = [:]
+            discardSessionBindings()
             helloTask?.cancel()
             helloTask = nil
             failAllPending()
             finishAllStreams()
             if Task.isCancelled { break }
             if !mayDial { continue }
+            scheduleRetryNotice()
             if sendUnsupported {
                 // A new ticket won't add authority support. Keep the error
                 // visible while allowing manual reconnect or an upgrade.
@@ -652,6 +699,8 @@ final class GatewaySyncClient {
     /// Task.sleep 睡满为止。
     private func sleepLoop(seconds: Double) async {
         let token = UUID()
+        let earliest = lastDialFailedAt?.addingTimeInterval(GatewayReconnectLadder.minRedialSeconds)
+        nextRetryAt = max(earliest ?? .distantPast, Date().addingTimeInterval(seconds))
         await withCheckedContinuation { cont in
             loopWakeToken = token
             loopWakeContinuation = cont
@@ -676,6 +725,7 @@ final class GatewaySyncClient {
     }
 
     private func wakeLoop() {
+        nextRetryAt = nil
         loopWakeToken = nil
         let cont = loopWakeContinuation
         loopWakeContinuation = nil
@@ -823,7 +873,7 @@ final class GatewaySyncClient {
                 lastInboundAt ?? Date())
             if streaming {
                 guard silence >= 5 else { misses = 0; continue }
-                let alive = await Self.ping(task, timeout: 7)
+                let alive = await probe(task, timeout: 7)
                 guard !Task.isCancelled, socket === task
                 else { return }
                 if alive {
@@ -839,7 +889,7 @@ final class GatewaySyncClient {
                 }
             } else {
                 guard silence >= 20 else { continue }
-                let alive = await Self.ping(task, timeout: 10)
+                let alive = await probe(task, timeout: 10)
                 guard !Task.isCancelled, socket === task
                 else { return }
                 if !alive {
@@ -886,7 +936,7 @@ final class GatewaySyncClient {
             onCronRefresh?(.changed)
             return
         }
-        if let changed = GatewaySessionsChanged.parse(data) {
+        if let changed = GatewaySessionsChanged.parse(root: root) {
             let verdict = gate.admit(changed)
             if verdict != .duplicate {
                 onSessionsChanged?(verdict)
@@ -918,6 +968,7 @@ final class GatewaySyncClient {
                 // never wake the affected admission. Force the next receipt
                 // to resume this session and request a durable history read.
                 vaultPrompts.invalidate(storedID: event.sessionID)
+                openingSessions.removeValue(forKey: event.sessionID)?.1.cancel()
                 attached[event.sessionID] = nil
                 for handler in eventSubscribers.values { handler(event) }
                 requestSnapshot(event.sessionID)
@@ -929,17 +980,22 @@ final class GatewaySyncClient {
             eventBuffer.append(event)
             if eventBuffer.count > 1000 {
                 eventBuffer.removeFirst(eventBuffer.count - 1000)
+                // Drop references to expired frames in batches, without shifting 1,000 events per token.
+                if eventBuffer.startIndex >= 256 { eventBuffer = ArraySlice(Array(eventBuffer)) }
             }
             for handler in eventSubscribers.values { handler(event) }
             onCanonicalEvent?(root)
             if recordWatermark,
-               let live = GatewaySessionEvent.parseLiveFrame(data) {
+               let live = GatewaySessionEvent.parseLiveFrame(root: root, data: data) {
                 book.record(
                     sessionID: live.sessionID,
                     seq: live.seq,
                     epoch: live.epoch
                 )
-                saveBook()
+                switch live.type {
+                case "message.delta", "reasoning.delta", "tool.progress": scheduleBookSave()
+                default: saveBook()
+                }
             }
             return
         }
@@ -1229,7 +1285,7 @@ final class GatewaySyncClient {
     /// 订阅会话（submit 的前置：未订阅服务端拒 permission_denied）。
     /// session.resume 以 stored id 寻址，回 snapshot 带 runtime
     /// id / execution_generation / running / queue_held。
-    enum AttachOutcome {
+    enum AttachOutcome: Sendable {
         case attached(AttachedSession)
         case refused(CanonicalRPCRefusal)
         case unknown
@@ -1248,37 +1304,27 @@ final class GatewaySyncClient {
         }
         guard isReady || rpcResponderOverride != nil
         else { return .unknown }
+        // Opening the chat and pressing Send can race. Share the initial resume, scoped to this
+        // connection and stored session. An explicit recovery snapshot still requests fresh data.
         let owner = dialEpoch
         let connection = socket
-        let outcome = await rpcOutcome(
-            method: "session.resume",
-            params: ["session_id": storedSessionID,
-                     "omit_messages": true])
-        guard owner == dialEpoch, socket === connection else { return .unknown }
-        switch outcome {
-        case .result(let r):
-            guard matchesSession(r, storedID: storedSessionID) else { return .unknown }
-            let snapshot = CanonicalSessionSnapshot.parse(r)
-            let session = AttachedSession(
-                storedID: storedSessionID,
-                runtimeID: snapshot.runtimeID ?? storedSessionID,
-                generation: snapshot.generation,
-                running: snapshot.running,
-                queueHeld: snapshot.queueHeld,
-                supportsQueueHold: r["queue_held"] is Bool,
-                pending: snapshot.pending,
-                lastSequence: snapshot.lastSequence,
-                isLocalChat: Self.isLocalChatSnapshot(r),
-                hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
-            attached[storedSessionID] = session
-            restoreVaultPrompts(r, session: session)
-            onPromptSnapshot?(storedSessionID, snapshot)
-            return .attached(session)
-        case .refused(let refusal):
-            return .refused(refusal)
-        case .unknown:
-            return .unknown
+        if let (_, flight) = openingSessions[storedSessionID] {
+            let result = await flight.value
+            guard owner == dialEpoch, socket === connection, !flight.isCancelled else { return .unknown }
+            return result
         }
+        let id = UUID()
+        let flight = Task<AttachOutcome, Never> { [weak self] in
+            guard let self, !Task.isCancelled, self.dialEpoch == owner, self.socket === connection else {
+                return .unknown
+            }
+            return await self.refreshSnapshotOutcome(storedSessionID: storedSessionID)
+        }
+        openingSessions[storedSessionID] = (id, flight)
+        let result = await flight.value
+        if openingSessions[storedSessionID]?.0 == id { openingSessions[storedSessionID] = nil }
+        guard owner == dialEpoch, socket === connection, !flight.isCancelled else { return .unknown }
+        return result
     }
 
     /// 只有明确缺失的空主聊允许重建。网络未知、鉴权失败、已有消息均不换会话。
@@ -1333,7 +1379,7 @@ final class GatewaySyncClient {
             method: "session.resume",
             params: ["session_id": storedSessionID,
                      "omit_messages": true])
-        guard owner == dialEpoch, socket === connection else { return .unknown }
+        guard owner == dialEpoch, socket === connection, !Task.isCancelled else { return .unknown }
         if case .refused(let refusal) = outcome { return .refused(refusal) }
         guard case .result(let r) = outcome,
               matchesSession(r, storedID: storedSessionID) else { return .unknown }
@@ -1348,7 +1394,8 @@ final class GatewaySyncClient {
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence,
             isLocalChat: Self.isLocalChatSnapshot(r),
-            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
+            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot),
+            defaultModel: Self.confirmedModel(r))
         attached[storedSessionID] = session
         restoreVaultPrompts(r, session: session, prior: prior)
         onPromptSnapshot?(storedSessionID, snapshot)
@@ -1357,6 +1404,17 @@ final class GatewaySyncClient {
 
     func attachedSession(storedSessionID: String) -> AttachedSession? {
         attached[storedSessionID]
+    }
+
+    func sessionDefaultModel(storedSessionID: String) -> String? {
+        attached[storedSessionID]?.defaultModel
+    }
+
+    private static func confirmedModel(_ result: [String: Any]) -> String? {
+        guard let info = result["info"] as? [String: Any],
+              let value = (info["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value != "hermes-agent" else { return nil }
+        return value
     }
 
     private static func isLocalChatSnapshot(_ result: [String: Any]) -> Bool {
@@ -1453,6 +1511,10 @@ final class GatewaySyncClient {
         var params: [String: Any] = ["source": "gui", "request_id": requestID]
         // Hermes resolves a title to an existing conversation before creating one.
         // A hidden worker must never acquire a user's chat by its display title.
+        // Match HQ for new interactive chats. A previously bound session keeps its own policy.
+        if !hidden, model?.isEmpty != false, provider?.isEmpty != false {
+            params["follow_profile_config"] = true
+        }
         if hidden { params["hidden"] = true }
         else if let title, !title.isEmpty { params["title"] = title }
         if let model, !model.isEmpty { params["model"] = model }
@@ -1479,7 +1541,8 @@ final class GatewaySyncClient {
             pending: snapshot.pending,
             lastSequence: snapshot.lastSequence,
             isLocalChat: Self.isLocalChatSnapshot(r),
-            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot))
+            hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot),
+            defaultModel: Self.confirmedModel(r))
         attached[storedID] = session
         restoreVaultPrompts(r, session: session)
         return session
@@ -1931,7 +1994,19 @@ final class GatewaySyncClient {
         book = decoded
     }
 
+    // Reconnect reads the in-memory cursor immediately. Coalesce only the disk checkpoint.
+    private func scheduleBookSave() {
+        guard bookKey != nil, pendingBookSave == nil else { return }
+        pendingBookSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.saveBook()
+        }
+    }
+
     private func saveBook() {
+        pendingBookSave?.cancel()
+        pendingBookSave = nil
         guard let bookKey,
               let data = try? JSONEncoder().encode(book)
         else { return }

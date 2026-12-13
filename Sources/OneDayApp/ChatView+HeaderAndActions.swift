@@ -3,6 +3,86 @@ import OneDayDesign
 import SwiftData
 import SwiftUI
 
+/// Lives inside the measured header so messages, search, and transient notices
+/// can still be read and tapped while the connection recovers.
+private struct ChatConnectionBanner: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let recovery = appState.chatGatewayRecovery
+        if recovery.shouldShowBanner {
+            let layout = textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: OneDayMetrics.spacingXS))
+                : AnyLayout(HStackLayout(spacing: OneDayMetrics.spacingS))
+            Group {
+                if case .retrying(.some) = recovery {
+                    layout {
+                        Button(action: openServer) { statusLabel(recovery) }
+                            .accessibilityHint(L10n.string("打开服务器详情"))
+                        Button {
+                            Haptics.impact(.soft)
+                            appState.retryChatConnection()
+                        } label: {
+                            actionLabel(L10n.string("立即重试"))
+                        }
+                        .accessibilityIdentifier("chat.retryConnection")
+                    }
+                } else {
+                    Button(action: openServer) {
+                        layout {
+                            statusLabel(recovery)
+                            actionLabel(recovery == .signIn ? L10n.string("重新登录") : L10n.string("服务器"))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("chat.openServer")
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline)
+            .padding(.horizontal, OneDayMetrics.spacingM)
+            .padding(.vertical, OneDayMetrics.spacingXS)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: OneDayMetrics.containerCorner))
+            .padding(.horizontal, OneDayMetrics.pageGutter)
+        }
+    }
+
+    private func statusLabel(_ recovery: GatewayRecovery) -> some View {
+        HStack(spacing: OneDayMetrics.spacingS) {
+            if recovery == .retrying(nil) {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: recovery.symbol)
+                    .foregroundStyle(DesignTokens.warningText)
+                    .accessibilityHidden(true)
+            }
+            GatewayRecoveryText(recovery: recovery)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(DesignTokens.primaryText)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: OneDayMetrics.minTapTarget)
+        .contentShape(Rectangle())
+    }
+
+    private func actionLabel(_ title: String) -> some View {
+        Text(title)
+            .fontWeight(.semibold)
+            .foregroundStyle(DesignTokens.accent)
+            .fixedSize(horizontal: !textSize.isAccessibilitySize, vertical: true)
+            .frame(minHeight: OneDayMetrics.minTapTarget)
+            .contentShape(Rectangle())
+    }
+
+    private func openServer() {
+        Haptics.selection()
+        appState.router.pendingSettingsRoute = .serverDetail
+        appState.router.settingsSheetRequested = true
+    }
+}
+
 // MARK: - 顶栏、中枢入口与对话内查找
 
 extension ChatView {
@@ -18,10 +98,10 @@ extension ChatView {
             HStack(spacing: OneDayMetrics.spacingS) {
                 ExpandingSearchPill(
                     query: $findController.query,
-                    placeholder: "在对话中搜索",
+                    placeholder: L10n.string("在对话中搜索"),
                     initiallyExpanded: true,
-                    expandAccessibilityLabel: "搜索",
-                    collapseAccessibilityLabel: "收起",
+                    expandAccessibilityLabel: L10n.string("搜索"),
+                    collapseAccessibilityLabel: L10n.string("收起"),
                     onSubmit: { performFind() }
                 )
 
@@ -143,9 +223,7 @@ extension ChatView {
                 },
                 followDefault: {
                     let ids = currentModelAccountIDs
-                    let key = AppState.sessionModelKey(serverSessionID: ids.serverSessionID, threadID: ids.threadID)
-                    appState.sessionModelChoices.removeValue(forKey: key)
-                    appState.persistSessionModelChoices()
+                    appState.clearSessionModelChoice(serverSessionID: ids.serverSessionID, threadID: ids.threadID)
                 }
             )
         )
@@ -160,6 +238,7 @@ extension ChatView {
     var topBarCluster: some View {
         VStack(spacing: OneDayMetrics.rowInnerGap) {
             topBand
+            ChatConnectionBanner()
             if findController.isPresented {
                 findBar
             }
@@ -170,32 +249,25 @@ extension ChatView {
         MainTabHeader(onControlsHeightChange: reportTopBandHeight) {
             headerIdentityHero
         } trailing: {
-            EmptyView()
+            if let overviewStore {
+                PageHeaderCircleButton(
+                    symbol: "bell",
+                    label: L10n.string("消息记录"),
+                    showUnreadDot: (overviewStore.snapshot?.unreadNotifications ?? 0) > 0
+                ) {
+                    Haptics.impact(.soft)
+                    showMessageHistory = true
+                }
+                .accessibilityIdentifier("topbar.messages")
+            }
         }
         .environment(appState)
-        // 顶栏由独立的 UIHostingController 托管，显式传入中枢使用的总览数据。
-        .environment(overviewStore)
     }
 
-    /// 顶栏只显示本对话的提交状态，处理过程由消息列表承载。
     var headerIdentityHero: some View {
-        // 仅本轮在飞时展示名下状态；落定后短语/相位
-        // 残留一律不进胶囊（治「回复完了还挂正在回复」）
-        let inFlight = isDrivingRun
-            || isStreaming
-            || activeRunThreadID != nil
+        let inFlight = isDrivingRun || isStreaming || activeRunThreadID != nil
         let ownsActivity = activeRunThreadID == nil || activeRunThreadID == currentThread?.id
-        // 发送中只认真在飞条目（2026-12-12 双份治本
-        // 同批）：旧工单/旧泵标记挂在已送达/已失败
-        // 条目上不许冒充发送中——受理后即清、无残留。
-        // 另加 HQ 两件套宽限（发送慢专题）：上屏满
-        // 2 秒仍未受理才亮「发送中」，正常发送回执
-        // 先到全程看不见（2.05s 唤醒重算）
-        // 顶栏与纸飞机同口径（2026-12-12 362 复
-        // 查收窄）：只认真在投递且超本次投递宽限
-        // 的「发送中」；排队/上传/等待连接由活动
-        // 行与纸飞机回执承载，顶栏不冒充发送中，
-        // 生成信号在场亦不报（共用判定内含）
+        // Wait for the existing send feedback grace period before showing a pending send.
         let submitting = currentThread.map { thread in
             thread.entries.contains { entry in
                 (submitJobs[entry.id] != nil
@@ -205,13 +277,8 @@ extension ChatView {
                         == "发送中"
             }
         } ?? false
-        // 2026-12-12 先生真机返工：活动状态只在思考
-        // 折叠行报一处，顶栏名牌下不再重复同文案
-        // （图证两处同报「分析画面」）；顶栏只留名。
-        // 发送中无折叠行承载，仍在此报。
         let activity = submitting && !(inFlight && ownsActivity)
-            ? "发送中" : nil
-        let thinkingStart: Date? = nil
+            ? L10n.string("发送中") : appState.capsuleActivityPhrase
         return HubIdentityCapsule(
             displayName: appState.agentDisplayName,
             avatar: appState.agentAvatarImage,
@@ -219,8 +286,8 @@ extension ChatView {
             avatarRevision: appState.agentProfileStore.revision,
             pendingActionCount: appState.hubPendingActionCount,
             liveActivityPhrase: activity,
-            thinkingStartedAt: thinkingStart,
             hubZoomNamespace: hubZoomNamespace,
+            firstMeeting: appState.router.firstMeeting,
             onOpenHub: { presentHub() },
             onFindInConversation: {
                 cancelPendingScroll()
@@ -230,8 +297,33 @@ extension ChatView {
                 ? { forkCurrentSession() }
                 : nil
         )
-        .hubCover(isPresented: $showHub, namespace: hubZoomNamespace) {
+        .environment(\.tiantianReplay, avatarCelebration)
+        .hubCover(
+            isPresented: $showHub, namespace: hubZoomNamespace, onDismiss: openRequestedMessageHistory
+        ) {
             hubCover
+        }
+    }
+
+    func openRequestedMessageHistory() {
+        guard appState.router.messageHistoryRequested, overviewStore != nil else { return }
+        if showHub {
+            showHub = false
+            return
+        }
+        appState.router.messageHistoryRequested = false
+        showMessageHistory = true
+    }
+
+    func openSelectedMessage() {
+        guard let destination = messageHistoryDestination else { return }
+        messageHistoryDestination = nil
+        guard appState.router.requestHubDestination(destination) else { return }
+        switch destination {
+        case .approvalHome, .approvalDecision, .monitorChange, .monitorsHome:
+            presentHub()
+        case .approvalAnchor, .approvalThread, .feedHome, .feedPost, .session, .none:
+            break
         }
     }
 

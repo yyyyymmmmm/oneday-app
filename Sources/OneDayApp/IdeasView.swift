@@ -112,7 +112,9 @@ struct IdeasView: View {
         VStack(spacing: 0) {
             ideasTopHeader
             HodieRefreshStatus(refresh: store.generationRefresh)
-            ContentRefreshNotice(feedback: store.refreshFeedback, onRetry: { store.pullLatest(appState: appState) }, suppressInProgress: true)
+            ContentRefreshNotice(feedback: store.refreshFeedback) {
+                Task { await refreshContent() }
+            }
         }
     }
 
@@ -126,6 +128,10 @@ struct IdeasView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaBar(edge: .top, spacing: 0) { ideasTopBar() }
             .refreshable { await refreshContent() }
+            .appToast(Binding(
+                get: { store.deleteNotice },
+                set: { if $0 == nil { store.clearDeleteNotice() } }
+            ))
             .background {
                 ThemedPageBackground()
             }
@@ -273,21 +279,9 @@ struct IdeasView: View {
                     }
                 }
         }
-        // 删除回响（同类面口径：文件页/交付物页删成
-        // 落小字明示）：回读确认删除后，页面底部明示
-        // 删了哪条；列表与空态两形态都够得着，留痕
-        // （失败原因）仍走卡面 notes 不走这里
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if swipeRemoval.canUndo {
                 SpringSwipeUndoBar { swipeRemoval.undo(animated: !reduceMotion) }
-            } else if let notice = store.deleteNotice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, OneDayMetrics.pageGutter)
-                    .padding(.vertical, OneDayMetrics.spacingS)
-                    .background(DesignTokens.pageBackground)
             }
         }
     }
@@ -375,7 +369,8 @@ struct IdeasView: View {
         _ section: IdeaCategorySection
     ) -> some View {
         HStack(spacing: OneDayMetrics.spacingS) {
-            Text(section.category.title)
+            Text(section.category.knownOrder == nil
+                ? section.category.title : L10n.string(section.category.title))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DesignTokens.secondaryText)
                 .accessibilityAddTraits(.isHeader)
@@ -478,7 +473,7 @@ struct IdeasView: View {
             swipeRemoval.stage(id: idea.id) {
                 guard appState.accountGeneration == generation,
                       store.ideas.contains(where: { $0.id == idea.id }) else { return }
-                await store.delete(appState: appState, idea: idea)
+                await store.delete(appState: appState, idea: idea, showSuccessNotice: false)
             }
         })
         return actions
@@ -716,7 +711,7 @@ struct IdeaDetailView: View {
                                 Text(L10n.string("为什么推这条"))
                                     .font(.headline)
                                     .foregroundStyle(DesignTokens.primaryText)
-                                Text("\(L10n.string("来源"))：\(idea.sourceRaw ?? idea.source.rawValue)")
+                                Text(L10n.format("来源：%@", idea.sourceRaw ?? idea.source.rawValue))
                                     .font(.subheadline)
                                     .foregroundStyle(DesignTokens.secondaryText)
                                 if !idea.evidence.isEmpty {
@@ -726,7 +721,7 @@ struct IdeaDetailView: View {
                                     ArticleBody(idea.evidence) { gallery = $0 }
                                 }
                                 if idea.createdAt > 0 {
-                                    Text("\(L10n.string("生成时间"))：\(IdeasView.dayTimeText(idea.createdAt))")
+                                    Text(L10n.format("生成时间：%@", IdeasView.dayTimeText(idea.createdAt)))
                                         .font(.subheadline)
                                         .foregroundStyle(DesignTokens.secondaryText)
                                         .monospacedDigit()
@@ -1076,7 +1071,7 @@ struct IdeaDetailView: View {
     ) -> some View {
         HStack(spacing: OneDayMetrics.spacingS) {
             Image(systemName: icon)
-            Text(title)
+            Text(L10n.string(title))
         }
         .font(.headline)
         .foregroundStyle(DesignTokens.onAccent)
@@ -1089,9 +1084,9 @@ struct IdeaDetailView: View {
     /// 实回显落地形态
     private func adoptedKindText(_ idea: BridgeIdea) -> String {
         switch idea.kind {
-        case .goal: return "已立为目标"
-        case .routine: return "已建为例行"
-        case .chat: return "已开始"
+        case .goal: return L10n.string("已立为目标")
+        case .routine: return L10n.string("已建为例行")
+        case .chat: return L10n.string("已开始")
         }
     }
 

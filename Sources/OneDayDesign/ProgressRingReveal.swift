@@ -163,14 +163,3 @@ public struct ProgressRingReveal: View {
 ) -> Double {
     a + (b - a) * t
 }
-
-// MARK: - 动态色（写法同 Palette.omColor，取值见简报）
-
-private func progressRingHex(_ hex: UInt32) -> (CGFloat, CGFloat, CGFloat) {
-    (
-        CGFloat((hex >> 16) & 0xFF) / 255.0,
-        CGFloat((hex >> 8) & 0xFF) / 255.0,
-        CGFloat(hex & 0xFF) / 255.0
-    )
-}
-

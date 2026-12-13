@@ -7,6 +7,18 @@ final class ServerConfigTests: XCTestCase {
         XCTAssertEqual(config?.baseString, "https://your-hermes.example.com")
     }
 
+    func testPastedAddressesUseHTTPSWithoutChangingHostPortOrWorkspace() {
+        for (input, output) in [
+            (" 192.168.1.8:9119 ", "https://192.168.1.8:9119"),
+            ("//hermes.example.com:8443/Work/", "https://hermes.example.com:8443/Work"),
+            ("hermes.local:9119/work/?next=https://example.com", "https://hermes.local:9119/work"),
+            ("[fd00::1]:9119", "https://[fd00::1]:9119"),
+            ("http://hermes.local:9119/", "http://hermes.local:9119")
+        ] {
+            XCTAssertEqual(ServerConfig(rawInput: input)?.baseString, output, input)
+        }
+    }
+
     func testTrailingSlashRemoved() {
         let config = ServerConfig(rawInput: "https://your-hermes.example.com/")
         XCTAssertEqual(config?.baseString, "https://your-hermes.example.com")
@@ -68,5 +80,9 @@ final class ServerConfigTests: XCTestCase {
         XCTAssertNil(ServerConfig(rawInput: "   "))
         XCTAssertNil(ServerConfig(rawInput: "ftp://example.com"))
         XCTAssertNil(ServerConfig(rawInput: "https://"))
+        XCTAssertNil(ServerConfig(rawInput: "example.com:65536"))
+        XCTAssertNil(ServerConfig(rawInput: "example.com:0"))
+        XCTAssertNil(ServerConfig(rawInput: "https://user:pass@example.com"))
+        XCTAssertNil(ServerConfig(rawInput: "example.com@elsewhere.test"))
     }
 }

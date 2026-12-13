@@ -17,7 +17,7 @@
 | 图片 | `image.attach_bytes` | 将图片的 `path`、`mime` 放进 `prompt.submit.attachments`。没有图片时省略此字段 |
 | 非图片文件 | `POST /api/files/upload` → `file.attach` | 用上传结果中的服务端路径暂存文件，将返回的 `ref_text` 加入 `api_text`。暂存失败时保留整条消息 |
 | 平台配对 | `GET /api/pairing` | 在审核页单独加载，与会话内的工具审批分开 |
-| 审批及澄清 | `approval.respond`、`clarify.respond` 或原 JSON-RPC 请求的回复 | 核对会话、执行代次和请求标识 |
+| 审批及澄清 | `approval.respond`、`clarify.lock`、`clarify.respond` 或原 JSON-RPC 请求的回复 | 核对会话、执行代次和请求标识 |
 | 回放与历史 | `session.events.since`、`GET /api/sessions`、`GET /api/sessions/{id}/messages` | 按会话补帧，缺失或截断时重新核对历史 |
 
 `session.redirect` 返回 `queued` 表示另起一轮，`session.steer` 返回 `queued` 则表示在当前轮下一步生效。两种情况都不能再投一次相同的内容。结果不明时先按会话、受理标识和执行代次核实，不自动补发。
@@ -34,13 +34,13 @@
 |---|---|---|
 | Hermes 原生 Dashboard | [客户端协议](../Sources/OneDayApp/HermesClient.swift) 及各功能扩展 | 使用登录档案的服务器 URL 与会话，连接能力由握手和实际响应决定 |
 | 实时聊天 | [会话方法和事件](../Sources/OneDayCore/CanonicalChatCore.swift)、[网关](../Sources/OneDayApp/GatewaySyncClient.swift) | 首次连接与重连都检查能力，明确区分运行时会话和持久会话 |
-| 有天插件 HTTP | [路径与方法](../Sources/OneDayCore/HodiePluginRoutes.swift)、[服务端声明](../plugin/oneday/dashboard/plugin_api.py) | 修改任一端后执行 `python3 -B Scripts/verify-hodie-routes.py`，对照 41 条路由的方法、路径和路径参数 |
+| 有天插件 HTTP | [路径与方法](../Sources/OneDayCore/HodiePluginRoutes.swift)、[服务端声明](../plugin/oneday/dashboard/plugin_api.py) | 修改任一端后执行 `python3 -B Scripts/verify-hodie-routes.py`，对照路由的方法、路径和路径参数 |
 | 助手工具 | [工具注册](../plugin/oneday/__init__.py)、[工具声明](../plugin/oneday/plugin.yaml) | 检查 `/status`、实际会话的 `tools.show` 与工具回执。工具按需加载时通过 `tool_search` 查找 |
 | 版本与分发 | [发布清单](../Distribution/Hodie/hodie-kit.json) | `python3 -B Scripts/verify-kit-zip.py` 核对归档、技能、插件固定提交及统一版本。插件源码先提交，再构建清单 |
 
 推送和合并检查会自动比对插件路由并校验部署包。路由校验不覆盖查询参数、请求体或返回字段，修改这些内容时需同步更新模型和插件测试。
 
-有天 4.3.1 的插件声明支持 Hermes 1.0.2 起的服务端。较新版本仍需通过能力探测和真实回执确认。旧插件可能只能读取订阅、发布动态和列出点子。检测到缺少管理工具时，保留已有列表，并从部署中心检查更新。连接中断、鉴权过期与未安装分别处理。
+插件版本见 [plugin.yaml](../plugin/oneday/plugin.yaml)，[兼容性声明](../plugin/oneday/core.py)指定 Hermes 1.0.2 及以上。实际功能还要核对当前 Dashboard、网关和会话各自加载的能力。旧插件可能只能读取订阅、发布动态和列出点子。检测到缺少管理工具时，保留已有列表，并从部署中心检查更新。连接中断、鉴权过期与未安装分别处理。
 
 ## 产品功能
 
@@ -48,17 +48,28 @@
 
 | 功能 | 路径 | 说明 |
 |---|---|---|
-| 能力 | `context` | 版本、可用功能、不可用原因及操作表 |
+| 能力与注册状态 | `context`、`status` | 前者列出功能和不可用原因，后者供部署中心核对工具注册与设备协议 |
 | 收件箱 | `notifications`、`notifications/receipts` | 已读和移除状态独立于聊天回执 |
 | 用量 | `analytics/usage`、`analytics/models` | 从会话数据估算，按会话开始时间归因 |
-| 头像与文件库 | `identity/avatar`、`files/catalog`、`files/catalog/{id}/ticket`、`files/download` | 目录文件按文件标识申请票据。工作区路径文件使用 Dashboard 的 `/api/files/download`。本地已有副本可继续查看 |
+| 头像与文件库 | `identity/avatar`、`files/catalog`、`files/catalog/{id}/ticket`、`files/download` | 目录文件按文件标识申请票据。`DELETE files/catalog/{id}` 隐藏目录记录。工作区文件的下载与删除另走 Dashboard 文件接口 |
+| SSH 电脑 | `computers/ssh-key`、`computers/ssh-key/{id}`、`computers/ssh-target` | 由当前档案保管密钥、核对公钥、保存目标或解除绑定。查询接口不回传私钥 |
 | 动态和点子 | `feed/*`、`ideas/*` | 讨论和执行返回提交信息，App 通过会话协议发起聊天 |
 | 中枢活动 | `activity/runs`、`activity/runs/{id}` | 会话聚合记录，详见[活动来源](hub-activity-retention.md) |
 | 记忆 | `memory` | 支持 `memory` 和 `user` 两种目标 |
 | 手机工具 | `device/requests` 及 `claim`、`result` | [授权与有效期](device-tools-plugin-design.md) |
 | 远程推送 | `push/devices/{installation}` | 仅适用于具备 APNs 权限的签名，见[推送说明](../backend/PUSH.md) |
 
-技能、配置、模型、定时任务和看板使用各自的 Hermes 接口。工具集和房间成员管理等独立服务按需配置，不参与聊天握手。
+技能、配置、模型、定时任务和看板使用各自的 Hermes 接口。[工具集请求](../Sources/OneDayApp/HermesClient+AdminAndOps.swift)通过 Dashboard 的 `GET /api/tools/toolsets` 读取列表，通过 `PUT /api/tools/toolsets/{name}` 修改开关。工具集和房间成员管理不参与聊天握手。
+
+## 电脑和模型的作用范围
+
+| 操作 | 数据来源与效果 |
+|---|---|
+| 绑定托管云电脑 | 每个档案复用一个 Simular Box 记录。保存 API 密钥后启用并测试对应 MCP 服务。桌面状态、截图和接管通过 Box 接口取得，接管前核对当前账号和桌面标识 |
+| 配置 SSH 主机或内网电脑 | 内网电脑通过 Tailscale 地址接入同一 SSH 流程。保存配置只核对目标与密钥。用户在目标机授权公钥后，需主动确认切换中枢电脑才能修改整个档案的终端配置。登录结果在新会话确认 |
+| 选择聊天模型 | 从 Dashboard 的 `/api/config` 和 `/api/model/options` 获取默认值与候选。选择按会话保存，最近使用按账号记录服务商与模型组合。隐藏服务商只影响本机选择器。以上操作都不改服务器默认模型 |
+
+实现见[电脑连接](../Sources/OneDayApp/ComputerConnectionsClient.swift)、[桌面接管](../Sources/OneDayApp/CloudComputerTakeoverView.swift)、[模型目录](../Sources/OneDayApp/AppState+ModelCatalog.swift)与[会话选择](../Sources/OneDayApp/AppState.swift)。
 
 ## 卡片与安全输入
 
@@ -76,9 +87,8 @@
 
 下拉不会建立计划。定时运行时间和时区以 Hermes 当前档案的计划为准。后台版本和插件版本分别核对，应用内更新提醒按服务器与账号去重。部署清单的版本号不替代服务器实际运行版本。
 
-
 ## 部署中心的增量更新
 
 [部署流程](../Sources/OneDayApp/QuickDeployView.swift)使用[部署指纹和配置补丁](../Sources/OneDayCore/QuickDeployDeployConfig.swift)。发布清单校验完整压缩包，服务器写入按文件和配置键计算差异。技能按实际目标目录和相对路径比对。提示词的工作区副本、家目录副本和配置各自核对，保留自改内容。配置只提交待写入的嵌套字段，Hermes 在当前档案内合并，客户端回读验证。没有新增定时任务的默认动作。
 
-官方包、推荐范围、工作区已有记录、插件与网关已核验且版本符合时，可直接更新有变化的工作区项。确认后如果服务器档案、部署标记或插件状态改变，应停止本次更新。首次部署、替换插件代码、自定义范围和新增任务仍需确认。插件由 Hermes 按固定提交整体安装。已加载的 Dashboard 路由可能保留至下次重启，仅针对已核对的 4.3.0 路由与 4.3.1 插件允许过渡，此时还需核对运行中网关的目标版本，并单独提示 Dashboard 重载。
+官方包、推荐范围、工作区已有记录、插件与网关已核验且版本符合时，可直接更新有变化的工作区项。确认后如果服务器档案、部署标记或插件状态改变，应停止本次更新。首次部署、替换插件代码、自定义范围和新增任务仍需确认。插件由 Hermes 按固定提交整体安装。Dashboard 可能继续使用旧路由，已加载版本的判定见[插件能力](spec/04-plugin-capabilities.md)。

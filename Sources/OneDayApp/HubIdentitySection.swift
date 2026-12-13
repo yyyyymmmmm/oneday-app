@@ -146,11 +146,11 @@ struct HubIdentitySection: View {
         glyph: String, prominent: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: OneDayMetrics.spacingXS) {
-            Text(title)
+            Text(L10n.string(title))
                 .font(.title)
                 .fontWeight(.bold)
                 .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.settingsText)
-            Text(subtitle)
+            Text(L10n.string(subtitle))
                 .font(.caption)
                 .foregroundStyle(prominent ? DesignTokens.onAccent : DesignTokens.settingsHint)
             Spacer()

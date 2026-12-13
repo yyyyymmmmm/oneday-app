@@ -118,7 +118,7 @@ public struct OnboardingFailure: Error, Sendable, Equatable {
         switch kind {
         case .invalidAddress:
             return L10n.string(
-                "请输入完整地址，例如 https://hermes.example.com。",
+                "请输入域名或 IP，例如 hermes.example.com 或 192.168.1.8:9119。",
                 locale: locale
             )
         case .unreachable:
@@ -163,16 +163,19 @@ public struct ConnectionServiceInfo: Sendable, Equatable {
     public let hermesVersion: String?
     /// 目录不可用时不显示模型数。
     public let modelCount: Int?
+    /// nil 表示未能确认配置，不能用候选模型数量代替默认模型。
+    public let hasDefaultModel: Bool?
     /// 健康检查往返延迟（毫秒，本次实测）
     public let latencyMs: Int?
 
     public init(
         host: String, hermesVersion: String?,
-        modelCount: Int?, latencyMs: Int?
+        modelCount: Int?, latencyMs: Int?, hasDefaultModel: Bool? = nil
     ) {
         self.host = host
         self.hermesVersion = hermesVersion
         self.modelCount = modelCount
+        self.hasDefaultModel = hasDefaultModel
         self.latencyMs = latencyMs
     }
 

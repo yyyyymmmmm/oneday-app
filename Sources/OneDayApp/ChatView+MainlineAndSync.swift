@@ -115,6 +115,14 @@ extension ChatView {
         }
     }
 
+    static func sendSeedSnapshot(thread: ChatThread, sessionID: String?) -> [SeedEntry] {
+        if case .session(let id) = SideChatLink.sendPlan(serverSessionID: sessionID) {
+            let legacy = thread.seedSyncState == .notOwed && !thread.serverSeeded && SideChatLink.isOwnSessionID(id)
+            if !legacy && !thread.seedSyncState.needsSyncAttempt { return [] }
+        }
+        return seedEntries(of: thread)
+    }
+
     /// 线程本地条目 → 种子快照（链接导入用）：只取
     /// user/assistant（过滤口径在 Core seedTranscript，
     /// 此处先把条目拍平成 Core 的 SeedEntry 形态，
@@ -978,27 +986,58 @@ extension ChatView {
         )
     }
 
-    /// 消费首次登录引导完成后的「初次见面」首聊请求：
-    /// 立即清零防重入 → 自动新建独立旁聊并切入 →
-    /// 标准 `send()` 发起首轮生成。
-    func consumePendingFirstWowOnboarding() async {
+    /// Claim on the main actor before the budget check can suspend. A newer
+    /// navigation request, account change or draft always wins over the greeting.
+    func consumePendingFirstWowOnboarding() {
         guard appState.router.pendingFirstWowOnboarding else { return }
         appState.router.pendingFirstWowOnboarding = false
-        guard !appState.isDemo, appState.config != nil else { return }
+        guard firstConversation.claim(), canOpenFirstConversation else { return }
+        if appState.isDemo {
+            if DemoMode.current == .connectPage { openFirstConversation(demo: true) }
+            return
+        }
+        guard appState.config != nil else { return }
+        let origin = currentThreadID
+        let originalDraft = input
+        withChatBudget {
+            guard currentThreadID == origin, input == originalDraft, canOpenFirstConversation,
+                  !Task.isCancelled, !appState.isDemo, appState.config != nil else { return }
+            openFirstConversation(demo: false)
+        }
+    }
 
-        let welcomeThread = ChatThread(title: L10n.string("初次见面"))
-        modelContext.insert(welcomeThread)
-        try? modelContext.save()
-        currentThreadID = welcomeThread.id
+    private var canOpenFirstConversation: Bool {
+        attachments.isEmpty && pendingAttachmentLoads == 0 &&
+        appState.router.pendingChatSessionID == nil && importingSessionID == nil &&
+        appState.router.drawerThreadSelection == nil && appState.router.goalTaskHandoffRequest == nil &&
+        appState.router.approvalAnchorRequest == nil
+    }
+
+    private func openFirstConversation(demo: Bool) {
+        let thread = ChatThread(title: L10n.string("初次见面"))
+        modelContext.insert(thread)
+        if demo {
+            let hello = ChatEntry(
+                role: "assistant", content: L10n.string("你好，很高兴认识你。你希望我怎么称呼你？"),
+                thread: thread
+            )
+            modelContext.insert(hello)
+        }
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.delete(thread)
+            showNotice("消息未能保存，请检查存储空间后重试。", tier: .persistent)
+            return
+        }
+        currentThreadID = thread.id
+        firstConversation.opened(thread.id)
         syncDrawerObjectFromCurrentThread()
-
-        let owner = appState.accountGeneration
-        let prompt = await FirstWowContextBuilder.buildPrompt(
-            agentName: appState.agentDisplayName
-        )
-        guard !Task.isCancelled, owner == appState.accountGeneration,
-              welcomeThread.modelContext != nil, currentThreadID == welcomeThread.id else { return }
-        sendServiceMessage(prompt, threadID: welcomeThread.id)
+        if !demo {
+            sendAfterBudgetCheck(
+                targetRunID: nil, serviceText: FirstConversation.request(), firstGreeting: true
+            )
+        }
     }
 
     /// 导入执行体（消费口与失败重试行共用）：出处先
@@ -1636,20 +1675,6 @@ extension ChatView {
         }
     }
 
-    private func sendServiceMessage(
-        _ text: String, threadID: UUID
-    ) {
-        guard currentThreadID == threadID else { return }
-        if checkingBudget {
-            showNotice("正在检查用量，请稍后重试。", tier: .brief)
-            return
-        }
-        withChatBudget {
-            guard currentThread?.id == threadID else { return }
-            sendAfterBudgetCheck(targetRunID: nil, serviceText: text)
-        }
-    }
-
     func send(mode: BusyInputMode = .default) {
         if let currentThreadID, engine.rewindingThreads.contains(currentThreadID) {
             showNotice("正在更新这段对话，请稍后再发。")
@@ -1679,7 +1704,8 @@ extension ChatView {
     }
 
     func sendAfterBudgetCheck(
-        targetRunID: String?, serviceText: String? = nil, retrying: ChatEntry? = nil
+        targetRunID: String?, serviceText: String? = nil, retrying: ChatEntry? = nil,
+        firstGreeting: Bool = false
     ) {
         #if DEBUG
         let tapTime = ContinuousClock.now
@@ -1738,13 +1764,12 @@ extension ChatView {
         // 后）——前置校验退回路径（定位失败）不许
         // 响，响必须与「消息真发出了」同因果；§414
         // 起旧轮未落定不再退回：条目落位待发、同落
-        // 盘点响；结果点不变：完成 .success / 失败
-        // .error
+        // 盘点响；AI 长回复完成触感由前台落定统一处理。
         guard let thread = ensureThread() else { return }
         func consumeDraft(keepingNotice: Bool = false) {
             guard usesDraft else { return }
             invalidateAttachmentIntake()
-            input = ""
+            withAnimation(reduceMotion ? nil : SendFlightMotion.clearDraft) { input = "" }
             attachments = []
             pendingQuote = nil
             pendingQuoteIsFork = false
@@ -1834,14 +1859,10 @@ extension ChatView {
         // 只许取首句，契约 rev2 §1.9）；判定收口在
         // feedDiscussSignalTarget，落盘后据此发信号
         let feedDiscussPostID = feedDiscussSignalTarget(thread: thread)
-        // 0.27.0：种子快照要在本轮条目落盘前取——链
-        // 接时的历史导入只含既往条目，本轮新消息由
-        // 随后的会话模式发送单独投递，不许在服务端
-        // 落两份
-        // 发送帧只排一次序：种子快照与下方上下文组装
-        // 共用（新条目尚未落盘，不在 priorSorted 内）
-        let priorSorted = thread.sortedEntries
-        let seedSnapshot = Self.seedEntries(sorted: priorSorted)
+        // 只有首次链接或仍需补历史的线程才读取旧消息。快照必须早于本轮消息落盘。
+        let linkID = thread.id == appState.sessionLedger.mainThreadID
+            ? appState.sessionLedger.mainServerSessionID : thread.serverSessionID
+        let seedSnapshot = Self.sendSeedSnapshot(thread: thread, sessionID: linkID)
         let imageDatas = pending.compactMap(\.imageData)
         let filePayloads = pending.compactMap(\.filePayload)
         // §135 D 案打点：发送帧起手时刻（条目落盘前）
@@ -1860,6 +1881,7 @@ extension ChatView {
         #endif
         modelContext.insert(newEntry)
         newEntry.turnOwnerID = newEntry.id
+        if firstGreeting { newEntry.turnPartRole = FirstConversation.greetingRole }
         newEntry.setPendingFiles(filePayloads.count)
         if let targetRunID {
             newEntry.steerTargetRunID = targetRunID
@@ -1901,6 +1923,7 @@ extension ChatView {
             appState.turnState.clear(entryID: retrying.id)
             errorMessage = nil
         }
+        if usesDraft, firstConversation.threadID != nil { firstConversation.dismissSuggestions() }
         consumeDraft()
         BusyModeStore.setEntryMode(targetRunID == nil ? .queue : .steer, for: newEntry.id)
         rememberOutgoingFiles(filePayloads, for: newEntry.id)
@@ -1953,15 +1976,16 @@ extension ChatView {
         // 色只挂受理回执（markAcceptedEntryAccepted
         // 在 POST 202 同点），上一轮还在生成不挡本
         // 条满色
-        // 上下文组装走共用出口 outgoingContext（组装
-        // 口径注在该函数；基础止血包起失败重发同走它，
-        // 两路不许分叉）
         let activeResidents = residentSubagents.activeAgents(in: thread.id.uuidString)
         let baseOutgoingText = ChatMentionQuery.enrichedOutgoingPrompt(
             for: text,
             knownProfiles: mergedMentionProfiles(for: thread.id.uuidString),
             residentAgents: activeResidents
         )
+        // prompt.submit 只发送本轮内容，历史由会话持有。保留引用、提及和设备授权信息。
+        let context = [ChatMessage(role: "user", content: MessageQuote.outgoingContent(
+            userText: baseOutgoingText, quote: quote, sourceQuote: combinedSourceQuote
+        ))]
         // 仅从原始输入识别设备意图，避免角色描述或引用内容触发读取。
         let injectionExclusions: Set<DeviceSourceID> = []
         if usesDraft, !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
@@ -1983,10 +2007,6 @@ extension ChatView {
                 if let hint = outcome.deniedPermissionHint, currentThreadID == thread.id {
                     showNotice(hint, tier: .brief)
                 }
-                let context = outgoingContext(
-                    history: priorSorted, text: baseOutgoingText, quote: quote,
-                    sourceQuote: combinedSourceQuote
-                )
                 launchTurn(
                     thread: thread, userEntry: newEntry, text: baseOutgoingText,
                     filePayloads: filePayloads, presetFilePaths: [],
@@ -1995,10 +2015,6 @@ extension ChatView {
                 )
             }
         } else {
-            let context = outgoingContext(
-                history: priorSorted, text: baseOutgoingText, quote: quote,
-                sourceQuote: combinedSourceQuote
-            )
             // 文件真发送（0.36.29，契约实测冻结后开放）：
             // 待发文件在轮次起手逐个上传到服务端
             // attachments/，回执路径拼进尾条 input 的

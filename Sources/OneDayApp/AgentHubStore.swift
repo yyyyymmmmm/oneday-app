@@ -1,6 +1,72 @@
 import Foundation
 import OneDayCore
 
+/// The hub, chat header and server details read the same socket handshake.
+extension AppState {
+    var currentChatConnection: AgentHubStore.ChatConnection {
+        let sync = gatewaySync
+        return .resolve(
+            signedIn: phase == .connected && config != nil,
+            demo: isDemo, socketOpen: sync.isConnected, ready: sync.isReady,
+            sendUnsupported: sync.sendUnsupported, authIssue: gatewayAuthIssue != nil,
+            previouslyReady: gatewayReadyEpoch > 0 && !sync.resumingAfterPause, dialFailed: sync.lastError != nil,
+            probe: connectionStatus.phase, networkUp: sync.networkUp
+        )
+    }
+
+    var gatewayRecovery: GatewayRecovery {
+        guard phase == .connected, config != nil, !isDemo else { return .none }
+        return .resolve(
+            connection: currentChatConnection, networkUp: gatewaySync.networkUp,
+            authIssue: gatewayAuthIssue, retryAt: gatewaySync.nextRetryAt
+        )
+    }
+
+    /// 中枢与服务器详情始终显示实际连接状态。聊天只延迟普通重试，明确故障立即呈现。
+    var chatGatewayRecovery: GatewayRecovery {
+        gatewayRecovery.forChat(retryNoticeDue: gatewaySync.retryNoticeDue)
+    }
+
+    func retryChatConnection() {
+        guard case .retrying = gatewayRecovery else { return }
+        startGatewaySyncIfNeeded()
+        gatewaySync.reconnectNow(forced: true)
+    }
+}
+
+enum GatewayRecovery: Equatable {
+    case none
+    case offline
+    case signIn
+    case unsupported
+    case retrying(Date?)
+
+    static func resolve(
+        connection: AgentHubStore.ChatConnection, networkUp: Bool,
+        authIssue: PasswordAuthority.IssueKind?, retryAt: Date?
+    ) -> Self {
+        guard networkUp else { return .offline }
+        if authIssue == .adminSessionExpired { return .signIn }
+        switch connection {
+        case .unavailable: return .unsupported
+        case .disconnected, .reconnecting: return .retrying(retryAt)
+        case .demo, .connected, .connecting: return .none
+        }
+    }
+
+    func forChat(retryNoticeDue: Bool) -> Self {
+        if case .retrying = self, !retryNoticeDue { return .none }
+        return self
+    }
+
+    var shouldShowBanner: Bool { self != .none }
+
+    func retrySeconds(at now: Date) -> Int {
+        guard case .retrying(let due?) = self else { return 0 }
+        return max(0, Int(ceil(due.timeIntervalSince(now))))
+    }
+}
+
 /// 演示卡片裁决后的短暂提示。
 struct ApprovalResolvedLine: Identifiable, Equatable {
     enum Outcome: Equatable {
@@ -86,10 +152,11 @@ final class AgentHubStore {
         static func resolve(
             signedIn: Bool, demo: Bool, socketOpen: Bool, ready: Bool,
             sendUnsupported: Bool, authIssue: Bool, previouslyReady: Bool,
-            dialFailed: Bool, probe: ConnectionPhase
+            dialFailed: Bool, probe: ConnectionPhase, networkUp: Bool = true
         ) -> Self {
             guard signedIn else { return .disconnected }
             if demo { return .demo }
+            guard networkUp else { return .disconnected }
             if sendUnsupported { return .unavailable }
             if socketOpen && ready { return .connected }
             if authIssue || (!socketOpen && probe == .offline) { return .disconnected }
@@ -99,14 +166,7 @@ final class AgentHubStore {
     }
 
     var chatConnection: ChatConnection {
-        let sync = appState.gatewaySync
-        return .resolve(
-            signedIn: appState.phase == .connected && appState.config != nil,
-            demo: appState.isDemo, socketOpen: sync.isConnected, ready: sync.isReady,
-            sendUnsupported: sync.sendUnsupported, authIssue: appState.gatewayAuthIssueMessage != nil,
-            previouslyReady: appState.gatewayReadyEpoch > 0, dialFailed: sync.lastError != nil,
-            probe: appState.connectionStatus.phase
-        )
+        appState.currentChatConnection
     }
 
     var needsApproval: Bool {

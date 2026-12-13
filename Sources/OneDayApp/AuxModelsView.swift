@@ -21,9 +21,11 @@ struct AuxModelsView: View {
             SettingsHeroCard(
                 symbol: "slider.horizontal.3",
                 tint: DesignTokens.accent,
-                title: "辅助任务模型",
-                subtitle: "后台子任务用哪个模型。",
-                statusText: specifiedCount == 0 ? "全部跟随主模型" : "已指定 \(specifiedCount) 项",
+                title: L10n.string("辅助任务模型"),
+                subtitle: L10n.string("后台子任务用哪个模型。"),
+                statusText: specifiedCount == 0
+                    ? L10n.string("全部跟随主模型")
+                    : L10n.format("已指定 %lld 项", Int64(specifiedCount)),
                 statusTone: specifiedCount == 0 ? .neutral : .healthy
             )
             let sections = AuxSlotCatalog.sections(
@@ -67,7 +69,7 @@ struct AuxModelsView: View {
                 slotRow(slot)
             }
         } header: {
-            SettingsSectionHeader(title)
+            SettingsSectionHeader(L10n.string(title))
         }
         .listRowBackground(DesignTokens.rowBackground)
         .listRowInsets(OneDayMetrics.settingsRowInsets)
@@ -110,7 +112,7 @@ struct AuxModelsView: View {
         Menu {
             optionButton(
                 slot: slot, choice: .follow, current: current,
-                label: "跟随主模型"
+                label: L10n.string("跟随主模型")
             )
             Menu("默认服务商") {
                 ForEach(appState.availableModels, id: \.self) { model in
