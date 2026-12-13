@@ -8,6 +8,7 @@ struct ServerUpdateInbox: Codable, Equatable {
         case hermes = "hermes_update_available"
         case installed = "hermes_updated"
         case deployment = "hodie_update_available"
+        case deploymentInstalled = "hodie_updated"
     }
 
     private(set) var version: String?
@@ -16,6 +17,7 @@ struct ServerUpdateInbox: Codable, Equatable {
     private var lastCheck: Date?
     private var lastPluginCheck: Date?
     private var pluginTarget: String?
+    private var observedPluginVersion: String?
 
     static func storageKey(_ account: String) -> String {
         ScopedUserDefaults.scopePrefix(forHash: account) + "inbox.versions.v1"
@@ -35,7 +37,8 @@ struct ServerUpdateInbox: Codable, Equatable {
 
     func route(_ id: String) -> SettingsRoute? {
         guard let item = items.first(where: { $0.id == id }) else { return nil }
-        return item.kind == Kind.deployment.rawValue ? .quickDeploy : .serverDetail
+        return [Kind.deployment.rawValue, Kind.deploymentInstalled.rawValue].contains(item.kind)
+            ? .quickDeploy : .serverDetail
     }
 
     mutating func read(_ ids: Set<String>) {
@@ -100,19 +103,39 @@ struct ServerUpdateInbox: Codable, Equatable {
                body: L10n.string("当前版本") + " " + current + " · " + L10n.string("查看服务器详情"), now: now)
     }
 
+    @MainActor
     mutating func checkedPlugin(_ state: OneDayPluginState, target: String, now: Date) {
         lastPluginCheck = now
         pluginTarget = target
         switch state {
         case .updateAvailable(let current, let latest):
             guard let installed = Self.clean(current), let available = Self.clean(latest) else { return }
+            observePlugin(installed, now: now)
             record(.deployment, key: available, title: L10n.string("有天部署包有更新"),
                    body: L10n.string("有天插件") + " \(installed) → \(available) · " + L10n.string("查看部署中心"), now: now)
-        case .ready, .dashboardRestartRequired, .notInstalled, .installedDisabled:
+        case .ready(let version):
+            if let version = Self.clean(version) { observePlugin(version, now: now) }
+            items.removeAll { $0.kind == Kind.deployment.rawValue }
+        case .dashboardRestartRequired(_, let running):
+            if let version = Self.clean(running) { observePlugin(version, now: now) }
+            items.removeAll { $0.kind == Kind.deployment.rawValue }
+        case .notInstalled:
+            observedPluginVersion = nil
+            items.removeAll { $0.kind == Kind.deployment.rawValue }
+        case .installedDisabled:
             items.removeAll { $0.kind == Kind.deployment.rawValue }
         case .unknown, .unreachable:
             break
         }
+    }
+
+    @MainActor
+    private mutating func observePlugin(_ version: String, now: Date) {
+        let previous = observedPluginVersion
+        observedPluginVersion = version
+        guard let previous, OneDayPluginSetupStore.compareVersion(version, to: previous) > 0 else { return }
+        record(.deploymentInstalled, key: version, title: L10n.string("有天插件已更新"),
+               body: L10n.string("有天插件") + " \(previous) → \(version) · " + L10n.string("查看部署中心"), now: now)
     }
 }
 
@@ -412,6 +435,7 @@ final class OverviewBridgeStore {
 
     func loadNotifications(appState: AppState) async {
         let scope = ServerStorageScope.shared.activeHash
+        let owner = appState.accountGeneration
         demoMode = appState.isDemo
         guard let sourceConfig = appState.config else {
             notifications = []
@@ -471,6 +495,18 @@ final class OverviewBridgeStore {
         } catch {
             briefingsOK = false
         }
+        // Hermes Inbox is distinct from the optional plugin notification ledger.
+        // A failed or unavailable socket must not discard the locally archived items.
+        var hermesInbox: [OverviewNotification] = []
+        var hermesInboxOK = false
+        if case .result(let payload) = await appState.gatewaySync.rpcOutcome(
+            method: "inbox.list", params: ["limit": 200], timeout: 5
+        ) {
+            guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+            hermesInbox = HermesInboxNotification.decode(payload)
+            hermesInboxOK = payload["items"] is [[String: Any]]
+        }
+        guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
         var ledger: [OverviewNotification] = []
         var ledgerOK = false
         do {
@@ -482,7 +518,7 @@ final class OverviewBridgeStore {
             ledgerOK = true
             inboxUnavailable = false
         } catch let error as HermesError where OneDayPluginSetupStore.isRouteMissing(error) {
-            guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+            guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
             inboxUnavailable = true
             receiptsNeedSync = false
         } catch {
@@ -490,8 +526,8 @@ final class OverviewBridgeStore {
         }
         guard appState.config == sourceConfig else { return }
         let feedback = await replies
-        guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
-        if !briefingsOK && !ledgerOK && feedback == nil {
+        guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+        if !briefingsOK && !ledgerOK && !hermesInboxOK && feedback == nil {
             if !notificationsLoaded {
                 installLoadedNotifications([])
             }
@@ -504,19 +540,22 @@ final class OverviewBridgeStore {
         var byID: [String: OverviewNotification] = [:]
         for item in feedback ?? [] { byID[item.id] = item }
         for item in briefings { byID[item.id] = item }
+        for item in hermesInbox { byID[item.id] = item }
         for item in ledger where !ServerUpdateInbox.isLocal(item.id) {
             var merged = item
             if readIDs.contains(item.id) { merged.read = true }
             byID[item.id] = merged
         }
-        let ids = Set(byID.keys).union(archive.map(\.id))
+        await syncHermesInboxReads(appState: appState)
+        guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+        let ids = Set(byID.keys).union(archive.map(\.id)).filter { !HermesInboxNotification.isInboxID($0) }
         let remote: InboxReceipts?
         if ledgerOK && (!ids.isEmpty || !pendingRead.isEmpty || !pendingRemoval.isEmpty) {
             remote = await syncReceipts(appState: appState, lookup: Array(ids.prefix(600)))
         } else {
             remote = nil
         }
-        guard appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
+        guard appState.accountGeneration == owner, appState.config == sourceConfig, ServerStorageScope.shared.activeHash == scope else { return }
         let seen = Set(remote?.read ?? []).union(archive.filter(\.read).map(\.id)).union(pendingRead)
         for id in Set(remote?.read ?? []) { markArchiveRead(id: id) }
         let loaded = byID.values.filter { !hidden.contains($0.id) }.map { item in
@@ -553,15 +592,18 @@ final class OverviewBridgeStore {
         guard !appState.isDemo else { return true }
         pendingRead.formUnion(pending)
         persistReceipts()
-        if inboxUnavailable { return true }
-        return await syncReceipts(appState: appState) != nil
+        await syncHermesInboxReads(appState: appState)
+        if inboxUnavailable { return pendingRead.allSatisfy { !HermesInboxNotification.isInboxID($0) } }
+        let result = await syncReceipts(appState: appState)
+        return result != nil && pendingRead.allSatisfy { !HermesInboxNotification.isInboxID($0) }
     }
 
     /// Event receipts only advance. Concurrent exchanges can acknowledge the same IDs safely.
     private func syncReceipts(appState: AppState, lookup: [String] = []) async -> InboxReceipts? {
         guard !inboxUnavailable else { return nil }
         let scope = receiptKey
-        let read = Array(pendingRead.prefix(600)), removed = Array(pendingRemoval.prefix(600))
+        let read = Array(pendingRead.filter { !HermesInboxNotification.isInboxID($0) }.prefix(600))
+        let removed = Array(pendingRemoval.filter { !HermesInboxNotification.isInboxID($0) }.prefix(600))
         do {
             let result = try await appState.performAdmin { client, config in
                 try await client.inboxReceipts(config: config, lookup: lookup, read: read, removed: removed)
@@ -586,7 +628,8 @@ final class OverviewBridgeStore {
         let ids = ids.filter { !ServerUpdateInbox.isLocal($0) }
         guard !ids.isEmpty else { return }
         loadArchiveIfNeeded()
-        hidden.formUnion(ids); pendingRemoval.formUnion(ids)
+        hidden.formUnion(ids)
+        pendingRemoval.formUnion(ids.filter { !HermesInboxNotification.isInboxID($0) })
         persistReceipts()
         notifications.removeAll { hidden.contains($0.id) }
         syncUnreadSnapshot()
@@ -632,7 +675,31 @@ final class OverviewBridgeStore {
         guard !appState.isDemo else { return }
         pendingRead.insert(id)
         persistReceipts()
-        _ = await syncReceipts(appState: appState)
+        if HermesInboxNotification.isInboxID(id) {
+            await syncHermesInboxReads(appState: appState)
+        } else {
+            _ = await syncReceipts(appState: appState)
+        }
+    }
+
+    private func syncHermesInboxReads(appState: AppState) async {
+        let owner = appState.accountGeneration
+        let scope = ServerStorageScope.shared.activeHash
+        let ids = pendingRead.filter(HermesInboxNotification.isInboxID).prefix(10)
+        for id in ids {
+            guard owner == appState.accountGeneration, scope == ServerStorageScope.shared.activeHash,
+                  let sessionID = HermesInboxNotification.sessionID(id) else { return }
+            let outcome = await appState.gatewaySync.rpcOutcome(
+                method: "inbox.read", params: ["session_id": sessionID, "read": true], timeout: 5
+            )
+            guard owner == appState.accountGeneration, scope == ServerStorageScope.shared.activeHash else { return }
+            if case .result = outcome {
+                pendingRead.remove(id)
+                persistReceipts()
+            } else {
+                break
+            }
+        }
     }
 
     private func pokeNotificationObservation() {
@@ -645,5 +712,40 @@ final class OverviewBridgeStore {
         guard current.unreadNotifications != unread else { return }
         current.unreadNotifications = unread
         snapshot = current
+    }
+}
+
+/// Hermes uses one inbox session per delivered task result. The session ID is
+/// the stable receipt key and also opens the result in its original context.
+enum HermesInboxNotification {
+    private static let prefix = "hermes.inbox:"
+
+    static func isInboxID(_ id: String) -> Bool { id.hasPrefix(prefix) }
+    static func sessionID(_ id: String) -> String? {
+        guard isInboxID(id) else { return nil }
+        let value = String(id.dropFirst(prefix.count))
+        return value.isEmpty ? nil : value
+    }
+
+    static func decode(_ payload: [String: Any]) -> [OverviewNotification] {
+        guard let items = payload["items"] as? [[String: Any]] else { return [] }
+        let formatter = ISO8601DateFormatter()
+        var seen = Set<String>()
+        return items.compactMap { item in
+            guard let session = item["session_id"] as? String, !session.isEmpty,
+                  let running = item["running"] as? Bool, !running,
+                  let unread = item["unread"] as? Bool,
+                  let timestamp = item["delivered_at"] as? Double,
+                  timestamp.isFinite, timestamp > 0,
+                  seen.insert(session).inserted else { return nil }
+            let name = (item["job_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = (item["preview"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return OverviewNotification(
+                id: prefix + session, kind: "task_completed",
+                title: name.isEmpty ? L10n.string("定时任务已完成") : name,
+                body: preview, createdAt: formatter.string(from: Date(timeIntervalSince1970: timestamp)),
+                read: !unread, refId: session, actionKind: "open_session"
+            )
+        }
     }
 }

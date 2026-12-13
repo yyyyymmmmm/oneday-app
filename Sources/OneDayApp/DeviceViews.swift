@@ -15,23 +15,11 @@ private struct DevicePermissionIcon: View {
     let descriptor: DeviceSourceDescriptor?
     var size: CGFloat = 32
 
-    private var symbolColor: Color {
-        guard let descriptor else { return DesignTokens.settingsHint }
-        return Color(hex: WCAGContrast.automaticText(on: descriptor.tileColorHex))
-    }
-
-    private var backgroundColor: Color {
-        guard let descriptor else { return DesignTokens.settingsSurface }
-        return Color(hex: descriptor.tileColorHex)
-    }
-
     var body: some View {
-        Image(systemName: descriptor?.tileSymbol ?? "circle.lefthalf.filled")
-            .symbolRenderingMode(.monochrome)
-            .font(.system(size: size * 0.53, weight: .medium))
-            .foregroundStyle(symbolColor)
+        Image(systemName: SettingsRowIcon.outlineSymbol(for: descriptor?.tileSymbol ?? "circle.lefthalf.filled"))
+            .font(.system(size: size * 0.60, weight: .regular))
+            .foregroundStyle(DesignTokens.settingsHint)
             .frame(width: size, height: size)
-            .background(backgroundColor, in: RoundedRectangle(cornerRadius: size * 0.25))
             .accessibilityHidden(true)
     }
 }

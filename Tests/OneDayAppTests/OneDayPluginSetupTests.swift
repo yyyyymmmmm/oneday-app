@@ -35,9 +35,10 @@ final class OneDayPluginSetupTests: XCTestCase {
         typealias Store = OneDayPluginSetupStore
         XCTAssertEqual(Store.compareVersion("v4.3", to: "4.3.1"), -1)
         XCTAssertEqual(Store.compareVersion("4.10.0", to: "4.3.1"), 1)
-        XCTAssertEqual(Store.state(forContextVersion: "4.3.1"), .ready(version: "4.3.1"))
+        XCTAssertEqual(Store.state(forContextVersion: "4.3.1"), .updateAvailable(current: "4.3.1", target: "4.3.2"))
+        XCTAssertEqual(Store.state(forContextVersion: "4.3.2"), .ready(version: "4.3.2"))
         XCTAssertEqual(Store.state(forContextVersion: "0.2.0"),
-                       .updateAvailable(current: "0.2.0", target: "4.3.1"))
+                       .updateAvailable(current: "0.2.0", target: "4.3.2"))
         XCTAssertEqual(Store.state(forContextVersion: nil), .unknown)
         XCTAssertEqual(Store.state(forContextVersion: "unknown"), .unknown)
         XCTAssertTrue(OneDayPluginSpec.isBundled(" Oneday "))
@@ -138,6 +139,12 @@ final class OneDayPluginSetupTests: XCTestCase {
         XCTAssertNil(try candidate(package: local))
         XCTAssertNil(try candidate(verified: false))
         XCTAssertNil(try candidate(installed: "4.3.1"))
+        for revision in ["26a8dc67db13b63495eb4eef4cb62608ce15fefc", "7ccd7dadf707a0ac09eba4e547fcf76a55eb7114"] {
+            let upgrade = try XCTUnwrap(candidate(["revision": revision], installed: "4.3.1"))
+            XCTAssertEqual(upgrade.installedVersion, "4.3.1")
+            XCTAssertEqual(upgrade.installedRevision, revision)
+            XCTAssertFalse(Upgrade.unchanged(["custom.py": "altered"], version: "4.3.1", revision: revision))
+        }
         XCTAssertNil(try candidate(installed: "4.2.0"))
         XCTAssertNil(try candidate(["revision": String(repeating: "f", count: 40)]))
         XCTAssertNil(try candidate(["source": "https://example.org/yyyyymmmmm/oneday-app.git#plugin/oneday"]))
@@ -210,15 +217,15 @@ final class OneDayPluginSetupTests: XCTestCase {
     }
 
     func testHodieReleaseConfirmsHubAndLoadedVersions() throws {
-        let plugin = AgentPluginItem(name: "oneday", version: "4.3.1", enabled: true)
-        let context = OneDayPluginContext(plugin: "oneday", pluginVersion: "4.3.1")
+        let plugin = AgentPluginItem(name: "oneday", version: "4.3.2", enabled: true)
+        let context = OneDayPluginContext(plugin: "oneday", pluginVersion: "4.3.2")
         let message = try HodieReleaseInstall.confirmedMessage(plugins: [plugin], context: context)
         XCTAssertTrue(message.contains("新会话"))
         XCTAssertThrowsError(try HodieReleaseInstall.confirmedMessage(plugins: [], context: context))
         XCTAssertThrowsError(try HodieReleaseInstall.confirmedMessage(plugins: [plugin],
             context: OneDayPluginContext(plugin: "oneday", pluginVersion: "0.2.0")))
         XCTAssertThrowsError(try HodieReleaseInstall.confirmedMessage(plugins: [
-            AgentPluginItem(name: "oneday", version: "4.3.1", enabled: false)
+            AgentPluginItem(name: "oneday", version: "4.3.2", enabled: false)
         ], context: context))
     }
 
@@ -227,7 +234,7 @@ final class OneDayPluginSetupTests: XCTestCase {
         let result = try JSONDecoder().decode(OneDayPluginContext.self, from: Data(json.utf8))
         XCTAssertEqual(result.unavailable, ["push":"unavailable"])
         XCTAssertEqual(OneDayPluginSetupStore.state(forContextVersion: result.pluginVersion),
-                       .updateAvailable(current: "0.2.0", target: "4.3.1"))
+                       .updateAvailable(current: "0.2.0", target: "4.3.2"))
     }
 
     func testInstallRefreshReplacesCachedAbsenceOnlyForMatchingServer() async {
@@ -239,16 +246,16 @@ final class OneDayPluginSetupTests: XCTestCase {
         await store.refreshAfterInstall(config: ServerConfig(rawInput: "https://other.test")!)
         XCTAssertEqual(store.state, .notInstalled)
         await store.refreshAfterInstall(config: config)
-        XCTAssertEqual(store.state, .ready(version: "4.3.1"))
+        XCTAssertEqual(store.state, .ready(version: "4.3.2"))
     }
 
     func testAvailableContextRetainsFeatureReasons() async throws {
-        let json = #"{"plugin":"oneday","pluginVersion":"4.3.1","features":["feed"],"unavailable":{"push":"relay_not_configured"}}"#
+        let json = #"{"plugin":"oneday","pluginVersion":"4.3.2","features":["feed"],"unavailable":{"push":"relay_not_configured"}}"#
         let context = try JSONDecoder().decode(OneDayPluginContext.self, from: Data(json.utf8))
         let client = PluginProbeClient(context: .success(context))
         let store = OneDayPluginSetupStore(setupClient: client)
         await store.probe(config: config)
-        XCTAssertEqual(store.state, .ready(version: "4.3.1"))
+        XCTAssertEqual(store.state, .ready(version: "4.3.2"))
         XCTAssertEqual(store.unavailableReasons, ["push":"relay_not_configured"])
         let calls = await client.hubCalls
         XCTAssertEqual(calls, 0)
@@ -392,7 +399,7 @@ private actor PluginProbeClient: OneDayPluginSetupClient {
     }
 
     func respondWithInstalledPlugin() {
-        context = .success(OneDayPluginContext(plugin: "oneday", pluginVersion: "4.3.1"))
+        context = .success(OneDayPluginContext(plugin: "oneday", pluginVersion: "4.3.2"))
     }
 
     func oneDayPluginContext(config: ServerConfig) async throws -> OneDayPluginContext {

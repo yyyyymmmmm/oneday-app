@@ -5,7 +5,7 @@ import OneDayCore
 /// 插件名用于匹配 Hermes 注册表。安装和升级统一使用部署包。
 enum OneDayPluginSpec {
     static let pluginName = "oneday"
-    static let targetVersion = "4.3.1"
+    static let targetVersion = "4.3.2"
 
     static func isBundled(_ identifier: String?) -> Bool {
         guard let identifier else { return false }
@@ -55,9 +55,15 @@ enum HodieReleaseInstall {
         static let previousVersion = "4.3.0"
         static let previousRevision = "6bf634e24def148cef1141a3a07447acfd81c480"
         static let source = "https://github.com/yyyyymmmmm/oneday-app.git#plugin/oneday"
+        private static let baselines: [String: [String: String]] = [
+            "4.3.0": [previousRevision: "2d89ad492372fe86ebc57a889ce99d510cf0dde7494ddf853390ff381fdeecce"],
+            "4.3.1": ["26a8dc67db13b63495eb4eef4cb62608ce15fefc": "6f0df41b1cc5203427bb14de61f6f039d3403b1b43c2d471aab3caa99279ac76", "7ccd7dadf707a0ac09eba4e547fcf76a55eb7114": "380ee6c0eefce9ec772c1f71ea792eefe71e1903997dfea1824337e45df0e006"]
+        ]
         let home: String
         let revision: String
         let version: String
+        let installedVersion: String
+        let installedRevision: String
 
         private struct Metadata: Decodable {
             struct Entry: Decodable {
@@ -80,11 +86,10 @@ enum HodieReleaseInstall {
             "tests/test_installer.py", "tests/test_release.py", "tests/test_ssh_storage.py"
         ]
 
-        static func unchanged(_ hashes: [String: String]) -> Bool {
+        static func unchanged(_ hashes: [String: String], version: String = previousVersion, revision: String = previousRevision) -> Bool {
             guard Set(hashes.keys) == Set(previousFiles) else { return false }
             let manifest = previousFiles.sorted().compactMap { hashes[$0] }.joined()
-            return HodieKitManifest.digest(Data(manifest.utf8)) ==
-                "2d89ad492372fe86ebc57a889ce99d510cf0dde7494ddf853390ff381fdeecce"
+            return HodieKitManifest.digest(Data(manifest.utf8)) == baselines[version]?[revision]
         }
 
         func verifyFiles(client: HermesClient, config: ServerConfig) async throws {
@@ -125,15 +130,18 @@ enum HodieReleaseInstall {
                 for try await (key, hash) in group { values[key] = hash }
                 return values
             }
-            guard Self.unchanged(hashes) else { throw Problem.modifiedFiles }
+            guard Self.unchanged(hashes, version: installedVersion, revision: installedRevision) else { throw Problem.modifiedFiles }
         }
 
         init?(home: String, installed: String, metadata: Data, kit: QuickDeployKitPackage, official: Bool) {
-            guard official, installed == Self.previousVersion, let version = kit.pluginVersion,
+            guard official, let candidates = Self.baselines[installed], let version = kit.pluginVersion,
                   version == OneDayPluginSpec.targetVersion, version != installed, kit.versionLabel == "v" + version,
-                  let revision = kit.pluginRevision, revision != Self.previousRevision,
-                  Self.matches(metadata, revision: Self.previousRevision) else { return nil }
+                  let revision = kit.pluginRevision,
+                  let prior = candidates.keys.first(where: { Self.matches(metadata, revision: $0) }),
+                  revision != prior else { return nil }
             self.home = home
+            self.installedVersion = installed
+            self.installedRevision = prior
             self.revision = revision
             self.version = version
         }

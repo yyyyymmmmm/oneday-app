@@ -1,6 +1,6 @@
 # OneDay push relay
 
-Use this service with a [push-enabled build](../backend/PUSH.md) and an external APNs sender. Personal Team builds rely on foreground chat recovery.
+Use this service with a [push-enabled build](../backend/PUSH.md) and the included APNs sender. Personal Team builds rely on foreground chat recovery.
 
 ## Configuration
 
@@ -12,6 +12,8 @@ Run `python3 -B relay/relay.py` from the repository root. The [relay](relay.py) 
 | `ONEDAY_RELAY_PORT` | Local port, default `8791`. |
 | `ONEDAY_RELAY_DB` | SQLite path, default `relay.db` in the working directory. Use a private persistent location outside the checkout. |
 | `ONEDAY_APNS_SENDER_CMD` | Sender command with `{token}`, `{environment}` and `{bundle_id}` placeholders. The relay splits it on whitespace and passes the APNs JSON payload on stdin. The subprocess timeout is 20 seconds. |
+
+The included `relay/apns_sender.py` sends alert payloads to Apple over HTTP/2. Install its dependencies in the relay environment with `python3 -m pip install -r relay/requirements.txt`. Set `ONEDAY_APNS_TEAM_ID`, `ONEDAY_APNS_KEY_ID`, and `ONEDAY_APNS_KEY_PATH` to the Apple team ID, APNs key ID and the private `.p8` file. Keep the key outside the repository, readable only by the relay account. Set `ONEDAY_APNS_SENDER_CMD` to the absolute paths of that environment's Python and `relay/apns_sender.py`, followed by `--token {token} --environment {environment} --bundle-id {bundle_id}`. Command arguments are split on whitespace, so use paths without spaces. The sender checks for an HTTP/2 200 response from Apple. Apple accepting a request is not proof the phone displayed it.
 
 Set `ONEDAY_PUSH_RELAY_URL` on the plugin side. The plugin posts `installation` and an encrypted `envelope` to `/v1/register` and `/v1/push`. The relay decrypts both with the installation identifier as associated data. SQLite stores the decrypted device token, environment and bundle ID. Limit access to the database, backups and sender process arguments. Revoking a device on the plugin leaves the relay record in place.
 

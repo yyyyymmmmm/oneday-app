@@ -815,7 +815,7 @@ final class QuickDeployStore {
                   let resolvedWorkspace = location.capability.workspaceRoot else { return }
             let plugin = await readPluginStatus(appState)
             if case .installed(let version, _) = plugin, pluginEndpointsReady,
-               version == HodieReleaseInstall.Upgrade.previousVersion, sourceVerified, let kit = package,
+               sourceVerified, let kit = package,
                case .fullDirectWrite = location.capability,
                let metadata = try? await releaseMetadata(home: location.home, appState: appState) {
                 availableUpgrade = HodieReleaseInstall.Upgrade(home: location.home, installed: version,
@@ -1151,12 +1151,12 @@ final class QuickDeployStore {
         typealias Problem = HodieReleaseInstall.Problem
         guard let location = deploymentLocation, upgrade.home == location.home, sourceVerified,
               !isCustomPackage, upgrade == selectedUpgrade, pluginEndpointsReady,
-              case .installed(HodieReleaseInstall.Upgrade.previousVersion, _) = pluginStatus,
+              case .installed(upgrade.installedVersion, _) = pluginStatus,
               let kit = package, kit.pluginRevision == upgrade.revision else { throw Problem.unknownSource }
         currentProgressLabel = "正在核对插件来源与安装检查结果…"
         stepStates[.plugin] = .running(detail: currentProgressLabel)
         let before = try await releaseMetadata(home: location.home, appState: appState)
-        guard HodieReleaseInstall.Upgrade.matches(before, revision: HodieReleaseInstall.Upgrade.previousRevision)
+        guard HodieReleaseInstall.Upgrade.matches(before, revision: upgrade.installedRevision)
         else { throw Problem.unknownSource }
 
         // Hermes checks the incoming tree before reporting a name collision. A force
@@ -1177,10 +1177,10 @@ final class QuickDeployStore {
             try await upgrade.verifyFiles(client: native, config: config)
         }
         guard try await verifiedLocation(for: appState) == location,
-              case .installed(HodieReleaseInstall.Upgrade.previousVersion, _) = await readPluginStatus(appState),
+              case .installed(upgrade.installedVersion, _) = await readPluginStatus(appState),
               pluginEndpointsReady, upgrade == selectedUpgrade else { throw Problem.unknownSource }
         let metadata = try await releaseMetadata(home: location.home, appState: appState)
-        guard HodieReleaseInstall.Upgrade.matches(metadata, revision: HodieReleaseInstall.Upgrade.previousRevision)
+        guard HodieReleaseInstall.Upgrade.matches(metadata, revision: upgrade.installedRevision)
         else { throw Problem.unknownSource }
         currentProgressLabel = "正在更新有天插件并重新加载…"
         stepStates[.plugin] = .running(detail: currentProgressLabel)
@@ -1267,7 +1267,7 @@ final class QuickDeployStore {
                 }
             }
             if case .installed(let version, _) = pluginStatus {
-                if upgrade != nil && version == HodieReleaseInstall.Upgrade.previousVersion {
+                if let upgrade, version == upgrade.installedVersion {
                     throw HodieReleaseInstall.Problem.unconfirmed
                 }
                 throw HodieReleaseInstall.Problem.needsRestart
@@ -2334,7 +2334,7 @@ struct QuickDeployView: View {
         if let summary = store.updateSummary, !summary.isEmpty { lines.append(L10n.format("只更新%@。", summary)) }
         if !store.includeCron { lines.append(L10n.string("不会新增定时任务。")) }
         if let upgrade = pendingUpgrade {
-            lines.append(L10n.format("将从 v%@ 更新至 v%@，替换插件代码。Hermes 可能重新加载，聊天可能短暂中断。", HodieReleaseInstall.Upgrade.previousVersion, upgrade.version))
+            lines.append(L10n.format("将从 v%@ 更新至 v%@，替换插件代码。Hermes 可能重新加载，聊天可能短暂中断。", upgrade.installedVersion, upgrade.version))
             lines.append(L10n.string("插件目录内的自定义文件有被覆盖的风险。检测到文件修改或扫描警告时将停止更新。"))
         }
         if store.includeTemplates { lines.append(L10n.string("保留你改过的模板和设置，替换前会单独询问。")) }
@@ -2454,7 +2454,7 @@ struct QuickDeployView: View {
                     .accessibilityValue(pluginSummary)
                     .accessibilityIdentifier("hodie.deployment.plugin.status")
                 if let upgrade = store.availableUpgrade {
-                    Text(L10n.format("可从 v%@ 更新至 v%@", HodieReleaseInstall.Upgrade.previousVersion, upgrade.version))
+                    Text(L10n.format("可从 v%@ 更新至 v%@", upgrade.installedVersion, upgrade.version))
                         .font(.footnote).foregroundStyle(DesignTokens.secondaryText)
                         .accessibilityIdentifier("hodie.deployment.plugin.upgrade")
                 } else if case .installed(let version, _) = store.pluginStatus, store.pluginEndpointsReady {

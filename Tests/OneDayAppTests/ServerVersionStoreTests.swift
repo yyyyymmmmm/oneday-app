@@ -88,7 +88,11 @@ final class ServerVersionStoreTests: XCTestCase {
         XCTAssertTrue(ServerUpdateInbox.load("account-b", defaults: defaults).items.isEmpty)
         var installed = ServerUpdateInbox.load("account-a", defaults: defaults)
         installed.checkedPlugin(.ready(version: target), target: target, now: now)
-        XCTAssertTrue(installed.items.isEmpty)
+        let completed = try XCTUnwrap(installed.items.first)
+        XCTAssertEqual(completed.kind, "hodie_updated")
+        XCTAssertEqual(installed.route(completed.id), .quickDeploy)
+        installed.checkedPlugin(.ready(version: target), target: target, now: now.addingTimeInterval(1800))
+        XCTAssertEqual(installed.items.count, 1)
         inbox.remove([item.id])
         inbox.save("account-a", defaults: defaults)
         var restored = ServerUpdateInbox.load("account-a", defaults: defaults)
@@ -363,5 +367,29 @@ final class ServerVersionStoreTests: XCTestCase {
             index = next
         }
         return result
+    }
+}
+
+final class HermesInboxNotificationTests: XCTestCase {
+    func testCompletedResultsHaveStableIdentityAndSessionDestination() {
+        let completed: [String: Any] = ["session_id": "cron-123", "job_name": "日报",
+            "preview": "已完成", "delivered_at": 1_700_000_000.0,
+            "unread": true, "running": false]
+        var running = completed
+        running["session_id"] = "cron-456"
+        running["running"] = true
+        let result = HermesInboxNotification.decode(["items": [completed, completed, running]])
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.first?.id, "hermes.inbox:cron-123")
+        XCTAssertEqual(result.first?.refId, "cron-123")
+        XCTAssertEqual(result.first?.actionKind, "open_session")
+        XCTAssertEqual(result.first?.read, false)
+        XCTAssertEqual(HermesInboxNotification.sessionID(result[0].id), "cron-123")
+        XCTAssertNil(HermesInboxNotification.sessionID("another-source"))
+    }
+
+    func testIncompleteAndMalformedResultsAreIgnored() {
+        XCTAssertTrue(HermesInboxNotification.decode(["items": [["session_id": "x"]]]).isEmpty)
+        XCTAssertTrue(HermesInboxNotification.decode([:]).isEmpty)
     }
 }

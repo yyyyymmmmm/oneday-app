@@ -13,7 +13,7 @@
 
 - 签名需要支持 Push Notifications。在[工程设置](../Project.swift)中通过 `ONEDAY_APNS_ENTITLEMENTS` 指定授权文件，使 `ONEDAY_APNS_ENVIRONMENT` 与签名中的 `aps-environment` 一致。[客户端](../Sources/OneDayApp/PushRegistrationStore.swift)优先读取描述文件，缺少描述文件时读取 `OneDayAPNSEnvironment`。
 - 为使用[插件](../plugin/oneday/core.py)的服务设置可访问的 `ONEDAY_PUSH_RELAY_URL`。插件和[中继](../relay/README.md)共用 `ONEDAY_PUSH_SEAL_KEY`，值为 32 字节密钥的 Base64 编码。设备登记和消息载荷使用 AES-256-GCM 封装，附加认证数据为安装标识。
-- [Compose 示例](compose.yaml)未注入上述中继配置。中继默认仅监听自身的回环地址。容器部署时，确认容器内的服务能访问设定的地址。发送程序和 APNs 凭据由中继部署方配置。
+- [Compose 示例](compose.yaml)未注入上述中继配置。中继默认仅监听自身的回环地址。容器部署时，确认容器内的服务能访问设定的地址。仓库已提供 [APNs 发送程序](../relay/apns_sender.py)，需要配置苹果 Team ID、Key ID、私钥和 Python 依赖，具体步骤见[中继说明](../relay/README.md)。
 
 ## 分段验收
 

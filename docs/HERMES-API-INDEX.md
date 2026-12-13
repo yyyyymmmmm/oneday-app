@@ -39,6 +39,13 @@
 | --- | --- |
 | `display.observe` | `requestDisplayTicket` |
 
+### [OverviewBridgeStore.swift](../Sources/OneDayApp/OverviewBridgeStore.swift)
+
+| RPC 方法 | Swift 方法 |
+| --- | --- |
+| `inbox.list` | `loadNotifications` |
+| `inbox.read` | `syncHermesInboxReads` |
+
 ## WebSocket
 
 ### [GatewaySyncClient.swift](../Sources/OneDayApp/GatewaySyncClient.swift)
