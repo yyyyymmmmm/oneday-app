@@ -3,12 +3,12 @@
   "product": "Hodie",
   "version": "4.3.2",
   "file": "hodie-kit-cn-v4.3.2.zip",
-  "size": 357199,
-  "sha256": "59e74422ae8206ed304652e42b3d044a419de8a0e1345f3219a6d05a837a1bed",
+  "size": 377581,
+  "sha256": "0152cdc26945319460e2625f554771e8c99fa039a7af752db944a741599dd005",
   "plugin": {
     "id": "oneday",
     "version": "4.3.2",
-    "revision": "9520a051f14e6af4136c0e5a96bcdbd6e700afb3"
+    "revision": "3b885081c588f01433d1688bfe3c79f3f0dd6a75"
   },
   "skills": 28,
   "coreSkills": 3,
