@@ -698,6 +698,9 @@ struct RootView: View {
                 // 历史为准走既有对账
                 appState.startGatewaySyncIfNeeded()
                 appState.gatewaySync.enterForeground()
+                // drain 挂连接层/App 生命周期（七件之4）：
+                // 回前台即排空发件箱，不等聊天页 scenePhase
+                appState.chatEngine.drainFromConnectionLayer()
                 guard foregroundRefresh.takeReturn() else { return }
                 Task {
                     await appState.runLifecycleOrchestrationPass(

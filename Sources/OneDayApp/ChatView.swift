@@ -1367,12 +1367,11 @@ struct ChatView: View {
             }
         }
         .padding(.top, nativeFedTopInset + 6)
-        // 横幅一出现立刻静默自愈一次（会话 refresh → 密码重登），成功则自动消条并重发
+        // 横幅一出现立刻静默自愈一次（会话 refresh → 密码重登）；
+        // 成功后的 drain 归连接层（AppState 自愈成功点），页面不触发
         .task(id: appState.gatewayAuthIssue) {
             guard appState.gatewayAuthIssue != nil else { return }
-            if await appState.refreshGatewayAPIKeySilentlyIfPossible() != nil {
-                drainOutboxIfNeeded()
-            }
+            _ = await appState.refreshGatewayAPIKeySilentlyIfPossible()
         }
         .task(id: errorMessage) {
             guard let currentError = errorMessage else { return }
@@ -2068,9 +2067,9 @@ struct ChatView: View {
                     Task { await engine.resumeRunIfNeeded() }
                 }
                 syncTailIfIdle()
-                if currentThread?.entries.contains(where: { isOutboxEntry($0) }) == true {
-                    Task { drainOutboxIfNeeded() }
-                }
+                // 回前台 drain 归连接层/App 生命周期
+                // （OneDayApp sceneActive＋gateway onReady），
+                // 页面 scenePhase 不再触发排空（七件之4）
                 if appState.isDemo {
                     Task { await appState.sharedHubStore().refreshApprovalForChat() }
                 }
@@ -2087,21 +2086,19 @@ struct ChatView: View {
         .onChange(of: appState.networkPathEpoch) {
             Task { await engine.resumeRunIfNeeded() }
             syncTailIfIdle(force: true)
-            // 台账 154（DESIGN §336）：网络恢复同拍
-            // 排发件箱——离线失败条目的主复活点
-            Task { drainOutboxIfNeeded() }
+            // drain 解绑挂连接层（七件之4）：网络恢复
+            // →连接层重拨→onReady 排空，页面不再触发
+            // drain；此处只留呈现续驱与尾同步
         }
-        // 凭据恢复事件总线：重登 / 设置页更新密钥 / 401 自动换票成功后，
-        // 立即解锁本线程排空配额并自动踢动提交泵，把之前卡在灰色时钟的消息自动发出去
+        // 凭据恢复/publish 恢复的 drain 同归连接层
+        // （AppState.noteCredentialsRecovered 与
+        // gatewaySync.onReady），页面 onChange 旧路整删；
+        // 只清进线程一次性 drain 配额，下次进线程可再排
         .onChange(of: appState.credentialsRecoveredEpoch) {
             launchDrainedThreadIDs.removeAll()
-            drainOutboxIfNeeded()
         }
-        // publish 恢复信号（onReady 接线）：连接一
-        // 恢复即踢泵续发停泊条目，不等固定钟
         .onChange(of: appState.gatewayReadyEpoch) {
             launchDrainedThreadIDs.removeAll()
-            drainOutboxIfNeeded()
         }
         // 快照回读义务（内核4期）：补帧截断的会话标
         // 未同步并排历史回补，拉齐才清
@@ -2252,7 +2249,7 @@ struct ChatView: View {
             // 会话恢复和 WS 就绪事件都会重新唤醒发件箱。
             if let thread = currentThread, appState.hasDashboardAuth,
                launchDrainedThreadIDs.insert(thread.id).inserted {
-                drainOutboxIfNeeded()
+                engine.drainFromConnectionLayer()
             }
             // Live tool approvals arrive through this session's request stream.
             if appState.isDemo { await appState.sharedHubStore().refreshApprovalForChat() }

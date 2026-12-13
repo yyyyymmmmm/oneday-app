@@ -368,6 +368,21 @@ final class ChatEngine {
         }
     }
 
+    /// drain 解绑挂连接层（七件之4）：排空/续驱由
+    /// 连接层生命周期触发（gateway onReady/凭据恢复，
+    /// AppState 接线），不挂 ChatView 页面 onChange——
+    /// 用户不在聊天页时重连同样排空当前线程发件箱、
+    /// 续消费环。页面只保留进/切线程的一次性 drain
+    func drainFromConnectionLayer() {
+        guard let appState, !appState.isDemo,
+              appState.config != nil, appState.hasDashboardAuth,
+              let thread = host?.currentThread() else { return }
+        host?.drainHousekeeping()
+        kickPump(thread: thread)
+        kickConsumer()
+        recheckRecordedTurns()
+    }
+
     /// 提交泵踢动口：同线程单泵防重入（泵内串行
     /// POST，跨线程各跑各的泵）
     func kickPump(thread: ChatThread) {
@@ -456,9 +471,17 @@ final class ChatEngine {
                 if preparingContext.contains(entry.id) { break }
                 byID[entry.id] = entry
                 // 存量人工接管标记解除（旧版孤儿钉死）：
-                // 待发且无账本＝可同键自动续投
+                // 待发且无账本＝可同键自动续投。补1：补
+                // 充未确认（steerUnknown）/旧投递未核验的
+                // 标记不许在此清掉——清了等于把不确定投
+                // 递放回自动链，且钉死补充被车道跳过、
+                // 新消息先走（QueueMarkerPolicy）
                 if entry.sendState == .pending,
-                   !ledgerIDs.contains(entry.id.uuidString) {
+                   !ledgerIDs.contains(entry.id.uuidString),
+                   QueueMarkerPolicy.mayClearManualOnly(
+                       steerUnknown: BusyModeStore.isSteerUnknown(entry.id),
+                       unverifiedPreviousDelivery: BusyModeStore
+                           .hasUnverifiedPreviousDelivery(entry.id)) {
                     appState.turnState.clearManualOnly(
                         entryID: entry.id)
                 }
@@ -850,6 +873,18 @@ final class ChatEngine {
             if ownsScreen { host?.finishPresentation(false, true) }
             return
         }
+        // 补2：无 admission ID 的记录（回执丢失/提交
+        // 未知）跳过停止收口分支——不发 interrupt、
+        // 不误判终局、不摘账；stopRequested 已落账，
+        // 重连后按原 submission_id 核对，确认仍在跑
+        // 才发停止（补3，AppState 重连复核）。呈现
+        // 只报「停止未确认」，不报仍生成不当已结束
+        guard stopEntry.runID != nil else {
+            if host?.currentThread()?.id == threadID {
+                host?.showNotice(L10n.string("停止未确认"))
+            }
+            return
+        }
         interruptInFlight.insert(threadID)
         Task { @MainActor [weak self] in
             guard let self, owner == appState.accountGeneration else { return }
@@ -863,10 +898,34 @@ final class ChatEngine {
                   target.userEntryID == stopEntry.userEntryID, target.sessionID == stopEntry.sessionID,
                   target.idempotencyKey == stopEntry.idempotencyKey, target.runID == stopEntry.runID
             else { return }
-            let ok = await appState.gatewaySync.interrupt(
-                storedSessionID: stopEntry.sessionID,
-                generation: stopEntry.executionGeneration,
-                admissionID: stopEntry.runID, holdQueue: true)
+            // 补3：发停止前先拿快照核对——只对确认仍
+            // 在 pending 的轮发 interrupt；快照空闲无
+            // 此轮＝已终局候选不发；拿不到快照＝未确
+            // 认不发，等重连按原提交 ID 复核
+            let preSnapshot = await appState.gatewaySync
+                .refreshSnapshot(storedSessionID: stopEntry.sessionID)
+            guard owner == appState.accountGeneration else { return }
+            let preVerdict = StopRecoveryPolicy.verdict(
+                admissionID: stopEntry.runID,
+                submissionID: stopEntry.idempotencyKey,
+                snapshot: preSnapshot.map {
+                    (pending: $0.pending, running: $0.running)
+                })
+            var ok = false
+            var stopSent = false
+            var confirmedAbsent = false
+            switch preVerdict {
+            case .sendStop:
+                stopSent = true
+                ok = await appState.gatewaySync.interrupt(
+                    storedSessionID: stopEntry.sessionID,
+                    generation: stopEntry.executionGeneration,
+                    admissionID: stopEntry.runID, holdQueue: true)
+            case .alreadyAbsentIdle:
+                confirmedAbsent = true
+            case .skipNoAdmission, .unconfirmedWaitReconnect:
+                break
+            }
             // 回执≠终局（HQ 表二第 6 步）：只记送达/
             // 待补发，不清 interrupted、不落定呈现
             guard owner == appState.accountGeneration else { return }
@@ -884,8 +943,12 @@ final class ChatEngine {
             }
             guard owner == appState.accountGeneration else { return }
             stopOrders[threadID]?.interruptReceipt(ok: ok)
-            var confirmed = false
-            for _ in 0..<30 {
+            var confirmed = confirmedAbsent
+            // 补3 呈现证据：只有快照实证本轮仍在
+            // pending 才许报「任务仍在运行」；拿不到
+            // 快照全程只报「停止未确认」
+            var lastVerdict = preVerdict
+            for _ in 0..<30 where !confirmed {
                 guard owner == appState.accountGeneration else { return }
                 if appState.runLedger.entry(
                     forThreadID: threadID)?.userEntryID != stopEntry.userEntryID {
@@ -893,15 +956,29 @@ final class ChatEngine {
                 }
                 if let snap = await appState.gatewaySync
                     .refreshSnapshot(
-                        storedSessionID: stopEntry.sessionID),
-                   !snap.running,
-                   // 排队未开轮时 running=false 也成立：
-                   // 本轮 admission 仍在 pending 即未终局，
-                   // 不许误判已确认摘账（终局只认帧/账清）
-                   snap.pendingAdmission(
-                       admissionID: stopEntry.runID,
-                       submissionID: stopEntry.idempotencyKey) == nil {
-                    confirmed = true; break
+                        storedSessionID: stopEntry.sessionID) {
+                    lastVerdict = StopRecoveryPolicy.verdict(
+                        admissionID: stopEntry.runID,
+                        submissionID: stopEntry.idempotencyKey,
+                        snapshot: (pending: snap.pending,
+                                   running: snap.running))
+                    // 排队未开轮时 running=false 也成立：
+                    // 本轮 admission 仍在 pending 即未终局，
+                    // 不许误判已确认摘账（终局只认帧/账清）
+                    if lastVerdict == .alreadyAbsentIdle {
+                        confirmed = true; break
+                    }
+                    // 快照后到才确认在跑：补发停止一次
+                    // （补3 只对确认仍在跑的轮发停止）
+                    if lastVerdict == .sendStop, !stopSent {
+                        stopSent = true
+                        ok = await appState.gatewaySync.interrupt(
+                            storedSessionID: stopEntry.sessionID,
+                            generation: stopEntry.executionGeneration,
+                            admissionID: stopEntry.runID, holdQueue: true)
+                        guard owner == appState.accountGeneration
+                        else { return }
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -911,8 +988,12 @@ final class ChatEngine {
                 ChatDiagTrace.record(
                     "canonical_stop_unconfirmed: \(stopEntry.sessionID)")
                 if host?.currentThread()?.id == threadID {
-                    host?.showNotice(L10n.string(
-                        ok ? "停止未确认，任务可能仍在生成" : "未能停止，任务仍在生成"))
+                    // 「停止未确认」与「任务仍运行」分开
+                    // 呈现（补3）：后者只认快照实证
+                    let copy = StopRecoveryPolicy.presentation(
+                        verdict: lastVerdict) == .stillRunning
+                        ? "任务仍在运行" : "停止未确认"
+                    host?.showNotice(L10n.string(copy))
                 }
                 kickConsumer()
                 return

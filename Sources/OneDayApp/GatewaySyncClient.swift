@@ -1616,8 +1616,16 @@ final class GatewaySyncClient {
 
     func receiptOutcome(storedSessionID: String, admissionID: String, timeout: Double)
         async -> SubmitOutcome {
-        guard let session = await attach(storedSessionID: storedSessionID)
-        else { return .unknown }
+        // receipt 第二证据（七件之4）：attach 明确拒绝
+        // （会话已不存在）原样透传拒绝，不许塌成 unknown
+        // 把「服务端无此轮」的证据吞掉——对账摘残账靠它
+        // 与快照 absentIdle 双证定案；传输未知才 unknown
+        let session: AttachedSession
+        switch await attachOutcome(storedSessionID: storedSessionID) {
+        case .attached(let attached): session = attached
+        case .refused(let refusal): return .refused(refusal)
+        case .unknown: return .unknown
+        }
         var params = CanonicalWire.params(
             .receipt, sessionID: session.runtimeID,
             admissionID: admissionID)
