@@ -355,65 +355,107 @@ public enum HistoryMergePlanner {
 /// 落标、interrupt 回执不落定、终局帧确认、迟到帧
 /// 只许延长。App 层呈现/网络只读本判定执行。
 public struct StopOrderMachine: Equatable, Sendable {
-    /// 停止纪元：每次点击停止 +1，此前起飞的发送/
-    /// steer 凭 epoch 对照自动作废
     public private(set) var stopEpoch = 0
-    /// 本地停止标（点击同步段落下，先于网络）
     public private(set) var interrupted = false
-    /// 终局待确认（interrupt 回执到也不清，终局帧才清）
     public private(set) var terminalPending = false
-    /// interrupt 未送达待补发（失败分叉，屏幕保持已停）
     public private(set) var stopPending = false
+    /// HQ: reinterrupt 只许一次
+    public private(set) var stopRetried = false
+    /// HQ parkQueue：停止同步段本地 park，下一发送 unpark
+    public private(set) var queueParked = false
+    /// HQ submitHeld/sentPastStop：停后下一发送 6s 有界 hold
+    public private(set) var submitHeld = false
+    public private(set) var sentPastStop = false
+    /// 被停轮锚点行（scoped extend 范围下界）
+    public private(set) var stoppedAnchorRowID: Int?
 
     public init() {}
 
-    /// 点击停止（同步段）：epoch 作废在飞＋本地落标。
-    /// 返回新 epoch 供在飞发送对照
     @discardableResult
-    public mutating func beginStop() -> Int {
+    public mutating func beginStop(anchorRowID: Int? = nil) -> Int {
         stopEpoch += 1
         interrupted = true
         terminalPending = true
         stopPending = false
+        stopRetried = false
+        queueParked = true
+        if let anchorRowID { stoppedAnchorRowID = anchorRowID }
         return stopEpoch
     }
 
-    /// 在飞发送是否已被停止作废（epoch 对照）
-    public func isVoided(sendEpoch: Int) -> Bool {
-        sendEpoch < stopEpoch
-    }
+    public func isVoided(sendEpoch: Int) -> Bool { sendEpoch < stopEpoch }
 
-    /// interrupt 回执：只记送达，不落定、不清标
-    /// （HQ 表二第 6 步：回执≠终局）
     public mutating func interruptReceipt(ok: Bool) {
         if !ok { stopPending = true }
-        // ok 时什么都不清：interrupted/terminalPending
-        // 恒留到终局帧
     }
 
-    /// 终局帧确认（complete/info running=false/error
-    /// 终局/快照 not-running 任一）：清待确认，唤醒
-    /// 停后等待的发送；interrupted 标留到下一轮发送
-    /// 放行（迟到帧长期被闸的机制，HQ 表二第 10 步）
+    /// HQ sendInterrupt 错误码分类（LiveChatSession:2255-2290）
+    public enum InterruptFailure: Equatable, Sendable {
+        case profileGone        // 4064 → settle + roster stale
+        case pendingRetry       // 5032/timeout/断连 → stopPending，ready 时 reinterrupt
+        case runtimeGone        // 4001/4007 → resume 一次再 interrupt
+        case failedNotice       // 其他 RPC → notice，保留 interrupted
+    }
+    public static func classifyInterrupt(code: String?, transportUnknown: Bool) -> InterruptFailure {
+        switch code {
+        case "4064": return .profileGone
+        case "5032": return .pendingRetry
+        case "4001", "4007": return .runtimeGone
+        default: return transportUnknown ? .pendingRetry : .failedNotice
+        }
+    }
+    public mutating func applyInterruptFailure(_ failure: InterruptFailure) {
+        if failure == .pendingRetry { stopPending = true }
+    }
+
+    /// HQ reinterrupt 资格：stopPending 且未重试过；调用即消费一次额度
+    public mutating func claimReinterrupt() -> Bool {
+        guard stopPending, !stopRetried else { return false }
+        stopRetried = true
+        return true
+    }
+    /// HQ reinterrupt 再失败：整篇恢复呈现，不藏回复
+    public mutating func restoreWholeReplyAfterFailedStop() {
+        interrupted = false
+        stopPending = false
+        terminalPending = false
+    }
+
     public mutating func terminalFrameReached() {
         terminalPending = false
         stopPending = false
     }
 
-    /// 下一轮发送放行（终局已到或新发送非 hold）：
-    /// 清 interrupted 标，帧归新轮
+    /// HQ 下一发送 hold：terminalPending 期间 submitHeld，
+    /// waitForStopTerminal(6s) 超时 sentPastStop 放行
+    public mutating func beginSubmitHold() -> Bool {
+        guard terminalPending else { return false }
+        submitHeld = true
+        return true
+    }
+    @discardableResult
+    public mutating func releaseSubmitHold(timedOut: Bool) -> Bool {
+        guard submitHeld else { return false }
+        submitHeld = false
+        if timedOut && terminalPending { sentPastStop = true }
+        interrupted = false
+        stopPending = false
+        stopRetried = false
+        queueParked = false
+        return true
+    }
+    public mutating func unparkQueue() { queueParked = false }
+
     public mutating func releaseForNextSend() {
         interrupted = false
         terminalPending = false
         stopPending = false
+        stopRetried = false
+        queueParked = false
+        submitHeld = false
+        sentPastStop = false
     }
 
-    /// 迟到帧处置（interrupted 期间）：
-    /// - delta/reasoning/tool/start：丢弃，屏幕冻结
-    /// - complete interrupted：只许延长——partial 须
-    ///   以已显文本为前缀且更长才写入被停气泡
-    /// - complete 非 interrupted 且 stopPending：
-    ///   停止从未送达，整篇保留落定并清标
     public enum LateFrame: Equatable, Sendable {
         case drop
         case extendOnly
@@ -425,9 +467,13 @@ public struct StopOrderMachine: Equatable, Sendable {
         isComplete: Bool,
         completeInterrupted: Bool,
         shownText: String,
-        incomingText: String
+        incomingText: String,
+        incomingUserRowID: Int? = nil
     ) -> LateFrame {
         guard interrupted else { return .admit }
+        // HQ onComplete 迟到终局属更早轮（user_row_id 小于锚点）整帧忽略
+        if isComplete, let anchor = stoppedAnchorRowID,
+           let row = incomingUserRowID, row < anchor { return .drop }
         guard isComplete else { return .drop }
         if completeInterrupted {
             return incomingText.count > shownText.count

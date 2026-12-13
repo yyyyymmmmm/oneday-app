@@ -274,6 +274,33 @@ final class HQSendStopOrderTests: XCTestCase {
             .settleWholeReply)
     }
 
+
+    func testStopFailureClassifyReinterruptOnceRestore() {
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: "4064", transportUnknown: false), .profileGone)
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: "5032", transportUnknown: false), .pendingRetry)
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: "4001", transportUnknown: false), .runtimeGone)
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: "4007", transportUnknown: false), .runtimeGone)
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: nil, transportUnknown: true), .pendingRetry)
+        XCTAssertEqual(StopOrderMachine.classifyInterrupt(code: "4999", transportUnknown: false), .failedNotice)
+        var m = StopOrderMachine(); m.beginStop(anchorRowID: 10)
+        XCTAssertTrue(m.queueParked)
+        m.applyInterruptFailure(.pendingRetry)
+        XCTAssertTrue(m.stopPending)
+        XCTAssertTrue(m.claimReinterrupt())
+        XCTAssertFalse(m.claimReinterrupt())
+        m.restoreWholeReplyAfterFailedStop()
+        XCTAssertFalse(m.interrupted); XCTAssertFalse(m.terminalPending)
+    }
+
+    func testStopSubmitHoldTimeoutSentPastStopAndAnchorDrop() {
+        var m = StopOrderMachine(); m.beginStop(anchorRowID: 10)
+        XCTAssertEqual(m.lateFrame(isComplete: true, completeInterrupted: true,
+            shownText: "a", incomingText: "ab", incomingUserRowID: 9), .drop)
+        XCTAssertTrue(m.beginSubmitHold())
+        XCTAssertTrue(m.releaseSubmitHold(timedOut: true))
+        XCTAssertTrue(m.sentPastStop); XCTAssertFalse(m.interrupted); XCTAssertFalse(m.queueParked)
+    }
+
     func testPresentationFlipGate() {
         XCTAssertTrue(PresentationFlipGate.shouldPublish(
             newValue: "排队中", lastPublished: nil,

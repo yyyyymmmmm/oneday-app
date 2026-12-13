@@ -519,6 +519,15 @@ extension ChatView {
     ) async -> DeliverOutcome {
         let id = userEntry.id
         let owner = appState.accountGeneration
+        // HQ submitHeld：停后下一发送等终局至多 6s，超时 sentPastStop 放行
+        if engine.stopOrders[thread.id]?.terminalPending == true,
+           appState.runLedger.entry(forUserEntryID: id)?.stopRequested != true {
+            engine.stopOrders[thread.id]?.beginSubmitHold()
+            engine.stopOrders[thread.id]?.unparkQueue()
+            let reached = await engine.waitForStopTerminal(threadID: thread.id)
+            engine.stopOrders[thread.id]?.releaseSubmitHold(timedOut: !reached)
+            guard owner == appState.accountGeneration else { return .stopped }
+        }
         guard deliveringEntryIDs.insert(id).inserted else { return .stopped }
         defer { if owner == appState.accountGeneration { deliveringEntryIDs.remove(id) } }
         func stillSubmitting() -> Bool {
@@ -2097,8 +2106,17 @@ extension ChatView {
             // An idle notification can race a later admission or belong to another
             // client. Wake the receipt loop; never declare success from it.
             if event.type == "session.info" {
-                if event.running == false { watch.requestCheck() }
+                if event.running == false {
+                    // HQ 帧驱动终局：info running:false 即结算，不轮询快照
+                    engine.stopTerminalReached(threadID: thread.id)
+                    watch.requestCheck()
+                } else if event.running == true {
+                    engine.reinterruptPendingStops()
+                }
                 continue
+            }
+            if event.type == "message.start" {
+                engine.reinterruptPendingStops()
             }
             // Only this admission's traffic delays silent receipt checks.
             watch.noteActivity()
@@ -2134,27 +2152,29 @@ extension ChatView {
             // 前缀延长；非 interrupted 且停止未送达才
             // 整篇落定。终局帧（complete/info/error）
             // 恒放行确认终局
-            if engine.stopOrders[thread.id, default: StopOrderMachine()].interrupted,
-               appState.runLedger.entry(
-                   forUserEntryID: UUID(
-                       uuidString: entry.userEntryID) ?? UUID()
-               )?.stopRequested == true {
+            if engine.stopOrders[thread.id, default: StopOrderMachine()].interrupted {
                 let verdict = engine.stopOrders[thread.id, default: StopOrderMachine()].lateFrame(
                     isComplete: event.type == "message.complete",
                     completeInterrupted:
                         event.completeStatus == "interrupted"
                         || event.completeStatus == "cancelled",
                     shownText: liveTurnStore.mergedFullText,
-                    incomingText: event.completeText ?? "")
+                    incomingText: event.completeText ?? "",
+                    incomingUserRowID: event.userRowID.flatMap { Int($0) })
                 switch verdict {
                 case .drop:
                     if event.isTerminal {
-                        engine.stopOrders[thread.id]?.terminalFrameReached()
+                        engine.stopTerminalReached(threadID: thread.id)
                     }
                     continue
-                case .extendOnly, .settleWholeReply, .admit:
+                case .extendOnly:
+                    // HQ extendInterrupted scoped：只延长已显文本，
+                    // 不全量归约、不新插气泡；终局结算后落定
+                    engine.stopTerminalReached(threadID: thread.id)
+                    continue
+                case .settleWholeReply, .admit:
                     if event.isTerminal {
-                        engine.stopOrders[thread.id]?.terminalFrameReached()
+                        engine.stopTerminalReached(threadID: thread.id)
                     }
                 }
             }

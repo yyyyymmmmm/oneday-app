@@ -212,7 +212,11 @@ final class ChatEngine {
     /// Core StopOrderMachine，引擎只执行
     var foregroundStore = ChatLiveTurnStore()
     var stopOrders: [UUID: StopOrderMachine] = [:]
-    private var interruptInFlight: Set<UUID> = []
+    /// HQ interrupt 单飞+owed：二按登记 owed，首发答复后再发一次
+    private var interruptTasks: [UUID: Task<Void, Never>] = [:]
+    private var interruptOwed: Set<UUID> = []
+    private var stopTerminalWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    private var stopContexts: [UUID: (entry: RunLedgerEntry, partial: String, partialOwnerID: UUID?, ownsScreen: Bool)] = [:]
 
     func ownsPresentation(threadID: UUID?, entryID: String? = nil) -> Bool {
         guard let threadID, threadID == activeRunThreadID,
@@ -272,7 +276,11 @@ final class ChatEngine {
         observeGeneration += 1
         foregroundStore = ChatLiveTurnStore()
         stopOrders.removeAll()
-        interruptInFlight.removeAll()
+        interruptTasks.values.forEach { $0.cancel() }
+        interruptTasks.removeAll(); interruptOwed.removeAll()
+        stopContexts.removeAll()
+        let waiters = stopTerminalWaiters.values.flatMap { $0 }
+        stopTerminalWaiters.removeAll(); waiters.forEach { $0.resume() }
     }
 
     // MARK: - 账本自订阅（380简化：不再互踢泵/消费环）
@@ -331,6 +339,7 @@ final class ChatEngine {
         guard let appState, !appState.isDemo,
               appState.config != nil, appState.hasDashboardAuth,
               let thread = host?.currentThread() else { return }
+        reinterruptPendingStops()
         host?.drainPending(thread)
         driveHead(thread: thread)
         recheckRecordedTurns()
@@ -342,19 +351,20 @@ final class ChatEngine {
         appState.runLedger.upsert(entry)
     }
 
-    // MARK: - 停止（先生核验③，380保留）
-    /// 向服务器发 session.interrupt hold_queue:true，
-    /// 回执≠结束——确认同一轮确实结束（终局帧
-    /// 消费环收口，或快照 running=false）后才清
-    /// 跟踪记录并显示「已停止生成」。旧形态先删
-    /// 账本假终局、后台还可能在跑，整删。
+    // MARK: - 停止整换（HQ LiveChatSession.stop/sendInterrupt/reinterrupt）
+    /// 同步落标→本地 park→单飞 interrupt（owed 补发）→
+    /// 回执不结算→终局帧驱动结算。快照轮询终局、
+    /// interrupt 前置快照门、Bool 回执整删。
     func requestRunStop() {
-        guard let thread = host?.currentThread(),
-              !interruptInFlight.contains(thread.id) else { return }
+        guard let thread = host?.currentThread() else { return }
         let threadID = thread.id
+        if interruptTasks[threadID] != nil {
+            // HQ 二按：epoch 再 bump 作废在飞，登记 owed 不吞
+            stopOrders[threadID, default: StopOrderMachine()].beginStop()
+            interruptOwed.insert(threadID)
+            return
+        }
         if let head = appState.runLedger.entry(forThreadID: threadID), head.admissionStatus == .queued {
-            // The active generator may belong to another client or an automation.
-            // Do not interrupt it or mark the whole queue held.
             guard !head.stopRequested, let input = thread.entries.first(where: { $0.id.uuidString == head.userEntryID })
             else { return }
             host?.withdrawQueuedInput(input)
@@ -364,10 +374,17 @@ final class ChatEngine {
         guard ownsScreen || appState.runLedger.entry(forThreadID: threadID) != nil else { return }
         let owner = appState.accountGeneration
         Haptics.impact(.light)
-        stopOrders[threadID, default: StopOrderMachine()].beginStop()
+        let anchorRow = appState.runLedger.entry(forThreadID: threadID)
+            .flatMap { UUID(uuidString: $0.userEntryID) }
+            .flatMap { uid in thread.entries.first { $0.id == uid }?.serverRowID }
+        stopOrders[threadID, default: StopOrderMachine()].beginStop(anchorRowID: anchorRow)
+        // HQ parkQueue 同步本地执行：排队条目立刻 held，不等服务端确认
+        for var queued in appState.runLedger.entries(forThreadID: threadID)
+        where queued.admissionStatus == .queued && !queued.queueHeld {
+            queued.queueHeld = true
+            appState.runLedger.upsert(queued)
+        }
         let captured = ownsScreen ? host?.capturePartial() : nil
-        let partialContent = captured?.content ?? ""
-        let partialOwnerID = captured?.ownerID
         if ownsScreen { host?.markStopRequested() }
         var stopEntry: RunLedgerEntry?
         if var entry = appState.runLedger.entry(forThreadID: threadID) {
@@ -376,160 +393,162 @@ final class ChatEngine {
             stopEntry = entry
         }
         guard let stopEntry else {
-            stopOrders[threadID]?.terminalFrameReached()
+            stopTerminalReached(threadID: threadID)
             if ownsScreen { host?.finishPresentation(false, true) }
             return
         }
-        // 补2：无 admission ID 的记录（回执丢失/提交
-        // 未知）跳过停止收口分支——不发 interrupt、
-        // 不误判终局、不摘账；stopRequested 已落账，
-        // 重连后按原 submission_id 核对，确认仍在跑
-        // 才发停止（补3，AppState 重连复核）。呈现
-        // 只报「停止未确认」，不报仍生成不当已结束
+        stopContexts[threadID] = (stopEntry, captured?.content ?? "", captured?.ownerID, ownsScreen)
+        // 无 admission ID：不发 interrupt、不误判终局；
+        // stopPending 落标，重连核对确认在跑后 reinterrupt
         guard stopEntry.runID != nil else {
+            stopOrders[threadID]?.applyInterruptFailure(.pendingRetry)
             if host?.currentThread()?.id == threadID {
                 host?.showNotice(L10n.string("停止未确认"))
             }
             return
         }
-        interruptInFlight.insert(threadID)
-        Task { @MainActor [weak self] in
+        interruptTasks[threadID] = Task { @MainActor [weak self] in
             guard let self, owner == appState.accountGeneration else { return }
-            defer {
-                if owner == appState.accountGeneration { interruptInFlight.remove(threadID) }
+            await self.sendInterrupt(threadID: threadID, entry: stopEntry, owner: owner)
+            while owner == appState.accountGeneration, interruptOwed.contains(threadID) {
+                interruptOwed.remove(threadID)
+                guard stopOrders[threadID]?.interrupted == true,
+                      stopOrders[threadID]?.submitHeld != true,
+                      let current = appState.runLedger.entry(forThreadID: threadID)
+                else { break }
+                await sendInterrupt(threadID: threadID, entry: current, owner: owner)
             }
-            appState.startGatewaySyncIfNeeded()
-            guard owner == appState.accountGeneration,
-                  let target = appState.runLedger.entry(forThreadID: threadID),
-                  target.userEntryID == stopEntry.userEntryID, target.sessionID == stopEntry.sessionID,
-                  target.idempotencyKey == stopEntry.idempotencyKey, target.runID == stopEntry.runID
-            else { return }
-            // 补3：发停止前先拿快照核对——只对确认仍
-            // 在 pending 的轮发 interrupt；快照空闲无
-            // 此轮＝已终局候选不发；拿不到快照＝未确
-            // 认不发，等重连按原提交 ID 复核
-            let preSnapshot = await appState.gatewaySync
-                .refreshSnapshot(storedSessionID: stopEntry.sessionID)
+            if owner == appState.accountGeneration { interruptTasks[threadID] = nil }
+        }
+    }
+
+    private func sendInterrupt(threadID: UUID, entry: RunLedgerEntry, owner: Int) async {
+        appState.startGatewaySyncIfNeeded()
+        let outcome = await appState.gatewaySync.interruptOutcome(
+            storedSessionID: entry.sessionID, generation: entry.executionGeneration,
+            admissionID: entry.runID, holdQueue: true)
+        guard owner == appState.accountGeneration else { return }
+        switch outcome {
+        case .accepted:
+            stopOrders[threadID]?.interruptReceipt(ok: true)
+        case .absentIdle:
+            stopTerminalReached(threadID: threadID)
+        case .refused(let code):
+            await handleInterruptFailure(
+                StopOrderMachine.classifyInterrupt(code: code, transportUnknown: false),
+                threadID: threadID, entry: entry, owner: owner)
+        case .transportUnknown:
+            await handleInterruptFailure(
+                .pendingRetry, threadID: threadID, entry: entry, owner: owner)
+        }
+    }
+
+    private func handleInterruptFailure(
+        _ failure: StopOrderMachine.InterruptFailure,
+        threadID: UUID, entry: RunLedgerEntry, owner: Int
+    ) async {
+        switch failure {
+        case .profileGone:
+            stopTerminalReached(threadID: threadID)
+        case .pendingRetry:
+            stopOrders[threadID]?.applyInterruptFailure(.pendingRetry)
+        case .runtimeGone:
+            // HQ: resume 一次，仍在跑 interrupt 新 runtime，否则 settle
+            guard let snap = await appState.gatewaySync.refreshSnapshot(
+                storedSessionID: entry.sessionID), owner == appState.accountGeneration
+            else { stopTerminalReached(threadID: threadID); return }
+            guard snap.running else { stopTerminalReached(threadID: threadID); return }
+            let second = await appState.gatewaySync.interruptOutcome(
+                storedSessionID: entry.sessionID, generation: snap.generation,
+                admissionID: entry.runID, holdQueue: true)
             guard owner == appState.accountGeneration else { return }
-            let preVerdict = StopRecoveryPolicy.verdict(
-                admissionID: stopEntry.runID,
-                submissionID: stopEntry.idempotencyKey,
-                snapshot: preSnapshot.map {
-                    (pending: $0.pending, running: $0.running)
-                })
-            var ok = false
-            var stopSent = false
-            var confirmedAbsent = false
-            switch preVerdict {
-            case .sendStop:
-                stopSent = true
-                ok = await appState.gatewaySync.interrupt(
-                    storedSessionID: stopEntry.sessionID,
-                    generation: stopEntry.executionGeneration,
-                    admissionID: stopEntry.runID, holdQueue: true)
-            case .alreadyAbsentIdle:
-                confirmedAbsent = true
-            case .skipNoAdmission, .unconfirmedWaitReconnect:
-                break
-            }
-            // 回执≠终局（HQ 表二第 6 步）：只记送达/
-            // 待补发，不清 interrupted、不落定呈现
-            guard owner == appState.accountGeneration else { return }
-            if ok, appState.gatewaySync.attachedSession(storedSessionID: stopEntry.sessionID)?.supportsQueueHold == true,
-               let snapshot = await appState.gatewaySync.refreshSnapshot(storedSessionID: stopEntry.sessionID),
-               owner == appState.accountGeneration, snapshot.queueHeld {
-                for var queued in appState.runLedger.entries(forThreadID: threadID)
-                where queued.userEntryID != stopEntry.userEntryID && queued.sessionID == stopEntry.sessionID {
-                    guard snapshot.pendingAdmission(admissionID: queued.runID,
-                                                    submissionID: queued.idempotencyKey)?.status == .queued
-                    else { continue }
-                    queued.queueHeld = true
-                    appState.runLedger.upsert(queued)
-                }
-            }
-            guard owner == appState.accountGeneration else { return }
-            stopOrders[threadID]?.interruptReceipt(ok: ok)
-            var confirmed = confirmedAbsent
-            // 补3 呈现证据：只有快照实证本轮仍在
-            // pending 才许报「任务仍在运行」；拿不到
-            // 快照全程只报「停止未确认」
-            var lastVerdict = preVerdict
-            for _ in 0..<30 where !confirmed {
-                guard owner == appState.accountGeneration else { return }
-                if appState.runLedger.entry(
-                    forThreadID: threadID)?.userEntryID != stopEntry.userEntryID {
-                    confirmed = true; break
-                }
-                if let snap = await appState.gatewaySync
-                    .refreshSnapshot(
-                        storedSessionID: stopEntry.sessionID) {
-                    lastVerdict = StopRecoveryPolicy.verdict(
-                        admissionID: stopEntry.runID,
-                        submissionID: stopEntry.idempotencyKey,
-                        snapshot: (pending: snap.pending,
-                                   running: snap.running))
-                    // 排队未开轮时 running=false 也成立：
-                    // 本轮 admission 仍在 pending 即未终局，
-                    // 不许误判已确认摘账（终局只认帧/账清）
-                    if lastVerdict == .alreadyAbsentIdle {
-                        confirmed = true; break
-                    }
-                    // 快照后到才确认在跑：补发停止一次
-                    // （补3 只对确认仍在跑的轮发停止）
-                    if lastVerdict == .sendStop, !stopSent {
-                        stopSent = true
-                        ok = await appState.gatewaySync.interrupt(
-                            storedSessionID: stopEntry.sessionID,
-                            generation: stopEntry.executionGeneration,
-                            admissionID: stopEntry.runID, holdQueue: true)
-                        guard owner == appState.accountGeneration
-                        else { return }
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-            guard owner == appState.accountGeneration else { return }
-            if confirmed { stopOrders[threadID]?.terminalFrameReached() }
-            guard confirmed else {
-                ChatDiagTrace.record(
-                    "canonical_stop_unconfirmed: \(stopEntry.sessionID)")
-                if host?.currentThread()?.id == threadID {
-                    // 「停止未确认」与「任务仍运行」分开
-                    // 呈现（补3）：后者只认快照实证
-                    let copy = StopRecoveryPolicy.presentation(
-                        verdict: lastVerdict) == .stillRunning
-                        ? "任务仍在运行" : "停止未确认"
-                    host?.showNotice(L10n.string(copy))
-                }
-                if let thread = host?.currentThread() { driveHead(thread: thread) }
-                return
-            }
-            // 已确认结束才清记录与呈现（消费环已
-            // 收口时此处幂等跳过）
-            if let entry = appState.runLedger.entry(
-                   forThreadID: threadID),
-               entry.userEntryID == stopEntry.userEntryID, entry.sessionID == stopEntry.sessionID,
-               entry.idempotencyKey == stopEntry.idempotencyKey, entry.runID == stopEntry.runID {
-                if let config = appState.config {
-                    appState.sharedLedgerStore()
-                        .archiveTermination(
-                            entry,
-                            status: .other("interrupted"),
-                            config: config)
-                }
-                if let uid = UUID(uuidString: entry.userEntryID) {
-                    appState.runLedger.remove(userEntryID: uid)
-                } else {
-                    appState.runLedger.remove(threadID: threadID)
-                }
-                if ownsPresentation(threadID: threadID, entryID: stopEntry.userEntryID) {
-                    isDrivingRun = false
-                    drivingRunToken = nil
-                    host?.finishPresentation(false, true)
-                }
-                host?.persistStoppedPartial(threadID, partialContent, partialOwnerID)
+            if second == .accepted { stopOrders[threadID]?.interruptReceipt(ok: true) }
+            else if second == .absentIdle { stopTerminalReached(threadID: threadID) }
+            else { stopOrders[threadID]?.applyInterruptFailure(.pendingRetry) }
+        case .failedNotice:
+            if host?.currentThread()?.id == threadID {
+                host?.showNotice(L10n.string("停止失败"))
             }
         }
+    }
+
+    /// HQ reinterrupt：stopPending 轮显 ready/重连时补发一次；
+    /// 再失败整篇恢复呈现+notice，永不丢完整回复
+    func reinterruptPendingStops() {
+        for (threadID, var machine) in stopOrders where machine.stopPending {
+            guard machine.claimReinterrupt(),
+                  let entry = appState.runLedger.entry(forThreadID: threadID),
+                  entry.runID != nil else { continue }
+            stopOrders[threadID] = machine
+            let owner = appState.accountGeneration
+            Task { @MainActor [weak self] in
+                guard let self, owner == appState.accountGeneration else { return }
+                let outcome = await appState.gatewaySync.interruptOutcome(
+                    storedSessionID: entry.sessionID, generation: entry.executionGeneration,
+                    admissionID: entry.runID, holdQueue: true)
+                guard owner == appState.accountGeneration else { return }
+                switch outcome {
+                case .accepted:
+                    stopOrders[threadID]?.interruptReceipt(ok: true)
+                    stopOrders[threadID]?.terminalFrameReached()
+                case .absentIdle:
+                    stopTerminalReached(threadID: threadID)
+                default:
+                    stopOrders[threadID]?.restoreWholeReplyAfterFailedStop()
+                    if host?.currentThread()?.id == threadID {
+                        host?.showNotice(L10n.string("没能停止，回复已完整保留"))
+                        if let thread = host?.currentThread() {
+                            await host?.surfaceOrphans(thread)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// HQ stopTerminalReached：终局帧（complete/info
+    /// running:false/error 终局/快照 absent）驱动，清
+    /// 待确认、唤醒 waiter、摘账收口；不清 interrupted
+    func stopTerminalReached(threadID: UUID) {
+        stopOrders[threadID]?.terminalFrameReached()
+        let waiters = stopTerminalWaiters.removeValue(forKey: threadID) ?? []
+        waiters.forEach { $0.resume() }
+        guard let context = stopContexts.removeValue(forKey: threadID) else { return }
+        let stopEntry = context.entry
+        if let entry = appState.runLedger.entry(forThreadID: threadID),
+           entry.userEntryID == stopEntry.userEntryID, entry.sessionID == stopEntry.sessionID,
+           entry.idempotencyKey == stopEntry.idempotencyKey, entry.runID == stopEntry.runID {
+            if let config = appState.config {
+                appState.sharedLedgerStore().archiveTermination(
+                    entry, status: .other("interrupted"), config: config)
+            }
+            if let uid = UUID(uuidString: entry.userEntryID) {
+                appState.runLedger.remove(userEntryID: uid)
+            } else {
+                appState.runLedger.remove(threadID: threadID)
+            }
+            if ownsPresentation(threadID: threadID, entryID: stopEntry.userEntryID) {
+                isDrivingRun = false
+                drivingRunToken = nil
+                host?.finishPresentation(false, true)
+            }
+            host?.persistStoppedPartial(threadID, context.partial, context.partialOwnerID)
+        }
+    }
+
+    /// HQ waitForStopTerminal(6s)：下一发送有界 hold，
+    /// 超时 sentPastStop 放行不再无限 FIFO 堵
+    func waitForStopTerminal(threadID: UUID, limit: Duration = .seconds(6)) async -> Bool {
+        guard stopOrders[threadID]?.terminalPending == true else { return true }
+        let timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled, let self else { return }
+            let waiters = stopTerminalWaiters.removeValue(forKey: threadID) ?? []
+            waiters.forEach { $0.resume() }
+        }
+        await withCheckedContinuation { stopTerminalWaiters[threadID, default: []].append($0) }
+        timeout.cancel()
+        return stopOrders[threadID]?.terminalPending != true
     }
 
     func resumeRunIfNeeded() async {

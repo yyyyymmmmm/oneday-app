@@ -2141,6 +2141,44 @@ final class GatewaySyncClient {
         return .notAbsorbed
     }
 
+    /// 停止整换（HQ sendInterrupt）：直发 interrupt 不前置
+    /// 快照门，错误码原样回分类；无 runtime 才 resume 一次，
+    /// resume 不在跑＝终局已到。Bool 化回执整删于停止路。
+    enum InterruptOutcome: Equatable {
+        case accepted
+        case absentIdle
+        case refused(code: String)
+        case transportUnknown
+    }
+    func interruptOutcome(storedSessionID: String, generation: Int?,
+                          admissionID: String?, holdQueue: Bool = true) async -> InterruptOutcome {
+        var session = attached[storedSessionID]
+        if session == nil {
+            // HQ: runtimeSessionId==nil 才 resume；不在跑即 settle
+            guard let resumed = await refreshSnapshot(storedSessionID: storedSessionID) else {
+                return .transportUnknown
+            }
+            if !resumed.running { return .absentIdle }
+            session = resumed
+        }
+        guard let session, let gen = session.generation ?? generation else {
+            return .transportUnknown
+        }
+        if let admissionID, !session.pending.isEmpty,
+           session.pendingAdmission(admissionID: admissionID, submissionID: nil) == nil,
+           session.pending.contains(where: { $0.status == .started }) {
+            // 快照里是别轮在跑：不误停别轮（canonical 身份守卫保留）
+            return .refused(code: "4007")
+        }
+        switch await rpcOutcome(method: CanonicalVerb.interrupt.rawValue, params: CanonicalWire.params(
+            .interrupt, sessionID: session.runtimeID, generation: gen,
+            holdQueue: session.supportsQueueHold && holdQueue ? true : nil)) {
+        case .result: return .accepted
+        case .refused(let refusal): return .refused(code: refusal.code)
+        case .unknown: return .transportUnknown
+        }
+    }
+
     /// A refresh may already describe the next turn. Never borrow its generation.
     func interrupt(storedSessionID: String, generation: Int?,
                    admissionID: String?, holdQueue: Bool = true) async -> Bool {

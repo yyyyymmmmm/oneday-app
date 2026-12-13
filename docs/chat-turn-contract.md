@@ -68,3 +68,13 @@ A newly landed text reply with a completed status goes through [one notification
 [Bubble and process rows](spec/03-segmentation.md) describe rendering. [Hub activity](hub-activity-retention.md) describes task evidence. A normal greeting should yield one user bubble and one reply without a task entry.
 
 Implementation entry points are [GatewaySyncClient](../Sources/OneDayApp/GatewaySyncClient.swift), [CanonicalChatCore](../Sources/OneDayCore/CanonicalChatCore.swift), [BusyMode](../Sources/OneDayCore/BusyMode.swift), [send and outbox](../Sources/OneDayApp/ChatView+SendAndOutbox.swift) and [background reconciliation](../Sources/OneDayApp/AppState+RunReconcile.swift). For device checks, see the [acceptance checklist](lifecycle-acceptance-checklist.md).
+
+## 停止整换（381，HQ LiveChatSession.stop/sendInterrupt/reinterrupt）
+
+同步落标+本地 park 队列→interrupt 单飞 owed（二按登记、答复补发）→
+回执不结算→终局帧驱动（complete/session.info running:false/error）
+结算摘账。失败分类：4064 settle、5032/断连 stopPending 待 ready
+reinterrupt 一次、4001/4007 resume 一次再 interrupt、其他 notice
+保留 interrupted；reinterrupt 再失败整篇恢复。停后下一发送 6s
+submitHeld，超时 sentPastStop 放行。迟到 complete 按锚点行 scoped
+只延长。快照轮询终局与 interrupt 前置快照门已整删。
