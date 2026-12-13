@@ -321,7 +321,7 @@ final class ChatEngine {
         lastAdmittedEntryIDs = admitted
         guard !admittedAdded.isEmpty || !removed.isEmpty,
               let thread = host?.currentThread() else { return }
-        if !removed.isEmpty { host.drainPending(thread) }
+        if !removed.isEmpty { host?.drainPending(thread) }
         driveHead(thread: thread)
     }
 
@@ -340,7 +340,7 @@ final class ChatEngine {
               appState.config != nil, appState.hasDashboardAuth,
               let thread = host?.currentThread() else { return }
         reinterruptPendingStops()
-        host.drainPending(thread)
+        host?.drainPending(thread)
         driveHead(thread: thread)
         recheckRecordedTurns()
     }
