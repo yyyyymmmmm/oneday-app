@@ -303,7 +303,7 @@ final class ChatFailKeepPinTests: XCTestCase {
         await mountRoot(container: container, appState: appState)
 
         // §451 记账口径：提交泵首投不记自动尝试
-        // （TurnRetryPolicy 本义「首发不算
+        // （旧重试政策本义「首发不算
         // 自动重试」，§419 drain 经重发口记账的旧
         // 探针自此失效）——派发探针改看失败落点
         // 本身：派发真跑到未受理失败、原位落失败态

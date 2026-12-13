@@ -50,7 +50,6 @@ final class ThinkingPreservationTests: XCTestCase {
                      .file(file), .thinking("再汇总", seconds: 3)], now: 5)
         old.lastEventSeq = 9
         engine.focusThread(side.id)
-        engine.preparingContext.insert(side.id)
         XCTAssertFalse(engine.ownsPresentation(threadID: side.id))
         XCTAssertTrue(engine.foregroundStore.turnParts.parts.isEmpty)
         engine.activeRunThreadID = side.id

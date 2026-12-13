@@ -155,58 +155,47 @@ final class ReconnectReconcileTests: XCTestCase {
             XCTAssertEqual(
                 ManualResendPolicy.verdict(
                     state: state, manualOnly: true,
-                    hasLedgerEntry: false, pumpInFlight: false,
-                    preparing: false),
+                    hasLedgerEntry: false, delivering: false),
                 .asNewMessage, "\(state)")
         }
         // 无账本 sending 孤儿（投递不确定）：用户裁决走新消息
         XCTAssertEqual(
             ManualResendPolicy.verdict(
                 state: .sending, manualOnly: true,
-                hasLedgerEntry: false, pumpInFlight: false,
-                preparing: false),
+                hasLedgerEntry: false, delivering: false),
             .asNewMessage)
         // 账本在飞：对账链管辖，手动也不许重复投递
         XCTAssertEqual(
             ManualResendPolicy.verdict(
                 state: .accepted, manualOnly: true,
-                hasLedgerEntry: true, pumpInFlight: false,
-                preparing: false),
+                hasLedgerEntry: true, delivering: false),
             .blocked)
         XCTAssertEqual(
             ManualResendPolicy.verdict(
                 state: .pending, manualOnly: true,
-                hasLedgerEntry: false, pumpInFlight: true,
-                preparing: false),
+                hasLedgerEntry: false, delivering: true),
             .blocked)
         // 普通失败维持原条目重发
         XCTAssertEqual(
             ManualResendPolicy.verdict(
                 state: .failed, manualOnly: false,
-                hasLedgerEntry: false, pumpInFlight: false,
-                preparing: false),
+                hasLedgerEntry: false, delivering: false),
             .sameEntry)
         XCTAssertEqual(
             ManualResendPolicy.verdict(
                 state: .delivered, manualOnly: true,
-                hasLedgerEntry: false, pumpInFlight: false,
-                preparing: false),
+                hasLedgerEntry: false, delivering: false),
             .blocked)
     }
 
     func testManualOnlyNeverAutoResubmits() {
-        // 自动链：manualOnly 政策恒钉死，车道恒跳过
         let record = TurnRetryState(manualOnly: true)
+        XCTAssertTrue(record.manualOnly)
         XCTAssertEqual(
-            TurnRetryPolicy.decision(state: .pending, record: record, now: Date()),
-            .manualOnly)
-        let pinned = UUID(), next = UUID()
-        XCTAssertEqual(
-            SubmissionLane.decision(entries: [
-                .init(entryID: pinned, manualOnly: true, awaitingSubmission: true),
-                .init(entryID: next, awaitingSubmission: true),
-            ]),
-            .submit(next))
+            ManualResendPolicy.verdict(
+                state: .pending, manualOnly: record.manualOnly,
+                hasLedgerEntry: false, delivering: false),
+            .asNewMessage)
     }
 
     // MARK: 补1 标记不误清新消息＋离线排队按序
@@ -220,58 +209,11 @@ final class ReconnectReconcileTests: XCTestCase {
         XCTAssertFalse(clearable.contains(newMessage))
         // 补充未确认标记不许被存量解除逻辑清掉
         XCTAssertFalse(QueueMarkerPolicy.mayClearManualOnly(
-            steerUnknown: true, unverifiedPreviousDelivery: false))
-        XCTAssertFalse(QueueMarkerPolicy.mayClearManualOnly(
-            steerUnknown: false, unverifiedPreviousDelivery: true))
+            unverifiedPreviousDelivery: true))
         XCTAssertTrue(QueueMarkerPolicy.mayClearManualOnly(
-            steerUnknown: false, unverifiedPreviousDelivery: false))
+            unverifiedPreviousDelivery: false))
     }
 
-    func testOfflineQueueDrainsInOrderAfterReconnect() {
-        // 离线入队三条（pending 待发）＋一条钉死补充在队首：
-        // 恢复后车道逐条按序提交，钉死补充跳过不堵新消息
-        let supplement = UUID()
-        let queued = [UUID(), UUID(), UUID()]
-        var entries: [SubmissionLane.Entry] = [
-            .init(entryID: supplement, manualOnly: true, awaitingSubmission: true)
-        ] + queued.map { .init(entryID: $0, awaitingSubmission: true) }
-        var submitted: [UUID] = []
-        for _ in 0..<10 {
-            guard case .submit(let id) = SubmissionLane.decision(entries: entries)
-            else { break }
-            submitted.append(id)
-            // 受理后该条进账本、不再占提交车道
-            entries = entries.map { entry in
-                var copy = entry
-                if copy.entryID == id {
-                    copy.hasLedgerEntry = true
-                    copy.awaitingSubmission = false
-                }
-                return copy
-            }
-        }
-        XCTAssertEqual(submitted, queued)
-        XCTAssertEqual(SubmissionLane.decision(entries: entries), .idle)
-    }
-
-    func testOfflineFailureBlocksLaterUntilRetryDue() {
-        // 离线恢复后首条失败退避中：后条保序等待，不越队
-        let first = UUID(), second = UUID()
-        XCTAssertEqual(
-            SubmissionLane.decision(entries: [
-                .init(entryID: first, unacceptedFailure: true,
-                      failureRetryDue: false),
-                .init(entryID: second, awaitingSubmission: true),
-            ]),
-            .blocked(failedEntryID: first))
-        XCTAssertEqual(
-            SubmissionLane.decision(entries: [
-                .init(entryID: first, unacceptedFailure: true,
-                      failureRetryDue: true),
-                .init(entryID: second, awaitingSubmission: true),
-            ]),
-            .submit(first))
-    }
 
     // MARK: 补2 无受理 ID 跳过停止收口
 

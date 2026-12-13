@@ -244,7 +244,7 @@ public enum ManualResendPolicy {
 /// 发件箱标记清理范围（补1）：旧条目移出发送队列
 /// 时的标记清理只许清旧条目自己的标记，新入队消
 /// 息的标记受保护、不得误清；新消息在车道里先走
-/// （manualOnly 补充被车道跳过，见 SubmissionLane）
+/// （manualOnly 补充不进自动 drain）
 public enum QueueMarkerPolicy {
     /// 可清标记的条目集：待清 ∩ 非保护。保护集＝
     /// 新入队/已登记工单/仍在队列的条目

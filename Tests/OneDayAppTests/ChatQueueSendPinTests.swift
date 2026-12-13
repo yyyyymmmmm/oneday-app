@@ -236,7 +236,7 @@ final class ChatQueueSendPinTests: XCTestCase {
     /// 乙被尝试提交（离线桩下同样落失败态），甲原位
     /// 保留重发/取消，两条幂等键与序位恒定。离线桩
     /// 下甲乙的失败落点都在链接段（prepareFailed，
-    /// 见 SubmissionLane 注释）。
+    /// 见单投递点注释）。
     func testManualOnlyHeadSkippedLaterEntrySubmitted()
         async throws
     {

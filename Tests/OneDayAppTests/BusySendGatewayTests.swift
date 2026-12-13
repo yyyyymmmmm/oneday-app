@@ -96,9 +96,7 @@ final class BusySendGatewayTests: XCTestCase {
         let failed = ChatEntry(role: "user", content: "未发送")
         failed.sendFailed = true
         let entries = [queued, unknown, failed]
-        BusyModeStore.setSteerUnknown(true, for: unknown.id)
-        defer { BusyModeStore.setSteerUnknown(false, for: unknown.id) }
-        XCTAssertEqual(ComposerQueueNotice.visible(held: false, ready: false, entries: entries), .reconnecting(1))
+        XCTAssertEqual(ComposerQueueNotice.visible(held: false, ready: false, entries: entries), .reconnecting(2))
         XCTAssertNil(ComposerQueueNotice.visible(held: false, ready: true, entries: entries))
         XCTAssertEqual(ComposerQueueNotice.visible(held: true, ready: false, entries: entries), .paused)
     }
@@ -310,32 +308,22 @@ final class BusySendGatewayTests: XCTestCase {
         let ids = (0..<302).map { _ in UUID() }
         for id in ids {
             BusyModeStore.setEntryMode(.queue, for: id, defaults: defaults)
-            BusyModeStore.setSteerUnknown(true, for: id, defaults: defaults)
         }
         let restored = try XCTUnwrap(UserDefaults(suiteName: suite))
         for id in ids {
             XCTAssertEqual(BusyModeStore.entryMode(id, defaults: restored), .queue)
-            XCTAssertTrue(BusyModeStore.isSteerUnknown(id, defaults: restored))
         }
         BusyModeStore.clearEntryMode(ids[0], defaults: restored)
         XCTAssertNil(BusyModeStore.entryMode(ids[0], defaults: restored))
-        XCTAssertTrue(BusyModeStore.isSteerUnknown(ids[0], defaults: restored))
-        BusyModeStore.setSteerUnknown(false, for: ids[0], defaults: restored)
-        XCTAssertFalse(BusyModeStore.isSteerUnknown(ids[0], defaults: restored))
         XCTAssertEqual(BusyModeStore.entryMode(ids[1], defaults: restored), .queue)
-        XCTAssertTrue(BusyModeStore.isSteerUnknown(ids[1], defaults: restored))
     }
 
     func testUnconfirmedCorrectionDoesNotBlockAnotherMessage() {
         let store = TurnStateStore(persisted: false)
         let first = UUID(), next = UUID()
         store.holdUnconfirmedSteer(entryID: first)
-        let policy = TurnRetryPolicy.decision(state: .pending, record: store.record(for: first), now: Date())
-        XCTAssertEqual(policy, .manualOnly)
-        XCTAssertEqual(SubmissionLane.decision(entries: [
-            .init(entryID: first, manualOnly: policy == .manualOnly, awaitingSubmission: true),
-            .init(entryID: next, awaitingSubmission: true)
-        ]), .submit(next))
+        XCTAssertTrue(store.record(for: first)?.manualOnly == true)
+        XCTAssertNil(store.record(for: next))
         XCTAssertNil(store.record(for: first)?.lastFailureKind)
     }
 

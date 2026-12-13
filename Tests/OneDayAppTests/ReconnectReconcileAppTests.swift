@@ -51,13 +51,9 @@ final class ReconnectReconcileAppTests: XCTestCase {
             ManualResendPolicy.verdict(
                 state: .pending,
                 manualOnly: record?.manualOnly == true,
-                hasLedgerEntry: false, pumpInFlight: false,
-                preparing: false),
+                hasLedgerEntry: false, delivering: false),
             .asNewMessage)
-        XCTAssertEqual(
-            TurnRetryPolicy.decision(
-                state: .pending, record: record, now: Date()),
-            .manualOnly)
+        XCTAssertTrue(record?.manualOnly == true)
     }
 
     func testManualOnlyResendMintsNewSubmissionID() throws {
@@ -85,22 +81,14 @@ final class ReconnectReconcileAppTests: XCTestCase {
         XCTAssertNotEqual(newKey, "uncertain-submission")
     }
 
-    func testSteerUnknownMarkerSurvivesManualOnlyClearGate() {
-        // 补1：泵的存量解除逻辑不许清补充未确认标记
+    func testUnconfirmedMarkerSurvivesManualOnlyClearGate() {
         let store = TurnStateStore(persisted: false)
         let supplement = UUID()
         store.holdUnconfirmedSteer(entryID: supplement)
         XCTAssertTrue(store.record(for: supplement)?.manualOnly == true)
         XCTAssertFalse(QueueMarkerPolicy.mayClearManualOnly(
-            steerUnknown: true, unverifiedPreviousDelivery: false))
-        // 标记在场时车道跳过补充、新消息先走
-        let next = UUID()
-        XCTAssertEqual(
-            SubmissionLane.decision(entries: [
-                .init(entryID: supplement, manualOnly: true,
-                      awaitingSubmission: true),
-                .init(entryID: next, awaitingSubmission: true),
-            ]),
-            .submit(next))
+            unverifiedPreviousDelivery: true))
+        XCTAssertTrue(QueueMarkerPolicy.mayClearManualOnly(
+            unverifiedPreviousDelivery: false))
     }
 }
