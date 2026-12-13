@@ -94,7 +94,7 @@ final class RunLedgerStore {
         entries = RunLedger.upsert(entries, entry)
         // 拆门11：受理前落账保留同步落盘（防双
         // 投红线）；其余合并异步落盘
-        persist(sync: isPreAdmissionNew)
+        persist(sync: isPreAdmissionNew) // 非受理前 upsert 合并异步，其余操作同步落盘保重启语义
     }
 
     func recordCheckpoint(entry: RunLedgerEntry, rows: [UUID], sequence: Int, epoch: String) {
@@ -234,7 +234,7 @@ final class RunLedgerStore {
     private var persistGeneration = 0
     /// 拆门11：JSON 编码移主线程外＋短窗合并，
     /// 三次 save 合一笔；sync 仅受理前新账
-    private func persist(sync: Bool = false) {
+    private func persist(sync: Bool = true) {
         guard let defaults else { return }
         persistGeneration += 1
         let generation = persistGeneration
