@@ -211,6 +211,16 @@ public struct GatewayLivenessTracker: Equatable, Sendable {
             ? streamingPingSilenceSeconds
             : idlePingSilenceSeconds)
     }
+
+    /// 下一次 ping 到期还差几秒（照 HQ 精确到期定时，
+    /// 删 5s 轮询环）：已到期返回 0。
+    public static func nextPingDelay(
+        silenceSeconds: Double, streaming: Bool
+    ) -> Double {
+        max(0, (streaming
+            ? streamingPingSilenceSeconds
+            : idlePingSilenceSeconds) - silenceSeconds)
+    }
 }
 
 /// 路径变化触发重连防抖（2026-12-13 七件之2）：
@@ -815,6 +825,7 @@ public enum GatewayConnectionTrigger: String, Equatable, Sendable {
     case receiveTimeout        // 有界收帧超时 cancel
     case connectEnded          // connectOnce 收尾 defer
     case peerOrTransportClose  // 对端 close 帧/传输层断开（泵退出）
+    case replayOverBudget      // 停车帧超预算丢 socket 重回放（照 HQ）
     // 重连触发
     case reconnectNow          // 显式立即重拨
     case pathRestored          // 网络路径恢复

@@ -78,23 +78,25 @@ final class GatewaySyncClient {
             trigger: trigger)
     }
 
-    /// sessions.changed 去重后的同步信号（名单重拉）。
-    var onSessionsChanged: ((GatewaySessionsChangedGate.Verdict) -> Void)?
-    /// 回放窗判定为需快照/补帧的会话（历史重读收口）。
-    var onSnapshotNeeded: ((String) -> Void)?
-    /// publish 就绪信号（AppState 接线递增 epoch
-    /// 踢发件箱泵；旧口径无人赋值、恢复信号断，整改）。
-    var onReady: (() -> Void)?
-    /// A new hello can reuse a fresh dashboard snapshot. An explicit change cannot.
+    /// 连接信号多播出口（整层替换第二层，照 HQ
+    /// Broadcast）：旧 onX 单赋值回调族整删，消费端
+    /// 自订过滤。canonical 事件另走 canonicalBroadcast。
+    enum Signal: Sendable {
+        case sessionsChanged(GatewaySessionsChangedGate.Verdict)
+        case snapshotNeeded(String)
+        case ready
+        case cronRefresh(CronRefreshSignal)
+        case serverRequest(String, GatewayOpenRequest)
+        case promptEvent(CanonicalLiveEvent)
+        case promptSnapshot(String, CanonicalSessionSnapshot)
+        case openRequests(String, [GatewayOpenRequest], Int?)
+        case discardTicket
+    }
     enum CronRefreshSignal: Sendable, Equatable { case gatewayReady, changed }
-    var onCronRefresh: ((CronRefreshSignal) -> Void)?
-    /// canonical 直播事件（message/tool/session.info 等原始帧字典）。
-    var onCanonicalEvent: (([String: Any]) -> Void)?
-    /// Both foreground and background cards are owned by the durable ledger.
-    var onServerRequest: ((String, GatewayOpenRequest) -> Void)?
-    var onPromptEvent: ((CanonicalLiveEvent) -> Void)?
-    var onPromptSnapshot: ((String, CanonicalSessionSnapshot) -> Void)?
-    var onOpenRequests: ((String, [GatewayOpenRequest], Int?) -> Void)?
+    let signals = GatewayBroadcast<Signal>()
+    let canonicalBroadcast = GatewayBroadcast<CanonicalLiveEvent>()
+    /// 连接核 actor：seq 投递前设防离主线程串行判定。
+    let connectionCore = GatewayConnectionCore()
     /// Test-only scripted canonical RPC responder. Production
     /// never sets it; when set, awaitConnectionReady/rpcOutcome use it
     /// instead of a socket so pump/approval tests exercise
@@ -105,7 +107,7 @@ final class GatewaySyncClient {
     func ingestFrameForTesting(_ root: [String: Any]) {
         guard let data = try? JSONSerialization.data(
             withJSONObject: root) else { return }
-        handleFrame(data)
+        Task { @MainActor in await handleFrame(data) }
     }
 
     struct AttachedSession: Equatable {
@@ -162,11 +164,6 @@ final class GatewaySyncClient {
     }
     @ObservationIgnored private var eventBuffer: ArraySlice<CanonicalLiveEvent> = []
     @ObservationIgnored private var pendingBookSave: Task<Void, Never>?
-    private var eventSubscribers: [UUID: (CanonicalLiveEvent) -> Void] = [:]
-    /// 事件流收口口：socket 断开/stop 时 finish 全部
-    /// 订阅流，消费者（前台 follow/后台哨兵）随即醒来
-    /// 走 receipt 对账，不许在死流上无限等帧
-    private var streamFinishers: [UUID: () -> Void] = [:]
 
     private var loopTask: Task<Void, Never>?
     let vaultPrompts = HermesVaultPrompts()
@@ -235,7 +232,7 @@ final class GatewaySyncClient {
         snapshotMarks[sessionID] = mark
         snapshotPlans[sessionID] = plan
         if let bookKey { UserDefaults.standard.set(Array(snapshotTickets.keys), forKey: bookKey + ".repairs") }
-        onSnapshotNeeded?(sessionID)
+        signals.yield(.snapshotNeeded(sessionID))
     }
 
     @discardableResult
@@ -294,7 +291,6 @@ final class GatewaySyncClient {
     private(set) var retryNoticeDue = false
     @ObservationIgnored private var retryNoticeTask: Task<Void, Never>?
     @ObservationIgnored private var healthCheck: Task<Void, Never>?
-    var onDiscardTicket: (() -> Void)?
     private var backgroundClosed = false
     private(set) var networkUp = true
     /// Deadline of the current backoff. A manual wake or path change invalidates it.
@@ -375,7 +371,7 @@ final class GatewaySyncClient {
         clearRetryNotice()
         healthCheck?.cancel()
         healthCheck = nil
-        onDiscardTicket?()
+        signals.yield(.discardTicket)
         attempt = 0
         everReady = false
         socketOpenedAt = nil
@@ -508,9 +504,11 @@ final class GatewaySyncClient {
         isReady = true
         lastError = nil
         wakeReadyWaiters(true)
-        for id in Array(snapshotTickets.keys) { onSnapshotNeeded?(id) }
-        onReady?()
-        onCronRefresh?(.gatewayReady)
+        let seedBook = book
+        Task { await connectionCore.seed(book: seedBook) }
+        for id in Array(snapshotTickets.keys) { signals.yield(.snapshotNeeded(id)) }
+        signals.yield(.ready)
+        signals.yield(.cronRefresh(.gatewayReady))
     }
 
     /// 有调用方在等 socket（抄 HQ callerWantsSocket）：
@@ -570,7 +568,7 @@ final class GatewaySyncClient {
         helloTask = nil
         healthCheck?.cancel()
         healthCheck = nil
-        onDiscardTicket?()
+        signals.yield(.discardTicket)
         closeCurrentSocket(trigger: trigger)
         socket = nil
         isConnected = false
@@ -1135,7 +1133,7 @@ final class GatewaySyncClient {
             do {
                 let data = try await receiveData(task)
                 guard socket === task, !Task.isCancelled else { return }
-                handleFrame(data)
+                await handleFrame(data)
             } catch {
                 break
             }
@@ -1175,7 +1173,16 @@ final class GatewaySyncClient {
         _ task: URLSessionWebSocketTask, instanceID: String
     ) async {
         while !Task.isCancelled, socket === task {
-            try? await Task.sleep(for: .seconds(5))
+            // 精确到期定时（照 HQ）：睡到 ping 到期点，
+            // 删固定 5s 轮询环（720 次/小时唤醒）。
+            let streamingNow = attached.values.contains { $0.running }
+            let delay = GatewayLivenessTracker.nextPingDelay(
+                silenceSeconds: Date().timeIntervalSince(
+                    lastInboundAt ?? Date()),
+                streaming: streamingNow)
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
             guard !Task.isCancelled, socket === task else { return }
             let streaming = attached.values.contains { $0.running }
             let silence = Date().timeIntervalSince(
@@ -1217,13 +1224,14 @@ final class GatewaySyncClient {
     }
 
     private func finishAllStreams() {
-        let finishers = streamFinishers
-        streamFinishers = [:]
-        eventSubscribers = [:]
-        for finish in finishers.values { finish() }
+        canonicalBroadcast.finishAll()
+        Task { await connectionCore.socketClosed() }
     }
 
-    private func handleFrame(_ data: Data, recordWatermark: Bool = true) {
+    private func handleFrame(
+        _ data: Data, recordWatermark: Bool = true,
+        replayed: Bool = false
+    ) async {
         // 任一入站帧到达清零判死 miss 计数（七件之1）
         lastInboundAt = Date()
         liveness.noteInboundFrame()
@@ -1232,13 +1240,13 @@ final class GatewaySyncClient {
         if root["method"] as? String == "event",
            let params = root["params"] as? [String: Any],
            params["type"] as? String == "cron.changed" {
-            onCronRefresh?(.changed)
+            signals.yield(.cronRefresh(.changed))
             return
         }
         if let changed = GatewaySessionsChanged.parse(root: root) {
             let verdict = gate.admit(changed)
             if verdict != .duplicate {
-                onSessionsChanged?(verdict)
+                signals.yield(.sessionsChanged(verdict))
             }
         }
         if let method = root["method"] as? String, HermesVaultRequest.methods.contains(method) {
@@ -1269,12 +1277,35 @@ final class GatewaySyncClient {
                 vaultPrompts.invalidate(storedID: event.sessionID)
                 openingSessions.removeValue(forKey: event.sessionID)?.1.cancel()
                 attached[event.sessionID] = nil
-                for handler in eventSubscribers.values { handler(event) }
+                canonicalBroadcast.yield(event)
                 requestSnapshot(event.sessionID)
                 return
             }
+            // seq 投递前设防（照 HQ ReplayBook）：重复帧
+            // 不投、回放期停车、跳号停车补帧。旧先投后
+            // 记水位整删——水位账只作持久层回写。
+            if !replayed {
+                let verdict = await connectionCore.live(
+                    sessionID: event.sessionID, seq: event.seq,
+                    data: data)
+                switch verdict {
+                case .deliver:
+                    break
+                case .duplicate, .parked:
+                    return
+                case .gapParked:
+                    Task { @MainActor [weak self] in
+                        await self?.repairGap(
+                            sessionID: event.sessionID)
+                    }
+                    return
+                case .overBudget:
+                    closeCurrentSocket(trigger: .replayOverBudget)
+                    return
+                }
+            }
             if event.type.hasPrefix("approval.") || event.type.hasPrefix("clarify.") || event.type == "request.cancel" {
-                onPromptEvent?(event)
+                signals.yield(.promptEvent(event))
             }
             eventBuffer.append(event)
             if eventBuffer.count > 1000 {
@@ -1282,8 +1313,7 @@ final class GatewaySyncClient {
                 // Drop references to expired frames in batches, without shifting 1,000 events per token.
                 if eventBuffer.startIndex >= 256 { eventBuffer = ArraySlice(Array(eventBuffer)) }
             }
-            for handler in eventSubscribers.values { handler(event) }
-            onCanonicalEvent?(root)
+            canonicalBroadcast.yield(event)
             if recordWatermark,
                let live = GatewaySessionEvent.parseLiveFrame(root: root, data: data) {
                 book.record(
@@ -1302,7 +1332,7 @@ final class GatewaySyncClient {
             let stored = attached.values.first(
                 where: { $0.runtimeID == request.sessionID })?.storedID
                 ?? request.sessionID
-            onServerRequest?(stored, request)
+            signals.yield(.serverRequest(stored, request))
             return
         }
         // RPC 回帧：按 id 交续体（error 帧交 refusal）
@@ -1329,8 +1359,7 @@ final class GatewaySyncClient {
     func canonicalEvents(
         storedSessionID: String, admissionID: String
     ) -> AsyncStream<CanonicalLiveEvent> {
-        let key = UUID()
-        return AsyncStream { continuation in
+        AsyncStream { continuation in
             guard !storedSessionID.isEmpty, !admissionID.isEmpty else {
                 continuation.finish()
                 return
@@ -1345,22 +1374,22 @@ final class GatewaySyncClient {
                 continuation.finish()
                 return
             }
-            eventSubscribers[key] = { event in
-                guard event.sessionID == storedSessionID else { return }
-                if event.type == "session.replay_gap" {
-                    continuation.finish()
-                    return
-                }
-                guard CanonicalEventGuard.admits(event, admissionID: admissionID) else { return }
-                continuation.yield(event)
+            // Broadcast 多播订阅（照 HQ）：过滤在入队前，
+            // 断连 finishAll 收口，旧 eventSubscribers
+            // 字典+streamFinishers 两套整删。
+            let upstream = canonicalBroadcast.subscribe {
+                $0.sessionID == storedSessionID
             }
-            streamFinishers[key] = { continuation.finish() }
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in
-                    self?.eventSubscribers[key] = nil
-                    self?.streamFinishers[key] = nil
+            let forward = Task {
+                for await event in upstream {
+                    if event.type == "session.replay_gap" { break }
+                    guard CanonicalEventGuard.admits(
+                        event, admissionID: admissionID) else { continue }
+                    continuation.yield(event)
                 }
+                continuation.finish()
             }
+            continuation.onTermination = { _ in forward.cancel() }
         }
     }
 
@@ -1380,12 +1409,18 @@ final class GatewaySyncClient {
                 restoreOpenRequests(requests, for: window.sessionID, through: window.latestSeq)
             }
         }
+        // 回放期间直播帧停车（照 HQ park）：回放完
+        // 去重释放，不与回放帧乱序投递。
+        for window in hello.windows {
+            await connectionCore.park(window.sessionID)
+        }
         let deadline = Date().addingTimeInterval(10)
         var index = 0
         while index < hello.windows.count {
             if Task.isCancelled || socket !== task { return }
             if Date() >= deadline {
                 for window in hello.windows[index...] {
+                    await releaseParked(window.sessionID)
                     requestSnapshot(window.sessionID)
                 }
                 break
@@ -1411,6 +1446,9 @@ final class GatewaySyncClient {
                 }
             }
             for job in jobs { await job.value }
+            for window in batch {
+                await releaseParked(window.sessionID)
+            }
             index += batch.count
         }
         saveBook()
@@ -1426,21 +1464,25 @@ final class GatewaySyncClient {
         task: URLSessionWebSocketTask
     ) async {
         var decision = firstDecision
-        var appliedSeqs = Set<Int>()
         while true {
             guard !Task.isCancelled, socket === task else { return }
             // 补帧与实时同入口：正文/任务 ID 交聊天页
             // 应用成功后才记序号（先生核验①）。旧形态
             // 只推进水位丢正文，靠历史重读时好时坏。
             if case .applied(let events, _) = decision {
-                for event in events
-                where !appliedSeqs.contains(event.seq) {
+                for event in events {
+                    // 与直播同门去重（照 HQ accept）：旧
+                    // appliedSeqs 本地集整删。
+                    guard await connectionCore.acceptReplayed(
+                        sessionID: event.sessionID, seq: event.seq)
+                    else { continue }
                     if let frame = event.frameData {
-                        handleFrame(frame, recordWatermark: false)
+                        await handleFrame(
+                            frame, recordWatermark: false,
+                            replayed: true)
                     }
                     book.record(sessionID: event.sessionID,
                                 seq: event.seq, epoch: event.epoch)
-                    appliedSeqs.insert(event.seq)
                 }
                 saveBook()
             }
@@ -1477,6 +1519,33 @@ final class GatewaySyncClient {
                 return
             }
         }
+    }
+
+    /// 释放停车帧：去重后同入口重投（replayed 路径
+    /// 不再二次判定，游标已在 release 时推进）。
+    private func releaseParked(_ sessionID: String) async {
+        for frame in await connectionCore.release(sessionID) {
+            await handleFrame(
+                frame.data, recordWatermark: true, replayed: true)
+        }
+    }
+
+    /// 直播跳号补帧（照 HQ gap repair）：停车已在
+    /// seq 门完成，这里 events.since 补齐后释放；
+    /// 补不齐走快照信号，不许跳号帧先投。
+    private func repairGap(sessionID: String) async {
+        guard let task = socket, isReady else {
+            await releaseParked(sessionID)
+            return
+        }
+        var plan = GatewayRecoveryPlan()
+        let decision = await eventsSince(
+            sessionID: sessionID, task: task)
+        plan.replayFinished(decision)
+        await driveRecovery(
+            plan: &plan, sessionID: sessionID,
+            firstDecision: decision, task: task)
+        await releaseParked(sessionID)
     }
 
     private func eventsSince(
@@ -1530,7 +1599,7 @@ final class GatewaySyncClient {
         let session = attached[sessionID] ?? attached.values.first { $0.runtimeID == sessionID }
         let stored = session?.storedID ?? sessionID
         let matching = requests.filter { $0.sessionID == stored || $0.sessionID == session?.runtimeID }
-        onOpenRequests?(stored, matching, seq)
+        signals.yield(.openRequests(stored, matching, seq))
     }
 
     enum RPCOutcome {
@@ -1697,7 +1766,7 @@ final class GatewaySyncClient {
             defaultModel: Self.confirmedModel(r))
         rememberBinding(session)
         restoreVaultPrompts(r, session: session, prior: prior)
-        onPromptSnapshot?(storedSessionID, snapshot)
+        signals.yield(.promptSnapshot(storedSessionID, snapshot))
         return .attached(session)
     }
 

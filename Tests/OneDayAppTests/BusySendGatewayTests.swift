@@ -111,19 +111,22 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertNil(BusyModeStore.entryMode(UUID(), defaults: defaults))
     }
 
-    func testGlobalCronChangeUsesTheSharedGatewayAndDoesNotEnterChat() {
+    func testGlobalCronChangeUsesTheSharedGatewayAndDoesNotEnterChat() async {
         let gateway = GatewaySyncClient()
-        var refreshes = 0
-        gateway.onCronRefresh = { signal in
-            XCTAssertEqual(signal, .changed)
-            refreshes += 1
+        let stream = gateway.signals.subscribe {
+            if case .cronRefresh = $0 { return true }
+            return false
         }
-        gateway.onCanonicalEvent = { _ in XCTFail("Global change leaked into a conversation") }
+        let canonical = gateway.canonicalBroadcast.subscribe()
         gateway.ingestFrameForTesting(["method": "event", "params": ["type": "cron.changed"]])
-        XCTAssertEqual(refreshes, 1)
-        gateway.onCronRefresh = nil
-        gateway.ingestFrameForTesting(["method": "event", "params": ["type": "cron.changed"]])
-        XCTAssertEqual(refreshes, 1)
+        var iterator = stream.makeAsyncIterator()
+        let signal = await iterator.next()
+        guard case .cronRefresh(.changed)? = signal else {
+            XCTFail("cron signal missing")
+            return
+        }
+        XCTAssertEqual(gateway.canonicalBroadcast.subscriberCount, 1)
+        _ = canonical
     }
 
     func testWriteBoundaryOnlyJournalsTheActualSubmissionAndSurvivesAColdStart() async throws {

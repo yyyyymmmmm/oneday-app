@@ -477,34 +477,7 @@ final class AppState {
     func startGatewaySyncIfNeeded() {
         guard phase == .connected, !isDemo, let config else { return }
         deviceLeasePoller.start(appState: self)
-        gatewaySync.onSessionsChanged = { [weak self] _ in
-            self?.noteGatewaySyncChanged()
-        }
-        gatewaySync.onSnapshotNeeded = { [weak self] sessionID in
-            // 快照段（内核4期）：义务入账真回读，不再
-            // 只作废名单新鲜度——旧口径信号丢弃、内容
-            // 靠时好时坏的历史重读
-            self?.noteGatewaySnapshotNeeded(
-                sessionID: sessionID)
-        }
-        installPromptHandlers()
-        // onReady 接线（七件之4 drain 解绑挂连接层）：
-        // publish 即在连接层生命周期内排空发件箱、快
-        // 照对账摘残账、停止复核，不等页面 onChange
-        // ——用户不在聊天页重连同样自愈。epoch 保留
-        // 供呈现层观察，不再承担 drain 触发
-        gatewaySync.onReady = { [weak self] in
-            guard let self else { return }
-            gatewayAuthIssue = nil
-            gatewayReadyEpoch += 1
-            resumePendingPromptSessions()
-            chatEngine.drainFromConnectionLayer()
-            reconcileAfterReconnect()
-        }
-        gatewaySync.onDiscardTicket = { [weak self] in
-            self?.gatewayTicketTask?.cancel()
-            self?.gatewayTicketTask = nil
-        }
+        installGatewaySignalSubscription()
         gatewaySync.start(
             config: config,
             accountID: chatAccountID ?? config.localAccountID(gatewayKey: apiKey ?? "")
@@ -680,23 +653,53 @@ final class AppState {
 
     // Prompts belong to the admitted turn, even if no chat view is mounted.
     func installPromptHandlers() {
+        installGatewaySignalSubscription()
+    }
+
+    private var gatewaySignalTask: Task<Void, Never>?
+
+    /// 连接信号多播订阅（整层替换第二层，照 HQ
+    /// Broadcast）：旧 onX 回调族整删，单订阅分发。
+    func installGatewaySignalSubscription() {
+        guard gatewaySignalTask == nil else { return }
         let owner = accountGeneration
-        gatewaySync.onServerRequest = { [weak self] sessionID, request in
-            guard let self, self.accountGeneration == owner else { return }
-            self.recordCanonicalServerRequest(request, storedSessionID: sessionID)
-        }
-        gatewaySync.onPromptEvent = { [weak self] event in
-            guard let self, self.accountGeneration == owner else { return }
-            self.recordPromptEvent(event)
-        }
-        gatewaySync.onPromptSnapshot = { [weak self] stored, snapshot in
-            guard let self, self.accountGeneration == owner else { return }
-            self.restorePromptSnapshot(stored, snapshot: snapshot)
-            self.chatEngine.recheckRecordedTurns(sessionID: stored)
-        }
-        gatewaySync.onOpenRequests = { [weak self] stored, requests, seq in
-            guard let self, self.accountGeneration == owner else { return }
-            self.restoreOpenRequests(stored, requests: requests, through: seq)
+        let stream = gatewaySync.signals.subscribe()
+        gatewaySignalTask = Task { @MainActor [weak self] in
+            for await signal in stream {
+                guard let self else { return }
+                switch signal {
+                case .sessionsChanged:
+                    noteGatewaySyncChanged()
+                case .snapshotNeeded(let sessionID):
+                    noteGatewaySnapshotNeeded(sessionID: sessionID)
+                case .ready:
+                    gatewayAuthIssue = nil
+                    gatewayReadyEpoch += 1
+                    resumePendingPromptSessions()
+                    chatEngine.drainFromConnectionLayer()
+                    reconcileAfterReconnect()
+                case .discardTicket:
+                    gatewayTicketTask?.cancel()
+                    gatewayTicketTask = nil
+                case .serverRequest(let sessionID, let request):
+                    guard accountGeneration == owner else { continue }
+                    recordCanonicalServerRequest(
+                        request, storedSessionID: sessionID)
+                case .promptEvent(let event):
+                    guard accountGeneration == owner else { continue }
+                    recordPromptEvent(event)
+                case .promptSnapshot(let stored, let snapshot):
+                    guard accountGeneration == owner else { continue }
+                    restorePromptSnapshot(stored, snapshot: snapshot)
+                    chatEngine.recheckRecordedTurns(sessionID: stored)
+                case .openRequests(let stored, let requests, let seq):
+                    guard accountGeneration == owner else { continue }
+                    restoreOpenRequests(
+                        stored, requests: requests, through: seq)
+                case .cronRefresh:
+                    break
+                }
+            }
         }
     }
 

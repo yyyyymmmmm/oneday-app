@@ -662,3 +662,51 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertEqual(book.records.last?.instanceID, "x29")
     }
 }
+
+final class GatewaySeqGateTests: XCTestCase {
+    func testDuplicateFrameNotDelivered() {
+        var gate = GatewaySeqGate()
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 5, data: Data()), .deliver)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 5, data: Data()), .duplicate)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 4, data: Data()), .duplicate)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 6, data: Data()), .deliver)
+    }
+
+    func testGapParksAndReleaseDedupsInOrder() {
+        var gate = GatewaySeqGate()
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 1, data: Data([1])), .deliver)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 4, data: Data([4])), .gapParked)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 3, data: Data([3])), .parked)
+        XCTAssertTrue(gate.acceptReplayed(sessionID: "s", seq: 2))
+        let released = gate.release("s")
+        XCTAssertEqual(released.map(\.seq), [3, 4])
+        XCTAssertEqual(gate.cursor(sessionID: "s"), 4)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 4, data: Data()), .duplicate)
+    }
+
+    func testParkDuringReplayAndSocketClosedDropsParked() {
+        var gate = GatewaySeqGate()
+        gate.seed(sessionID: "s", seq: 10)
+        gate.park("s")
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 11, data: Data()), .parked)
+        gate.socketClosed()
+        XCTAssertEqual(gate.release("s").count, 0)
+        XCTAssertEqual(gate.cursor(sessionID: "s"), 10)
+        XCTAssertEqual(gate.live(sessionID: "s", seq: 11, data: Data()), .deliver)
+    }
+
+    func testBroadcastMulticastFilter() async {
+        let broadcast = GatewayBroadcast<Int>()
+        let all = broadcast.subscribe()
+        let even = broadcast.subscribe { $0 % 2 == 0 }
+        broadcast.yield(1)
+        broadcast.yield(2)
+        var allIt = all.makeAsyncIterator()
+        var evenIt = even.makeAsyncIterator()
+        let a1 = await allIt.next()
+        let a2 = await allIt.next()
+        let e1 = await evenIt.next()
+        XCTAssertEqual([a1, a2], [1, 2])
+        XCTAssertEqual(e1, 2)
+    }
+}

@@ -95,9 +95,15 @@ final class CronStore {
     private func startLiveUpdates() {
         guard !appState.isDemo, !subscribed else { return }
         subscribed = true
-        appState.gatewaySync.onCronRefresh = { [weak self] signal in
-            Task { @MainActor [weak self] in
-                await self?.handleGatewaySignal(signal)
+        let stream = appState.gatewaySync.signals.subscribe {
+            if case .cronRefresh = $0 { return true }
+            return false
+        }
+        Task { @MainActor [weak self] in
+            for await signal in stream {
+                guard case .cronRefresh(let refresh) = signal
+                else { continue }
+                await self?.handleGatewaySignal(refresh)
             }
         }
     }
