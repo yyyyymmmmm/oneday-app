@@ -65,6 +65,189 @@ final class ChatEngineKernel2Tests: XCTestCase {
         XCTAssertNil(ChatEngine.awaitingResponse(threadID: id, entries: [entry]))
     }
 
+    func testQueuedLocalHeadBehindAutomationRemainsConsumableAndWithdrawable() throws {
+        let thread = UUID()
+        let now = Date()
+        var first = RunLedgerEntry(threadID: thread.uuidString, sessionID: "s", runID: "92", idempotencyKey: "first",
+                                   userEntryID: UUID().uuidString, submittedAt: now)
+        var second = RunLedgerEntry(threadID: thread.uuidString, sessionID: "s", runID: "93", idempotencyKey: "second",
+                                    userEntryID: UUID().uuidString, submittedAt: now.addingTimeInterval(1))
+        first.observeAdmission(.queued, for: "92")
+        second.observeAdmission(.queued, for: "93")
+        let data = try JSONEncoder().encode([second, first])
+        let restored = try JSONDecoder().decode([RunLedgerEntry].self, from: data)
+        var head = try XCTUnwrap(ChatEngine.awaitingResponse(threadID: thread, entries: restored))
+        XCTAssertEqual(head.runID, "92")
+        XCTAssertEqual(head.awaitingResponsePhase, .queued)
+        XCTAssertEqual(head.awaitingResponseText, L10n.string("排队中"))
+        XCTAssertEqual(ChatView.activityPhaseLabel(.queued), head.awaitingResponseText)
+        XCTAssertTrue(SingleEntryDelivery.consumerMayDrive(runID: head.runID, queueHeld: head.queueHeld))
+        XCTAssertTrue(head.canWithdrawQueuedInput(head: head))
+        XCTAssertTrue(second.canWithdrawQueuedInput(head: head))
+        head.queueHeld = true
+        XCTAssertNil(ChatEngine.awaitingResponse(threadID: thread, entries: [head, second]))
+        head.queueHeld = false
+        head.observeAdmission(.started, for: "92")
+        XCTAssertEqual(head.awaitingResponsePhase, .running)
+        XCTAssertEqual(head.awaitingResponseText, L10n.string("处理中"))
+        XCTAssertFalse(head.canWithdrawQueuedInput(head: head))
+        XCTAssertEqual(second.admissionStatus, .queued)
+        XCTAssertEqual(ChatEngine.awaitingResponse(threadID: thread, entries: [second])?.runID, "93")
+    }
+
+    func testLiveStartCannotBeUndoneByLateQueuedReceiptOrAnotherSession() throws {
+        var entry = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "s", runID: "92",
+                                   idempotencyKey: "first", userEntryID: UUID().uuidString, submittedAt: Date())
+        func event(_ type: String, session: String = "s", admission: String = "92") throws -> CanonicalLiveEvent {
+            try XCTUnwrap(CanonicalEventParser.parse(["method": "event", "params": [
+                "session_id": session, "admission_id": admission, "type": type, "seq": 1,
+                "payload": ["running": true]
+            ]]))
+        }
+        entry.observeAdmission(.queued, for: "92")
+        let stale = entry
+        entry.observeExecution(try event("message.start", admission: "91"))
+        entry.observeExecution(try event("message.start", session: "side"))
+        entry.observeExecution(try event("session.info"))
+        entry.observeAdmission(.started, for: "93")
+        entry.observeAdmission(.unknown, for: "92")
+        XCTAssertEqual(entry.admissionStatus, .queued)
+        entry.observeExecution(try event("message.start"))
+        entry.observeAdmission(.queued, for: "92")
+        XCTAssertEqual(entry.admissionStatus, .started)
+        let ledger = RunLedgerStore(persisted: false)
+        ledger.upsert(entry)
+        ledger.upsert(stale)
+        XCTAssertEqual(ledger.entries.first?.admissionStatus, .started)
+        for type in ["reasoning.delta", "message.delta", "tool.start"] {
+            var replay = stale
+            replay.observeExecution(try event(type))
+            XCTAssertEqual(replay.admissionStatus, .started, type)
+        }
+    }
+
+    func testOlderLedgerWithoutAdmissionStatusStillRecoversFromReceipt() throws {
+        let entry = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "s", runID: "92",
+                                   idempotencyKey: "first", userEntryID: UUID().uuidString, submittedAt: Date())
+        let data = try JSONEncoder().encode(entry)
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(raw["admissionStatus"])
+        raw["admissionStatus"] = "future"
+        let future = try JSONDecoder().decode(RunLedgerEntry.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertNil(future.admissionStatus)
+        var restored = try JSONDecoder().decode(RunLedgerEntry.self, from: data)
+        XCTAssertNil(restored.admissionStatus)
+        XCTAssertFalse(restored.canWithdrawQueuedInput(head: restored))
+        let receipt = try XCTUnwrap(CanonicalAdmission.parse(["status": "queued", "admission_id": "92"]))
+        restored.observeAdmission(receipt.status, for: receipt.admissionID)
+        XCTAssertEqual(restored.awaitingResponsePhase, .queued)
+    }
+
+    func testSendingWithPinnedRowReconcilesFailureWithoutResubmission() throws {
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .sending, rowID: 773, failure: nil))
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .pending, rowID: 773, failure: nil))
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .failed, rowID: nil, failure: .sendConflict))
+        XCTAssertFalse(ChatEngine.requiresRecordedTurnCheck(state: .failed, rowID: 773, failure: .runGeneric))
+        XCTAssertFalse(ChatEngine.requiresRecordedTurnCheck(state: .sending, rowID: nil, failure: nil))
+        let history = [
+            SessionMessage(id: 771, role: "user", content: "看看", submissionID: "earlier"),
+            SessionMessage(id: 772, role: "assistant", content: "上一轮"),
+            SessionMessage(id: 773, role: "user", content: "看看", submissionID: "key99"),
+            SessionMessage(id: 774, role: "assistant", content: "404", displayKind: "failed_turn"),
+            SessionMessage(id: 775, role: "user", content: "看看", submissionID: "later"),
+            SessionMessage(id: 776, role: "assistant", content: "下一轮")
+        ]
+        let match = try XCTUnwrap(ChatEngine.recordedTurn(in: history, submissionID: "key99", rowID: 773))
+        XCTAssertEqual(match.rowID, 773)
+        XCTAssertTrue(match.result.failed)
+        XCTAssertEqual(match.result.failureText, "404")
+        XCTAssertNil(match.result.finalText)
+        XCTAssertTrue(ChatEngine.recordedTurn(in: history, submissionID: "key99", rowID: nil)?.result.failed == true)
+        XCTAssertNil(ChatEngine.recordedTurn(in: history, submissionID: "unrelated", rowID: 773))
+        XCTAssertNil(ChatEngine.recordedTurn(in: history, submissionID: "key99", rowID: 775))
+        XCTAssertNil(ChatEngine.recordedTurn(in: history, submissionID: "unrelated", rowID: nil))
+    }
+
+    func testRecordedTurnRequiresUniqueProofAndDoesNotInventAnAnswer() throws {
+        let history = [SessionMessage(id: 773, role: "user", content: "继续")]
+        let pinned = try XCTUnwrap(ChatEngine.recordedTurn(in: history, submissionID: "k", rowID: 773))
+        XCTAssertFalse(pinned.result.found)
+        XCTAssertNil(ChatEngine.recordedTurn(in: history, submissionID: "k", rowID: nil))
+        XCTAssertNil(ChatEngine.recordedTurn(in: [], submissionID: "k", rowID: 773))
+        let ambiguous = [773, 775].map {
+            SessionMessage(id: Double($0), role: "user", content: "继续", submissionID: "k")
+        }
+        XCTAssertNil(ChatEngine.recordedTurn(in: ambiguous, submissionID: "k", rowID: nil))
+        let correction = SessionMessage(id: 773, role: "user", content: "继续", displayKind: "steer", submissionID: "k")
+        XCTAssertNil(ChatEngine.recordedTurn(in: [correction], submissionID: "k", rowID: 773))
+        let wrongFailure = SessionMessage(id: 774, role: "assistant", content: "404", displayKind: "failed_turn", submissionID: "other")
+        XCTAssertNil(ChatEngine.recordedTurn(in: history + [wrongFailure], submissionID: "k", rowID: 773))
+    }
+
+    func testAcceptedWithoutRowRecoversOnlyUniquePendingInItsSession() throws {
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .accepted, rowID: nil, failure: nil))
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .failed, rowID: nil, failure: .sendConflict))
+        let entry = RunLedgerEntry(threadID: UUID().uuidString, sessionID: "main", runID: nil,
+                                   idempotencyKey: "key92", userEntryID: UUID().uuidString, submittedAt: Date())
+        let queued = try XCTUnwrap(CanonicalPendingAdmission.parse([
+            "admission_id": "92", "input_id": "key92", "status": "queued"
+        ]))
+        let automation = try XCTUnwrap(CanonicalPendingAdmission.parse([
+            "admission_id": "91", "input_id": "other", "status": "started", "execution_generation": 3
+        ]))
+        var snapshot = GatewaySyncClient.AttachedSession(
+            storedID: "main", runtimeID: "runtime", generation: 3,
+            running: true, queueHeld: false, pending: [automation, queued])
+        let bound = try XCTUnwrap(ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot))
+        XCTAssertEqual(bound.runID, "92")
+        XCTAssertEqual(bound.admissionStatus, .queued)
+        XCTAssertNil(bound.executionGeneration)
+        XCTAssertNil(bound.userRowID)
+        XCTAssertEqual(bound.idempotencyKey, entry.idempotencyKey)
+        XCTAssertEqual(bound.userEntryID, entry.userEntryID)
+        snapshot.storedID = "side"
+        XCTAssertNil(ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot))
+        snapshot.storedID = "main"
+        snapshot.pending.append(queued)
+        XCTAssertNil(ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot))
+        snapshot.pending = [automation]
+        XCTAssertNil(ChatEngine.recoveredAdmission(for: entry, snapshot: snapshot))
+    }
+
+    func testRecordedTurnStopsAtDelegationReceiptBeforeAnotherSubmission() throws {
+        let history = [
+            SessionMessage(id: 637, role: "user", content: "看看", submissionID: "input90"),
+            SessionMessage(id: 651, role: "assistant", content: "已分派", submissionID: "input90"),
+            SessionMessage(id: 655, role: "user", content: "private", displayKind: "async_delegation_complete"),
+            SessionMessage(id: 656, role: "assistant", content: "404", displayKind: "failed_turn", submissionID: "automation91")
+        ]
+        let match = try XCTUnwrap(ChatEngine.recordedTurn(in: history, submissionID: "input90", rowID: nil))
+        XCTAssertEqual(match.rowID, 637)
+        XCTAssertTrue(match.hasFollowingTurn)
+        XCTAssertTrue(match.result.found)
+        XCTAssertFalse(match.result.failed)
+        XCTAssertEqual(match.result.finalText, "已分派")
+    }
+
+    func testMissingAdmissionStopsAutomaticRechecksAndCanRecoverLater() {
+        let engine = ChatEngine()
+        defer { engine.reset() }
+        let thread = UUID()
+        let user = UUID()
+        for _ in 0..<3 {
+            engine.scheduleRecordedTurnCheck(user, threadID: thread)
+            XCTAssertNotNil(engine.outboxWakeAts[thread])
+            engine.outboxWakeTasks.removeValue(forKey: thread)?.cancel()
+            engine.outboxWakeAts[thread] = nil
+        }
+        engine.scheduleRecordedTurnCheck(user, threadID: thread)
+        XCTAssertNil(engine.outboxWakeAts[thread])
+        XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .accepted, rowID: nil, failure: nil))
+        engine.finishRecordedTurnCheck(user)
+        engine.scheduleRecordedTurnCheck(user, threadID: thread)
+        XCTAssertNotNil(engine.outboxWakeAts[thread])
+    }
+
     func testSceneActivationIsNotCapturedByHost() {
         let engine = ChatEngine()
         for active in [false, true, false, true] {

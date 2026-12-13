@@ -1967,14 +1967,14 @@ struct ChatNativeRowHeightComposer {
             weightedFont(.caption2, .semibold)
         ) + 6
         let badgeWidth = weightedNaturalWidth(
-            delegationBadgeText(for: card.state),
+            card.state.label,
             .caption2, .semibold
         ) + 16 + (card.state == .running ? 20 : 0)
         let titleWidth = innerWidth
             - 28 - OneDayMetrics.spacingS * 2 - badgeWidth
         let titleHeight = swiftTextHeight(
             measured: weightedHeight(
-                delegationHeaderTitle(card),
+                card.headerTitle,
                 .subheadline, .semibold, width: titleWidth
             ),
             stepStyle: .subheadline,
@@ -2012,29 +2012,6 @@ struct ChatNativeRowHeightComposer {
                 + swiftLineHeight(weightedFont(.caption1, .medium))
         }
         return total
-    }
-
-    /// 委派卡头行标题（SubagentDelegationCardView.
-    /// headerTitle 同逻辑复刻）
-    private func delegationHeaderTitle(
-        _ card: SubagentDelegationCard
-    ) -> String {
-        card.tasks.count > 1
-            ? "已派出 \(card.tasks.count) 个并行分身"
-            : "已派出专属分身"
-    }
-
-    /// 委派卡状态徽标文（SubagentDelegationCardView.
-    /// statusBadge 同逻辑复刻）
-    private func delegationBadgeText(
-        for state: ToolCardPresentation.State
-    ) -> String {
-        switch state {
-        case .running: return "执行中"
-        case .endedNoResult: return "已结束，无结果"
-        case .succeeded: return "已完成"
-        case .failed: return "未完成"
-        }
     }
 
     /// AsyncDelegationResultCardView 高（逐值复刻）：
@@ -3414,6 +3391,9 @@ struct ChatNativeRowHeightComposer {
                 ) ?? false,
                 plain: false
             )
+        }
+        if AsyncDelegationCallbackParser.receipt(role: entry.role, content: entry.content) != nil {
+            return total + AsyncDelegationCallbackParser.receiptHeight
         }
         if entry.role == "user" {
             // 276 第 0 件：分身回告卡同理同序——

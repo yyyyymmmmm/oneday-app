@@ -791,6 +791,10 @@ public enum ToolCardBuilder {
         var turn = 0
         for message in messages {
             if ToolTurnResults.startsTurn(message) { turn += 1 }
+            if SessionHistoryImport.isDelegationReceipt(message) {
+                items.append(.message(message))
+                continue
+            }
             guard message.role == "user" || message.role == "assistant"
             else { continue }
             items.append(.message(message))

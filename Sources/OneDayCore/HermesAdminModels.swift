@@ -1397,7 +1397,13 @@ public struct SessionMessage: Decodable, Sendable, Identifiable {
         } else {
             displayKind = projection.kind
         }
-        content = projection.text
+        if projection.kind == "failed_turn", metadata["error_surface"]?.objectValue?["layer"]?.stringValue == "provider",
+           metadata["error"]?.stringValue?.hasPrefix("HTTP 404:") == true {
+            // 只保留错误类别，不把服务地址、鉴权信息或原始上游错误写入消息。
+            content = "HTTP 404"
+        } else {
+            content = projection.text
+        }
         timestamp = try container.decodeIfPresent(Double.self, forKey: .timestamp)
         toolCalls = try container.decodeIfPresent(
             [SessionToolCall].self, forKey: .toolCalls

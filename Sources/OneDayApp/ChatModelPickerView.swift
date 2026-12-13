@@ -215,7 +215,7 @@ struct ChatModelPickerView: View {
             title: choice.model,
             subline: subline(for: choice, origin: origin),
             isCurrent: !followsDefault && choice.providerField == current.providerField &&
-                ModelDisplayNames.canonicalID(for: choice.model) == ModelDisplayNames.canonicalID(for: current.model),
+                choice.model == current.model,
             titleLineLimit: 2,
             onSelect: { onSelect(choice) }
         )

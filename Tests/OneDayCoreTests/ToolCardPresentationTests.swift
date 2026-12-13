@@ -19,6 +19,68 @@ final class ToolCardPresentationTests: XCTestCase {
         )
     }
 
+    private func delegation(arguments: String? = nil, result: String? = nil,
+                            turnFinal: Bool = false) -> SubagentDelegationCard? {
+        SubagentDelegationParser.parse(from: ToolCard(
+            id: "delegate-1", toolName: "delegate_task", category: .task, title: "分身任务",
+            summary: "", result: result, resultFailed: false, arguments: arguments
+        ), turnFinal: turnFinal)
+    }
+
+    func testBackgroundDelegationReceiptIsNotCompletion() throws {
+        let receipt = #"""
+        {"status":"dispatched","mode":"background","count":3,"delegation_id":"batch",
+         "goals":["甲","乙","丙"],"subagent_ids":["a","b","c"],"note":"internal",
+         "live_transcripts":["not for display"]}
+        """#
+        for finished in [false, true] {
+            let value = try XCTUnwrap(delegation(result: receipt, turnFinal: finished))
+            XCTAssertEqual(value.state, .dispatched)
+            XCTAssertEqual(value.delegationID, "batch")
+            XCTAssertEqual(value.dispatchedCount, 3)
+            XCTAssertEqual(value.tasks.map(\.goal), ["甲", "乙", "丙"])
+            XCTAssertEqual(value.tasks.map(\.id), ["a", "b", "c"])
+            XCTAssertNil(value.output)
+        }
+    }
+
+    func testDelegationControlDoesNotSpawnCards() {
+        for action in ["list", "status", "steer", "stop"] {
+            let args = #"{"action":"\#(action)","tasks":[{"goal":"忽略"}]}"#
+            XCTAssertNil(delegation(arguments: args))
+            XCTAssertNil(delegation(result: args))
+        }
+        XCTAssertNil(delegation())
+        XCTAssertNil(delegation(result: #"{"count":2,"subagents":[{},{}]}"#))
+    }
+
+    func testDelegationOmitsRefusedGoalsAndMatchesAcceptedIDs() throws {
+        let receipt = #"""
+        {"status":"dispatched","mode":"background","count":2,"goals":["甲","乙","丙"],
+         "subagent_ids":["a","c"],"refused":[{"task_index":1,"status":"failed"}]}
+        """#
+        let value = try XCTUnwrap(delegation(result: receipt))
+        XCTAssertEqual(value.state, .dispatched)
+        XCTAssertEqual(value.tasks.map(\.goal), ["甲", "丙"])
+        XCTAssertEqual(value.tasks.map(\.id), ["a", "c"])
+    }
+
+    func testDelegationRunningAndJoinedResultsUseDistinctStates() throws {
+        let args = #"{"action":"spawn","tasks":[{"goal":"甲"},{"goal":"乙"}]}"#
+        XCTAssertEqual(delegation(arguments: args)?.state, .running)
+        XCTAssertEqual(delegation(arguments: args, turnFinal: true)?.state, .endedNoResult)
+        let reports = #"""
+        {"results":[{"task_index":1,"status":"failed","error":"未返回"},
+                    {"task_index":0,"status":"completed","summary":"结论"}]}
+        """#
+        let joined = try XCTUnwrap(delegation(arguments: args, result: reports))
+        XCTAssertEqual(joined.state, .failed)
+        XCTAssertEqual(joined.tasks.map(\.resultState), [.succeeded, .failed])
+        XCTAssertEqual(joined.output, "结论\n\n未返回")
+        let success = #"{"results":[{"status":"completed","summary":"甲"},{"status":"success","summary":"乙"}]}"#
+        XCTAssertEqual(delegation(arguments: args, result: success)?.state, .succeeded)
+    }
+
     // MARK: - 卡级状态（D2）
 
     func testStateIsPerCardNotPerTurn() {

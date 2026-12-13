@@ -362,6 +362,56 @@ final class DeviceLeaseContractTests: XCTestCase {
         XCTAssertTrue(ClientDeviceContextInjector.detectIntent(in: "我的待办有哪些").reminders)
     }
 
+    func testDeviceSnapshotCannotCrossAccountsOrUseMissingGrant() {
+        let otherAccount = ClientDeviceContextInjector.Snapshot(
+            text: "private", sources: [.calendar], namespace: DevicePreferences.namespace + "-previous")
+        let noSource = ClientDeviceContextInjector.Snapshot(
+            text: "private", sources: [], namespace: DevicePreferences.namespace)
+        XCTAssertNil(otherAccount.authorizedText())
+        XCTAssertNil(noSource.authorizedText())
+    }
+
+    func testDeviceContextOnlyRecognizesDirectReads() {
+        let queries: [(String, DeviceSourceID)] = [
+            ("我现在在哪里？", .location),
+            ("我附近有哪些咖啡店？", .location),
+            ("Where am I?", .location),
+            ("请帮我查看明天的日程。", .calendar),
+            ("我今天有空吗", .calendar),
+            ("Check my calendar", .calendar),
+            ("列出我的待办", .reminders),
+            ("明天有哪些提醒事项？", .reminders),
+            ("Show my reminders", .reminders)
+        ]
+        for (text, source) in queries {
+            let result = ClientDeviceContextInjector.detectIntent(in: text)
+            XCTAssertEqual(result.location, source == .location, text)
+            XCTAssertEqual(result.calendar, source == .calendar, text)
+            XCTAssertEqual(result.reminders, source == .reminders, text)
+        }
+    }
+
+    func testDeviceContextDoesNotUseQuotedNegatedOrUnrelatedText() async {
+        for text in [
+            "不要看我的日历", "别查我的位置", "无需读取我的待办", "我的日历是什么软件？",
+            "“我现在在哪里？”", "她说「我今天有什么安排」", "> 我的待办有哪些",
+            "翻译：我附近有地铁吗？", "Translate ‘Where am I?’", "Do not check my calendar.",
+            "附近是什么意思", "明天的行程表", "请把明天九点散步、十点读书整理成行程表",
+            "我今天有什么安排？只用下文回答，不访问设备。", "查看我的日历\n这句话怎么翻译？",
+            "帮我创建明天的日程", "提醒我明天下午喝水", "把我的待办发给同事"
+        ] {
+            guard !ClientDeviceContextInjector.detectIntent(in: text).any else {
+                XCTFail(text)
+                continue
+            }
+            XCTAssertFalse(ClientDeviceContextInjector.needsEnrichment(for: text), text)
+            let outcome = await ClientDeviceContextInjector.enrichOutgoingText(text)
+            XCTAssertEqual(outcome.outgoingText, text)
+            XCTAssertNil(outcome.contextBlock, text)
+            XCTAssertNil(outcome.deniedPermissionHint, text)
+        }
+    }
+
     func testDashboardScopeNeverUsesStickyDefault() throws {
         func scope(_ body: String) throws -> String? {
             try JSONDecoder().decode(ActiveProfileResponse.self, from: Data(body.utf8)).dashboardProfile

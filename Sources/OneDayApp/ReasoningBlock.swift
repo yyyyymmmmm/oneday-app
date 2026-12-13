@@ -52,11 +52,13 @@ private struct LiveTextBand: View {
     }
 
     private func gradient(at instant: TimeInterval) -> LinearGradient {
-        let phase = instant.truncatingRemainder(dividingBy: 2) / 2
-        let radius: CGFloat = 0.32
-        let center = CGFloat(direction == .rightToLeft ? 1 - phase : phase) * (1 + 2 * radius) - radius
+        // 工具可能只在屏幕上停留一帧。让光带在字形内往返，任意时刻加入都不会从字外起步。
+        let phase = instant.truncatingRemainder(dividingBy: 2) * .pi
+        let radius: CGFloat = 0.39
+        let offset = CGFloat(sin(phase)) * 0.32
+        let center: CGFloat = direction == .rightToLeft ? 0.5 + offset : 0.5 - offset
         // 在主题色中混入正文色，避免自定义强调色过浅冲淡文字。
-        let wing = tint.mix(with: ink, by: 0.45)
+        let wing = tint.mix(with: ink, by: 0.35)
         return LinearGradient(
             stops: [
                 .init(color: wing.opacity(0), location: 0),

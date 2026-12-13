@@ -10,6 +10,11 @@ import WebKit
 
 // MARK: - 聊天页浏览器接管卡（对标 OpenBot：头 + 大预览 + 通栏接管）
 
+private struct BoxLookup: Equatable {
+    let target: CloudComputerTarget
+    let account: String?
+}
+
 /// 聊天流内联云电脑实时预览卡：
 /// 「浏览器 / 需要你完成」头、桌面缩略预览、底栏通栏「接管」。
 struct CloudComputerChatPreviewCard: View {
@@ -19,6 +24,12 @@ struct CloudComputerChatPreviewCard: View {
     @Environment(AppState.self) private var appState
     @State private var store = BoxBridgeStore()
     @State private var previewExpanded = false
+    @State private var checked: BoxLookup?
+
+    private var lookup: BoxLookup { .init(target: target, account: ConnectionsStore.account(appState)) }
+    private var matches: Bool {
+        checked == lookup && lookup.account != nil && target.matchesBox(store.status)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -36,13 +47,13 @@ struct CloudComputerChatPreviewCard: View {
                     Text("浏览器")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
-                    Text(needsUserAction ? "需要你完成" : statusSubtitle)
+                    Text(statusSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryText)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Button(action: onTakeover) {
+                Button { if matches { onTakeover() } } label: {
                     Text("接管")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
@@ -51,6 +62,7 @@ struct CloudComputerChatPreviewCard: View {
                         .background(DesignTokens.pageBackground, in: Capsule())
                 }
                 .buttonStyle(.odPressable)
+                .disabled(!matches)
                 .accessibilityLabel(L10n.string("接管云电脑"))
                 Button { previewExpanded.toggle() } label: {
                     Image(systemName: previewExpanded ? "chevron.up" : "chevron.down")
@@ -59,12 +71,19 @@ struct CloudComputerChatPreviewCard: View {
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.plain)
+                .disabled(!matches)
                 .accessibilityLabel(previewExpanded ? L10n.string("收起桌面预览") : L10n.string("展开桌面预览"))
             }
 
-            if previewExpanded {
+            if previewExpanded && matches {
                 CloudComputerPreviewPane {
                     previewPane
+                }
+                .task(id: lookup) {
+                    let expected = lookup
+                    await store.refreshStatus(appState: appState)
+                    guard !Task.isCancelled, lookup == expected, matches, store.status?.isRunning == true else { return }
+                    await store.refreshScreenshot(appState: appState)
                 }
             }
         }
@@ -77,26 +96,24 @@ struct CloudComputerChatPreviewCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DesignTokens.separator, lineWidth: 0.75)
         }
-        .task(id: target.id) {
-            await store.refreshStatus(appState: appState)
-            if store.status?.isRunning == true {
-                await store.refreshScreenshot(appState: appState)
-            }
+        .task(id: lookup) {
+            let expected = lookup
+            checked = nil
+            previewExpanded = false
+            if expected.account != nil { await store.refreshStatus(appState: appState) }
+            guard !Task.isCancelled, lookup == expected else { return }
+            checked = expected
         }
-    }
-
-    private var needsUserAction: Bool {
-        // 大厂口径：预览卡默认报页面状态；「需要你完成」
-        // 只在真有登录/人机语义时由工具卡路径给出，
-        // 这里不因「有截图」就催接管。
-        false
     }
 
     private var statusSubtitle: String {
+        guard checked == lookup else { return L10n.string("正在核对云电脑…") }
+        guard store.status != nil else { return L10n.string("暂时无法核实云电脑") }
+        guard matches else { return L10n.string("与当前云电脑不匹配") }
         if store.status?.isRunning == false {
             return "云电脑休眠中"
         }
-        if let page = store.status?.page ?? store.status?.lastKnownPage,
+        if let page = store.status?.page,
            !page.titleText.isEmpty {
             return page.titleText
         }
@@ -196,37 +213,85 @@ struct CloudComputerTakeoverSheet: View {
         self.onHandBackWithContext = onHandBackWithContext
     }
 
+    @State private var checked: BoxLookup?
+    private var lookup: BoxLookup { .init(target: target, account: ConnectionsStore.account(appState)) }
+    private var matchesDesktop: Bool {
+        target.matchesBox(store.status) && (store.liveStreamURL == nil || target.acceptsLiveURL(store.liveStreamURL))
+    }
+    private var canOperate: Bool {
+        checked == lookup && lookup.account != nil && store.takeover && matchesDesktop
+    }
+
     private var resolvedLiveURL: URL? {
-        if let tokenized = store.liveStreamURL {
-            return tokenized
+        guard canOperate else { return nil }
+        return target.confirmedLiveURL(status: store.status, ticket: store.liveStreamURL)
+    }
+
+    private func verifyTarget() async {
+        let expected = lookup
+        checked = nil
+        if expected.account != nil { await store.refreshStatus(appState: appState) }
+        guard !Task.isCancelled, expected == lookup else { return }
+        guard expected.account != nil, target.matchesBox(store.status) else {
+            checked = expected
+            return
         }
-        if !target.liveURL.isEmpty, let u = URL(string: target.liveURL) {
-            return u
-        }
-        if let raw = store.status?.viewUrl, let u = URL(string: raw) {
-            return u
-        }
-        return nil
+        store.takeover = true
+        appState.boxTakeoverActive = true
+        await store.refreshLiveStreamURL(appState: appState)
+        guard !Task.isCancelled, expected == lookup else { return }
+        checked = expected
+        guard canOperate else { return }
+        if resolvedLiveURL == nil { mode = .directControl }
+        if mode == .directControl { await refreshScreenshot() }
+    }
+
+    private func refreshScreenshot() async {
+        guard canOperate else { return }
+        await store.refreshScreenshot(appState: appState)
+    }
+
+    private func perform(_ request: BoxActRequest) async {
+        guard canOperate else { return }
+        await store.perform(appState: appState, request)
     }
 
     var body: some View {
         ZStack {
             DesignTokens.scrimBlack.ignoresSafeArea()
-            VStack(spacing: 0) {
-                topHUD
-                if mode == .liveStream {
-                    liveStreamSurface
-                } else {
-                    directControlSurface
+            if canOperate {
+                VStack(spacing: 0) {
+                    topHUD
+                    if mode == .liveStream {
+                        liveStreamSurface
+                    } else {
+                        directControlSurface
+                    }
                 }
+            } else {
+                VStack(spacing: 16) {
+                    if checked != lookup {
+                        ProgressView("正在核对云电脑…")
+                    } else if store.status == nil {
+                        Text("暂时无法核实云电脑，请检查连接后重试。")
+                    } else {
+                        Text("当前云电脑与请求不匹配，已停止接管。")
+                    }
+                    Button("关闭") { dismiss() }.buttonStyle(.bordered)
+                }
+                .padding()
+                .foregroundStyle(DesignTokens.onAccent)
+                .tint(DesignTokens.onAccent)
             }
         }
         .interactiveDismissDisabled(true)
         .onChange(of: ConnectionsStore.account(appState)) { _, _ in dismiss() }
         .statusBarHidden(isLandscape)
-        .onAppear {
-            store.takeover = true
-            appState.boxTakeoverActive = true
+        .onChange(of: matchesDesktop) { _, matches in
+            if store.takeover && !matches {
+                store.takeover = false
+                appState.boxTakeoverActive = false
+            }
         }
         .onDisappear {
             store.takeover = false
@@ -235,19 +300,7 @@ struct CloudComputerTakeoverSheet: View {
                 setOrientation(.portrait)
             }
         }
-        .task {
-            await store.refreshStatus(appState: appState)
-            await store.refreshLiveStreamURL(
-                appState: appState,
-                fallbackRawURL: target.liveURL
-            )
-            if resolvedLiveURL == nil {
-                mode = .directControl
-            }
-            if mode == .directControl || store.screenshot == nil {
-                await store.refreshScreenshot(appState: appState)
-            }
-        }
+        .task(id: target) { await verifyTarget() }
     }
 
     // MARK: 实时流画布（带票据加载态、错误兜底与一键切免登直控）
@@ -257,6 +310,7 @@ struct CloudComputerTakeoverSheet: View {
         ZStack {
             if let url = resolvedLiveURL {
                 LiveStreamWebView(
+                    target: target,
                     url: url,
                     reloadToken: webViewReloadToken,
                     isLoading: $webViewLoading,
@@ -283,10 +337,8 @@ struct CloudComputerTakeoverSheet: View {
                     HStack(spacing: 12) {
                         Button("重试获取") {
                             Task {
-                                await store.refreshLiveStreamURL(
-                                    appState: appState,
-                                    fallbackRawURL: target.liveURL
-                                )
+                                guard canOperate else { return }
+                                await store.refreshLiveStreamURL(appState: appState)
                             }
                         }
                         .buttonStyle(.bordered)
@@ -370,7 +422,7 @@ struct CloudComputerTakeoverSheet: View {
             .colorScheme(.dark)
             .onChange(of: mode) { _, newMode in
                 if newMode == .directControl {
-                    Task { await store.refreshScreenshot(appState: appState) }
+                    Task { await refreshScreenshot() }
                 }
             }
 
@@ -380,10 +432,9 @@ struct CloudComputerTakeoverSheet: View {
                 Button {
                     webViewError = nil
                     Task {
-                        await store.refreshLiveStreamURL(
-                            appState: appState,
-                            fallbackRawURL: target.liveURL
-                        )
+                        guard canOperate else { return }
+                        await store.refreshLiveStreamURL(appState: appState)
+                        guard canOperate else { return }
                         webViewReloadToken = UUID()
                     }
                 } label: {
@@ -502,7 +553,7 @@ struct CloudComputerTakeoverSheet: View {
                                 .font(DesignTokens.largeTitleBase)
                                 .foregroundStyle(DesignTokens.onAccent.opacity(0.6))
                             Button("唤醒并获取画面") {
-                                Task { await store.refreshScreenshot(appState: appState) }
+                                Task { await refreshScreenshot() }
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -573,7 +624,7 @@ struct CloudComputerTakeoverSheet: View {
                     Button("前往") {
                         guard let u = BoxAddressText.normalize(urlInput) else { return }
                         urlInput = ""
-                        Task { await store.perform(appState: appState, .navigate(u)) }
+                        Task { await perform(.navigate(u)) }
                     }
                     .buttonStyle(.bordered)
                     .disabled(store.acting || urlInput.isEmpty)
@@ -603,7 +654,7 @@ struct CloudComputerTakeoverSheet: View {
                         isRightClickMode.toggle()
                     }
                     dockButton("刷新", icon: "arrow.clockwise") {
-                        Task { await store.refreshScreenshot(appState: appState) }
+                        Task { await refreshScreenshot() }
                     }
                     dockButton("上滑", icon: "chevron.up") {
                         performCenterScroll(deltaY: -360)
@@ -612,25 +663,25 @@ struct CloudComputerTakeoverSheet: View {
                         performCenterScroll(deltaY: 360)
                     }
                     dockButton("回车", icon: "return") {
-                        Task { await store.perform(appState: appState, .key("Enter")) }
+                        Task { await perform(.key("Enter")) }
                     }
                     dockButton("Tab", icon: "arrow.right.to.line") {
-                        Task { await store.perform(appState: appState, .key("Tab")) }
+                        Task { await perform(.key("Tab")) }
                     }
                     dockButton("退格", icon: "delete.left") {
-                        Task { await store.perform(appState: appState, .key("Backspace")) }
+                        Task { await perform(.key("Backspace")) }
                     }
                     dockButton("Esc", icon: "escape") {
-                        Task { await store.perform(appState: appState, .key("Escape")) }
+                        Task { await perform(.key("Escape")) }
                     }
                     dockButton("Ctrl+A", icon: "selection.pin.in.out") {
-                        Task { await store.perform(appState: appState, .key("Control+a")) }
+                        Task { await perform(.key("Control+a")) }
                     }
                     dockButton("Ctrl+C", icon: "doc.on.doc") {
-                        Task { await store.perform(appState: appState, .key("Control+c")) }
+                        Task { await perform(.key("Control+c")) }
                     }
                     dockButton("Ctrl+V", icon: "clipboard") {
-                        Task { await store.perform(appState: appState, .key("Control+v")) }
+                        Task { await perform(.key("Control+v")) }
                     }
                     if zoomScale > 1.05 {
                         dockButton("重置缩放", icon: "arrow.down.right.and.arrow.up.left") {
@@ -681,7 +732,7 @@ struct CloudComputerTakeoverSheet: View {
         }
         Haptics.impact(.light)
         showTransientFeedback("已发送到云电脑")
-        Task { await store.perform(appState: appState, .type(clip)) }
+        Task { await perform(.type(clip)) }
     }
 
     private func showTransientFeedback(_ text: String) {
@@ -702,7 +753,7 @@ struct CloudComputerTakeoverSheet: View {
         let text = textInput
         guard !text.isEmpty else { return }
         textInput = ""
-        Task { await store.perform(appState: appState, .type(text)) }
+        Task { await perform(.type(text)) }
     }
 
     private func performTap(at point: CGPoint, in size: CGSize, doubleClick: Bool) {
@@ -724,7 +775,7 @@ struct CloudComputerTakeoverSheet: View {
             } else {
                 .click(x: pixel.x, y: pixel.y)
             }
-            await store.perform(appState: appState, req)
+            await perform(req)
         }
     }
 
@@ -732,10 +783,7 @@ struct CloudComputerTakeoverSheet: View {
         let w = store.screenshot?.width ?? 1024
         let h = store.screenshot?.height ?? 640
         Task {
-            await store.perform(
-                appState: appState,
-                .scroll(x: w / 2, y: h / 2, deltaY: deltaY)
-            )
+            await perform(.scroll(x: w / 2, y: h / 2, deltaY: deltaY))
         }
     }
 
@@ -750,12 +798,12 @@ struct CloudComputerTakeoverSheet: View {
     }
 
     private func handBack() {
-        guard !handingBack, onHandBackToAI != nil || onHandBackWithContext != nil,
+        guard canOperate, !handingBack, onHandBackToAI != nil || onHandBackWithContext != nil,
               let owner = ConnectionsStore.account(appState) else { return }
         handingBack = true
         Task { @MainActor in
             let summary = await store.prepareHandbackSummary(appState: appState)
-            guard owner == ConnectionsStore.account(appState), store.takeover else { handingBack = false; return }
+            guard owner == ConnectionsStore.account(appState), canOperate else { handingBack = false; return }
             store.takeover = false
             appState.boxTakeoverActive = false
             if isLandscape {
@@ -776,25 +824,25 @@ struct CloudComputerTakeoverSheet: View {
 }
 
 /// 持久 Cookie 的实时流 WKWebView：
-/// - 支持 `WKUIDelegate` 站内承接 OAuth / `target="_blank"` 弹窗（解决厂商登录页点不动）；
+/// - 桌面票据仅可导航到已核验的 Box 实时流，不接管外部跳转或新窗口。
 /// - 支持 `WKNavigationDelegate` 回报加载态与失败原因（不再静默黑屏）。
 private struct LiveStreamWebView: UIViewRepresentable {
+    let target: CloudComputerTarget
     let url: URL
     let reloadToken: UUID
     @Binding var isLoading: Bool
     @Binding var errorMessage: String?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLoading: $isLoading, errorMessage: $errorMessage)
+        Coordinator(target: target, isLoading: $isLoading, errorMessage: $errorMessage)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = UIColor(DesignTokens.scrimBlack)
@@ -814,28 +862,29 @@ private struct LiveStreamWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let target: CloudComputerTarget
         @Binding var isLoading: Bool
         @Binding var errorMessage: String?
         var lastToken: UUID?
         var lastURL: URL?
 
-        init(isLoading: Binding<Bool>, errorMessage: Binding<String?>) {
+        init(target: CloudComputerTarget, isLoading: Binding<Bool>, errorMessage: Binding<String?>) {
+            self.target = target
             _isLoading = isLoading
             _errorMessage = errorMessage
         }
 
-        // 承接 target="_blank" 或 OAuth 弹窗，直接在当前 WebView 打开避免静默失败
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let reqURL = navigationAction.request.url {
-                webView.load(URLRequest(url: reqURL))
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let frame = action.targetFrame else { return .cancel }
+            guard target.acceptsLiveURL(action.request.url) else {
+                if frame.isMainFrame {
+                    isLoading = false
+                    errorMessage = L10n.string("实时流地址与当前云电脑不匹配，请切换到免登直控。")
+                }
+                return .cancel
             }
-            return nil
+            return .allow
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

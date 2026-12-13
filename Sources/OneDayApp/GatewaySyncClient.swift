@@ -1278,6 +1278,24 @@ final class GatewaySyncClient {
         }
     }
 
+    /// 只有明确缺失的空主聊允许重建。网络未知、鉴权失败、已有消息均不换会话。
+    func attachMainDraft(
+        storedID: String, requestID: String,
+        stillEmpty: () -> Bool
+    ) async -> AttachOutcome {
+        let first = await attachOutcome(storedSessionID: storedID)
+        guard case .refused(let reason) = first,
+              ["4007", "not_found", "session_not_found"].contains(reason.code),
+              storedID.hasPrefix("local-"), !Task.isCancelled, stillEmpty() else { return first }
+        // 与首次创建共用幂等键，不按标题搜索，避免认领同名旁聊。
+        guard let created = await createCanonicalSession(
+            title: nil, model: nil, provider: nil, requestID: requestID
+        ) else { return first }
+        guard !Task.isCancelled, stillEmpty(), !created.running, created.pending.isEmpty,
+              !created.queueHeld else { return .unknown }
+        return .attached(created)
+    }
+
     @discardableResult
     func attach(storedSessionID: String) async -> AttachedSession? {
         if case .attached(let session) = await attachOutcome(
@@ -1511,7 +1529,7 @@ final class GatewaySyncClient {
             return .admission(admission)
         case .refused(let refusal):
             // 会话已被回收：摘订阅缓存，调用方同键重投时重挂
-            if refusal.code == "4007" || refusal.code == "4001" {
+            if ["4007", "4001", "session_not_found", "not_found"].contains(refusal.code) {
                 vaultPrompts.invalidate(storedID: storedSessionID)
                 attached[storedSessionID] = nil
             }

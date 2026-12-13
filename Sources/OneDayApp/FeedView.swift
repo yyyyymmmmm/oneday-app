@@ -496,7 +496,7 @@ struct FeedView: View {
             in: .whitespaces
         )
         return trimmed.isEmpty
-            ? "写下你感兴趣什么，我每天替你去看" : trimmed
+            ? "写下你想关注的话题" : trimmed
     }
 
     // MARK: - 就绪内容
@@ -2056,7 +2056,7 @@ struct FeedBriefPanelHeader: View {
             Text("关注话题")
                 .font(.title2.bold())
                 .foregroundStyle(DesignTokens.onAccent)
-            Text("写下你想持续了解的话题。有新内容时，动态会自动更新。")
+            Text("保存后，下拉刷新可让助手查找新动态。定时推送由早报任务控制。")
                 .font(.subheadline)
                 .foregroundStyle(
                     TopPanelMetrics.textSecondary

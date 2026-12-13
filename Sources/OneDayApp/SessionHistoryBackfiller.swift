@@ -315,18 +315,62 @@ enum SessionHistoryInserter {
         if changed { try? context.save() }
     }
 
+    /// 同一条回调在旧缓存里可能仍是 user。按本线程服务端行号原位纠正，
+    /// 不按同文匹配，也不动用户自己发出的本地消息。
+    @MainActor
+    static func syncDelegationReceipts(
+        _ items: [SessionHistoryImport.RichItem], in thread: ChatThread,
+        context: ModelContext, insertMissing: Bool = true
+    ) -> Bool {
+        let receipts = items.filter {
+            $0.role == "system" && ($0.serverRowID ?? 0) > 0
+                && SessionHistoryImport.isDelegationReceipt($0.content)
+        }
+        guard !receipts.isEmpty else { return false }
+        var labels = [Int: String]()
+        for item in receipts {
+            if let id = item.serverRowID { labels[id] = item.content }
+        }
+        var repaired = false
+        for entry in thread.entries where !entry.isDeleted && !entry.isSystemAnchored {
+            guard let id = entry.serverRowID, let label = labels[id],
+                  entry.clientMessageID == nil, entry.role == "user" || entry.role == "system",
+                  entry.role != "system" || entry.content != label else { continue }
+            entry.role = "system"
+            entry.content = label
+            entry.turnOwnerID = nil
+            entry.turnPartRole = nil
+            entry.reasoning = nil
+            entry.reasoningSeconds = nil
+            entry.remoteFilePathsData = nil
+            entry.remoteImagePathsData = nil
+            entry.applyReactions([])
+            repaired = true
+        }
+        // 落定对账只调用 visiblePage，不会再走整页插入。这里同样以行号幂等。
+        return (insertMissing && insert(items: receipts, into: thread, context: context) > 0) || repaired
+    }
+
     /// 先按行号合并最新版本，再处理正文、附件与选项；已缓存的普通气泡也服从 hidden。
     @MainActor
-    static func visiblePage(_ messages: [SessionMessage], thread: ChatThread, context: ModelContext) -> [SessionMessage] {
+    static func visiblePage(
+        _ messages: [SessionMessage], thread: ChatThread, context: ModelContext,
+        insertReceipts: Bool = true
+    ) -> [SessionMessage] {
         let visible = SessionHistoryImport.visibleTranscript(messages)
         // Bind inline file metadata before rendering the same page, including
         // searches and reconnects. Do not enqueue an unowned cross-account task.
-        DeliveryStore.shared.ingest(visible.flatMap(\.attachments))
+        DeliveryStore.shared.ingest(visible.flatMap { $0.role == "system" ? [] : $0.attachments })
+        let receipts = visible.filter { SessionHistoryImport.isDelegationReceipt($0) }
+        let repaired = !receipts.isEmpty && syncDelegationReceipts(
+            SessionHistoryImport.richItems(from: receipts), in: thread, context: context,
+            insertMissing: insertReceipts
+        )
         let hidden = hiddenRowIDs(messages: messages, visible: visible)
         let bound = bindInterruptedSteers(messages, in: thread, context: context)
         if deleteHiddenEntries(
             hidden, entries: thread.entries, context: context
-        ) > 0 || bound > 0 {
+        ) > 0 || bound > 0 || repaired {
             thread.historyLoadedCount = thread.entries.count
             try? context.save()
         }
@@ -339,7 +383,8 @@ enum SessionHistoryInserter {
         messages: [SessionMessage], visible: [SessionMessage]
     ) -> Set<Int> {
         func excluded(_ row: SessionMessage) -> Bool {
-            row.displayKind == "hidden" || (row.role == "system" && SessionHistoryImport.isNotice(row.displayKind))
+            row.displayKind == "hidden" || (row.role == "system" && SessionHistoryImport.isNotice(row.displayKind)
+                && !SessionHistoryImport.isDelegationReceipt(row))
         }
         return Set(messages.filter(excluded).compactMap { Int(exactly: $0.id) })
             .subtracting(visible.filter { !excluded($0) }.compactMap { Int(exactly: $0.id) })
@@ -355,7 +400,8 @@ enum SessionHistoryInserter {
     ) -> Int {
         guard !hidden.isEmpty else { return 0 }
         var removed = 0
-        for entry in entries where !entry.isSystemAnchored && (entry.role == "user" || entry.role == "assistant") {
+        for entry in entries where !entry.isSystemAnchored && (entry.role == "user" || entry.role == "assistant"
+            || (entry.role == "system" && SessionHistoryImport.isDelegationReceipt(entry.content))) {
             if let id = entry.serverRowID, id > 0, hidden.contains(id) {
                 context.delete(entry)
                 removed += 1
@@ -370,7 +416,7 @@ enum SessionHistoryInserter {
         messages: [SessionMessage], into thread: ChatThread,
         context: ModelContext
     ) -> Int {
-        let visible = visiblePage(messages, thread: thread, context: context)
+        let visible = visiblePage(messages, thread: thread, context: context, insertReceipts: false)
         return insert(
             items: SessionHistoryImport.richItems(from: visible),
             into: thread, context: context
@@ -1026,10 +1072,11 @@ final class SessionHistoryBackfiller {
             } else {
                 items = prep.items
             }
+            let repairedReceipt = SessionHistoryInserter.syncDelegationReceipts(items, in: thread, context: context)
             if SessionHistoryInserter.deleteHiddenEntries(
                 prep.hidden, entries: localEntries,
                 context: context
-            ) > 0 || bound > 0 {
+            ) > 0 || bound > 0 || repairedReceipt {
                 rebuildIndex()
             }
             // 台账 187：先对账（既有条目补钉＋镜像覆

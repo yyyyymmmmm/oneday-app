@@ -371,6 +371,31 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
 
     public var executionGeneration: Int?
     public var userRowID: String?
+    /// An admission may be first on this client while an automation owns the server.
+    /// queueHeld pauses consumption. A queued admission still needs its subscription.
+    public private(set) var admissionStatus: AdmissionStatus?
+
+    public mutating func observeAdmission(_ status: AdmissionStatus, for admissionID: String?) {
+        guard let runID, !runID.isEmpty, runID == admissionID,
+              status != .unknown, admissionStatus?.isTerminal != true else { return }
+        // A queued receipt may have been requested before the first live frame.
+        if status == .queued, admissionStatus == .started || admissionStatus == .steered { return }
+        admissionStatus = status
+    }
+
+    public mutating func observeExecution(_ event: CanonicalLiveEvent) {
+        guard admissionStatus == nil || admissionStatus == .queued,
+              event.sessionID == sessionID, event.admissionID == runID else { return }
+        switch event.type {
+        case "message.start", "message.delta", "message.interim",
+             "reasoning.delta", "reasoning.available", "tool.start", "tool.progress", "tool.complete",
+             "approval.request", "clarify.request":
+            observeAdmission(.started, for: event.admissionID)
+        default:
+            break
+        }
+    }
+
     public var queueHeld: Bool = false
     public var pendingApprovals: [PendingRunApproval] = []
     public var pendingClarify: RunClarifyPrompt?
@@ -386,13 +411,6 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
     /// 的标题摘句素材——账本是客户端唯一握有本轮原
     /// 话的地方。旧落盘账无此字段，解码缺省 nil
     public var userText: String?
-    /// 本轮带外指令（带外通道包，2026-12-02）：本
-    /// 机实时上下文块改走 runs 的 instructions 通道
-    /// 后，正文只剩原话——提交回执丢失同 key 重演时
-    /// 须同体带上本字段，模型才不丢本轮上下文。旧
-    /// 落盘账无此字段，解码缺省 nil（重演降级为无
-    /// 上下文，与从未注入等价、不出错）
-    public var instructions: String?
     public var submittedAt: Date
     public var stopRequested: Bool
     /// run 丢失对账累计（发送失败机制包·语义 7）：
@@ -409,7 +427,6 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         threadID: String, sessionID: String, runID: String?,
         idempotencyKey: String, userEntryID: String,
         userText: String? = nil,
-        instructions: String? = nil,
         submittedAt: Date, stopRequested: Bool = false,
         missingReconcileCount: Int = 0,
         firstMissingAt: Date? = nil
@@ -420,7 +437,6 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         self.idempotencyKey = idempotencyKey
         self.userEntryID = userEntryID
         self.userText = userText
-        self.instructions = instructions
         self.submittedAt = submittedAt
         self.stopRequested = stopRequested
         self.missingReconcileCount = missingReconcileCount
@@ -428,8 +444,8 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case threadID, sessionID, runID, idempotencyKey, executionGeneration, userRowID, queueHeld
-        case userEntryID, userText, instructions, submittedAt
+        case threadID, sessionID, runID, idempotencyKey, executionGeneration, userRowID, queueHeld, admissionStatus
+        case userEntryID, userText, submittedAt
         case stopRequested
         case pendingApprovals, pendingClarify, approvalEventSeq, missingReconcileCount, firstMissingAt
         case remainingClarifications, clarifyEventSeq, partialCursor
@@ -445,6 +461,8 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         approvalEventSeq = try container.decodeIfPresent(Int.self, forKey: .approvalEventSeq)
         executionGeneration = try container.decodeIfPresent(Int.self, forKey: .executionGeneration)
         userRowID = try container.decodeIfPresent(String.self, forKey: .userRowID)
+        admissionStatus = try container.decodeIfPresent(String.self, forKey: .admissionStatus)
+            .flatMap(AdmissionStatus.init(rawValue:))
         queueHeld = try container.decodeIfPresent(Bool.self, forKey: .queueHeld) ?? false
         pendingApprovals = try container.decodeIfPresent([PendingRunApproval].self, forKey: .pendingApprovals) ?? []
         pendingClarify = try container.decodeIfPresent(RunClarifyPrompt.self, forKey: .pendingClarify)
@@ -467,9 +485,6 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         )
         userText = try container.decodeIfPresent(
             String.self, forKey: .userText
-        )
-        instructions = try container.decodeIfPresent(
-            String.self, forKey: .instructions
         )
         submittedAt = try container.decode(
             Date.self, forKey: .submittedAt
@@ -494,6 +509,7 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         try container.encodeIfPresent(approvalEventSeq, forKey: .approvalEventSeq)
         try container.encodeIfPresent(executionGeneration, forKey: .executionGeneration)
         try container.encodeIfPresent(userRowID, forKey: .userRowID)
+        try container.encodeIfPresent(admissionStatus?.rawValue, forKey: .admissionStatus)
         if queueHeld { try container.encode(queueHeld, forKey: .queueHeld) }
         if !pendingApprovals.isEmpty { try container.encode(pendingApprovals, forKey: .pendingApprovals) }
         try container.encodeIfPresent(pendingClarify, forKey: .pendingClarify)
@@ -507,9 +523,6 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         )
         try container.encode(userEntryID, forKey: .userEntryID)
         try container.encodeIfPresent(userText, forKey: .userText)
-        try container.encodeIfPresent(
-            instructions, forKey: .instructions
-        )
         try container.encode(submittedAt, forKey: .submittedAt)
         try container.encode(stopRequested, forKey: .stopRequested)
         try container.encode(
@@ -883,11 +896,10 @@ public enum RunTranscriptSettle {
         // 忙时转向行（display_kind=steer）是本轮内的
         // 注入、不是下一轮起点——段界只认普通 user
         // 行，否则转向后的终条会被截在本轮之外丢失
-        let segmentEnd = messages[(anchorIndex + 1)...]
-            .firstIndex {
-                $0.role == "user" && $0.displayKind != "steer"
-            }
-            ?? messages.endIndex
+        // 异步委派在主轮结束后另开自动轮。回执虽然投影为系统提示，仍是执行边界。
+        let segmentEnd = messages[(anchorIndex + 1)...].firstIndex {
+            ($0.role == "user" && $0.displayKind != "steer") || SessionHistoryImport.isDelegationReceipt($0)
+        } ?? messages.endIndex
         // 失败边界的正文只用于错误分类。其后的补帧、重试和下一轮都不属于本次过程。
         let failedIndex = messages[(anchorIndex + 1)..<segmentEnd].firstIndex {
             $0.displayKind == "failed_turn"

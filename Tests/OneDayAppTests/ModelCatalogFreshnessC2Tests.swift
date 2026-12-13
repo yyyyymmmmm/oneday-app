@@ -44,7 +44,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
     }
 
     private var oneRound: [String: Int] {
-        ["rawConfig": 1, "modelOptionsRaw": 1, "modelAnalytics": 1]
+        ["rawConfig": 1, "modelOptionsRaw": 1, "modelAnalytics": 0]
     }
 
     func testProviderModelsAppearBeforeAnyDefaultIsAssigned() async {
@@ -120,7 +120,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalog()
         assertCounts(recorder, [
             "rawConfig": 2,
-            "modelOptionsRaw": 2, "modelAnalytics": 2
+            "modelOptionsRaw": 2, "modelAnalytics": 0
         ])
     }
 
@@ -137,7 +137,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalog()
         XCTAssertEqual(recorder.count("rawConfig"), 2)
         XCTAssertEqual(recorder.count("modelOptionsRaw"), 2)
-        XCTAssertEqual(recorder.count("modelAnalytics"), 2)
+        XCTAssertEqual(recorder.count("modelAnalytics"), 0)
         XCTAssertEqual(
             state.modelCatalogLoadedForConfig, other.baseString
         )
@@ -151,12 +151,12 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalogForced()
         assertCounts(recorder, [
             "rawConfig": 2,
-            "modelOptionsRaw": 2, "modelAnalytics": 2
+            "modelOptionsRaw": 2, "modelAnalytics": 0
         ])
         await state.refreshModelCatalog()
         assertCounts(recorder, [
             "rawConfig": 2,
-            "modelOptionsRaw": 2, "modelAnalytics": 2
+            "modelOptionsRaw": 2, "modelAnalytics": 0
         ])
     }
 
@@ -173,7 +173,7 @@ final class ModelCatalogFreshnessC2Tests: XCTestCase {
         await state.refreshModelCatalog()
         XCTAssertEqual(recorder.count("rawConfig"), 3)
         XCTAssertEqual(recorder.count("modelOptionsRaw"), 2)
-        XCTAssertEqual(recorder.count("modelAnalytics"), 2)
+        XCTAssertEqual(recorder.count("modelAnalytics"), 0)
     }
 
     /// 两口全灭不落 stamp：每次触发都重试（失败恢复

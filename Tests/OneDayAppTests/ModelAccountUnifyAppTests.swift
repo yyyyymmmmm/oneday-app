@@ -64,6 +64,103 @@ final class ModelAccountUnifyAppTests: XCTestCase {
 
     // MARK: - Read-time fossil rule
 
+    func testNoOverrideDuringColdStartOrWhenFollowingDefault() {
+        let state = makeState()
+        state.defaultModel = nil
+        state.chatModelGroups = []
+        let threadID = UUID()
+        XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
+        let first = ChatModelChoice(model: "deepseek-flash", providerField: "custom")
+        state.chatModelGroups = [ChatModelGroup(title: "A", choices: [first])]
+        XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "s", threadID: threadID).model,
+                       L10n.string("跟随服务器"))
+        state.sessionModelChoices["main"] = first
+        XCTAssertNil(state.effectiveStoredChoice(serverSessionID: nil, threadID: nil))
+        XCTAssertNil(state.chatOverride(serverSessionID: nil, threadID: nil))
+        state.defaultModel = "configured-default"
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "s", threadID: threadID).model,
+                       "configured-default")
+        XCTAssertNil(state.chatOverride(serverSessionID: "s", threadID: threadID))
+        let parameters = CanonicalWire.params(.submit, sessionID: "s", text: "ping")
+        XCTAssertNil(parameters["model_override"])
+    }
+
+    func testDraftKeepsExactModelAndProviderWithoutReusingOtherProviders() {
+        let state = makeState()
+        let thread = UUID()
+        let exact = ChatModelChoice(model: "deepseek-chat", providerField: "custom:example")
+        let other = ChatModelChoice(model: exact.model, providerField: "custom")
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [exact, other])]
+        state.selectSessionModel(exact, serverSessionID: nil, threadID: thread)
+        state.bindDraftChoice(threadID: thread, to: "bound")
+        XCTAssertNil(state.chatOverride(serverSessionID: nil, threadID: thread))
+        XCTAssertEqual(state.chatOverride(serverSessionID: "bound", threadID: thread), exact)
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [other])]
+        XCTAssertNil(state.chatOverride(serverSessionID: "bound", threadID: thread))
+        XCTAssertNil(state.chatOverride(serverSessionID: "other", threadID: thread))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "bound", threadID: thread), exact)
+        XCTAssertEqual(state.effectiveStoredChoice(serverSessionID: "bound", threadID: thread), exact)
+    }
+
+    func testMainlineHistoryCannotCreateOrMigrateAnOverrideAfterRestart() throws {
+        let state = makeState()
+        let id = "local-old"
+        state.sessionLedger.setMainServerSessionID(id)
+        let old = ChatModelChoice(model: "old", providerField: nil)
+        let route = ChatModelChoice(model: "old", providerField: "previous")
+        let configured = ChatModelChoice(model: "new", providerField: "current", isDefault: true)
+        state.sessionModelChoices = ["s:" + id: old]
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [route, configured])]
+        // 目录先回，历史仍未就绪。
+        XCTAssertNil(state.effectiveStoredChoice(serverSessionID: id, threadID: nil))
+        XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil), configured)
+        try publishSession(state, id: id, model: old.model)
+        XCTAssertNil(state.effectiveStoredChoice(serverSessionID: id, threadID: nil))
+        XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
+        XCTAssertFalse(state.migrateSessionModelChoice(fromServerSessionID: id, toServerSessionID: "new"))
+        XCTAssertEqual(state.sessionModelChoices["s:" + id], old)
+        XCTAssertNil(state.sessionModelChoices["s:new"])
+        // 真实用户选择带来源，即使与历史同名也不能被过滤。
+        state.selectSessionModel(route, serverSessionID: id, threadID: nil)
+        XCTAssertEqual(state.effectiveStoredChoice(serverSessionID: id, threadID: nil), route)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil), route)
+        XCTAssertEqual(state.chatOverride(serverSessionID: id, threadID: nil), route)
+    }
+
+    func testProviderlessLegacyChoiceNeedsUniqueRouteAndNeverRewritesAccount() {
+        let state = makeState()
+        let id = "local-side"
+        let old = ChatModelChoice(model: "shared", providerField: nil)
+        let a = ChatModelChoice(model: "shared", providerField: "a")
+        let b = ChatModelChoice(model: "shared", providerField: "b", isDefault: true)
+        state.sessionModelChoices = ["s:" + id: old]
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [a, b])]
+        XCTAssertNil(state.chatOverride(serverSessionID: id, threadID: nil))
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil), old)
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [a])]
+        XCTAssertEqual(state.chatOverride(serverSessionID: id, threadID: nil), a)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: id, threadID: nil), a)
+        XCTAssertEqual(state.sessionModelChoices["s:" + id], old)
+    }
+
+    func testDraftBindingDoesNotReplaceAnExplicitChoiceOnAnExistingSession() {
+        let state = makeState()
+        let thread = UUID()
+        let draft = ChatModelChoice(model: "same", providerField: "draft")
+        let existing = ChatModelChoice(model: "same", providerField: "existing")
+        state.chatModelGroups = [ChatModelGroup(title: "Models", choices: [draft, existing])]
+        state.selectSessionModel(draft, serverSessionID: nil, threadID: thread)
+        state.selectSessionModel(existing, serverSessionID: "real", threadID: nil)
+        state.bindDraftChoice(threadID: thread, to: "real")
+        XCTAssertEqual(state.chatOverride(serverSessionID: "real", threadID: thread), existing)
+        XCTAssertEqual(state.sessionModelChoice(serverSessionID: "real", threadID: thread), existing)
+        state.sessionModelChoices.removeValue(forKey: "s:real")
+        state.bindDraftChoice(threadID: thread, to: "real")
+        XCTAssertNil(state.chatOverride(serverSessionID: "real", threadID: thread))
+    }
+
     func testMainlineFossilFallsBackToDemoDefault() async throws {
         let state = makeState()
         await state.refreshModelCatalog()

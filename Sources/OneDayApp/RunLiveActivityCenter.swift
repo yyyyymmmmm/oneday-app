@@ -58,7 +58,8 @@ final class RunLiveActivityCenter {
     /// 踪的存量活动（上次进程被杀留置）一并收掉，
     /// 不许双活动并存
     func begin(
-        taskName rawTaskName: String, sessionID: String? = nil
+        taskName rawTaskName: String, sessionID: String? = nil,
+        initialPhrase: String = L10n.string("处理中")
     ) async {
         // 情境化权限：一轮真跑起来 20 秒还没结束，
         // 才在此时请求通知授权（只请求一次、只认
@@ -82,7 +83,7 @@ final class RunLiveActivityCenter {
            currentTaskName == taskName,
            currentPhase?.isTerminal != true {
             currentSessionID = sessionID ?? currentSessionID
-            await update(phase: .preparing, statusPhrase: "处理中")
+            await update(phase: .preparing, statusPhrase: initialPhrase)
             return
         }
         terminalUntil = nil
@@ -95,7 +96,7 @@ final class RunLiveActivityCenter {
         let state = RunLiveActivityAttributes.ContentState(
             phase: .preparing,
             phaseStartedAt: startedAt,
-            statusPhrase: "处理中",
+            statusPhrase: initialPhrase,
             startedAt: startedAt
         )
         do {
@@ -112,7 +113,7 @@ final class RunLiveActivityCenter {
             currentActivityID = created.id
             currentTaskName = taskName
             currentPhase = .preparing
-            currentStatusPhrase = "处理中"
+            currentStatusPhrase = initialPhrase
             currentStartedAt = startedAt
             currentSessionID = sessionID
         } catch {

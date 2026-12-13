@@ -5,11 +5,8 @@ import Foundation
 /// /api/sessions/{id}/messages 拉回的消息先过本过滤
 /// 才落本地线程。
 ///
-/// 口径：只取 user／assistant 且正文非空（去首尾空白
-/// 后非空）的消息、保持服务端原序；工具／系统消息不
-/// 进本地线程——它们既不作聊天气泡渲染、也不进发送
-/// 时的上下文重放（原文查看走「会话信息」页的工具调用
-/// 摘要行＋DisclosureGroup，不在此处落盘）。
+/// 发送上下文仅保留用户和助手发言。富历史还可以显示工具卡和不含任务正文的
+/// 分身回执，均不成为新一轮用户输入。
 public enum SessionHistoryImport {
     // Hermes session_rules/turns.py。固定控制帧按全文识别，普通引用保留。
     private static let recoveryMessages: Set<String> = [
@@ -42,6 +39,51 @@ public enum SessionHistoryImport {
 
     public static func isNotice(_ kind: String?) -> Bool { kind.map(noticeKinds.contains) ?? false }
 
+    private static let delegationKind = "async_delegation_complete"
+    private static let receiptLabel = "分身已回传"
+
+    // display_text、display_content 里也可能有完整任务、文件名和内部指令。
+    // 只让本地固定文案和明确的结果数量进入持久层。
+    private static func receipt(count: Int?) -> String {
+        guard let count, count >= 0 else { return receiptLabel }
+        return "\(receiptLabel) · \(count) 份结果"
+    }
+
+    public static func isDelegationReceipt(_ text: String) -> Bool {
+        if text == receiptLabel { return true }
+        let prefix = receiptLabel + " · ", suffix = " 份结果"
+        guard text.hasPrefix(prefix), text.hasSuffix(suffix),
+              let count = Int(text.dropFirst(prefix.count).dropLast(suffix.count)) else { return false }
+        return text == receipt(count: count)
+    }
+
+    public static func isDelegationReceipt(_ row: SessionMessage) -> Bool {
+        row.role == "system" && row.displayKind == delegationKind && isDelegationReceipt(row.content)
+    }
+
+    /// 兼容缺 display_kind 的网关帧及旧缓存。只认独占首行的完整协议头，
+    /// 不从任务描述、批次 ID 或分发数量推测成功数。
+    public static func delegationReceipt(for raw: String) -> String? {
+        guard raw.hasPrefix("[ASYNC DELEGATION") else { return nil }
+        let header = raw.prefix(while: { !$0.isNewline })
+        guard header.last == "]", !header.dropLast().contains("]"),
+              header == "[ASYNC DELEGATION BATCH COMPLETE]"
+                || header.hasPrefix("[ASYNC DELEGATION BATCH COMPLETE — ")
+                || header.hasPrefix("[ASYNC DELEGATION BATCH COMPLETE: ")
+                || notificationBody(raw) != nil else { return nil }
+        // 旧结构化回报要有连续编号的分段。普通标题或非结构化正文不算一份。
+        let prefix = "--- Subagent "
+        guard raw.contains(prefix) else { return receiptLabel }
+        var count = 0
+        for line in raw.split(whereSeparator: \.isNewline)
+        where line.hasPrefix(prefix) && line.hasSuffix(" ---") {
+            let number = line.dropFirst(prefix.count).prefix(while: \.isNumber)
+            guard Int(number) == count + 1 else { return receiptLabel }
+            count += 1
+        }
+        return receipt(count: count > 0 ? count : nil)
+    }
+
     static func hidesLiveContent(_ value: [String: Any]) -> Bool {
         let kind = value["display_kind"] as? String
         let metadata = value["display_metadata"] as? [String: Any]
@@ -70,7 +112,8 @@ public enum SessionHistoryImport {
               first == "[" || first == "Y" || first == "C" else { return false }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if recoveryMessages.contains(text) { return true }
-        if notificationBody(text) != nil { return !text.hasPrefix("[ASYNC DELEGATION") }
+        // 旧本地缓存重新对账之前，原始的伪用户行也不能成为下一轮的锚点。
+        if notificationBody(text) != nil || delegationReceipt(for: text) != nil { return true }
         if text.hasPrefix("[System:"), text.hasSuffix("]") {
             return text.hasPrefix("[System: Your previous tool call ")
                 || text.hasPrefix("[System: The active model for this chat has changed to ")
@@ -126,9 +169,15 @@ public enum SessionHistoryImport {
             }
             return (role, kind, displayContent ?? body ?? content)
         }
-        if role == "user", shown.hasPrefix("[ASYNC DELEGATION") {
-            // 保留已有的委派结果卡，去掉模型专用脚注。
-            return (role, kind, notificationBody(shown) ?? shown)
+        if kind == delegationKind || ((role == "user" || role == "system") &&
+            (kind == nil || kind == "internal_notification")) {
+            let legacy = delegationReceipt(for: content) ?? displayContent.flatMap { delegationReceipt(for: $0) }
+            if kind == delegationKind || legacy != nil {
+                let count = metadata["result_count"]?.intValue
+                let projected = role == "system" && isDelegationReceipt(shown) ? shown : receiptLabel
+                let label = count.map { receipt(count: $0) } ?? legacy ?? projected
+                return ("system", delegationKind, label)
+            }
         }
         if isNotice(kind) || (role == "user" && notificationBody(content) != nil) {
             let label = metadata["display_text"]?.stringValue ?? displayContent ?? ""
@@ -170,7 +219,7 @@ public enum SessionHistoryImport {
                 text = text[boundary.upperBound...].trimmingCharacters(in: .newlines)
             }
         }
-        if let body = notificationBody(text), text.hasPrefix("[ASYNC DELEGATION") { return body }
+        if let label = delegationReceipt(for: text) { return label }
         // 折叠任务可能拼接在提问前或后。缺少完整边界、嵌在代码围栏内都不动。
         if text.contains(todoStart), !text.contains("\u{60}\u{60}\u{60}"), !text.contains("~~~"),
            let start = text.range(of: todoStart + "\n"),
@@ -548,6 +597,12 @@ public enum SessionHistoryImport {
                     previousDate = nil
                 }
                 sourceRowID = Self.serverRowID(of: message)
+                if isDelegationReceipt(message) {
+                    return RichItem(
+                        role: "system", content: message.content, date: orderedDate(message.date),
+                        imagePaths: [], toolCard: nil, serverRowID: sourceRowID
+                    )
+                }
                 if message.role == "user", !isSteerRow(message) {
                     turnRowID = sourceRowID
                 }

@@ -508,6 +508,7 @@ extension ChatView {
                 store.setMainServerSessionID(created.storedID)
                 if let mainThread = mainThreadByID() {
                     mainThread.serverSessionID = created.storedID
+                    appState.bindDraftChoice(threadID: mainThread.id, to: created.storedID)
                     mainThread.seedSyncState = .notOwed
                     try? modelContext.save()
                 }
@@ -837,7 +838,7 @@ extension ChatView {
             while attempts < 3 {
                 let state = await syncer.syncSeed(
                     thread: thread, seed: seed, title: title,
-                    model: thread.linkedModel,
+                    model: nil,
                     context: modelContext
                 )
                 refreshMainSyncStatus(thread)
@@ -1677,18 +1678,18 @@ extension ChatView {
         }
     }
 
-    private func sendAfterBudgetCheck(
-        targetRunID: String?, serviceText: String? = nil
+    func sendAfterBudgetCheck(
+        targetRunID: String?, serviceText: String? = nil, retrying: ChatEntry? = nil
     ) {
         #if DEBUG
         let tapTime = ContinuousClock.now
         #endif
-        let usesDraft = serviceText == nil
-        let text = (serviceText ?? input).trimmingCharacters(in: .whitespacesAndNewlines)
+        let usesDraft = serviceText == nil && retrying == nil
+        let text = (retrying?.content ?? serviceText ?? input).trimmingCharacters(in: .whitespacesAndNewlines)
         let pending = usesDraft ? attachments : []
-        let quote = usesDraft ? pendingQuote : nil
+        let quote = usesDraft ? pendingQuote : retrying?.quote
         let feedQuote = usesDraft ? pendingFeedQuote : nil
-        let sourceQuote = usesDraft ? pendingSourceQuote : nil
+        let sourceQuote = usesDraft ? pendingSourceQuote : retrying?.sourceQuote
         let combinedSourceQuote = sourceQuote ?? feedQuote.map(SourceQuote.feed)
         guard !text.isEmpty || !pending.isEmpty else { return }
         // 仅当「当前会话」真有待批审批时拦截发送；
@@ -1876,15 +1877,29 @@ extension ChatView {
         thread.updatedAt = Date()
         // §237（P1）：发送状态入队与本轮条目落盘合并为单次同步 save()，消除发送首帧双写盘卡顿
         newEntry.markSendState(.queued, in: modelContext, save: false)
+        // Persist the two identities together. A restart must only resume the
+        // new attempt, never resubmit the already-admitted server row.
+        let originalMode = retrying.flatMap { BusyModeStore.entryMode($0.id) }
+        if let retrying {
+            Self.stageRunRetry(original: retrying, attempt: newEntry, in: modelContext)
+        }
         do {
             try modelContext.save()
         } catch {
             modelContext.delete(newEntry)
+            if let retrying {
+                retrying.markSendState(.failed, in: modelContext, save: false)
+                if let originalMode { BusyModeStore.setEntryMode(originalMode, for: retrying.id) }
+            }
             thread.title = oldTitle
             thread.updatedAt = oldUpdatedAt
             sendFrameStartedAt = nil
             showNotice("消息未能保存，请检查存储空间后重试。", tier: .persistent)
             return
+        }
+        if let retrying {
+            appState.turnState.clear(entryID: retrying.id)
+            errorMessage = nil
         }
         consumeDraft()
         BusyModeStore.setEntryMode(targetRunID == nil ? .queue : .steer, for: newEntry.id)
@@ -1897,6 +1912,9 @@ extension ChatView {
             nativeHandle.beginOutgoingBubble(newEntry.id)
             composerStore.sendFlight.launch(entry: newEntry, reduceMotion: reduceMotion)
             Haptics.impact(.light)
+        } else if retrying != nil {
+            // Keep the successful-send check without animating the draft's send button.
+            composerStore.sendFlight.launch(entry: newEntry, reduceMotion: true)
         }
         if !filePayloads.isEmpty {
             stagedSendStore.stageDetached(
@@ -1946,14 +1964,13 @@ extension ChatView {
         )
         // 仅从原始输入识别设备意图，避免角色描述或引用内容触发读取。
         let injectionExclusions: Set<DeviceSourceID> = []
-        if !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
+        if usesDraft, !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
             let owner = appState.accountGeneration
             let id = newEntry.id
             engine.preparingContext.insert(id)
             Task { @MainActor in
                 let outcome = await ClientDeviceContextInjector.enrichOutgoingText(
                     text,
-                    sessionController: appState.deviceSession,
                     excluding: injectionExclusions
                 )
                 guard owner == appState.accountGeneration,
@@ -1974,7 +1991,7 @@ extension ChatView {
                     thread: thread, userEntry: newEntry, text: baseOutgoingText,
                     filePayloads: filePayloads, presetFilePaths: [],
                     seedSnapshot: seedSnapshot, context: context,
-                    instructions: outcome.contextBlock
+                    deviceSnapshot: outcome.contextBlock
                 )
             }
         } else {
@@ -2079,7 +2096,7 @@ extension ChatView {
         filePayloads: [(name: String, data: Data)],
         presetFilePaths: [String],
         seedSnapshot: [SeedEntry], context: [ChatMessage],
-        instructions: String? = nil
+        deviceSnapshot: ClientDeviceContextInjector.Snapshot? = nil
     ) {
         // 忙时模式在发送时捕获并落账：重发沿用本条
         // 原模式，新发取输入区当前选择
@@ -2097,7 +2114,7 @@ extension ChatView {
             presetFilePaths: presetFilePaths,
             seedSnapshot: seedSnapshot, context: context,
             frameStartedAt: sendFrameStartedAt,
-            instructions: instructions,
+            deviceSnapshot: deviceSnapshot,
             busyMode: busyMode,
             restoreStagedFiles: !sessionSentEntryIDs.contains(userEntry.id)
         )

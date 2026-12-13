@@ -41,7 +41,7 @@ public enum RunFailureClassifier {
         if matches(haystack, networkSignatures) {
             return .runNetworkInterrupted
         }
-        if containsAnyCode(haystack, ["500", "502", "503", "504"])
+        if haystack.contains("http 404") || containsAnyCode(haystack, ["500", "502", "503", "504"])
             || matches(haystack, serviceSignatures) {
             return .runServiceUnavailable
         }

@@ -15,6 +15,20 @@ struct ChatLiveRunDockView: View {
     let onRespondApproval: (RunApprovalPrompt, String) -> Void
     let onRespondClarify: (RunClarifyPrompt, String) -> Void
 
+    var onTakeover: (CloudComputerTarget) -> Void = { _ in }
+
+    /// 只展示当前轮最新的电脑操作。审批和澄清在前；展开的工具列表不再重复。
+    var latestComputer: (id: String, card: CloudComputerActionCard)? {
+        for tool in interactiveCards.reversed() {
+            if let card = CloudComputerActionParser.parse(from: tool) { return (tool.id, card) }
+        }
+        return nil
+    }
+
+    var remainingCards: [ToolCard] {
+        interactiveCards.filter { CloudComputerActionParser.parse(from: $0) == nil }
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showToolStream = false
     @State private var clarifyInput = ""
@@ -23,8 +37,25 @@ struct ChatLiveRunDockView: View {
     private struct SpecialistCapsuleItem: Identifiable {
         let id: String
         let name: String
-        let isRunning: Bool
-        let isFailed: Bool
+        let state: SubagentDelegationCard.State
+
+        var icon: String {
+            switch state {
+            case .dispatched: return "paperplane.fill"
+            case .succeeded: return "checkmark.circle.fill"
+            case .failed: return "xmark.circle.fill"
+            case .running, .endedNoResult: return "clock"
+            }
+        }
+
+        var tint: Color {
+            switch state {
+            case .running, .dispatched: return DesignTokens.accent
+            case .succeeded: return DesignTokens.success
+            case .failed: return DesignTokens.danger
+            case .endedNoResult: return DesignTokens.secondaryText
+            }
+        }
     }
 
     private var parallelSpecialistCapsules: [SpecialistCapsuleItem] {
@@ -32,12 +63,10 @@ struct ChatLiveRunDockView: View {
         for card in interactiveCards {
             guard let delegation = SubagentDelegationParser.parse(from: card) else { continue }
             for (idx, task) in delegation.tasks.enumerated() {
-                let label = (task.profile?.isEmpty == false) ? task.profile! : "分身 \(idx + 1)"
+                let label = delegation.dispatchedCount != nil && delegation.dispatchedCount != delegation.tasks.count
+                    ? delegation.headerTitle : (task.profile ?? L10n.format("分身 %@", String(idx + 1)))
                 items.append(SpecialistCapsuleItem(
-                    id: "\(card.id)-\(idx)-\(label)",
-                    name: label,
-                    isRunning: delegation.state == .running,
-                    isFailed: delegation.state == .failed
+                    id: "\(card.id)-\(task.id)", name: label, state: task.resultState ?? delegation.state
                 ))
             }
         }
@@ -99,18 +128,18 @@ struct ChatLiveRunDockView: View {
                                 }
                             } label: {
                                 HStack(spacing: 4) {
-                                    if item.isRunning {
+                                    if item.state == .running {
                                         ProgressView().controlSize(.mini)
                                     } else {
-                                        Image(systemName: item.isFailed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                        Image(systemName: item.icon)
                                             .font(.caption2)
-                                            .foregroundStyle(item.isFailed ? DesignTokens.danger : DesignTokens.success)
+                                            .foregroundStyle(item.tint)
                                     }
                                     Text(item.name)
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(DesignTokens.primaryText)
                                         .lineLimit(1)
-                                    Text(item.isRunning ? "执行中" : (item.isFailed ? "异常" : "已完成"))
+                                    Text(item.state.label)
                                         .font(.caption2)
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
@@ -153,11 +182,14 @@ struct ChatLiveRunDockView: View {
                     )
             }
 
-            // 展开的实时工具流（分身 / CLI / 云电脑原生卡片）
-            if showToolStream && !interactiveCards.isEmpty {
+            if let computer = latestComputer {
+                CloudComputerActionCardView(card: computer.card, onTakeover: onTakeover)
+                    .id(computer.id)
+            }
+            if showToolStream && !remainingCards.isEmpty {
                 Divider().overlay(DesignTokens.separator)
                 VStack(spacing: OneDayMetrics.spacingS) {
-                    ForEach(interactiveCards) { card in
+                    ForEach(remainingCards) { card in
                         liveCardRow(card)
                     }
                 }

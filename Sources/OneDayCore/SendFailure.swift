@@ -276,7 +276,7 @@ public enum SendFailureCopy {
             )
         case .sendConflict:
             return L10n.string(
-                "发送冲突，这条没发出去，请再试一次。",
+                "送达情况待确认，消息已保留。请勿重复发送。",
                 locale: locale
             )
         case .authRejected:
@@ -333,7 +333,7 @@ public enum SendFailureCopy {
             )
         case .runService:
             return L10n.string(
-                "生成失败：服务器那边出了点问题，稍后再试。",
+                "消息已送达，模型服务未能完成回复。请检查所选模型或稍后重试。",
                 locale: locale
             )
         case .runInterrupted:
@@ -348,7 +348,7 @@ public enum SendFailureCopy {
             )
         case .runResultLost:
             return L10n.string(
-                "这条的生成结果没能找回——服务器上已经查不到这一轮。可以点「重新发送」再试。",
+                "消息已送达，暂时无法确认生成结果。请先查看会话记录，避免重复执行。",
                 locale: locale
             )
         case .unknown:

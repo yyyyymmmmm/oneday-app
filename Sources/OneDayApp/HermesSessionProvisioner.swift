@@ -78,7 +78,7 @@ enum HermesSessionProvisioner {
             appState: appState,
             id: newID,
             title: forkTitle,
-            model: source?.model,
+            model: nil,
             seed: seeds,
             expectedRevision: 0
         )

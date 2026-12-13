@@ -33,6 +33,50 @@ final class BoxBridgeTests: XCTestCase {
 
     // MARK: - 状态解码与呈现
 
+    func testTakeoverRequiresExactActiveBoxAndAcceptsAnIDOnlyAction() throws {
+        let status = try decoder.decode(BoxBridgeStatus.self, from: Data(statusLiveJSON.utf8))
+        let id = try XCTUnwrap(status.boxId)
+        let base = try XCTUnwrap(status.viewUrl)
+        let action = CloudComputerTarget(id: "tool", boxID: id, liveURL: "")
+        let browser = CloudComputerTarget(id: id, boxID: id, liveURL: base)
+        let ticket = try XCTUnwrap(URL(string: base + "?token=fixture"))
+        for target in [action, browser] {
+            XCTAssertTrue(target.matchesBox(status))
+            XCTAssertEqual(target.confirmedLiveURL(status: status, ticket: ticket), ticket)
+            XCTAssertEqual(target.confirmedLiveURL(status: status, ticket: nil)?.absoluteString, base)
+            XCTAssertFalse(target.matchesBox(nil))
+            XCTAssertFalse(target.matchesBox(BoxBridgeStatus(state: "running")))
+            XCTAssertFalse(target.matchesBox(BoxBridgeStatus(state: "running", boxId: id.uppercased())))
+            XCTAssertNil(target.confirmedLiveURL(status: BoxBridgeStatus(state: "running", boxId: "other"), ticket: ticket))
+        }
+        for absent in [nil, "", " ", "a/b", "a?b"] as [String?] {
+            let target = CloudComputerTarget(id: id, boxID: absent, liveURL: "")
+            XCTAssertFalse(target.matchesBox(BoxBridgeStatus(state: "running", boxId: absent)))
+        }
+    }
+
+    func testChatPreviewNeverLoadsTheMarkerURLOrAcceptsAConflictingStream() throws {
+        let id = "cb-123"
+        let base = "https://box.simular.ai/box/\(id)/live"
+        let marker = try XCTUnwrap(CloudComputerMarker.split(in: "[[cloud:live|\(base)?token=from-chat]]").targets.first)
+        let active = BoxBridgeStatus(state: "running", boxId: id, viewUrl: base)
+        let noStream = BoxBridgeStatus(state: "running", boxId: id)
+        XCTAssertTrue(marker.matchesBox(noStream))
+        XCTAssertNil(marker.confirmedLiveURL(status: noStream, ticket: nil))
+        XCTAssertEqual(marker.confirmedLiveURL(status: active, ticket: nil)?.absoluteString, base)
+        for unsafe in [
+            "https://other.example/box/\(id)/live", "https://box.simular.ai.evil.example/box/\(id)/live",
+            "http://box.simular.ai/box/\(id)/live", "https://user@box.simular.ai/box/\(id)/live",
+            "https://box.simular.ai:8080/box/\(id)/live", "https://box.simular.ai/box/another/live",
+            "https://box.simular.ai/box/\(id)%2Fextra/live", base + "/other", "file:///box/\(id)/live"
+        ] {
+            let bad = CloudComputerTarget(id: id, boxID: id, liveURL: unsafe)
+            XCTAssertFalse(bad.matchesBox(active), unsafe)
+            XCTAssertFalse(marker.matchesBox(BoxBridgeStatus(state: "running", boxId: id, viewUrl: unsafe)), unsafe)
+            XCTAssertNil(marker.confirmedLiveURL(status: active, ticket: try XCTUnwrap(URL(string: unsafe))), unsafe)
+        }
+    }
+
     func testStatusDecodeLivePage() throws {
         let status = try decoder.decode(
             BoxBridgeStatus.self, from: Data(statusLiveJSON.utf8)

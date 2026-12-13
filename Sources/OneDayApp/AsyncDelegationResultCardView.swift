@@ -2,6 +2,21 @@ import OneDayCore
 import OneDayDesign
 import SwiftUI
 
+/// 系统回执不提供原文展开、复制或根据回调内容添加常驻分身的入口。
+struct AsyncDelegationReceiptView: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "person.2.fill")
+            .font(.caption)
+            .foregroundStyle(DesignTokens.secondaryText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity)
+            .frame(height: AsyncDelegationCallbackParser.receiptHeight)
+    }
+}
+
 // MARK: - 单个分身的独立结构化汇报
 
 struct SubagentIndividualReport: Identifiable, Equatable, Sendable {
@@ -60,6 +75,15 @@ struct AsyncDelegationCallbackData: Equatable, Sendable {
 }
 
 enum AsyncDelegationCallbackParser {
+    static let receiptHeight: CGFloat = 32
+
+    static func receipt(role: String, content: String) -> String? {
+        if role == "system", SessionHistoryImport.isDelegationReceipt(content) { return content }
+        // 旧缓存尚未经过服务端行号对账时，也绝不展示原始任务内容。
+        guard role == "user" else { return nil }
+        return SessionHistoryImport.delegationReceipt(for: content)
+    }
+
     private static let supportedPrefixes: [(prefix: String, kind: AsyncDelegationCallbackData.Kind)] = [
         ("[ASYNC DELEGATION BATCH COMPLETE", .asyncDelegation),
         ("[ASYNC DELEGATION", .asyncDelegation),
@@ -74,10 +98,14 @@ enum AsyncDelegationCallbackParser {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("[") else { return false }
         let upperHead = String(trimmed.prefix(48)).uppercased()
+        if upperHead.hasPrefix("[ASYNC DELEGATION") {
+            return SessionHistoryImport.delegationReceipt(for: content) != nil
+        }
         return supportedPrefixes.contains { upperHead.hasPrefix($0.prefix) }
     }
 
     static func friendlyPreview(for content: String) -> String? {
+        if let receipt = SessionHistoryImport.delegationReceipt(for: content) { return receipt }
         guard let data = parse(from: content) else { return nil }
         var parts = [data.kind.title]
         if let count = data.subagentCount, count > 0 {
@@ -90,6 +118,7 @@ enum AsyncDelegationCallbackParser {
     }
 
     static func parse(from content: String) -> AsyncDelegationCallbackData? {
+        guard isSystemCallback(content) else { return nil }
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("[") else { return nil }
         let upperHead = String(trimmed.prefix(48)).uppercased()

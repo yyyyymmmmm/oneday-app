@@ -29,6 +29,11 @@ extension ChatView {
     func isOutboxEntry(_ entry: ChatEntry) -> Bool {
         guard entry.role == "user", !entry.isSystemAnchored, !entry.isVaultReceipt,
               entry.toolCardData == nil else { return false }
+        let failure = entry.sendFailed || entry.sendState == .failed
+            ? appState.turnState.record(for: entry.id)?.lastFailureKind : nil
+        guard !ChatEngine.requiresRecordedTurnCheck(
+            state: entry.sendState, rowID: entry.serverRowID, failure: failure
+        ), failure?.isRunFace != true else { return false }
         if entry.sendFailed || entry.isPendingSend {
             return true
         }
@@ -64,14 +69,79 @@ extension ChatView {
     /// 归 run ledger 对账。重发前先挡住可能造成重复执行
     /// 的入口，编辑和撤回仍可由上下文菜单处理。
     func canManuallyRetryOutboxEntry(_ entry: ChatEntry) -> Bool {
-        guard isOutboxEntry(entry) else { return false }
+        guard entry.role == "user", !entry.isVaultReceipt, !entry.isSystemAnchored,
+              entry.toolCardData == nil else { return false }
         let record = appState.turnState.record(for: entry.id)
         guard record?.manualOnly != true, !engine.preparingContext.contains(entry.id), !pumpInFlightEntryIDs.contains(entry.id) else { return false }
+        if entry.sendFailed, record?.lastFailureKind?.isRunFace == true {
+            return Self.confirmedRunFailure(entry, kind: record?.lastFailureKind)
+                && entry.thread?.id == currentThreadID
+                && appState.runLedger.entry(forUserEntryID: entry.id) == nil
+        }
+        guard isOutboxEntry(entry) else { return false }
         switch entry.sendState {
         case .pending, .queued, .uploading, .linking, .failed:
             return true
         case .sending, .accepted, .delivered, .none:
             return false
+        }
+    }
+
+    /// Only a terminal run failure proves that the original submission was
+    /// admitted. Losing the result is not proof that execution failed.
+    static func confirmedRunFailure(_ entry: ChatEntry, kind: SendFailureKind?) -> Bool {
+        entry.startsChatTurn && entry.sendFailed && entry.sendState == .failed
+            && !entry.isSystemAnchored && !entry.isVaultReceipt && entry.toolCardData == nil
+            && kind?.isRunFace == true && kind != .runResultLost
+    }
+
+    static func requiresAttachmentReselection(_ entry: ChatEntry) -> Bool {
+        entry.imageData != nil || entry.imageDatasData != nil
+            || entry.remoteImagePathsData != nil || entry.remoteFilePathsData != nil
+    }
+
+    static func stageRunRetry(original: ChatEntry, attempt: ChatEntry, in context: ModelContext) {
+        original.markSendState(.delivered, in: context, save: false)
+        attempt.clientMessageID = UUID().uuidString
+    }
+
+    /// A manual retry of an admitted turn is a new message. Recheck the
+    /// original after the asynchronous budget gate, including its destination.
+    private func retryFailedRun(_ entry: ChatEntry, in thread: ChatThread) {
+        guard !checkingBudget else {
+            showNotice("正在检查用量，请稍后重试。", tier: .brief)
+            return
+        }
+        let session = thread.serverSessionID
+        let text = entry.content
+        withChatBudget {
+            guard currentThread?.id == thread.id, session?.isEmpty == false, session == thread.serverSessionID,
+                  entry.thread?.id == thread.id, entry.content == text,
+                  Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entry.id)?.lastFailureKind),
+                  canManuallyRetryOutboxEntry(entry),
+                  !BusyModeStore.hasUnverifiedPreviousDelivery(entry.id),
+                  !BusyModeStore.isSteerUnknown(entry.id),
+                  !isStreaming, !isDrivingRun, visibleClarify == nil,
+                  !engine.rewindingThreads.contains(thread.id),
+                  appState.runLedger.entry(forThreadID: thread.id) == nil else {
+                showNotice("当前会话状态已变化，未重新发送。", tier: .brief)
+                return
+            }
+            guard thread.sortedEntries.last(where: { $0.startsChatTurn })?.id == entry.id else {
+                showNotice("只能重试最近一轮。需要再次提问时，请复制这条消息后发送。", tier: .brief)
+                return
+            }
+            guard !Self.requiresAttachmentReselection(entry),
+                  failedFilePayloads[entry.id]?.isEmpty != false,
+                  pendingResendAttachments[entry.id]?.isEmpty != false else {
+                showNotice("原消息含有附件，请重新选择附件后发送。", tier: .persistent)
+                return
+            }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showNotice("原消息没有可重新发送的文字。", tier: .brief)
+                return
+            }
+            sendAfterBudgetCheck(targetRunID: nil, retrying: entry)
         }
     }
 
@@ -89,9 +159,14 @@ extension ChatView {
     /// 用户点「重试」：清阻塞 → 必要时换钥 → 立刻入泵。
     func forceRetryOutboxEntry(_ entry: ChatEntry) {
         guard !entry.isVaultReceipt else { return }
-        Haptics.selection()
         let entryID = entry.id
         guard !engine.preparingContext.contains(entryID), !pumpInFlightEntryIDs.contains(entryID), let thread = entry.thread else { return }
+        if Self.confirmedRunFailure(entry, kind: appState.turnState.record(for: entryID)?.lastFailureKind) {
+            retryFailedRun(entry, in: thread)
+            return
+        }
+        guard isOutboxEntry(entry) else { return }
+        Haptics.selection()
         let generation = appState.accountGeneration
         appState.runLedger.remove(userEntryID: entryID)
         BusyModeStore.clearPreviousDeliveryMarker(entryID)
@@ -581,7 +656,7 @@ extension ChatView {
         return await performSubmit(
             thread: thread, tail: tail,
             sessionID: shape.sessionID, userEntry: userEntry,
-            instructions: job.instructions,
+            deviceSnapshot: job.deviceSnapshot,
             busyMode: job.busyMode,
             images: userEntry.allImageDatas,
             filePaths: fileServerPaths
@@ -604,10 +679,11 @@ extension ChatView {
     func performSubmit(
         thread: ChatThread, tail: ChatMessage,
         sessionID: String?, userEntry: ChatEntry,
-        instructions: String?,
+        deviceSnapshot: ClientDeviceContextInjector.Snapshot?,
         busyMode: BusyInputMode,
         images: [Data] = [],
-        filePaths: [String] = []
+        filePaths: [String] = [],
+        mayReattach: Bool = true
     ) async -> SubmissionOutcome {
         guard appState.config != nil, let initialSessionID = sessionID,
               !initialSessionID.isEmpty else {
@@ -653,18 +729,7 @@ extension ChatView {
         // 重发/停泊续投不重查（入口已裁、用户明
         // 示重试），与入口单口径一致
         guard canContinueSubmission(allowUnregistered: true) else { return .stopped }
-        let choice = appState.sessionModelChoice(
-            serverSessionID: sessionID, threadID: thread.id
-        )
-        let modelName = choice.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if modelName.isEmpty {
-            markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
-            presentSendFailure(
-                kind: .prepareFailed,
-                message: "请在顶部选择模型后重新发送。", threadID: thread.id
-            )
-            return .prepareFailed
-        }
+        appState.bindDraftChoice(threadID: thread.id, to: sessionID)
         if BusyModeStore.hasUnverifiedPreviousDelivery(userEntry.id) {
             return parkUnconfirmedDelivery(entry: userEntry, sessionID: sessionID)
         }
@@ -676,11 +741,14 @@ extension ChatView {
             idempotencyKey: submissionID,
             userEntryID: userEntry.id.uuidString,
             userText: tail.content,
-            instructions: instructions,
             submittedAt: prior?.submittedAt ?? Date()
         )
         ledger.executionGeneration = prior?.executionGeneration
         ledger.userRowID = prior?.userRowID
+        ledger.queueHeld = prior?.queueHeld ?? false
+        if let prior, let status = prior.admissionStatus {
+            ledger.observeAdmission(status, for: prior.runID)
+        }
         appState.runLedger.upsert(ledger)
         // 已知 admission（未知态续投）：不重投，消费环 receipt 收口。
         // admission 已在手＝服务端早已受理，当场清
@@ -739,10 +807,42 @@ extension ChatView {
             storedSessionID: sessionID) {
             attached = cached
         } else {
-            let attachment = await appState.gatewaySync.attachOutcome(storedSessionID: sessionID)
+            let store = appState.sessionLedger
+            func isEmptyMain() -> Bool {
+                guard mayReattach, canContinueSubmission(), store === appState.sessionLedger,
+                      thread.id == store.mainThreadID, store.mainServerSessionID == sessionID,
+                      thread.historyServerCount == 0, prior?.runID == nil,
+                      appState.runLedger.entries(forThreadID: thread.id).allSatisfy({ $0.userEntryID == entryID.uuidString })
+                else { return false }
+                return thread.entries.allSatisfy {
+                    $0.role == "user" && $0.serverRowID == nil &&
+                        ($0.id == entryID || $0.sendState == .failed || $0.sendState == .queued || $0.sendState == .pending)
+                }
+            }
+            let attachment = await appState.gatewaySync.attachMainDraft(
+                storedID: sessionID, requestID: "main-" + thread.id.uuidString, stillEmpty: isEmptyMain)
             guard canContinueSubmission() else { return .stopped }
             switch attachment {
-            case .attached(let session):
+        case .attached(let session):
+            if session.storedID != sessionID {
+                let replacement = session.storedID
+                guard isEmptyMain(), let threads = try? modelContext.fetch(FetchDescriptor<ChatThread>()),
+                      !threads.contains(where: { $0.id != thread.id && $0.serverSessionID == replacement })
+                else {
+                    appState.runLedger.remove(userEntryID: userEntry.id)
+                    markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
+                    return .prepareFailed
+                }
+                appState.runLedger.remove(userEntryID: entryID)
+                appState.migrateSessionModelChoice(fromServerSessionID: sessionID, toServerSessionID: replacement)
+                store.setMainServerSessionID(replacement)
+                thread.serverSessionID = replacement
+                thread.seedSyncState = .notOwed
+                store.markMainLinked()
+                try? modelContext.save()
+                return await performSubmit(thread: thread, tail: tail, sessionID: replacement, userEntry: userEntry,
+                    deviceSnapshot: deviceSnapshot, busyMode: busyMode, images: images, filePaths: filePaths, mayReattach: false)
+            }
             attached = session
         case .refused(let refusal):
             // 存量会话 resume 被明确拒绝（如会话已不
@@ -891,7 +991,7 @@ extension ChatView {
         }
         let requestedSteer = busyMode == .steer && targetID != nil
         if requestedSteer, let snapshot, attachments.isEmpty, fileRefs.isEmpty,
-           instructions?.isEmpty != false,
+           deviceSnapshot?.authorizedText() == nil,
            let verified = snapshot.redirectTarget(targetID, run: target) {
             // 补全的是已经启动的原轮，不能把它的代次写给尚未提交的新消息。
             if target?.executionGeneration == nil { appState.runLedger.upsert(verified) }
@@ -930,6 +1030,42 @@ extension ChatView {
             userEntry.markPendingSend(in: modelContext)
             return .stopped
         }
+        // 只为真正的新投递解析路由。恢复受理回执、核验补充及同轮引导不依赖模型目录。
+        if appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id) != nil {
+            await appState.refreshModelCatalog()
+            guard canContinueSubmission() else { return .stopped }
+        }
+        let choice = appState.chatOverride(serverSessionID: sessionID, threadID: thread.id)
+        if appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id) != nil && choice == nil {
+            appState.runLedger.remove(userEntryID: entryID)
+            markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
+            presentSendFailure(kind: .prepareFailed,
+                message: L10n.string("当前服务商未确认这个模型可用。请重新选择模型或跟随服务器默认设置。"), threadID: thread.id)
+            return .prepareFailed
+        }
+        // 回执丢失和同键冲突都可能已有副作用，只按本会话的提交标识核验，绝不重新执行。
+        @MainActor func confirmSubmission() async -> SubmissionOutcome {
+            let live = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
+            guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
+            if restoreRecordedTurn(thread: thread, user: userEntry, sessionID: sessionID,
+                    submissionID: submissionID, history: nil, snapshot: live) {
+                clearPendingDeliveryMark(entry: userEntry)
+                return .accepted
+            }
+            let history = try? await appState.performAdmin { client, cfg in
+                try await client.sessionMessages(config: cfg, id: sessionID)
+            }
+            guard stillOwnsSubmission(), !Task.isCancelled,
+                  appState.runLedger.entry(forUserEntryID: entryID)?.runID == nil else { return .stopped }
+            if restoreRecordedTurn(thread: thread, user: userEntry, sessionID: sessionID,
+                    submissionID: submissionID, history: history, snapshot: live) {
+                return .accepted
+            }
+            markTurnFailed(entry: userEntry, failureKind: .sendConflict)
+            appState.runLedger.remove(userEntryID: entryID)
+            engine.scheduleRecordedTurnCheck(entryID, threadID: localThreadID)
+            return .rejected
+        }
         var attempt = 0
         while true {
             // 重试休眠可被取消。停止后绝不再投，已经在途的回执交给对账。
@@ -941,11 +1077,7 @@ extension ChatView {
                 return .stopped
             }
             attempt += 1
-            let apiTextParts = [instructions]
-                .compactMap { $0 }.filter { !$0.isEmpty }
-            var apiTextOrNil = apiTextParts.isEmpty ? nil
-                : apiTextParts.joined(separator: "\n\n")
-                    + "\n\n" + tail.content
+            var apiTextOrNil = deviceSnapshot?.authorizedText().map { $0 + "\n\n" + tail.content }
             if !fileRefs.isEmpty {
                 let refs = fileRefs.joined(separator: "\n")
                 apiTextOrNil = (apiTextOrNil ?? tail.content)
@@ -955,7 +1087,7 @@ extension ChatView {
                 storedSessionID: sessionID,
                 submissionID: submissionID,
                 text: tail.content, apiText: apiTextOrNil,
-                model: modelName, provider: choice.providerField,
+                model: choice?.model, provider: choice?.providerField,
                 queued: busy, attachments: attachments)
             guard stillOwnsSubmission() else { return .stopped }
             let stoppedInFlight = Task.isCancelled ||
@@ -977,6 +1109,7 @@ extension ChatView {
                     notifyNextTurn()
                 }
                 ledger.runID = admission.admissionID
+                ledger.observeAdmission(admission.status, for: admission.admissionID)
                 ledger.executionGeneration = admission.generation
                 ledger.userRowID = admission.userRowID
                 // receipt 不带 queue_held、submit 本身
@@ -1033,28 +1166,8 @@ extension ChatView {
                                        threadID: thread.id)
                     return .rejected
                 }
-                // 同键异载荷冲突：原提交其实已被受理
-                // （编辑/换模型重发），快照 pending 按
-                // input_id 绑回原 admission 交消费环，
-                // 不许钉死失败态手点重发恒冲突
-                if refusal.code == "admission_conflict",
-                   let snapshot = await appState.gatewaySync
-                    .refreshSnapshot(storedSessionID: sessionID),
-                   let pending = snapshot.pending.first(where: {
-                       $0.submissionID == submissionID
-                   }) {
-                    guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
-                    ledger.runID = pending.admissionID
-                    ledger.queueHeld = snapshot.queueHeld
-                    ledger.executionGeneration = pending.generation
-                        ?? snapshot.redirectTarget(pending.admissionID, run: ledger)?.executionGeneration
-                    appState.runLedger.upsert(ledger)
-                    markAcceptedEntryAccepted(
-                        thread: thread,
-                        userEntryID: userEntry.id.uuidString,
-                        submissionID: submissionID)
-                    clearPendingDeliveryMark(entry: userEntry)
-                    return .accepted
+                if refusal.code == "admission_conflict" || refusal.code == "stale_generation" {
+                    return await confirmSubmission()
                 }
                 // 4009 busy 是受理前拒绝：缓存判闲但
                 // 服务端实忙的纠正点（⑥删强制快照的
@@ -1062,6 +1175,13 @@ extension ChatView {
                 // 改 queued 同键重投（排队受理，不盲
                 // 等）；已 queued 仍 4009 才有界重试
                 guard stillOwnsSubmission(), !Task.isCancelled else { return .stopped }
+                if mayReattach, attempt == 1, ["4001", "4007", "session_not_found", "not_found"].contains(refusal.code),
+                   attachments.isEmpty, fileRefs.isEmpty {
+                    // 已明确拒绝，旧运行时绑定已失效。同一投递键只重挂一次，不重投未知结果。
+                    appState.runLedger.remove(userEntryID: entryID)
+                    return await performSubmit(thread: thread, tail: tail, sessionID: sessionID, userEntry: userEntry,
+                        deviceSnapshot: deviceSnapshot, busyMode: busyMode, images: images, filePaths: filePaths, mayReattach: false)
+                }
                 if refusal.code == "4009", !busy {
                     busy = true
                     _ = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
@@ -1077,19 +1197,7 @@ extension ChatView {
                 presentSendFailure(kind: kind, detail: refusal.message)
                 return .rejected
             case .unknown:
-                // 同 submission_id 重发只回同一 admission
-                if attempt <= 2 {
-                    try? await Task.sleep(for: .seconds(
-                        RetryBackoff.delay(
-                            afterFailure: attempt,
-                            jitterUnit: Double.random(in: 0...1))))
-                    continue
-                }
-                // 受理未知：停泊交泵同键续投（只回同一
-                // admission），带唤醒钟，不静默转圈
-                appState.runLedger.remove(userEntryID: userEntry.id)
-                userEntry.markPendingSend(in: modelContext)
-                return .offlineParked
+                return await confirmSubmission()
             }
         }
     }
@@ -1251,10 +1359,11 @@ extension ChatView {
                 }
             }
         }
-        appState.liveActivityPhrase = "处理中"
+        let initialPhrase = entry.awaitingResponseText
+        appState.liveActivityPhrase = initialPhrase
         await RunLiveActivityCenter.shared.begin(
             taskName: thread.title,
-            sessionID: thread.serverSessionID
+            sessionID: thread.serverSessionID, initialPhrase: initialPhrase
         )
         guard !Task.isCancelled, drivingRunToken == driveToken,
               ownsLiveRows, activeRunThreadID == thread.id else { return }
@@ -1287,11 +1396,7 @@ extension ChatView {
     }
 
 
-    /// §451（App-6）：已受理未执行谓词——账本在
-    /// 席、有 runID、且不是本线程最早未落定条（队
-    /// 首可能已在服务端执行中、撤它走停止语义；非
-    /// 队首必在服务端 FIFO 里排队未开轮）。消费环
-    /// 恒驱动队首，谓词与驱动天然互斥
+    /// 队首也可能排在其他设备或自动任务之后。撤回只针对本条受理 ID。
     func acceptedWithdrawAvailable(
         for entry: ChatEntry
     ) -> Bool {
@@ -1300,22 +1405,14 @@ extension ChatView {
               let ledgerEntry = appState.runLedger.entry(
                   forUserEntryID: entry.id
               ),
-              ledgerEntry.runID != nil,
               let head = appState.runLedger.entries(
                   forThreadID: thread.id
-              ).first,
-              head.userEntryID != entry.id.uuidString
+              ).first
         else { return false }
-        return true
+        return ledgerEntry.canWithdrawQueuedInput(head: head)
     }
 
-    /// §451（App-6）撤回已受理未执行条目：服务端
-    /// stop（排队中的 admission 走 cancel_queued、
-    /// 不会开轮）→ 摘本轮账本 → 删本地条目＋清暂
-    /// 存/重试记账（与 withdrawUnsentEntry 同尾）。
-    /// 极小竞态下若已开轮，stop 即中断该轮、其服
-    /// 务端行按既有补缺口径回补呈现，本动作的保证
-    /// 是「不再继续执行」
+    /// 已开跑的消息不能按排队撤回，只有服务端确认取消才清理本地消息。
     func withdrawAcceptedEntry(_ entry: ChatEntry) {
         guard acceptedWithdrawAvailable(for: entry),
               let thread = entry.thread,
@@ -1335,7 +1432,10 @@ extension ChatView {
             let cancelled = await appState.gatewaySync.cancelQueued(
                 storedSessionID: sessionID, admissionID: admissionID)
             guard owner == appState.accountGeneration, thread.modelContext != nil,
-                  appState.runLedger.entry(forUserEntryID: entryID)?.runID == admissionID else { return }
+                  let current = appState.runLedger.entry(forUserEntryID: entryID),
+                  current.runID == admissionID, current.sessionID == sessionID,
+                  current.threadID == thread.id.uuidString, current.idempotencyKey == ledgerEntry.idempotencyKey
+            else { return }
             guard cancelled else {
                 ChatDiagTrace.record(
                     "withdraw_cancel_failed: admission \(admissionID) "
@@ -1345,6 +1445,9 @@ extension ChatView {
                 return
             }
             appState.runLedger.remove(userEntryID: entryID)
+            if engine.ownsPresentation(threadID: thread.id, entryID: current.userEntryID) {
+                finishRunPresentation(failed: false, cancelled: true)
+            }
             if unsentEditTargetID == entryID {
                 unsentEditTargetID = nil
                 unsentEditFilesRepresented = false
@@ -1410,33 +1513,115 @@ extension ChatView {
         pumpInFlightEntryIDs.subtract(pumpTerminalIDs)
     }
 
-    /// 提交段孤儿浮现（DESIGN §336）：状态 sending
-    /// 但 run 账本无此轮的条目——落账与提交之间极
-    /// 小窗口内进程身亡/覆盖升级所致。折回待发巷
-    /// 由提交泵自动续投：submission_id=
-    /// clientMessageID 同键重投只回同一 admission
-    ///（与对账链无 admission 同键重投同口径），不
-    /// 双跑。旧版打人工接管标记钉死等手点、界面
-    /// 无区别呈现＝无限「等待发送」，已废。有账本
-    /// 在飞或正在驱动的 sending 不在此列
-    func surfaceSendingOrphans(in thread: ChatThread) {
+    /// 已钉服务端行号的发送只读回查。没有受理证据的孤儿才走同键续投。
+    func surfaceSendingOrphans(in thread: ChatThread) async {
+        let owner = appState.accountGeneration
+        var recorded: [(ChatEntry, String)] = []
         for entry in thread.sortedEntries
-        where entry.sendState == .sending
-            && !entry.isVaultReceipt && !entry.sendFailed && !entry.isPendingSend {
+        where entry.role == "user" && !entry.isVaultReceipt && !pumpInFlightEntryIDs.contains(entry.id) {
+            let run = appState.runLedger.entry(forUserEntryID: entry.id)
+            if run?.runID == nil, ChatEngine.requiresRecordedTurnCheck(
+                state: entry.sendState, rowID: entry.serverRowID,
+                failure: appState.turnState.record(for: entry.id)?.lastFailureKind
+            ) {
+                if let key = entry.clientMessageID, !key.isEmpty { recorded.append((entry, key)) }
+                continue
+            }
+            guard entry.sendState == .sending, !entry.sendFailed else { continue }
             // §451：逐条核账——本条有账本＝对账链管
             // 辖（多轮并存后「整线程账本为空＋无流在
             // 跑」的旧守卫作废：别的轮次在飞不该把本
             // 条的孤儿身份藏起来）；泵正在提交本条
             // （.sending 已写、账本未落的瞬时窗）同
             // 跳过
-            if appState.runLedger.entry(
-                forUserEntryID: entry.id
-            ) != nil { continue }
-            if pumpInFlightEntryIDs.contains(entry.id) {
-                continue
-            }
+            if run != nil { continue }
             entry.markPendingSend(in: modelContext)
         }
+        guard !recorded.isEmpty,
+              let session = thread.serverSessionID ?? (thread.id == appState.sessionLedger.mainThreadID
+                  ? appState.sessionLedger.mainServerSessionID : nil),
+              appState.ownsRunSession(session, thread: thread, context: modelContext) else { return }
+        func needsCheck(_ user: ChatEntry, key: String) -> Bool {
+            !user.isDeleted && user.clientMessageID == key && !pumpInFlightEntryIDs.contains(user.id)
+                && appState.runLedger.entry(forUserEntryID: user.id)?.runID == nil
+                && ChatEngine.requiresRecordedTurnCheck(
+                    state: user.sendState, rowID: user.serverRowID,
+                    failure: appState.turnState.record(for: user.id)?.lastFailureKind)
+        }
+        // A queued prompt may have no history row until generation starts. Recover
+        // those admissions before asking for history, even if that endpoint is down.
+        let snapshot = await appState.gatewaySync.refreshSnapshot(storedSessionID: session)
+        guard !Task.isCancelled, appState.accountGeneration == owner,
+              appState.ownsRunSession(session, thread: thread, context: modelContext) else { return }
+        var unresolved: [(ChatEntry, String)] = []
+        for (user, key) in recorded where needsCheck(user, key: key) {
+            if !restoreRecordedTurn(thread: thread, user: user, sessionID: session, submissionID: key,
+                                    history: nil, snapshot: snapshot) {
+                unresolved.append((user, key))
+            }
+        }
+        guard !unresolved.isEmpty else { return }
+        let history = try? await appState.performAdmin { client, cfg in
+            try await client.sessionMessages(config: cfg, id: session)
+        }
+        guard !Task.isCancelled, appState.accountGeneration == owner,
+              appState.ownsRunSession(session, thread: thread, context: modelContext) else { return }
+        for (user, key) in unresolved where needsCheck(user, key: key) {
+            if !restoreRecordedTurn(thread: thread, user: user, sessionID: session, submissionID: key,
+                                    history: history, snapshot: snapshot) {
+                engine.scheduleRecordedTurnCheck(user.id, threadID: thread.id)
+            }
+        }
+    }
+
+    /// Recovery runs inside this thread's submission pump. No recursive submit and
+    /// no thread-wide presentation cleanup while a different admission is live.
+    private func restoreRecordedTurn(thread: ChatThread, user: ChatEntry, sessionID: String,
+                                     submissionID: String, history: [SessionMessage]?,
+                                     snapshot: GatewaySyncClient.AttachedSession?) -> Bool {
+        guard appState.ownsRunSession(sessionID, thread: thread, context: modelContext),
+              snapshot == nil || snapshot?.storedID == sessionID,
+              !user.isDeleted, user.modelContext === modelContext, user.thread?.id == thread.id,
+              !submissionID.isEmpty, user.clientMessageID == submissionID,
+              !engine.isDriving(entryID: user.id.uuidString)
+        else { return false }
+        let existing = appState.runLedger.entry(forUserEntryID: user.id)
+        if let existing {
+            guard existing.threadID == thread.id.uuidString, existing.sessionID == sessionID,
+                  existing.idempotencyKey == submissionID, existing.runID == nil, !existing.stopRequested,
+                  existing.userRowID == nil || user.serverRowID == nil || existing.userRowID.flatMap(Int.init) == user.serverRowID
+            else { return false }
+        }
+        var run = existing ?? RunLedgerEntry(threadID: thread.id.uuidString, sessionID: sessionID, runID: nil,
+            idempotencyKey: submissionID, userEntryID: user.id.uuidString, submittedAt: user.createdAt)
+        if let rowID = user.serverRowID { run.userRowID = String(rowID) }
+        if let recovered = ChatEngine.recoveredAdmission(for: run, snapshot: snapshot) {
+            appState.runLedger.upsert(recovered)
+            user.markSendState(.accepted, in: modelContext)
+            engine.finishRecordedTurnCheck(user.id)
+            return true
+        }
+        guard let history,
+              let match = ChatEngine.recordedTurn(in: history, submissionID: submissionID,
+                                                  rowID: run.userRowID.flatMap(Int.init)),
+              run.userRowID == nil || run.userRowID == String(match.rowID) else { return false }
+        run.userRowID = String(match.rowID)
+        user.serverRowID = match.rowID
+        let result = match.result
+        guard result.found, result.failed || (result.finalText != nil && (match.hasFollowingTurn || snapshot?.running == false)) else {
+            // The exact user row proves delivery, not that generation has finished.
+            user.markSendState(.accepted, in: modelContext)
+            if existing != nil { appState.runLedger.remove(userEntryID: user.id) }
+            engine.scheduleRecordedTurnCheck(user.id, threadID: thread.id)
+            return true
+        }
+        let outcome = appState.applySettledTurnData(thread: thread, entry: run, settled: result,
+            statusHint: nil, context: modelContext, presentation: .init())
+        if case .failed(let failure) = outcome {
+            markRunFailure(entry: run, in: thread, failure: failure)
+        }
+        engine.finishRecordedTurnCheck(user.id)
+        return true
     }
 
     /// Keep upload progress on the attachment cards for this message.
@@ -1631,13 +1816,10 @@ extension ChatView {
                         guard await appState.gatewaySync.waitReady(seconds: 8), mayCreate() else {
                             throw HermesError.unreachable("建会话失败：连接未就绪，请稍后重试")
                         }
-                        let createModel = appState.chatModel(
-                            serverSessionID: nil,
-                            threadID: thread.id)
                         guard let created = await appState
                             .gatewaySync.createCanonicalSession(
                                 title: nil,
-                                model: createModel,
+                                model: nil,
                                 provider: nil,
                                 requestID: "side-" + thread.id.uuidString)
                         else {
@@ -1646,7 +1828,8 @@ extension ChatView {
                         }
                         guard mayCreate() else { throw CancellationError() }
                         thread.serverSessionID = created.storedID
-                        thread.linkedModel = createModel
+                        appState.bindDraftChoice(threadID: thread.id, to: created.storedID)
+                        thread.linkedModel = nil
                         thread.seedSyncState = .notOwed
                         thread.linkFailureCount = 0
                         thread.linkLastError = nil
@@ -1663,10 +1846,7 @@ extension ChatView {
                             SideChatLink.isOwnSessionID($0)
                                 ? $0 : nil
                         } ?? SideChatLink.newSessionID()
-                    let linkModel = appState.chatModel(
-                        serverSessionID: desiredID,
-                        threadID: thread.id
-                    )
+                    let linkModel: String? = nil
                     do {
                         let outcome = try await performLink(
                             desiredID: desiredID, title: nil,
@@ -1695,9 +1875,8 @@ extension ChatView {
                             ? .notOwed : .pending
                     }
                     thread.serverSessionID = linkedID
-                    thread.linkedModel = appState.chatModel(
-                        serverSessionID: linkedID, threadID: thread.id
-                    )
+                    appState.bindDraftChoice(threadID: thread.id, to: linkedID)
+                    thread.linkedModel = nil
                     thread.linkFailureCount = 0
                     thread.linkLastError = nil
                     try? modelContext.save()
@@ -1825,6 +2004,7 @@ extension ChatView {
         _ receipt: CanonicalAdmission, to entry: RunLedgerEntry, thread: ChatThread
     ) -> RunLedgerEntry {
         var updated = entry
+        updated.observeAdmission(receipt.status, for: receipt.admissionID)
         updated.executionGeneration = receipt.generation ?? entry.executionGeneration
         updated.userRowID = receipt.userRowID ?? entry.userRowID
         if let rowID = receipt.userRowID {
@@ -1834,10 +2014,25 @@ extension ChatView {
         }
         // A receipt does not carry the queue hold. Keep the freshly read
         // snapshot and avoid waking the ledger for unchanged heartbeats.
-        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID {
+        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID
+            || updated.admissionStatus != entry.admissionStatus {
             appState.runLedger.upsert(updated)
+            updateQueuePresentation(from: entry, to: updated)
         }
         return updated
+    }
+
+    private func updateQueuePresentation(from previous: RunLedgerEntry, to current: RunLedgerEntry) {
+        guard previous.awaitingResponsePhase != current.awaitingResponsePhase,
+              current.admissionStatus?.isTerminal != true, !current.stopRequested,
+              current.pendingApprovals.isEmpty, current.pendingClarify == nil,
+              let id = UUID(uuidString: current.userEntryID),
+              engine.ownsPresentation(threadID: currentThreadID, entryID: current.userEntryID)
+        else { return }
+        appState.turnState.advance(entryID: id, to: current.awaitingResponsePhase, at: Date())
+        if appState.liveActivityPhrase == nil || appState.liveActivityPhrase == previous.awaitingResponseText {
+            setLivePhrase(current.awaitingResponseText)
+        }
     }
 
     @discardableResult
@@ -1893,15 +2088,15 @@ extension ChatView {
         thread: ChatThread, entry: RunLedgerEntry, watch: ForegroundReceiptWatch,
         owner: UUID, token: UUID?
     ) async -> FollowEventsOutcome {
-        guard currentFollowEntry(entry, owner: owner, token: token) != nil else { return .endedIdle }
+        guard let initial = currentFollowEntry(entry, owner: owner, token: token) else { return .endedIdle }
         if appState.liveActivityPhrase == nil
             || appState.liveActivityPhrase?.isEmpty == true {
-            appState.liveActivityPhrase = "处理中"
+            appState.liveActivityPhrase = initial.awaitingResponseText
         }
         guard let admissionID = entry.runID else { return .endedIdle }
         if let uid = UUID(uuidString: entry.userEntryID) {
             appState.turnState.advance(
-                entryID: uid, to: .running, at: Date())
+                entryID: uid, to: initial.awaitingResponsePhase, at: Date())
         }
         var received = false
         var liveToolStack: [(id: String, phrase: String, category: ToolCardCategory)] = []
@@ -1909,7 +2104,7 @@ extension ChatView {
         // A foreground subscription must never assign another turn's requests.
         for await event in appState.gatewaySync.canonicalEvents(
             storedSessionID: entry.sessionID, admissionID: admissionID) {
-            guard currentFollowEntry(entry, owner: owner, token: token) != nil,
+            guard let current = currentFollowEntry(entry, owner: owner, token: token),
                   currentThreadID == thread.id else { break }
             // 同会话后轮帧不串入本轮：admission 键过滤，
             // 无键内容帧丢弃（真服只有 session.info 无键），
@@ -1929,17 +2124,20 @@ extension ChatView {
             }
             // Only this admission's traffic delays silent receipt checks.
             watch.noteActivity()
-            if event.type.hasPrefix("approval.") || event.type.hasPrefix("clarify.") || event.type == "request.cancel" {
+            let isPrompt = event.type.hasPrefix("approval.") || event.type.hasPrefix("clarify.") || event.type == "request.cancel"
+            var updated = current
+            updated.observeExecution(event)
+            if !isPrompt, updated.admissionStatus != .queued, let generation = event.generation {
+                updated.executionGeneration = generation
+            }
+            if updated.admissionStatus != current.admissionStatus || updated.executionGeneration != current.executionGeneration {
+                appState.runLedger.upsert(updated)
+                updateQueuePresentation(from: current, to: updated)
+            }
+            if isPrompt {
                 // A replay may predate the admission receipt. Re-apply only by
                 // the matching prompt's cursor and never change turn generation.
                 appState.recordPromptEvent(event)
-            } else if let generation = event.generation,
-               var ledger = appState.runLedger.entry(
-                   forUserEntryID: UUID(uuidString: entry.userEntryID) ?? UUID()) {
-                if ledger.executionGeneration != generation {
-                    ledger.executionGeneration = generation
-                    appState.runLedger.upsert(ledger)
-                }
             }
             // 内核1期同入口：事件只经 reducer 归约
             // 一次，影子 fold 已整删
@@ -2213,7 +2411,8 @@ extension ChatView {
             category: old.category, title: old.title,
             // H3：完成时才填摘要（completed preview
             // 过净化、90 字截断，与落定同口径）。
-            summary: ToolCardClassifier.sanitizedSummary(preview),
+            summary: ToolCardClassifier.shortName(forToolName: old.toolName) == "delegate_task"
+                ? old.summary : ToolCardClassifier.sanitizedSummary(preview),
             result: unwrapped.text,
             resultFailed: failed || unwrapped.failed
         )
@@ -3140,7 +3339,7 @@ extension ChatView {
                 await performSubmission(job: job)
             },
             surfaceOrphans: { [self] thread in
-                surfaceSendingOrphans(in: thread)
+                await surfaceSendingOrphans(in: thread)
             },
             drive: { [self] thread, entry in
                 await driveAcceptedTurn(thread: thread, entry: entry)
@@ -3152,6 +3351,9 @@ extension ChatView {
             },
             showNotice: { [self] text in
                 showNotice(text, tier: .brief)
+            },
+            withdrawQueuedInput: { [self] entry in
+                withdrawAcceptedEntry(entry)
             },
             capturePartial: { [self] in
                 // 半截取真直播数据（先生亲审④）：部件

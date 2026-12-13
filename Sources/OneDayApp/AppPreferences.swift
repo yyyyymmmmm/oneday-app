@@ -10,8 +10,6 @@ enum AppPreferences {
 
     private enum Key {
         static let selfReactionsAvailability = "selfReactionsAvailability.v1"
-        static let legacyChatModelMigrated = "chatModelMigrated149"
-        static let legacyChatModelID = "chatModelID"
         static let chatModelBySession = "chatModelBySession"
         static let selfDecidedApprovalIDs = "selfDecidedApprovalIDs"
     }
@@ -37,15 +35,6 @@ enum AppPreferences {
     }
 
     // MARK: - 会话模型选择账
-
-    static var legacyChatModelMigrated: Bool {
-        get { defaults.bool(forKey: Key.legacyChatModelMigrated) }
-        set { defaults.set(newValue, forKey: Key.legacyChatModelMigrated) }
-    }
-
-    static var legacyChatModelID: String? {
-        defaults.string(forKey: Key.legacyChatModelID)
-    }
 
     static func loadSessionModelChoices(defaults: UserDefaults = .standard) -> [String: ChatModelChoice] {
         guard let data = defaults.data(forKey: Key.chatModelBySession),

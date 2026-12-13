@@ -137,8 +137,9 @@ extension ChatView {
                 },
                 followsDefault: {
                     let ids = currentModelAccountIDs
-                    let key = AppState.sessionModelKey(serverSessionID: ids.serverSessionID, threadID: ids.threadID)
-                    return appState.sessionModelChoices[key] == nil
+                    return appState.effectiveStoredChoice(
+                        serverSessionID: ids.serverSessionID, threadID: ids.threadID
+                    ) == nil
                 },
                 followDefault: {
                     let ids = currentModelAccountIDs

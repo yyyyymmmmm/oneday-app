@@ -95,34 +95,18 @@ enum NativeDispatchService {
             else { return nil }
             return existingID
         }()
-        let choice = appState.sessionModelChoice(
-            serverSessionID: usableID, threadID: existingThread?.id
-        )
-        let modelName = choice.model.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !modelName.isEmpty else {
-            throw DispatchError.refused(
-                L10n.string("还没选好模型，请在聊天页顶部选一个模型后再试。")
-            )
-        }
         let sessionID: String
-        let generation: Int?
         var seedContext: String?
         if let usableID {
             sessionID = usableID
-            generation = await appState.gatewaySync.attach(
-                storedSessionID: usableID
-            )?.generation
         } else {
             guard let created = await appState.gatewaySync
                 .createCanonicalSession(
-                    title: title, model: modelName,
-                    provider: choice.providerField, requestID: "dispatch-" + intent.submissionID
+                    title: nil, model: nil,
+                    provider: nil, requestID: "dispatch-" + intent.submissionID
                 )
             else { throw DispatchError.createFailed }
             sessionID = created.storedID
-            generation = created.generation
             if let existingThread {
                 seedContext = historySeed(existingThread)
             }
@@ -130,16 +114,27 @@ enum NativeDispatchService {
         guard owner == appState.accountGeneration else {
             throw DispatchError.gatewayUnavailable
         }
+        if let existingThread { appState.bindDraftChoice(threadID: existingThread.id, to: sessionID) }
         let attached = await appState.gatewaySync.attach(
             storedSessionID: sessionID
         )
         guard owner == appState.accountGeneration, !Task.isCancelled else { throw DispatchError.gatewayUnavailable }
+        guard attached?.storedID == sessionID else { throw DispatchError.gatewayUnavailable }
+        if appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: existingThread?.id) != nil {
+            await appState.refreshModelCatalog()
+            guard owner == appState.accountGeneration, !Task.isCancelled else { throw DispatchError.gatewayUnavailable }
+        }
+        let choice = appState.chatOverride(serverSessionID: sessionID, threadID: existingThread?.id)
+        if choice == nil, appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: existingThread?.id) != nil {
+            throw DispatchError.refused(L10n.string("当前服务商未确认这个模型可用。请重新选择模型或跟随服务器默认设置。"))
+        }
+        let modelName = choice?.model
         let apiText = seedContext.map { $0 + "\n\n" + intent.text }
         let outcome = await appState.gatewaySync.submit(
             storedSessionID: sessionID,
             submissionID: intent.submissionID,
             text: intent.text, apiText: apiText,
-            model: modelName, provider: choice.providerField,
+            model: modelName, provider: choice?.providerField,
             queued: attached?.running ?? false
         )
         guard owner == appState.accountGeneration else { throw DispatchError.gatewayUnavailable }
@@ -166,7 +161,9 @@ enum NativeDispatchService {
                 userText: intent.text,
                 submittedAt: Date()
             )
-            ledger.executionGeneration = admission.generation ?? generation
+            // A pre-submit session generation can belong to a running automation.
+            ledger.observeAdmission(admission.status, for: admission.admissionID)
+            ledger.executionGeneration = admission.generation
             ledger.userRowID = admission.userRowID
             ledger.queueHeld = admission.queueHeld
             appState.runLedger.upsert(ledger)
@@ -228,7 +225,7 @@ enum NativeDispatchService {
 
     private static func materializeThread(
         _ existing: ChatThread?, title: String, sessionID: String,
-        modelName: String, modelContext: ModelContext
+        modelName: String?, modelContext: ModelContext
     ) -> ChatThread {
         let thread = existing ?? ChatThread(title: title)
         if existing == nil {
@@ -245,7 +242,7 @@ enum NativeDispatchService {
     /// 16k 截断、仅作上下文）；存量真 id 不走此路。
     private static func historySeed(_ thread: ChatThread) -> String? {
         let history = thread.sortedEntries
-            .filter { !$0.isPendingSend }
+            .filter { ($0.role == "user" || $0.role == "assistant") && !$0.isPendingSend && !$0.sendFailed && !$0.isSystemAnchored }
             .suffix(40)
         guard !history.isEmpty else { return nil }
         var text = history.map {

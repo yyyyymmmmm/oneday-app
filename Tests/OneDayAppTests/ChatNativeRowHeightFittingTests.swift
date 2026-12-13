@@ -1015,6 +1015,22 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
         XCTAssertNil(CloudComputerActionParser.parse(from: ordinary))
         let verification = structuredCard("blocked", "browser_exec", title: "浏览网页",
                                           summary: "", result: "百度安全验证，请完成验证后继续")
+        let stale = CanonicalEventParser.parse(["method": "event", "params": [
+            "type": "tool.complete", "session_id": "test", "payload": [
+                "tool_id": "t", "tool_name": "browser_exec", "result": ["captcha_required": false],
+                "summary": "请完成安全验证"
+            ] as [String: Any]
+        ] as [String: Any]])
+        guard case .toolCompleted(_, _, let preview, _) = stale?.envelope?.event else {
+            return XCTFail("Missing browser completion")
+        }
+        XCTAssertTrue(preview.isEmpty)
+        let dock = ChatLiveRunDockView(
+            interactiveCards: [structuredCard("box", "box_view", title: "云电脑", summary: "打开", result: "done"), verification],
+            pendingApproval: nil, pendingClarify: nil, onRespondApproval: { _, _ in }, onRespondClarify: { _, _ in })
+        XCTAssertEqual(dock.latestComputer?.id, verification.id)
+        XCTAssertTrue(dock.latestComputer?.card.browserVerificationOnly == true)
+        XCTAssertTrue(dock.remainingCards.isEmpty)
         let notice = CloudComputerActionParser.parse(from: verification)
         XCTAssertEqual(notice?.needsTakeover, false)
         XCTAssertEqual(notice?.browserVerificationOnly, true)
@@ -1052,8 +1068,8 @@ final class ChatNativeRowHeightFittingTests: XCTestCase {
             assertFit(
                 "Cloud卡·\(form.0)",
                 view: AnyView(
-                    CloudComputerActionCardView(card: parsed) { }
-                        .environment(AppState())
+                    CloudComputerActionCardView(card: parsed) { _ in }
+                        .environment(AppState(demoMode: .connectPage))
                         .environment(\.dynamicTypeSize, .large)
                 ),
                 width: contentW, expected: expected

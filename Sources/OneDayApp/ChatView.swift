@@ -2148,25 +2148,27 @@ struct ChatView: View {
         // Traces 注）
         .onChange(of: appState.liveActivityPhrase) { _, phrase in
             // P0-3：胶囊短词同步灵动岛／锁屏
-            guard let phrase, !phrase.isEmpty else { return }
+            guard let phrase, !phrase.isEmpty, ownsLiveRows,
+                  let owner = activeRunUserEntryID else { return }
             Task {
-                // 待批准独立阶段（灵动岛橙徽标），
-                // 其余短语回生成态
+                guard ownsLiveRows, activeRunUserEntryID == owner, appState.liveActivityPhrase == phrase else { return }
                 await RunLiveActivityCenter.shared.update(
                     phase: phrase.contains("需要批准")
-                        ? .approval : .generating,
+                        ? .approval : (visibleRunEntry?.admissionStatus == .queued ? .preparing : .generating),
                     statusPhrase: phrase
                 )
             }
         }
         .onChange(of: isStreaming) { wasStreaming, nowStreaming in
-            if !wasStreaming && nowStreaming {
+            if !wasStreaming && nowStreaming, ownsLiveRows, let owner = activeRunUserEntryID {
                 // §385（总表 163）：流式上升沿——实时
                 // 活动切「生成中」阶段，并带上当前短词
-                let phrase = appState.liveActivityPhrase ?? "处理中"
                 Task {
+                    guard ownsLiveRows, activeRunUserEntryID == owner else { return }
+                    let waiting = visibleRunEntry
+                    let phrase = appState.liveActivityPhrase ?? waiting?.awaitingResponseText ?? L10n.string("处理中")
                     await RunLiveActivityCenter.shared.update(
-                        phase: .generating,
+                        phase: waiting?.admissionStatus == .queued ? .preparing : .generating,
                         statusPhrase: phrase
                     )
                 }
@@ -2475,6 +2477,11 @@ struct ChatView: View {
                                     answer: answer
                                 )
                             }
+                        },
+                        onTakeover: { target in
+                            guard owner == appState.accountGeneration,
+                                  visibleRunEntry?.userEntryID == entry?.userEntryID else { return }
+                            activeCloudTakeover = target
                         }
                     ).id([owner.uuidString, entry?.userEntryID ?? "", visibleClarify?.serverRequestID ?? "",
                           visibleClarify?.requestID ?? "", visibleClarify?.question ?? ""])
@@ -2632,18 +2639,7 @@ struct ChatView: View {
         // 落 SideChatStore 设置页可见、发送前还会
         // 再试——旧「失败静默」口径已作废）
         Task { await ensureMainLink() }
-        // 0.32.1（F05 止血）：原选模型已停用、选择
-        // 被落回默认时的一次性如实提示——消费后落
-        // 回值落盘、不再重现；已有提示在显时不抢占
-        if let modelNotice = appState.modelFallbackNotice {
-            if !noticePresentation.isPresenting {
-                showNotice(modelNotice, tier: .extended)
-            }
-            appState.consumeModelFallbackNotice()
-        }
-        // §232：恢复提醒若在本页出现前已置位（续
-        // 跑失败等），onChange 不补发——在此与模型
-        // 落回提示同口消费一次
+        // 恢复失败通知可能在本页出现前已经置位。
         if let deletionNotice =
             appState.sessionDeletionFailureNotice {
             if !noticePresentation.isPresenting {
@@ -3194,12 +3190,14 @@ struct ChatView: View {
                 var revision = ChatNativeRowRevision()
                 revision.addText(styleKey)
                 revision.addText("awaiting-response")
+                let label = waiting.awaitingResponseText
+                revision.addText(label)
                 let row = ChatNativeRow(
                     key: key, entryID: nil, revision: revision,
                     height: OneDayMetrics.minTapTarget, heightIsProvisional: true,
                     gapBefore: OneDayMetrics.chatGroupGap, makeView: {
                         AnyView(ProcessDisclosureHeader(
-                            title: L10n.string("处理中"), meta: nil, expanded: false,
+                            title: label, meta: nil, expanded: false,
                             onToggle: nil, processing: true
                         ).accessibilityIdentifier("chat.awaitingResponse"))
                     })
@@ -3433,7 +3431,10 @@ struct ChatView: View {
         // 量测台要避的，故不扩围
         var feedIsExact = resolved.isExact
         var urgentHeight: CGFloat? = nil
-        let isRichInlineCard = entry.toolCard != nil
+        let isDelegationReceipt = AsyncDelegationCallbackParser.receipt(
+            role: entry.role, content: entry.content
+        ) != nil
+        let isRichInlineCard = entry.toolCard != nil || isDelegationReceipt
             || (entry.role == "assistant" && entry.content.first == "{" && entry.content.contains("\"content_blocks\""))
             || (entry.role == "user" && AsyncDelegationCallbackParser.isSystemCallback(entry.content))
         if !resolved.isExact,
@@ -3465,7 +3466,7 @@ struct ChatView: View {
             feedHeight = precomputed
         } else if !resolved.isExact, isRichInlineCard {
             // 卡片本体保持紧凑固定高（详情走独立 Sheet），兜底高度与紧凑态对齐，避免底部大段空白
-            feedHeight = max(feedHeight, 136)
+            feedHeight = isDelegationReceipt ? AsyncDelegationCallbackParser.receiptHeight : max(feedHeight, 136)
         }
         let latest = composerStore.sendFlight.latestMessage
         let flightMessage = latest?.id == entry.id && !entry.sendFailed && entry.sendState != .failed
@@ -3556,7 +3557,7 @@ struct ChatView: View {
                     prosePayload?.joins = joins
                     return prosePayload
                 },
-                makeContextMenuData: menuEnabled ? { actionSheetData(for: entry) } : nil,
+                makeContextMenuData: menuEnabled && !isDelegationReceipt ? { actionSheetData(for: entry) } : nil,
                 contextMenuAlignsTrailing: entry.role == "user" && !AsyncDelegationCallbackParser.isSystemCallback(entry.content),
                 makeView: {
                     AnyView(
@@ -5116,7 +5117,11 @@ struct ChatView: View {
         default: confirmedLive = true
         }
         let showsActivity = confirmedLive && activity.isThinkingPhase && !responding && (showTool || showThinking)
-        let processing = activity.isThinkingPhase && !responding && !showsActivity
+        let waitingBetweenSteps = runMachine.phase == .generating(stopping: false)
+            && activity.isThinkingPhase && !responding && !showsActivity
+            && !steps.isEmpty && !store.turnParts.isSettled
+            && activeRunApproval == nil && visibleClarify == nil
+        let processing = (activity.isThinkingPhase || activity == .queued) && !responding && !showsActivity
             && steps.isEmpty && !store.turnParts.isSettled
         let label: String
         if !showsActivity, !steps.isEmpty, let summary {
@@ -5131,6 +5136,7 @@ struct ChatView: View {
         revision.addReal(began?.timeIntervalSinceReferenceDate)
         revision.addFlag(showsActivity)
         revision.addFlag(processing)
+        revision.addFlag(waitingBetweenSteps)
         revision.addFlag(flags.showToolProgress)
         revision.addFlag(flags.showReasoning)
         revision.addText(label)
@@ -5164,6 +5170,7 @@ struct ChatView: View {
                     startedAt: began,
                     showToolProgress: flags.showToolProgress,
                     processing: processing,
+                    waitingBetweenSteps: waitingBetweenSteps,
                     initialViewportHeight: viewport
                 ).environment(\.processInlineReader, reader))
             }
@@ -6332,50 +6339,63 @@ struct ChatView: View {
         let kind = appState.turnState
             .record(for: entry.id)?.lastFailureKind ?? .unknown
         let copy = SendFailureCopy.message(kind: kind)
+        let inOutbox = isOutboxEntry(entry)
+        let confirmed = Self.confirmedRunFailure(entry, kind: kind)
         HStack(spacing: OneDayMetrics.spacingS) {
+            if confirmed {
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.accent)
+                    .accessibilityLabel("已发送")
+            }
             Text(copy)
                 .font(.caption)
                 .foregroundStyle(DesignTokens.secondaryText)
                 .multilineTextAlignment(.trailing)
-            Button {
-                forceRetryOutboxEntry(entry)
-            } label: {
-                Text("重新发送")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DesignTokens.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+            if inOutbox || confirmed {
+                Button {
+                    forceRetryOutboxEntry(entry)
+                } label: {
+                    Text("重新发送")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
-            Button {
-                forceCancelOutboxEntry(entry)
-            } label: {
-                Text("取消")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DesignTokens.danger)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+            if inOutbox {
+                Button {
+                    forceCancelOutboxEntry(entry)
+                } label: {
+                    Text("取消")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.danger)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
         }
         .padding(.top, OneDayMetrics.spacingMicro)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(copy)，可重新发送或取消")
     }
 
     /// 回合活动状态：发送和思考期间显示状态行，正文
     /// 开始后由回答气泡承载输出；落定后再显示思考摘要。
     enum AgentActivity: Equatable {
         case sending
+        case queued
         case thinking
         case outbox(String)
 
         var label: String {
             switch self {
             case .sending: return "发送中"
+            case .queued: return L10n.string("排队中")
             case .thinking: return "思考中"
             case .outbox(let text): return text
             }
@@ -6423,9 +6443,11 @@ struct ChatView: View {
             || !liveTurnStore.structureParts.isEmpty
             || !liveTurnStore.currentText.isEmpty
         if hasGenerationSignal { return .thinking }
-        if lastUser.sendState == .accepted,
-           ChatEngine.awaitingResponse(threadID: thread.id, entries: appState.runLedger.entries)?.userEntryID
-            == lastUser.id.uuidString { return .thinking }
+        if let waiting = ChatEngine.awaitingResponse(threadID: thread.id, entries: appState.runLedger.entries),
+           waiting.userEntryID == lastUser.id.uuidString {
+            if waiting.admissionStatus == .queued { return .queued }
+            if lastUser.sendState == .accepted { return .thinking }
+        }
         // 「发送中」标 2 秒宽限才亮（HQ 两件套，
         // SendingLabelPolicy）：宽限内活动行不亮
         // 发送中，受理回执先到即全程看不见；满宽
@@ -6535,13 +6557,9 @@ struct ChatView: View {
             } else if let cloudCard = CloudComputerActionParser.parse(
                 from: card, turnFinal: toolCardTurnFinal(entry)
             ) {
-                CloudComputerActionCardView(card: cloudCard) {
-                    activeCloudTakeover = CloudComputerTarget(
-                        id: "live-box",
-                        boxID: nil,
-                        liveURL: ""
-                    )
-                }
+                CloudComputerActionCardView(card: cloudCard) { target in
+                    activeCloudTakeover = target
+                }.id(card.id)
             } else if let elicitation = MCPElicitationParser.parse(from: card) {
                 MCPElicitationCardView(prompt: elicitation) { responseText in
                     input = responseText
@@ -6550,6 +6568,8 @@ struct ChatView: View {
             } else {
                 EmptyView()
             }
+        } else if let receipt = AsyncDelegationCallbackParser.receipt(role: entry.role, content: entry.content) {
+            AsyncDelegationReceiptView(text: receipt)
         } else if entry.role == "user",
                   let delegationCallback = AsyncDelegationCallbackParser.parse(from: entry.content) {
             AsyncDelegationResultCardView(

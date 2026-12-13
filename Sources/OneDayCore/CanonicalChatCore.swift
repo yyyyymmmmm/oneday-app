@@ -485,9 +485,27 @@ public enum CanonicalEventParser {
                 let raw = (output as? String) ?? (output as? [String: Any]).flatMap {
                     try? JSONSerialization.data(withJSONObject: $0)
                 }.map { String(decoding: $0, as: UTF8.self) }
-                if [raw, str("result_text"), str("summary")].compactMap({ $0 })
-                    .contains(where: CloudComputerActionParser.requiresBrowserVerification) {
-                    preview = "请完成安全验证"
+                // 有实际结果时，旧摘要不得覆盖“无需验证”或已完成的状态。
+                if let result = [raw, str("result_text"), str("summary")].compactMap({ $0 })
+                    .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                    if CloudComputerActionParser.requiresBrowserVerification(result) {
+                        preview = "请完成安全验证"
+                    } else if CloudComputerActionParser.requiresBrowserVerification(preview) {
+                        preview = ""
+                    }
+                }
+            }
+            // 背景派发只传展示所需字段，不把控制说明、内部日志路径塞入聊天。
+            if ToolCardClassifier.shortName(forToolName: name).lowercased() == "delegate_task" {
+                let raw = payload["result"]
+                let delegated = raw as? [String: Any] ?? ((raw as? String) ?? preview).data(using: .utf8)
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                if let delegated, delegated["status"] as? String == "dispatched" {
+                    let allowed = ["action", "status", "mode", "count", "delegation_id", "goals", "subagent_ids"]
+                    let fields = delegated.filter { allowed.contains($0.key) }
+                    if let data = try? JSONSerialization.data(withJSONObject: fields) {
+                        preview = String(decoding: data, as: UTF8.self)
+                    }
                 }
             }
             // 真服 tool.complete 失败标记是 is_error

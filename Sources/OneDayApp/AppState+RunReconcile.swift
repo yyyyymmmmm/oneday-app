@@ -204,6 +204,10 @@ extension AppState {
             if entry.runID == nil, let pending {
                 entry.runID = pending.admissionID; changed = true
             }
+            if let pending, pending.submissionID == nil || pending.submissionID == entry.idempotencyKey {
+                entry.observeAdmission(pending.status, for: pending.admissionID)
+                if entry.admissionStatus != latest.admissionStatus { changed = true }
+            }
             guard ownsSession() else { return .deferred }
             if let gen = pending?.generation,
                entry.executionGeneration != gen {
@@ -255,12 +259,14 @@ extension AppState {
               receipt.userRowID == nil || entry.userRowID == nil || receipt.userRowID == entry.userRowID
         else { return .deferred }
         var updated = entry
+        updated.observeAdmission(receipt.status, for: receipt.admissionID)
         updated.executionGeneration = receipt.generation
             ?? updated.executionGeneration
         updated.userRowID = receipt.userRowID ?? updated.userRowID
         // queueHeld stays snapshot-owned (see above); the
         // receipt frame does not carry it on the real server.
-        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID {
+        if updated.executionGeneration != entry.executionGeneration || updated.userRowID != entry.userRowID
+            || updated.admissionStatus != entry.admissionStatus {
             runLedger.upsert(updated)
         }
         switch receipt.status {

@@ -26,7 +26,7 @@ struct SubmitJob {
     var seedSnapshot: [SeedEntry]
     var context: [ChatMessage]
     var frameStartedAt: Date?
-    var instructions: String? = nil
+    var deviceSnapshot: ClientDeviceContextInjector.Snapshot? = nil
     var busyMode: BusyInputMode = .default
     var restoreStagedFiles = false
 }
@@ -42,6 +42,22 @@ enum SubmissionOutcome {
     case stopped
 }
 
+extension RunLedgerEntry {
+    /// The local queue head can still be waiting behind another client's turn.
+    var awaitingResponsePhase: TurnPhase { admissionStatus == .queued ? .queued : .running }
+
+    var awaitingResponseText: String {
+        L10n.string(TurnState(phase: awaitingResponsePhase).statusText() ?? "处理中")
+    }
+
+    func canWithdrawQueuedInput(head: RunLedgerEntry) -> Bool {
+        guard runID?.isEmpty == false, !stopRequested, threadID == head.threadID,
+              sessionID == head.sessionID else { return false }
+        // For old ledgers without a status, only offer the former non-head action.
+        return admissionStatus == .queued || (admissionStatus == nil && userEntryID != head.userEntryID)
+    }
+}
+
 @MainActor
 @Observable
 final class ChatEngine {
@@ -53,10 +69,11 @@ final class ChatEngine {
         var isOutboxEntry: @MainActor (ChatEntry) -> Bool
         var rebuiltJob: @MainActor (ChatThread, ChatEntry) -> SubmitJob
         var performSubmission: @MainActor (SubmitJob) async -> SubmissionOutcome
-        var surfaceOrphans: @MainActor (ChatThread) -> Void
+        var surfaceOrphans: @MainActor (ChatThread) async -> Void
         var drive: @MainActor (ChatThread, RunLedgerEntry) async -> Void
         var drainHousekeeping: @MainActor () -> Void
         var showNotice: @MainActor (String) -> Void
+        var withdrawQueuedInput: @MainActor (ChatEntry) -> Void
         var capturePartial: @MainActor () -> (content: String, ownerID: UUID?)
         var persistStoppedPartial: @MainActor (UUID, String, UUID?) -> Void
         var finishPresentation: @MainActor (Bool, Bool) -> Void
@@ -73,9 +90,28 @@ final class ChatEngine {
     /// SwiftUI environment value is a snapshot, never a lifecycle signal.
     func setSceneActive(_ active: Bool) {
         sceneIsActive = active
-        guard active, let appState, !appState.isDemo, let thread = host?.currentThread(),
-              !appState.runLedger.entries(forThreadID: thread.id).isEmpty else { return }
-        kickConsumer()
+        guard active, let appState, !appState.isDemo, let thread = host?.currentThread() else { return }
+        recheckRecordedTurns()
+        if !appState.runLedger.entries(forThreadID: thread.id).isEmpty { kickConsumer() }
+    }
+
+    /// A snapshot delivered by this pump's own session.resume must not schedule
+    /// another pass. An independent refresh or a later visit can resume recovery.
+    func recheckRecordedTurns(sessionID: String? = nil) {
+        guard sceneIsActive, let appState, !appState.isDemo, let thread = host?.currentThread(),
+              !thread.isDeleted, !submitPumpThreads.contains(thread.id),
+              !rewindingThreads.contains(thread.id) else { return }
+        let bound = thread.serverSessionID ?? (thread.id == appState.sessionLedger.mainThreadID
+            ? appState.sessionLedger.mainServerSessionID : nil)
+        guard let bound, !bound.isEmpty, sessionID == nil || sessionID == bound else { return }
+        let needsCheck = thread.entries.contains { user in
+            guard !user.isDeleted, user.role == "user", !user.isVaultReceipt,
+                  user.clientMessageID?.isEmpty == false, !pumpInFlightEntryIDs.contains(user.id) else { return false }
+            return Self.requiresRecordedTurnCheck(state: user.sendState, rowID: user.serverRowID,
+                failure: user.sendFailed ? appState.turnState.record(for: user.id)?.lastFailureKind : nil)
+                && appState.runLedger.entry(forUserEntryID: user.id)?.runID == nil
+        }
+        if needsCheck { kickPump(thread: thread) }
     }
 
     /// An admitted head owns its waiting row before the first frame, even
@@ -86,6 +122,76 @@ final class ChatEngine {
               !entry.stopRequested, entry.pendingApprovals.isEmpty, entry.pendingClarify == nil
         else { return nil }
         return entry
+    }
+
+    static func requiresRecordedTurnCheck(state: ChatSendState?, rowID: Int?, failure: SendFailureKind?) -> Bool {
+        switch state {
+        case .accepted: return true
+        case .sending, .pending: return (rowID ?? 0) > 0
+        case .failed: return failure == .sendConflict || (failure == .unknown && (rowID ?? 0) > 0)
+        default: return false
+        }
+    }
+
+    /// Queued admissions have no history row yet. Only an unambiguous input_id
+    /// from this session can restore the missing receipt.
+    static func recoveredAdmission(
+        for original: RunLedgerEntry, snapshot: GatewaySyncClient.AttachedSession?
+    ) -> RunLedgerEntry? {
+        guard original.runID == nil, !original.stopRequested, !original.idempotencyKey.isEmpty,
+              let snapshot, snapshot.storedID == original.sessionID else { return nil }
+        let matches = snapshot.pending.filter { $0.submissionID == original.idempotencyKey }
+        guard matches.count == 1, let pending = matches.first, !pending.admissionID.isEmpty, !pending.steering,
+              pending.status == .queued || pending.status == .started,
+              snapshot.pending.filter({ $0.admissionID == pending.admissionID }).count == 1 else { return nil }
+        var restored = original
+        restored.runID = pending.admissionID
+        restored.observeAdmission(pending.status, for: pending.admissionID)
+        restored.queueHeld = snapshot.queueHeld && pending.status == .queued
+        restored.executionGeneration = pending.generation
+            ?? snapshot.redirectTarget(pending.admissionID, run: restored)?.executionGeneration
+        return restored
+    }
+
+    /// Only the exact submission or its previously bound user row proves ownership.
+    /// Equal text, timestamps and a different session's latest turn cannot substitute.
+    static func recordedTurn(
+        in history: [SessionMessage], submissionID: String, rowID: Int?
+    ) -> (rowID: Int, result: SettledRunTurn, hasFollowingTurn: Bool)? {
+        guard !submissionID.isEmpty else { return nil }
+        let rows = SessionHistoryImport.visibleTranscript(history)
+        let matches = rows.filter { row in
+            row.role == "user" && !SessionHistoryImport.isSteerRow(row)
+                && (row.submissionID == submissionID || (rowID != nil && Int(exactly: row.id) == rowID))
+        }
+        guard matches.count == 1, let match = matches.first, let bound = Int(exactly: match.id), bound > 0,
+              rowID == nil || rowID == bound, match.submissionID == nil || match.submissionID == submissionID
+        else { return nil }
+        let segment = rows.drop(while: { $0.id != match.id }).dropFirst().prefix {
+            !SessionHistoryImport.isDelegationReceipt($0)
+                && ($0.role != "user" || SessionHistoryImport.isSteerRow($0))
+        }
+        if segment.contains(where: { $0.role == "assistant" && $0.submissionID != nil && $0.submissionID != submissionID }) {
+            return nil
+        }
+        let result = RunTranscriptSettle.settle(messages: rows, anchorRowID: bound)
+        return (bound, result, segment.endIndex < rows.endIndex)
+    }
+
+    /// A missing historical row is not a reason to poll forever. After the short
+    /// retry window, a normal foreground, reconnect or thread visit can recheck it.
+    @ObservationIgnored private var recordedTurnRetries: [UUID: Int] = [:]
+
+    func scheduleRecordedTurnCheck(_ id: UUID, threadID: UUID) {
+        let delays: [TimeInterval] = [3, 15, 60]
+        let attempt = recordedTurnRetries[id] ?? 0
+        guard delays.indices.contains(attempt) else { return }
+        recordedTurnRetries[id] = attempt + 1
+        armOutboxWake(Date().addingTimeInterval(delays[attempt]), threadID: threadID)
+    }
+
+    func finishRecordedTurnCheck(_ id: UUID) {
+        recordedTurnRetries.removeValue(forKey: id)
     }
 
     // MARK: - 引擎状态（原 ChatView @State 整迁）
@@ -173,6 +279,7 @@ final class ChatEngine {
         activeRunUserEntryID = nil; activeRunThreadID = nil
         isDrivingRun = false; drivingRunToken = nil
         outboxWakeTasks = [:]; outboxWakeAts = [:]
+        recordedTurnRetries = [:]
         driveInFlightEntryIDs = []
         foregroundStore = ChatLiveTurnStore()
         stopOrders.removeAll()
@@ -296,9 +403,12 @@ final class ChatEngine {
             )
             return
         }
+        let generation = appState.accountGeneration
+        guard !Task.isCancelled, !rewindingThreads.contains(thread.id) else { return }
+        await host.surfaceOrphans(thread)
+        guard generation == appState.accountGeneration else { return }
         while !Task.isCancelled {
             guard !rewindingThreads.contains(thread.id) else { return }
-            host.surfaceOrphans(thread)
             let ledgerEntries = appState.runLedger.entries(
                 forThreadID: thread.id)
             let ledgerIDs = Set(ledgerEntries.map(\.userEntryID))
@@ -343,6 +453,13 @@ final class ChatEngine {
                 )
                 let hasUnadmittedLedger = ledgerIDs.contains(
                     entry.id.uuidString) && !hasLedger
+                // A pinned row is not an unsent draft. Missing history may delay
+                // recovery, but must never replay it or block unrelated submissions.
+                if !hasLedger, Self.requiresRecordedTurnCheck(
+                    state: entry.sendState, rowID: entry.serverRowID, failure: record?.lastFailureKind
+                ) {
+                    continue
+                }
                 // 运行面失败（生成失败/超时/模型报错等）说明该条早已
                 // 提交并被服务端受理过，不属于“未受理提交失败”，不许堵
                 // 后续新消息的提交车道
@@ -670,8 +787,17 @@ final class ChatEngine {
     /// 跟踪记录并显示「已停止生成」。旧形态先删
     /// 账本假终局、后台还可能在跑，整删。
     func requestRunStop() {
-        guard let threadID = host?.currentThread()?.id,
-              !interruptInFlight.contains(threadID) else { return }
+        guard let thread = host?.currentThread(),
+              !interruptInFlight.contains(thread.id) else { return }
+        let threadID = thread.id
+        if let head = appState.runLedger.entry(forThreadID: threadID), head.admissionStatus == .queued {
+            // The active generator may belong to another client or an automation.
+            // Do not interrupt it or mark the whole queue held.
+            guard !head.stopRequested, let input = thread.entries.first(where: { $0.id.uuidString == head.userEntryID })
+            else { return }
+            host?.withdrawQueuedInput(input)
+            return
+        }
         let ownsScreen = ownsPresentation(threadID: threadID)
         guard ownsScreen || submitPumpThreads.contains(threadID)
             || appState.runLedger.entry(forThreadID: threadID) != nil else { return }
@@ -707,7 +833,9 @@ final class ChatEngine {
             appState.startGatewaySyncIfNeeded()
             _ = await appState.gatewaySync.waitReady(seconds: 5)
             guard owner == appState.accountGeneration,
-                  appState.runLedger.entry(forThreadID: threadID)?.userEntryID == stopEntry.userEntryID
+                  let target = appState.runLedger.entry(forThreadID: threadID),
+                  target.userEntryID == stopEntry.userEntryID, target.sessionID == stopEntry.sessionID,
+                  target.idempotencyKey == stopEntry.idempotencyKey, target.runID == stopEntry.runID
             else { return }
             let ok = await appState.gatewaySync.interrupt(
                 storedSessionID: stopEntry.sessionID,
@@ -767,7 +895,8 @@ final class ChatEngine {
             // 收口时此处幂等跳过）
             if let entry = appState.runLedger.entry(
                    forThreadID: threadID),
-               entry.userEntryID == stopEntry.userEntryID {
+               entry.userEntryID == stopEntry.userEntryID, entry.sessionID == stopEntry.sessionID,
+               entry.idempotencyKey == stopEntry.idempotencyKey, entry.runID == stopEntry.runID {
                 if let config = appState.config {
                     appState.sharedLedgerStore()
                         .archiveTermination(
@@ -799,6 +928,7 @@ final class ChatEngine {
         appState.markThreadRead(thread.id)
         focusThread(thread.id)
         guard !isDrivingRun else { return }
+        recheckRecordedTurns()
         guard let entry = appState.runLedger.entries(forThreadID: thread.id).first else {
             // 进入的会话已无未落定 run：立即清除可能残留的转圈状态
             appState.clearThreadRunning(thread.id)

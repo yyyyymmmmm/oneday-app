@@ -51,7 +51,9 @@ final class SessionHistoryImportTests: XCTestCase {
         XCTAssertEqual(row("开头\n\(tasks)\n结尾").content, "开头\n\n结尾")
         XCTAssertEqual(row(tasks).displayKind, "hidden")
         XCTAssertEqual(row("[Background process proc_1 heartbeat #2 — still running]\n\n\(footer)").displayKind, "hidden")
-        XCTAssertEqual(row(taskResult + "\n\n" + footer).content, taskResult)
+        let callback = row(taskResult + "\n\n" + footer)
+        XCTAssertEqual(callback.role, "system")
+        XCTAssertEqual(callback.content, "分身已回传")
         let code = "~~~text\n\(gateway)\(tasks)\n~~~"
         for literal in [code, "请解释\n\(gateway)", "[Your active task list was preserved across context compression]\n我在引用",
                         "[Background process foo]", "请解释\n\n" + footer, "<memory-context>普通示例</memory-context>"] {
@@ -85,6 +87,92 @@ final class SessionHistoryImportTests: XCTestCase {
     private func decodeHistory(_ input: [[String: Any]]) throws -> [SessionMessage] {
         let data = try JSONSerialization.data(withJSONObject: input)
         return try JSONDecoder().decode([SessionMessage].self, from: data)
+    }
+
+    func testDelegationReceiptIsSafeUniqueAndDoesNotStartANewTurn() throws {
+        let rows = try decodeHistory([
+            ["id": 654, "role": "user", "content": "核对任务"],
+            ["id": 655, "role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — batch-92]\n隐藏任务"],
+            ["id": 655, "role": "user", "display_kind": "async_delegation_complete",
+             "content": "内部数据", "display_content": "Background Tasks Complete",
+             "display_metadata": ["gateway_input_owner": "internal",
+                                  "display_text": "Background Tasks Complete\n内部任务说明 8 subagents"],
+             "submission_id": "internal", "reasoning": "内部思考"],
+            ["id": 656, "role": "assistant", "content": "已核对"],
+            ["id": 657, "role": "user", "content": "继续"]
+        ])
+        let items = SessionHistoryImport.richItems(from: rows)
+        XCTAssertEqual(items.compactMap(\.serverRowID), [654, 655, 656, 657])
+        XCTAssertEqual(items.map(\.role), ["user", "system", "assistant", "user"])
+        XCTAssertEqual(items.map(\.content), ["核对任务", "分身已回传", "已核对", "继续"])
+        let receipt = try XCTUnwrap(items.first { $0.serverRowID == 655 })
+        XCTAssertNil(receipt.submissionID)
+        XCTAssertNil(receipt.reasoning)
+        XCTAssertNil(receipt.toolCard)
+        XCTAssertTrue(SessionHistoryImport.isDelegationReceipt(rows[1]))
+        XCTAssertTrue(SessionHistoryImport.isDelegationReceipt(rows[2]))
+        XCTAssertEqual(SessionHistoryImport.importableEntries(from: rows).map(\.content), ["核对任务", "已核对", "继续"])
+        let settled = RunTranscriptSettle.settle(messages: rows, anchorRowID: 654)
+        XCTAssertFalse(settled.found)
+        XCTAssertFalse(RunTranscriptSettle.settle(messages: rows, anchorRowID: 655).found)
+    }
+
+    func testBackgroundCompletionAndFailureDoNotReplaceDispatchTurn() throws {
+        let rows = try decodeHistory([
+            ["id": 637, "role": "user", "content": "启动分身"],
+            ["id": 651, "role": "assistant", "content": "已启动"],
+            ["id": 655, "role": "user", "display_kind": "async_delegation_complete",
+             "content": "内部任务说明", "display_content": "Background Tasks Complete"],
+            ["id": 732, "role": "assistant", "content": "自动轮结果"],
+            ["id": 733, "role": "user", "content": "继续"],
+            ["id": 735, "role": "assistant", "content": "已核对"]
+        ])
+        let initial = RunTranscriptSettle.settle(messages: rows, anchorRowID: 637)
+        XCTAssertEqual(initial.assistantRowID, 651)
+        XCTAssertEqual(initial.finalText, "已启动")
+        XCTAssertEqual(RunTranscriptSettle.settle(messages: rows, anchorRowID: 733).finalText, "已核对")
+        XCTAssertTrue(SessionHistoryImport.richItems(from: rows).contains { $0.serverRowID == 732 })
+    }
+
+    func testProviderFailureDoesNotBecomeADeliveryConflict() throws {
+        let rows = try decodeHistory([
+            ["id": 773, "role": "user", "content": "继续"],
+            ["id": 774, "role": "assistant", "display_kind": "failed_turn", "content": "Error",
+             "display_metadata": ["error": "HTTP 404: private endpoint", "error_surface": ["layer": "provider"]]]
+        ])
+        let result = RunTranscriptSettle.settle(messages: rows, anchorRowID: 773)
+        XCTAssertTrue(result.failed)
+        XCTAssertNil(result.finalText)
+        XCTAssertEqual(result.failureText, "HTTP 404")
+        XCTAssertEqual(SendFailureKind.classify(run: RunFailureClassifier.classify(
+            errorText: nil, outputText: result.failureText)), .runService)
+    }
+
+    func testDelegationReceiptUsesOnlyExplicitCountsAndRespectsModelOnly() throws {
+        let frame = "[ASYNC DELEGATION BATCH COMPLETE — batch-121]\n非公开的 8 subagents 任务说明"
+        let reports = "\n--- Subagent 1: 任务名 ---\n内容\n--- Subagent 2: 其他 ---\n内容"
+        let literal = "[ASYNC DELEGATION BATCH COMPLETE] 这个标记是什么意思？"
+        let rows = try decodeHistory([
+            ["id": 1, "role": "user", "content": frame],
+            ["id": 2, "role": "user", "content": frame + reports],
+            ["id": 3, "role": "user", "display_kind": "async_delegation_complete",
+             "display_metadata": ["result_count": 3]],
+            ["id": 4, "role": "user", "display_kind": "async_delegation_complete",
+             "display_metadata": ["model_only": true], "content": frame],
+            ["id": 5, "role": "user", "content": literal],
+            ["id": 6, "role": "user", "content": "~~~\n\(frame)\n~~~"],
+            ["id": 7, "role": "user", "content": frame, "display_kind": "hidden"],
+            ["id": 8, "role": "user", "content": "分身已回传"]
+        ])
+        let items = SessionHistoryImport.richItems(from: rows)
+        XCTAssertEqual(items.compactMap(\.serverRowID), [1, 2, 3, 5, 6, 8])
+        XCTAssertEqual(items.map(\.role), ["system", "system", "system", "user", "user", "user"])
+        XCTAssertEqual(items.map(\.content), [
+            "分身已回传", "分身已回传 · 2 份结果", "分身已回传 · 3 份结果",
+            literal, "~~~\n\(frame)\n~~~", "分身已回传"
+        ])
+        XCTAssertFalse(SessionHistoryImport.isDelegationReceipt("分身已回传 · 2 份结果\n内部任务"))
+        XCTAssertFalse(SessionHistoryImport.isDelegationReceipt(rows[7]))
     }
 
     func testInterruptedCorrectionStaysInsideOriginalTurnAndDoesNotHideTheNextPrompt() throws {

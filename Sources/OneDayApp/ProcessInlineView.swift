@@ -870,8 +870,7 @@ struct ProcessDisclosureHeader: View {
     }
 }
 
-/// 只让正在进行的公开步骤有动效。正文开始后若已有公开摘要，
-/// 同一行保留折叠入口，停止计时和微光。
+/// 生成中若上一步已结束，仅标题提示还在处理。正文开始后保留折叠入口，停止计时和微光。
 struct ChatLiveActivityFooter: View {
     let store: ChatLiveTurnStore
     let agentName: String
@@ -884,6 +883,8 @@ struct ChatLiveActivityFooter: View {
     var elapsedOverride: TimeInterval? = nil
     var showToolProgress: Bool = true
     var processing = false
+    /// 当前轮仍在生成，但上一个公开步骤已收尾。只给标题动效。
+    var waitingBetweenSteps = false
     var initialViewportHeight: CGFloat = 0
 
     @State private var appearedAt = Date()
@@ -894,13 +895,13 @@ struct ChatLiveActivityFooter: View {
     @Environment(\.scenePhase) private var scenePhase
 
     enum Activity: Equatable {
-        case hidden, idle, thinking
+        case hidden, idle, waiting, thinking
         case tool(id: String, phrase: String)
 
         var running: Bool {
             switch self {
             case .hidden, .idle: return false
-            case .thinking, .tool: return true
+            case .waiting, .thinking, .tool: return true
             }
         }
 
@@ -917,12 +918,12 @@ struct ChatLiveActivityFooter: View {
     }
 
     var activity: Activity {
-        guard showsActivity else { return .idle }
+        guard showsActivity || waitingBetweenSteps else { return .idle }
         // 不观察逐字正文或私有思考增量。
         _ = store.structureGeneration
         _ = store.summaryGeneration
         if store.turnParts.isSettled { return canExpand ? .idle : .hidden }
-        if showToolProgress, let tool = store.structureParts.last(where: {
+        if showsActivity, showToolProgress, let tool = store.structureParts.last(where: {
             $0.kind == .tool && $0.isOpen && !ChatRowBuilder.isSilentTool($0.toolName)
         }) {
             return .tool(id: tool.id, phrase: ToolCardClassifier.capsuleStatusPhrase(
@@ -930,8 +931,10 @@ struct ChatLiveActivityFooter: View {
             ))
         }
         if store.hasOpenPublishedText { return canExpand ? .idle : .hidden }
-        return store.structureParts.contains { $0.kind == .thinking && $0.isOpen }
-            ? .thinking : .idle
+        if showsActivity, store.structureParts.contains(where: { $0.kind == .thinking && $0.isOpen }) {
+            return .thinking
+        }
+        return waitingBetweenSteps ? .waiting : .idle
     }
 
     /// 并行工具各自按部件 ID 收尾。仅标题跟随最新工具，已完成的行和公开思考正文保持静止。
@@ -990,21 +993,35 @@ struct ChatLiveActivityFooter: View {
 
     private func header(_ phase: Activity, now: Date) -> some View {
         let elapsed = elapsedOverride ?? now.timeIntervalSince(startedAt ?? appearedAt)
-        let title = phase.running ? ReasoningPresentation.waitingWords(
-            agentName: agentName, toolPhrase: phase.toolPhrase,
-            hasSteps: steps.contains { $0.kind == .progress }, elapsed: elapsed
-        ) : phaseLabel
+        return disclosure(for: phase, elapsed: elapsed, animated: allowsMotion)
+            .accessibilityIdentifier(canExpand ? "chat.liveThinkingDisclosure" : "chat.liveActivityLabel")
+    }
+
+    func disclosure(for phase: Activity, elapsed: TimeInterval, animated: Bool) -> ProcessDisclosureHeader {
+        let title: String
+        switch phase {
+        case .waiting:
+            title = L10n.string("处理中")
+        case .thinking, .tool:
+            title = ReasoningPresentation.waitingWords(
+                agentName: agentName, toolPhrase: phase.toolPhrase,
+                hasSteps: steps.contains { $0.kind == .progress }, elapsed: elapsed
+            )
+        case .hidden, .idle:
+            title = phaseLabel
+        }
         let timer = phase.running ? ReasoningPresentation.waitingTimer(elapsed: elapsed) : nil
         // 工具强调色可能与自定义背景同色。光带和底字使用同侧、达到文字对比度的颜色。
         let band = DesignTokens.pageText
+        let showDots = phase == .waiting || (processing && phase == .idle
+            && !store.turnParts.isSettled && !store.hasOpenPublishedText)
         return ProcessDisclosureHeader(
-            title: title,
+            title: showDots && !animated ? title + "..." : title,
             meta: timer.map { $0.hasPrefix("· ") ? String($0.dropFirst(2)) : $0 },
             expanded: expanded && canExpand,
             onToggle: canExpand ? onToggle : nil,
-            shimmer: phase.running && allowsMotion ? band : nil,
-            processing: processing && phase == .idle && !store.turnParts.isSettled && !store.hasOpenPublishedText
+            shimmer: phase.running && animated ? band : nil,
+            processing: showDots && animated
         )
-        .accessibilityIdentifier(canExpand ? "chat.liveThinkingDisclosure" : "chat.liveActivityLabel")
     }
 }

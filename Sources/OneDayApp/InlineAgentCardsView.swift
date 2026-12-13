@@ -173,20 +173,12 @@ struct SubagentDelegationCardView: View {
     let card: SubagentDelegationCard
     @State private var isOutputExpanded = false
 
-    private var headerTitle: String {
-        card.tasks.count > 1 ? "已派出 \(card.tasks.count) 个并行分身" : "已派出专属分身"
-    }
-
-    private var statusBadge: (text: String, color: Color, bg: Color) {
+    private var badgeColor: Color {
         switch card.state {
-        case .running:
-            return ("执行中", DesignTokens.accent, DesignTokens.cardSurface)
-        case .endedNoResult:
-            return ("已结束，无结果", DesignTokens.secondaryText, DesignTokens.cardSurface)
-        case .succeeded:
-            return ("已完成", DesignTokens.successText, DesignTokens.cardSurface)
-        case .failed:
-            return ("未完成", DesignTokens.danger, DesignTokens.dangerSurface)
+        case .running, .dispatched: return DesignTokens.accent
+        case .endedNoResult: return DesignTokens.secondaryText
+        case .succeeded: return DesignTokens.successText
+        case .failed: return DesignTokens.danger
         }
     }
 
@@ -200,7 +192,7 @@ struct SubagentDelegationCardView: View {
                     .frame(width: 28, height: 28)
                     .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-                Text(headerTitle)
+                Text(card.headerTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
 
@@ -210,13 +202,13 @@ struct SubagentDelegationCardView: View {
                     if card.state == .running {
                         ProgressView().controlSize(.mini)
                     }
-                    Text(statusBadge.text)
+                    Text(card.state.label)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(statusBadge.color)
+                        .foregroundStyle(badgeColor)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(statusBadge.bg, in: Capsule())
+                .background(card.state == .failed ? DesignTokens.dangerSurface : DesignTokens.cardSurface, in: Capsule())
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -289,7 +281,7 @@ struct SubagentDelegationCardView: View {
         }
         .sheet(isPresented: $isOutputExpanded) {
             SubagentReportReaderSheet(
-                title: headerTitle,
+                title: card.headerTitle,
                 subtitle: card.tasks.map(\.goal).joined(separator: " / "),
                 markdownContent: card.output ?? ""
             )
@@ -419,11 +411,13 @@ struct TerminalExecutionCardView: View {
 
 struct CloudComputerActionCardView: View {
     let card: CloudComputerActionCard
-    let onTakeover: () -> Void
+    let onTakeover: (CloudComputerTarget) -> Void
 
     @Environment(AppState.self) private var appState
     @State private var store = BoxBridgeStore()
-    @State private var showNativeDisplaySheet = false
+    @State private var confirmBox = false
+    @State private var checking = false
+    @State private var checked = false
     @State private var previewExpanded = false
 
     @State private var showVerificationHelp = false
@@ -490,13 +484,10 @@ struct CloudComputerActionCardView: View {
                 }
                 Spacer(minLength: 4)
                 Button {
-                    if store.status?.isRunning == true {
-                        onTakeover()
-                    } else {
-                        showNativeDisplaySheet = true
-                    }
+                    guard let target = activeTarget else { retryStatus(); return }
+                    if card.boxID == nil { confirmBox = true } else { onTakeover(target) }
                 } label: {
-                    Text(card.needsTakeover ? "接管" : "查看实时桌面")
+                    Text(activeTarget == nil ? "检查连接" : "接管")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
                         .padding(.horizontal, 12)
@@ -504,7 +495,9 @@ struct CloudComputerActionCardView: View {
                         .background(DesignTokens.pageBackground, in: Capsule())
                 }
                 .buttonStyle(.odPressable)
-                .accessibilityLabel(card.needsTakeover ? L10n.string("接管云电脑") : L10n.string("查看实时桌面"))
+                .disabled(checking || card.state != .succeeded)
+                .accessibilityLabel(activeTarget == nil ? L10n.string("检查连接") : L10n.string("接管云电脑"))
+                if activeTarget != nil, card.boxID != nil {
                 Button { previewExpanded.toggle() } label: {
                     Image(systemName: previewExpanded ? "chevron.up" : "chevron.down")
                         .font(.subheadline.weight(.semibold))
@@ -513,9 +506,10 @@ struct CloudComputerActionCardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(previewExpanded ? L10n.string("收起桌面预览") : L10n.string("展开桌面预览"))
+                }
             }
 
-            if previewExpanded {
+            if previewExpanded, activeTarget != nil, card.boxID != nil {
                 CloudComputerPreviewPane {
                     if let data = store.screenshot?.imageData {
                         AsyncDecodedImageFillView(
@@ -552,35 +546,55 @@ struct CloudComputerActionCardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DesignTokens.separator, lineWidth: 0.75)
         }
-        .sheet(isPresented: $showNativeDisplaySheet) {
-            NavigationStack {
-                NativeDisplayAndEventsView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("完成") { showNativeDisplaySheet = false }
-                        }
-                    }
+        .alert("确认接管当前云电脑？", isPresented: $confirmBox) {
+            Button("取消", role: .cancel) {}
+            Button("接管") {
+                if let target = activeTarget { onTakeover(target) }
             }
-            .presentationDetents([.large])
+        } message: {
+            let name = store.status?.name ?? activeTarget?.boxID ?? ""
+            Text("这条操作没有指定电脑。当前连接的是「\(name)」，请确认它就是你要打开的电脑。")
         }
-        .task {
-            await store.refreshStatus(appState: appState)
-            if store.status?.isRunning == true {
+        .task(id: card) {
+            previewExpanded = false
+            checked = false
+            if card.state == .succeeded { await checkStatus() }
+        }
+        .task(id: previewExpanded) {
+            if previewExpanded, activeTarget != nil, card.boxID != nil {
                 await store.refreshScreenshot(appState: appState)
             }
         }
     }
 
+    private var activeTarget: CloudComputerTarget? {
+        guard card.state == .succeeded, checked, !checking, let status = store.status, status.isRunning,
+              let id = status.boxId, !id.isEmpty, card.boxID == nil || id == card.boxID else { return nil }
+        return CloudComputerTarget(id: id, boxID: id, liveURL: "")
+    }
+
+    private func retryStatus() {
+        Task { await checkStatus() }
+    }
+
+    private func checkStatus() async {
+        checking = true
+        await store.refreshStatus(appState: appState)
+        checking = false
+        checked = !Task.isCancelled
+    }
+
     private var subtitleText: String {
-        if card.needsTakeover {
-            return "需要你完成"
+        switch card.state {
+        case .failed: return L10n.string("未能打开云电脑")
+        case .endedNoResult: return L10n.string("已结束，无结果")
+        case .running: return L10n.string("正在打开云电脑")
+        case .succeeded: break
         }
-        if card.state == .running {
-            return card.detail.isEmpty ? "浏览中" : card.detail
-        }
-        if card.state == .endedNoResult {
-            return "已结束，无结果"
-        }
-        return card.detail
+        if checking || !checked { return L10n.string("正在检查连接") }
+        guard let status = store.status else { return L10n.string("未确认云电脑连接") }
+        guard status.isRunning else { return L10n.string("云电脑未运行") }
+        guard activeTarget != nil else { return L10n.string("未匹配到目标电脑") }
+        return status.name ?? L10n.string("云电脑已连接")
     }
 }

@@ -153,57 +153,23 @@ final class SmokeGateMigrationTests: XCTestCase {
         )
     }
 
-    /// A-2② 旧全局模型选择一次性播种：存量 chatModelID
-    /// 在首次目录刷新时播种给主线会话键且只播一次——
-    /// 播种后用户改选不许被二次刷新顶掉。
-    func testA2LegacyChatModelSeededExactlyOnce() async throws {
-        // 账号域存量先清（同 tearDown 注）：suite 里
-        // 若有往轮残账，播种闸会把本例误判成「用户
-        // 已选过」——fixture 必须从真空开始
+    /// 旧全局模型只有名称，缺少账号和来源，不能让目录刷新把它变成实际发送路由。
+    func testLegacyGlobalChoiceDoesNotOverrideServerRoute() async throws {
         clearAccountScopedModelChoices()
         let defaults = UserDefaults.standard
         defaults.set("deepseek-v4-pro", forKey: "chatModelID")
-        defaults.removeObject(forKey: "chatModelMigrated149")
         defaults.removeObject(forKey: "chatModelBySession")
-
-        // 非演示态（播种段有 !isDemo 闸）＋演示客户端
-        // （health/models 假回执成功）：真走 connectDirect
-        // 把 phase 推到 connected，再真跑目录刷新执行播种
-        let state = AppState(
-            client: DemoHermesClient(), demoMode: .off
-        )
-        let config = try XCTUnwrap(
-            ServerConfig(rawInput: "hermes.didichou.site")
-        )
+        let state = AppState(client: DemoHermesClient(), demoMode: .off)
+        let config = try XCTUnwrap(ServerConfig(rawInput: "hermes.didichou.site"))
         try await state.connectDirect(config: config, apiKey: "smoke")
         await state.refreshModelCatalog()
-
-        XCTAssertTrue(
-            defaults.bool(forKey: "chatModelMigrated149"),
-            "播种后迁移标记应落账"
-        )
-        XCTAssertEqual(
-            state.sessionModelChoice(
-                serverSessionID: nil, threadID: nil
-            ).model,
-            "deepseek-v4-pro",
-            "旧全局选择应播种给主线会话"
-        )
-
-        state.selectSessionModel(
-            ChatModelChoice(
-                model: "deepseek-flash", providerField: "custom"
-            ),
-            serverSessionID: nil, threadID: nil
-        )
+        XCTAssertNil(state.sessionModelChoices["main"])
+        XCTAssertNil(state.chatOverride(serverSessionID: nil, threadID: nil))
+        let id = UUID()
+        let choice = ChatModelChoice(model: "deepseek-flash", providerField: "custom")
+        state.selectSessionModel(choice, serverSessionID: nil, threadID: id)
         await state.refreshModelCatalog()
-        XCTAssertEqual(
-            state.sessionModelChoice(
-                serverSessionID: nil, threadID: nil
-            ).model,
-            "deepseek-flash",
-            "一次性播种不许在后续刷新里顶掉用户新选择"
-        )
+        XCTAssertEqual(state.effectiveStoredChoice(serverSessionID: nil, threadID: id)?.model, choice.model)
     }
 
     /// A-2③ 身份旧账迁移：旧头像预置＋旧魂名在账时，

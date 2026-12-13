@@ -81,6 +81,9 @@ extension AppState {
     func refreshAfterProfileSwitch() {
         chatProcessVisibility = .init(showReasoning: false)
         invalidateModelCatalog()
+        defaultModel = nil
+        availableModels = []
+        chatModelGroups = []
         let owner = accountGeneration
         Task {
             if let task = modelCatalogLoadTask { await task.value }
@@ -91,7 +94,7 @@ extension AppState {
 
     /// 刷新默认模型与可切换目录（0.2.4）：当前值来自
     /// /api/config；候选只来自上游（ModelCatalog 口径）：
-    /// /api/model/options 优先，为空回落近 30 天用量 ∪
+    /// /api/model/options 优先，为空只保留配置里的
     /// 当前值。内置的代理别名只用于排除，不向独立 API 服务探测。
     /// §368：本函数只管取数与落值，新鲜度门/单飞在
     /// refreshModelCatalog 两口；返回本轮是否有应答
@@ -111,7 +114,6 @@ extension AppState {
         if let raw = rawResult {
             updateDashboardCapabilities(raw["capabilities"])
             chatProcessVisibility = ChatProcessVisibility(config: raw)
-            if let current = raw["model"]?.stringValue { defaultModel = current }
             // §119 未配模型判定输入：具名服务商的模型
             // 总数（读到配置才有值；未知时判定不报）
             let endpoints = try? await performAdmin { client, config in
@@ -134,32 +136,35 @@ extension AppState {
             options = ModelCatalog.extractModelIDs(from: root)
         }
         guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
-        var usage: [String] = []
-        if let analytics = try? await performAdmin({ client, config in
-            try await client.modelAnalytics(config: config, days: 30)
-        }) {
-            usage = analytics.models.map(\.model)
+        // 统计记录不代表模型仍可用，更不能作为自定义服务商的路由。
+        if answered {
+            func configuredModel(_ value: JSONValue?) -> String? {
+                let name = value?.stringValue ?? value?.objectValue?["default"]?.stringValue
+                guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
+                else { return nil }
+                return name
+            }
+            defaultModel = configuredModel(optionsRoot?.objectValue?["model"]) ?? configuredModel(rawResult?["model"])
         }
-        guard owner == accountGeneration, generation == modelCatalogEpoch else { return false }
         let merged = ModelCatalog.candidates(
-            options: options, usage: usage,
+            options: options, usage: [],
             current: defaultModel, gatewayAliases: aliases
         )
-        if !merged.isEmpty {
+        if answered {
             availableModels = merged
         }
         // §153 B1：顶栏全量分组同源重建（网关组回执
-        // 分组＋注册表具名组）；拼装失败/全空不覆盖
+        // 分组＋注册表具名组）；仅在请求完全失败才保留
         // 已有分组（离线保旧清单，与 availableModels
         // 同纪律）
         let groups = ChatModelGroups.build(
             optionsRoot: optionsRoot,
             providers: registryEntries,
-            gatewayCandidates: merged,
+            gatewayCandidates: [],
             defaultModel: defaultModel,
             gatewayAliases: aliases
         )
-        if !groups.isEmpty {
+        if answered {
             // §158：隐藏名单过滤只作用于呈现清单——
             // chatModelGroups 本体保留全量（枢纽模型
             // 区/恢复名单/默认解析都要拿全量对账），
@@ -178,24 +183,6 @@ extension AppState {
                 if let moa, !moa.presets.isEmpty {
                     chatModelGroups = groups + [moa.pickerGroup()]
                 }
-            }
-        }
-        // §153 旧全局选择一次性迁移：chatModelID 旧值
-        // 播种给主线会话键（升级不丢用户既有选择）；
-        // 此后旧键只读不写
-        if !isDemo, !legacyChatModelMigrated {
-            legacyChatModelMigrated = true
-            if let legacy = AppPreferences.legacyChatModelID,
-               ChatModels.contains(legacy),
-               sessionModelChoices[Self.sessionModelKey(
-                   serverSessionID: nil, threadID: nil
-               )] == nil {
-                sessionModelChoices[Self.sessionModelKey(
-                    serverSessionID: nil, threadID: nil
-                )] = ChatModelChoice(
-                    model: legacy, providerField: "custom"
-                )
-                persistSessionModelChoices()
             }
         }
         return answered

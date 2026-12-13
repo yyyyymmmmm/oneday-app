@@ -75,6 +75,9 @@ final class RunLedgerStore {
             $0.userEntryID == entry.userEntryID && $0.sessionID == entry.sessionID && $0.runID == entry.runID
         }) {
             // An async receipt may have been requested before the checkpoint.
+            if let status = current.admissionStatus {
+                entry.observeAdmission(status, for: current.runID)
+            }
             entry.partialCursor = current.partialCursor
             entry.pendingApprovals = current.pendingApprovals
             entry.pendingClarify = current.pendingClarify

@@ -458,6 +458,33 @@ public struct CloudComputerTarget: Codable, Equatable, Hashable, Identifiable, S
         self.boxID = boxID
         self.liveURL = liveURL
     }
+
+    /// A chat marker is a hint, never a credential or a fallback URL. The active
+    /// Box must independently report this exact ID before it can be displayed.
+    public func matchesBox(_ status: BoxBridgeStatus?) -> Bool {
+        guard let boxID, !boxID.isEmpty, boxID == status?.boxId,
+              boxID.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+                  || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return false }
+        if !liveURL.isEmpty, !acceptsLiveURL(URL(string: liveURL)) { return false }
+        if let raw = status?.viewUrl, !raw.isEmpty, !acceptsLiveURL(URL(string: raw)) { return false }
+        return true
+    }
+
+    public func acceptsLiveURL(_ url: URL?) -> Bool {
+        guard let boxID, !boxID.isEmpty, let url,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https",
+              parts.percentEncodedHost?.lowercased() == "box.simular.ai",
+              parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              parts.percentEncodedPath == "/box/\(boxID)/live" else { return false }
+        return true
+    }
+
+    public func confirmedLiveURL(status: BoxBridgeStatus?, ticket: URL?) -> URL? {
+        guard matchesBox(status) else { return nil }
+        let candidate = ticket ?? status?.viewUrl.flatMap { URL(string: $0) }
+        return acceptsLiveURL(candidate) ? candidate : nil
+    }
 }
 
 public struct CloudComputerMarkerSplit: Equatable, Sendable {

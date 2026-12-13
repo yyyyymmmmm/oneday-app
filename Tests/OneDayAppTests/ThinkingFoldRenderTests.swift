@@ -38,6 +38,8 @@ final class ThinkingFoldRenderTests: XCTestCase {
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
             ))
+            context.setFillColor(UIColor.white.cgColor)
+            context.fill(CGRect(x: 0,y: 0,width: w,height: h))
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
             return (w, h, Array(UnsafeBufferPointer(start: pixels, count: w * h * 4)))
@@ -61,18 +63,86 @@ final class ThinkingFoldRenderTests: XCTestCase {
             return Double(x) / Double(max(1, frame.width * count))
         }
 
-        for label in ["正在思考…", "正在搜索资料…"] {
+        for label in ["正在思考…", "正在搜索资料…", "技能操作", "查找工具", "处理中"] {
             let base = try render(label, at: 0.625, reduced: true)
             let stopped = try render(label, at: 1.375, reduced: true)
             XCTAssertEqual(base.width, stopped.width)
             XCTAssertEqual(base.height, stopped.height)
             XCTAssertTrue(base.bytes == stopped.bytes, "减弱动态效果时画面应保持一致")
+            let first = try render(label, at: 0, reduced: false)
+            let firstCenter = center(first, relativeTo: base)
+            XCTAssertGreaterThan(firstCenter, 0.2)
+            XCTAssertLessThan(firstCenter, 0.8)
             let early = try render(label, at: 0.625, reduced: false)
             let late = try render(label, at: 1.375, reduced: false)
             let next = try render(label, at: 2.625, reduced: false)
             XCTAssertLessThan(center(early, relativeTo: base), 0.4)
             XCTAssertGreaterThan(center(late, relativeTo: base), 0.6)
-            XCTAssertTrue(early.bytes == next.bytes, "相隔一个周期应回到相同画面")
+            let deltas = zip(early.bytes, next.bytes).map { abs(Int($0) - Int($1)) }
+            // 真机首次抗锯齿渲染有最多 3/255 的量化差异；同时验证位移、平均误差及周期。
+            XCTAssertEqual(center(early, relativeTo: base), center(next, relativeTo: base), accuracy: 0.01)
+            XCTAssertLessThanOrEqual(deltas.max() ?? 0, 4)
+            XCTAssertLessThan(Double(deltas.reduce(0,+)) / Double(deltas.count), 0.05)
+        }
+    }
+
+    @MainActor
+    func testQuickSkillAndToolSearchShimmerBetweenStepsWhenFoldedAndExpanded() throws {
+        for expanded in [false, true] {
+            let store = ChatLiveTurnStore()
+            func footer(live: Bool, waiting: Bool = false) -> ChatLiveActivityFooter {
+                let summary = ChatRowBuilder.processSummary(parts: store.structureParts, token: "t", phase: .live)
+                return ChatLiveActivityFooter(
+                    store: store, agentName: "有天", phaseLabel: "已结束",
+                    showsActivity: live, expanded: expanded,
+                    steps: ProcessInlineStep.steps(from: summary), onToggle: {},
+                    waitingBetweenSteps: waiting
+                )
+            }
+            for (index, name) in ["skill_view", "tool_search"].enumerated() {
+                let now = Double(index + 1)
+                func card(_ result: String?) -> ToolCard {
+                    ToolCard(id: name, toolName: name, category: ToolCardClassifier.category(forToolName: name),
+                             title: name == "skill_view" ? "技能操作" : "查找工具",
+                             summary: "", result: result, resultFailed: false)
+                }
+                store.appendTool(card: card(nil), interactive: false, now: now)
+                let current = footer(live: true)
+                let id = try XCTUnwrap(current.steps.last?.id)
+                XCTAssertEqual(current.activity, .tool(id: id, phrase:
+                    ToolCardClassifier.capsuleStatusPhrase(forToolName: name)))
+                XCTAssertEqual(current.activeStepIDs(for: current.activity), Set([id]))
+                let working = current.disclosure(for: current.activity, elapsed: now, animated: true)
+                XCTAssertEqual(working.expanded, expanded)
+                XCTAssertNotNil(working.shimmer)
+                XCTAssertFalse(working.processing)
+
+                store.updateTool(card: card("ok"), interactive: false, now: now + 0.01)
+                let gap = footer(live: false, waiting: true)
+                XCTAssertEqual(gap.activity, .waiting)
+                XCTAssertTrue(gap.activeStepIDs(for: gap.activity).isEmpty)
+                let label = gap.disclosure(for: gap.activity, elapsed: now, animated: true)
+                XCTAssertEqual(label.expanded, expanded)
+                XCTAssertEqual(label.title, L10n.string("处理中"))
+                XCTAssertNotNil(label.shimmer)
+                XCTAssertTrue(label.processing)
+                let still = gap.disclosure(for: gap.activity, elapsed: now, animated: false)
+                XCTAssertNil(still.shimmer)
+                XCTAssertFalse(still.processing)
+                XCTAssertEqual(footer(live: false).activity, .idle)
+            }
+
+            // 正文到来时，旧的等待视图也要立刻停止，无需等待列表重新构建。
+            let previous = footer(live: false, waiting: true)
+            store.appendTextDelta("答复", now: 3)
+            store.publish(now: 3, flush: true)
+            XCTAssertEqual(previous.activity, .idle)
+            let replying = previous.disclosure(for: previous.activity, elapsed: 3, animated: true)
+            XCTAssertNil(replying.shimmer)
+            XCTAssertFalse(replying.processing)
+            store.settle(now: 4)
+            XCTAssertEqual(previous.activity, .idle)
+            XCTAssertTrue(previous.activeStepIDs(for: previous.activity).isEmpty)
         }
     }
 

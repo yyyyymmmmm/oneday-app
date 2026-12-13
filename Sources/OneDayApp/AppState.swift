@@ -251,21 +251,10 @@ final class AppState {
     /// 本会话选择账（§153 B2）：按会话键记各自的执行
     /// 选择（model＋providerField），UserDefaults 一份
     /// JSON 字典落盘（键＝会话键，见 sessionModelKey）。
-    /// 私有 chatModel 全局单值层自此退场——旧键
-    /// chatModelID 只在迁移播种时读一次（见
-    /// refreshModelCatalog），不再写入
+    /// 旧全局模型与历史会话的模型字段不能作为当前会话的选择。
     var sessionModelChoices: [String: ChatModelChoice] = [:]
 
-    /// 旧全局选择迁移标记（只迁一次：把 chatModelID
-    /// 旧值播种给主线会话，免用户升级后被默认顶掉）
-    var legacyChatModelMigrated: Bool {
-        get { AppPreferences.legacyChatModelMigrated }
-        set { AppPreferences.legacyChatModelMigrated = newValue }
-    }
-
-    /// 会话键：服务端会话 id 优先（跨设备/重装同认）；
-    /// 尚无服务端 id 的本地线程用线程 id；主线未链接
-    /// 时用固定键 main
+    /// 优先使用服务端会话 ID。未绑定的草稿用线程 ID，旧 main 键不参与发送。
     static func sessionModelKey(
         serverSessionID: String?, threadID: UUID?
     ) -> String {
@@ -276,44 +265,67 @@ final class AppState {
         return "main"
     }
 
-    /// 本会话执行选择（B2/B4 同源口）：会话自选（仍在
-    /// 清单内）＞服务端默认播种＞分组首项；分组未就绪
-    /// 时回落历史口径（旧 chatModelID＞服务端默认＞
-    /// 写死 fallback），保证离线/未刷新时顶栏仍有值
-    func sessionModelChoice(
+    /// 只读取当前会话的选择，不在读取时删改账本。老主线会缓存会话历史的模型名，
+    /// 且没有 provider。历史未就绪时不把这笔来源不明的旧值当成用户指定。
+    func effectiveStoredChoice(
         serverSessionID: String?, threadID: UUID?
-    ) -> ChatModelChoice {
+    ) -> ChatModelChoice? {
+        guard serverSessionID?.isEmpty == false || threadID != nil else { return nil }
         let key = Self.sessionModelKey(
             serverSessionID: serverSessionID, threadID: threadID
         )
-        let stored = sessionModelChoices[key]
-        let effectiveStored: ChatModelChoice?
-        if stored?.providerField == nil, let serverSessionID,
-           !serverSessionID.isEmpty,
-           serverSessionID == sessionLedger.mainServerSessionID,
-           let serverModel = sessionLedger.visibleSessions
-                .first(where: { $0.id == serverSessionID })?.model {
-            effectiveStored = SessionModelAccount.effectiveStored(
-                stored: stored, serverReportedModel: serverModel
-            )
-        } else {
-            effectiveStored = stored
+        guard let stored = sessionModelChoices[key],
+              !stored.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              stored.model != ModelDisplayNames.gatewayAlias else { return nil }
+        guard stored.providerField == nil,
+              let serverSessionID, !serverSessionID.isEmpty,
+              serverSessionID == sessionLedger.mainServerSessionID
+                || (threadID != nil && threadID == sessionLedger.mainThreadID) else { return stored }
+        guard let reported = sessionLedger.visibleSessions.first(where: { $0.id == serverSessionID })?.model,
+              !reported.isEmpty else { return nil }
+        return SessionModelAccount.effectiveStored(stored: stored, serverReportedModel: reported)
+    }
+
+    /// 选择失效时仍显示原选项，方便用户改选。没有默认时不以目录首项冒充。
+    /// 仅用于界面；请求只能经 chatOverride 取得服务商和模型。
+    func sessionModelChoice(
+        serverSessionID: String?, threadID: UUID?
+    ) -> ChatModelChoice {
+        if let stored = effectiveStoredChoice(serverSessionID: serverSessionID, threadID: threadID) {
+            return confirmedRoute(for: stored) ?? stored
         }
-        if let resolved = SessionModelResolution.resolve(
-            stored: effectiveStored,
-            groups: chatModelGroups,
-            serverDefault: SessionModelResolution.serverDefaultChoice(
-                in: chatModelGroups, defaultModel: defaultModel
-            )
-        ) {
-            return resolved
+        let defaults = chatModelGroups.flatMap(\.choices).filter(\.isDefault)
+        if defaults.count == 1, let current = defaults.first { return current }
+        let model = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty, model != ModelDisplayNames.gatewayAlias else {
+            return ChatModelChoice(model: L10n.string("跟随服务器"), providerField: nil)
         }
-        let legacy = AppPreferences.legacyChatModelID
-            ?? defaultModel ?? ChatModels.fallbackID
-        return ChatModelChoice(
-            model: ModelDisplayNames.canonicalID(for: legacy),
-            providerField: ChatModels.contains(legacy) ? "custom" : nil
-        )
+        return ChatModelChoice(model: model, providerField: nil, isDefault: true)
+    }
+
+    /// 未选择时由服务端使用当前档案默认值。仅在同一目录确认的路由才可覆盖。
+    func chatOverride(serverSessionID: String?, threadID: UUID?) -> ChatModelChoice? {
+        guard let stored = effectiveStoredChoice(serverSessionID: serverSessionID, threadID: threadID)
+        else { return nil }
+        return confirmedRoute(for: stored)
+    }
+
+    /// 旧选择没有记录服务商时，只允许当前目录唯一同名的模型；已指定来源绝不换路。
+    private func confirmedRoute(for stored: ChatModelChoice) -> ChatModelChoice? {
+        let exact = chatModelGroups.flatMap(\.choices).filter {
+            $0.model == stored.model && (stored.providerField == nil || stored.providerField == $0.providerField)
+        }
+        guard exact.count == 1, let choice = exact.first, choice.providerField?.isEmpty == false else { return nil }
+        return choice
+    }
+
+    func bindDraftChoice(threadID: UUID, to sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        let local = Self.sessionModelKey(serverSessionID: nil, threadID: threadID)
+        let bound = Self.sessionModelKey(serverSessionID: sessionID, threadID: threadID)
+        guard let choice = sessionModelChoices.removeValue(forKey: local) else { return }
+        if sessionModelChoices[bound] == nil { sessionModelChoices[bound] = choice }
+        persistSessionModelChoices()
     }
 
     // MARK: - §158 已隐藏服务商（本机呈现治理）
@@ -343,18 +355,8 @@ final class AppState {
         AppPreferences.saveHiddenProviderGroupKeys(hiddenProviderGroupKeys)
     }
 
-    /// 本会话模型 id（发送与触发器共用此口，不许两处
-    /// 各算一份）
-    func chatModel(
-        serverSessionID: String?, threadID: UUID?
-    ) -> String {
-        sessionModelChoice(
-            serverSessionID: serverSessionID, threadID: threadID
-        ).model
-    }
-
     /// 本会话选择落账（顶栏/枢纽选择器唯一写入点）：
-    /// 别名先归一（B4），只记账不发网络请求、不改服
+    /// 保留服务器返回的模型名，只记账不发网络请求、不改服
     /// 务端默认——作用域就是本会话
     func selectSessionModel(
         _ choice: ChatModelChoice,
@@ -363,23 +365,11 @@ final class AppState {
         let key = Self.sessionModelKey(
             serverSessionID: serverSessionID, threadID: threadID
         )
-        let canonical = ChatModelChoice(
-            model: ModelDisplayNames.canonicalID(for: choice.model),
-            providerField: choice.providerField,
-            isDefault: choice.isDefault
-        )
-        sessionModelChoices[key] = canonical
+        sessionModelChoices[key] = choice
         persistSessionModelChoices()
     }
 
-    /// 会话账迁键（§227 模型账合一）：主线链接改绑
-    /// （服务端改派/收养回执）落定新 id 时，旧键下的
-    /// 存量选择迁到新键下——不迁则用户的既有选择被
-    /// 留在旧键发霉、新键回落默认，呈现为「换了会话
-    /// 模型就变了」。语义：目标键已有存量时不覆盖
-    /// （那是新会话自己的账）；源账保留不删（旧 id
-    /// 若仍是活会话，它的账不许被主线迁账误伤）。
-    /// 返回是否实际迁入
+    /// 主线改绑时只复制带明确服务商的选择。保留源会话的选择，不覆盖目标会话。
     @discardableResult
     func migrateSessionModelChoice(
         fromServerSessionID: String?, toServerSessionID: String?
@@ -387,13 +377,11 @@ final class AppState {
         guard let from = fromServerSessionID, !from.isEmpty,
               let to = toServerSessionID, !to.isEmpty,
               from != to else { return false }
-        let fromKey = Self.sessionModelKey(
-            serverSessionID: from, threadID: nil
-        )
         let toKey = Self.sessionModelKey(
             serverSessionID: to, threadID: nil
         )
-        guard let choice = sessionModelChoices[fromKey],
+        guard let choice = effectiveStoredChoice(serverSessionID: from, threadID: nil),
+              choice.providerField?.isEmpty == false,
               sessionModelChoices[toKey] == nil else { return false }
         sessionModelChoices[toKey] = choice
         persistSessionModelChoices()
@@ -408,30 +396,13 @@ final class AppState {
         sessionModelChoices = accountDefaults.map { AppPreferences.loadSessionModelChoices(defaults: $0) } ?? [:]
     }
 
-    /// 已下线模型落回提示（0.32.1，F05 止血）：旧全局
-    /// 选择命中已停用模型时一次性如实告知（§153 后判
-    /// 定输入改读旧键原值，语义不变）
-    private(set) var modelFallbackNotice: String? =
-        ChatModels.retiredFallbackNotice(
-            stored: AppPreferences.legacyChatModelID
-        )
-
-    /// 消费落回提示：清提示（旧键自 §153 起只读不写，
-    /// 消费后靠本标记防重报——提示本身由本属性承载、
-    /// 清掉即不再生成）
-    func consumeModelFallbackNotice() {
-        modelFallbackNotice = nil
-    }
-
     /// 乐观删除协调器（§232）：本地先删/后台删/失
     /// 败恢复的唯一执行件，全 App 只此一份（队列落
     /// 盘在协调器内）
     let sessionDeletions = SessionDeletionCoordinator()
 
     /// 乐观删除最终失败的恢复提醒（§232）：协调器
-    /// 在恢复落定后置位，ChatView 提示条消费后清；
-    /// 文案人话、不露接口原文（消费口径与模型落回
-    /// 提示同式）
+    /// 在恢复落定后置位，ChatView 提示条消费后清。
     var sessionDeletionFailureNotice: String?
 
     func consumeSessionDeletionFailureNotice() {
@@ -593,6 +564,7 @@ final class AppState {
         gatewaySync.onPromptSnapshot = { [weak self] stored, snapshot in
             guard let self, self.accountGeneration == owner else { return }
             self.restorePromptSnapshot(stored, snapshot: snapshot)
+            self.chatEngine.recheckRecordedTurns(sessionID: stored)
         }
         gatewaySync.onOpenRequests = { [weak self] stored, requests, seq in
             guard let self, self.accountGeneration == owner else { return }
@@ -884,16 +856,24 @@ final class AppState {
                 if let receipt = await self.gatewaySync.receipt(
                     storedSessionID: storedSessionID,
                     admissionID: admissionID
-                ), receipt.status.isTerminal {
+                ), receipt.submissionID == nil || receipt.submissionID == entry.idempotencyKey,
+                   let id = UUID(uuidString: entry.userEntryID),
+                   var current = self.runLedger.entry(forUserEntryID: id),
+                   current.runID == admissionID, current.sessionID == storedSessionID,
+                   current.idempotencyKey == entry.idempotencyKey,
+                   receipt.userRowID == nil || current.userRowID == nil || current.userRowID == receipt.userRowID {
                     guard stillWatching() else { return }
-                    let kind = receipt.terminalKind(
-                        stopRequested: entry.stopRequested
-                    )
-                    self.finishBackgroundRun(
-                        threadID: threadID,
-                        failed: kind == .failed || kind == .interrupted || kind == .cancelled
-                    )
-                    return
+                    if receipt.status.isTerminal {
+                        let kind = receipt.terminalKind(stopRequested: current.stopRequested)
+                        self.finishBackgroundRun(
+                            threadID: threadID,
+                            failed: kind == .failed || kind == .interrupted || kind == .cancelled
+                        )
+                        return
+                    }
+                    let previous = current.admissionStatus
+                    current.observeAdmission(receipt.status, for: receipt.admissionID)
+                    if current.admissionStatus != previous { self.runLedger.upsert(current) }
                 }
                 guard stillWatching() else { return }
                 let outcome = await self.followBackgroundRunEvents(
@@ -944,8 +924,8 @@ final class AppState {
                 admissionID: admissionID) {
                 guard !Task.isCancelled,
                       self.accountGeneration == generation,
-                      self.runLedger.entries(forThreadID: threadID)
-                          .contains(where: { $0.runID == admissionID && $0.sessionID == storedSessionID && $0.userEntryID == entry.userEntryID })
+                      var current = self.runLedger.entries(forThreadID: threadID)
+                          .first(where: { $0.runID == admissionID && $0.sessionID == storedSessionID && $0.userEntryID == entry.userEntryID && $0.idempotencyKey == entry.idempotencyKey })
                 else { return (false, cursor) }
                 guard CanonicalEventGuard.admits(
                     event, admissionID: admissionID,
@@ -953,6 +933,9 @@ final class AppState {
                 if let seq = event.seq {
                     cursor = max(cursor, seq)
                 }
+                let previous = current.admissionStatus
+                current.observeExecution(event)
+                if current.admissionStatus != previous { self.runLedger.upsert(current) }
                 if event.type == "session.info", event.running == false {
                     // Recheck this admission. Idle alone cannot settle a queued or unrelated turn.
                     if let receipt = await self.gatewaySync.receipt(

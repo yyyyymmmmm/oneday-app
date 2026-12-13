@@ -1,9 +1,79 @@
 import XCTest
+import SwiftData
 import OneDayCore
 @testable import OneDayApp
 
 @MainActor
 final class BusySendGatewayTests: XCTestCase {
+    private var retryMount = SwiftDataTestMount()
+
+    func testManualRunRetryPreservesServerIdentityAndOnlyNewAttemptResumes() throws {
+        let schema = Schema([ChatThread.self, ChatEntry.self])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        ])
+        retryMount.retain(container)
+        let context = container.mainContext
+        let thread = ChatThread()
+        context.insert(thread)
+        let quote = MessageQuote(role: "assistant", content: "引用")
+        let old = ChatEntry(role: "user", content: "再试一次", thread: thread, quote: quote)
+        context.insert(old)
+        old.turnOwnerID = old.id
+        old.clientMessageID = "original"
+        old.serverRowID = 773
+        old.markSendState(.failed, in: context, save: false)
+        XCTAssertTrue(ChatView.confirmedRunFailure(old, kind: .runService))
+        let fresh = ChatEntry(role: "user", content: old.content, thread: thread, quote: old.quote)
+        context.insert(fresh)
+        fresh.turnOwnerID = fresh.id
+        fresh.markSendState(.queued, in: context, save: false)
+        ChatView.stageRunRetry(original: old, attempt: fresh, in: context)
+        try context.save()
+
+        let reopened = ModelContext(container)
+        let rows = try reopened.fetch(FetchDescriptor<ChatEntry>())
+        XCTAssertEqual(rows.count, 2)
+        let accepted = try XCTUnwrap(rows.first { $0.id == old.id })
+        XCTAssertEqual(accepted.serverRowID, 773)
+        XCTAssertEqual(accepted.clientMessageID, "original")
+        XCTAssertEqual(accepted.sendState, .delivered)
+        XCTAssertFalse(accepted.sendFailed)
+        XCTAssertFalse(ChatView.confirmedRunFailure(accepted, kind: .runService))
+        let resumed = try XCTUnwrap(rows.first { $0.sendState?.mayAutoResume == true })
+        XCTAssertEqual(resumed.id, fresh.id)
+        XCTAssertNotEqual(try XCTUnwrap(resumed.clientMessageID), "original")
+        XCTAssertNil(resumed.serverRowID)
+        XCTAssertEqual(resumed.turnOwnerID, fresh.id)
+        XCTAssertEqual(resumed.quote, quote)
+        XCTAssertEqual(resumed.thread?.id, thread.id)
+    }
+
+    func testManualRunRetryRejectsUncertainResultsAndSteers() {
+        let entry = ChatEntry(role: "user", content: "原消息")
+        entry.sendFailed = true
+        XCTAssertTrue(ChatView.confirmedRunFailure(entry, kind: .runInterrupted))
+        for kind in [SendFailureKind.runResultLost, .sendConflict, .transportInterrupted, .unknown] {
+            XCTAssertFalse(ChatView.confirmedRunFailure(entry, kind: kind))
+        }
+        XCTAssertFalse(ChatView.confirmedRunFailure(entry, kind: nil))
+        entry.turnPartRole = "steer"
+        XCTAssertFalse(ChatView.confirmedRunFailure(entry, kind: .runTimeout))
+    }
+
+    func testManualRunRetryNeverSilentlyDropsAttachments() {
+        let pending = ChatEntry(role: "user", content: "带附件")
+        XCTAssertFalse(ChatView.requiresAttachmentReselection(pending))
+        pending.setPendingFiles(1)
+        for entry in [
+            pending, ChatEntry(role: "user", content: "", imageData: Data([1])),
+            ChatEntry(role: "user", content: "", remoteImagePaths: ["image.jpg"]),
+            ChatEntry(role: "user", content: "带附件", remoteFilePaths: ["report.pdf"])
+        ] {
+            XCTAssertTrue(ChatView.requiresAttachmentReselection(entry))
+        }
+    }
+
     func testQuietComposerDoesNotReserveSpaceForSyncOrSuccessfulCorrections() {
         let thread = ChatThread()
         thread.historyUnsynced = true
@@ -74,6 +144,57 @@ final class BusySendGatewayTests: XCTestCase {
         guard case .unknown = outcome else { return XCTFail("Wrong input confirmed") }
         let receipt = await gateway.receipt(storedSessionID: "stored", admissionID: "my-admission")
         XCTAssertNil(receipt)
+    }
+
+    func testMissingMainRepairsOnlyUnusedDraftAndNeverSubmitsWhileResolving() async {
+        for (reason, empty, repairs) in [
+            ("not_found", true, true), ("4007", true, true), ("session_not_found", true, true),
+            ("not_found", false, false), ("permission_denied", true, false), ("unknown", true, false)
+        ] {
+            let gateway = GatewaySyncClient()
+            var methods: [String] = []
+            gateway.rpcResponderOverride = { method, params in
+                methods.append(method)
+                switch method {
+                case "session.resume":
+                    if reason == "unknown" { return .unknown }
+                    return .refused(.init(code: reason, message: reason))
+                case "session.create":
+                    XCTAssertEqual(params["request_id"] as? String, "main-local")
+                    XCTAssertNil(params["title"])
+                    return .result(["session_id": "live", "stored_session_id": "local-fixed"])
+                default: XCTFail(method); return .unknown
+                }
+            }
+            let outcome = await gateway.attachMainDraft(storedID: "local-gone", requestID: "main-local",
+                                                        stillEmpty: { empty })
+            if case .attached(let session) = outcome {
+                XCTAssertTrue(repairs)
+                XCTAssertEqual(session.storedID, "local-fixed")
+            } else {
+                XCTAssertFalse(repairs)
+            }
+            XCTAssertEqual(methods, repairs ? ["session.resume", "session.create"] : ["session.resume"])
+        }
+    }
+
+    func testBackgroundDispatchCarriesOnlyProgressFields() throws {
+        let raw: [String: Any] = ["status": "dispatched", "mode": "background", "count": 3,
+            "goals": ["a","b","c"], "subagent_ids": ["one","two","three"],
+            "live_transcripts": ["/private/foo"], "control_hint": "private"]
+        let e = CanonicalEventParser.parse(["method": "event", "params": [
+            "type": "tool.complete", "session_id": "s",
+            "payload": ["tool_id": "child", "tool_name": "delegate_task", "result": raw] as [String: Any]
+        ] as [String: Any]])
+        guard case .toolCompleted(let id, let name, let preview, _) = e?.envelope?.event else {
+            return XCTFail("Missing dispatch")
+        }
+        XCTAssertFalse(preview.contains("private"))
+        let card = ToolCard(id: id, toolName: name, category: ToolCardClassifier.category(forToolName: name),
+                            title: "分身", summary: "", result: preview, resultFailed: false)
+        let dispatch = try XCTUnwrap(SubagentDelegationParser.parse(from: card))
+        XCTAssertEqual(dispatch.dispatchedCount, 3)
+        XCTAssertEqual(dispatch.state, .dispatched)
     }
 
     func testRuntimeCannotBeReboundToAnotherStoredSession() async {
