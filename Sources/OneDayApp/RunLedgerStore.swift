@@ -89,8 +89,12 @@ final class RunLedgerStore {
                 entry.filterClarifications { $0.executionGeneration == nil || $0.executionGeneration == gen }
             }
         }
+        let isPreAdmissionNew = entry.runID == nil
+            && !entries.contains { $0.userEntryID == entry.userEntryID }
         entries = RunLedger.upsert(entries, entry)
-        persist()
+        // 拆门11：受理前落账保留同步落盘（防双
+        // 投红线）；其余合并异步落盘
+        persist(sync: isPreAdmissionNew)
     }
 
     func recordCheckpoint(entry: RunLedgerEntry, rows: [UUID], sequence: Int, epoch: String) {
@@ -227,12 +231,24 @@ final class RunLedgerStore {
         defaults?.removeObject(forKey: Key.entries)
     }
 
-    private func persist() {
+    private var persistGeneration = 0
+    /// 拆门11：JSON 编码移主线程外＋短窗合并，
+    /// 三次 save 合一笔；sync 仅受理前新账
+    private func persist(sync: Bool = false) {
         guard let defaults else { return }
-        defaults.set(
-            try? JSONEncoder().encode(entries),
-            forKey: Key.entries
-        )
+        persistGeneration += 1
+        let generation = persistGeneration
+        let snapshot = entries
+        if sync {
+            defaults.set(try? JSONEncoder().encode(snapshot), forKey: Key.entries)
+            return
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            let current = await MainActor.run { self?.persistGeneration }
+            guard current == generation else { return }
+            defaults.set(try? JSONEncoder().encode(snapshot), forKey: Key.entries)
+        }
     }
 }
 

@@ -443,7 +443,9 @@ final class ChatEngine {
         }
         let generation = appState.accountGeneration
         guard !Task.isCancelled, !rewindingThreads.contains(thread.id) else { return }
-        await host.surfaceOrphans(thread)
+        // 拆门9：孤儿对账并行跑不挡首投；同
+        // submission_id 幂等兜底，对账不拆只拆等待
+        Task { @MainActor in await host.surfaceOrphans(thread) }
         guard generation == appState.accountGeneration else { return }
         while !Task.isCancelled {
             guard !rewindingThreads.contains(thread.id) else { return }
@@ -467,8 +469,10 @@ final class ChatEngine {
             where !entry.isVaultReceipt
                 && (host.isOutboxEntry(entry) || ledgerIDs.contains(entry.id.uuidString)) {
                 guard !unconfirmedIDs.contains(entry.id.uuidString) else { continue }
-                // 等待本机上下文的条目阻挡后续消息，不能按半成品重建。
-                if preparingContext.contains(entry.id) { break }
+                // 拆门13：设备上下文准备中只跳过本条
+                // 不堵泵，后续条目照常投递；本条准备
+                // 完由 launchTurn 踢泵续投
+                if preparingContext.contains(entry.id) { continue }
                 byID[entry.id] = entry
                 // 存量人工接管标记解除（旧版孤儿钉死）：
                 // 待发且无账本＝可同键自动续投。补1：补
@@ -779,6 +783,13 @@ final class ChatEngine {
         appState.runLedger.upsert(ledgerEntry)
     }
 
+    /// 拆门12：呈现队首解绑——已开跑（started）
+    /// 轮优先呈现，排队队首不挡 delta 上屏；
+    /// 无开跑轮才取队首。落定仍按账序收口。
+    static func presentationHead(_ entries: [RunLedgerEntry]) -> RunLedgerEntry? {
+        entries.first { $0.admissionStatus == .started } ?? entries.first
+    }
+
     func kickConsumer() {
         guard !appState.isDemo else { return }
         let threadID = host?.currentThread()?.id
@@ -798,9 +809,8 @@ final class ChatEngine {
         while !Task.isCancelled, appState.accountGeneration == owner {
             guard let host, sceneIsActive,
                   let thread = host.currentThread(),
-                  let head = appState.runLedger.entries(
-                      forThreadID: thread.id
-                  ).first,
+                  let head = Self.presentationHead(
+                      appState.runLedger.entries(forThreadID: thread.id)),
                   // 单入口：消费环只驱动已受理轮；
                   // runID=nil 队首归泵投递，环在此停
                   // （FIFO 保序，不越过未受理头条）

@@ -983,7 +983,10 @@ extension ChatView {
         let checkingSteer = BusyModeStore.isSteerUnknown(userEntry.id)
         let targetID = userEntry.steerTargetRunID
         var snapshot: GatewaySyncClient.AttachedSession?
-        if busy || checkingSteer || targetID != nil {
+        // 拆门10：忙时快照门降级——排队投递不刷
+        // 快照，缓存忙闲+queued 投递，服务端实忙
+        // 吃 4009 回执下方纠正；仅 steer 核验刷
+        if checkingSteer || (busyMode == .steer && targetID != nil) {
             snapshot = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)
             guard canContinueSubmission() else { return .stopped }
             if let snapshot { busy = snapshot.running || !snapshot.pending.isEmpty }
@@ -1094,19 +1097,14 @@ extension ChatView {
             userEntry.markPendingSend(in: modelContext)
             return .stopped
         }
-        // 只为真正的新投递解析路由。恢复受理回执、核验补充及同轮引导不依赖模型目录。
+        // 拆门10：模型目录门降级——目录后台刷新
+        // 不挡投递；目录未确认时用已存选择直投，
+        // 服务端回执定性，不再本地判失败
         if appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id) != nil {
-            await appState.refreshModelCatalog()
-            guard canContinueSubmission() else { return .stopped }
+            Task { @MainActor in await appState.refreshModelCatalog() }
         }
         let choice = appState.chatOverride(serverSessionID: sessionID, threadID: thread.id)
-        if appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id) != nil && choice == nil {
-            appState.runLedger.remove(userEntryID: entryID)
-            markTurnFailed(entry: userEntry, failureKind: .prepareFailed)
-            presentSendFailure(kind: .prepareFailed,
-                message: L10n.string("当前服务商未确认这个模型可用。请重新选择模型或使用会话默认。"), threadID: thread.id)
-            return .prepareFailed
-        }
+            ?? appState.effectiveStoredChoice(serverSessionID: sessionID, threadID: thread.id)
         // 回执丢失和同键冲突都可能已有副作用，只按本会话的提交标识核验，绝不重新执行。
         @MainActor func confirmSubmission() async -> SubmissionOutcome {
             let live = await appState.gatewaySync.refreshSnapshot(storedSessionID: sessionID)

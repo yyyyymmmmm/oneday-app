@@ -1695,17 +1695,17 @@ extension ChatView {
         let target = BusySendPolicy.targetRunID(
             mode: mode, text: draft, hasAttachments: !files.isEmpty,
             ready: appState.gatewaySync.isReady && visibleClarify == nil, run: visibleRunEntry)
-        withChatBudget {
-            guard sendThread == currentThreadID, account == appState.accountGeneration,
-                  pendingAttachmentLoads == 0, draft == input, files == attachments.map(\.id), quote == pendingQuote,
-                  feed == pendingFeedQuote, source == pendingSourceQuote else { return }
-            sendAfterBudgetCheck(targetRunID: target)
-        }
+        // 拆门8：预算门移出气泡前——先上屏落账，
+        // 预算异步核查只挡投递不挡气泡
+        guard sendThread == currentThreadID, account == appState.accountGeneration,
+              pendingAttachmentLoads == 0, draft == input, files == attachments.map(\.id), quote == pendingQuote,
+              feed == pendingFeedQuote, source == pendingSourceQuote else { return }
+        sendAfterBudgetCheck(targetRunID: target, budgetAsync: true)
     }
 
     func sendAfterBudgetCheck(
         targetRunID: String?, serviceText: String? = nil, retrying: ChatEntry? = nil,
-        firstGreeting: Bool = false
+        firstGreeting: Bool = false, budgetAsync: Bool = false
     ) {
         #if DEBUG
         let tapTime = ContinuousClock.now
@@ -1988,6 +1988,9 @@ extension ChatView {
         ))]
         // 仅从原始输入识别设备意图，避免角色描述或引用内容触发读取。
         let injectionExclusions: Set<DeviceSourceID> = []
+        // 拆门8：气泡已上屏落账，预算异步核查在此
+        // 挡投递；超额条目落失败态不投递不双投
+        let launchNow: @MainActor () -> Void = { [self] in
         if usesDraft, !appState.isDemo, ClientDeviceContextInjector.needsEnrichment(for: text, excluding: injectionExclusions) {
             let owner = appState.accountGeneration
             let id = newEntry.id
@@ -2026,6 +2029,22 @@ extension ChatView {
                 seedSnapshot: seedSnapshot, context: context
             )
         }
+        }
+        if budgetAsync, TokenBudgetPolicy.enabled(scope: TokenBudgetPolicy.scope(appState)) {
+            // 核查期泵隔离：条目在 preparing 集内泵跳过
+            engine.preparingContext.insert(newEntry.id)
+            let owner = appState.accountGeneration
+            Task { @MainActor in
+                let message = await TokenBudgetPolicy.check(appState)
+                engine.preparingContext.remove(newEntry.id)
+                guard owner == appState.accountGeneration,
+                      newEntry.modelContext != nil, newEntry.sendState == .queued else { return }
+                if let message {
+                    budgetNotice = message
+                    markTurnFailed(entry: newEntry, failureKind: .prepareFailed)
+                } else { launchNow() }
+            }
+        } else { launchNow() }
     }
 
     /// 静默拉取常驻专家分身花名册，供对话内 `@` 召唤浮层与 `@全员` 编排使用
