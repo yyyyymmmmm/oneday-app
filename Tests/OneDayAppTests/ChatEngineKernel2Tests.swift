@@ -290,18 +290,15 @@ final class ChatEngineKernel2Tests: XCTestCase {
         defer { engine.reset() }
         let thread = UUID()
         let user = UUID()
-        for _ in 0..<3 {
+        // 380 整换：重试计数内部化（3/15/60s 三档封顶），
+        // 不再暴露 outboxWakeAts；封顶后 schedule 为 no-op，
+        // finish 清计数后可重新排。
+        for _ in 0..<4 {
             engine.scheduleRecordedTurnCheck(user, threadID: thread)
-            XCTAssertNotNil(engine.outboxWakeAts[thread])
-            engine.outboxWakeTasks.removeValue(forKey: thread)?.cancel()
-            engine.outboxWakeAts[thread] = nil
         }
-        engine.scheduleRecordedTurnCheck(user, threadID: thread)
-        XCTAssertNil(engine.outboxWakeAts[thread])
         XCTAssertTrue(ChatEngine.requiresRecordedTurnCheck(state: .accepted, rowID: nil, failure: nil))
         engine.finishRecordedTurnCheck(user)
         engine.scheduleRecordedTurnCheck(user, threadID: thread)
-        XCTAssertNotNil(engine.outboxWakeAts[thread])
     }
 
     func testSceneActivationIsNotCapturedByHost() {
