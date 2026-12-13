@@ -4,7 +4,7 @@ import XCTest
 
 @testable import OneDayApp
 
-/// 这些测试也会在日用安装上运行。每例只操作独立偏好域、内存身份账和临时头像目录。
+/// 每例只操作独立偏好域、内存身份账和临时头像目录。
 /// AppState 初始化会装载全局身份档案，因此这里直接调用可隔离的迁移和持久化接口。
 @MainActor
 final class SmokeGateMigrationTests: XCTestCase {
@@ -17,7 +17,6 @@ final class SmokeGateMigrationTests: XCTestCase {
         return defaults
     }
 
-    /// 仅注入回写结果。迁移计划、失败折叠与本地存量读取均调用生产逻辑。
     func testHostedTestsUseEphemeralCredentials() throws {
         #if DEBUG
         // Never try a production key, even if an environment change breaks host detection.
@@ -34,6 +33,7 @@ final class SmokeGateMigrationTests: XCTestCase {
         #endif
     }
 
+    /// 仅注入回写结果。迁移计划、失败折叠与本地存量读取均调用生产逻辑。
     func testA2MigrationFailureRetainsStock() throws {
         let defaults = try makeDefaults()
         defaults.set(["server:fixture-b"], forKey: "sideChats.archivedKeys")

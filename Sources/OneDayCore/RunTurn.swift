@@ -514,6 +514,7 @@ public struct RunLedgerEntry: Codable, Sendable, Equatable {
         try container.encodeIfPresent(executionGeneration, forKey: .executionGeneration)
         try container.encodeIfPresent(userRowID, forKey: .userRowID)
         try container.encodeIfPresent(admissionStatus?.rawValue, forKey: .admissionStatus)
+        if awaitingSubmitReceipt { try container.encode(true, forKey: .awaitingSubmitReceipt) }
         if queueHeld { try container.encode(queueHeld, forKey: .queueHeld) }
         if !pendingApprovals.isEmpty { try container.encode(pendingApprovals, forKey: .pendingApprovals) }
         try container.encodeIfPresent(pendingClarify, forKey: .pendingClarify)
