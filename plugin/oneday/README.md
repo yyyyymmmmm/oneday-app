@@ -20,10 +20,14 @@
 | 记忆 | `oneday_memory_list`、`oneday_memory_save`、`oneday_memory_delete` 仅管理有天插件条目。删除须指定条目 ID 并确认。原生记忆、工作区笔记各自保留。 |
 | 点子 | `oneday_idea_save` 记录用户明确要求保留的长期点子，`oneday_idea_propose` 生成保留 14 天的建议，`oneday_ideas_list` 查询。使用 `oneday_idea_manage` 按 id 读取、编辑、归档、恢复、完成或删除。修改和永久删除前要与用户确认。 |
 | 动态文章 | `oneday_feed_manage` 查看和管理当前档案已发布的动态。`oneday_feed_publish` 发布新文章。讨论和执行操作返回 `prompt.submit` 所需数据，另由客户端提交和核实受理结果。 |
-| 动态订阅 | `oneday_feed_brief` 读取选题偏好，`oneday_feed_brief_update` 在用户确认后替换订阅。保存不会触发生成。 |
+| 动态订阅 | `oneday_feed_brief` 读取选题偏好，`oneday_feed_brief_update` 在用户确认后替换订阅。保留用户原文，异步整理订阅。保存不会发布文章或创建任务。 |
 | 文件与卡片 | `oneday_files_list` 查询资料库，`oneday_deliver_file` 登记工作区或资料库中的普通交付文件。建议先放到 `workspace/deliverables/`。用返回的 sha256 和文件名调用 `oneday_post_card`，在回复中原样放置返回的 `oneday-card` 围栏。 |
 | 推送 | `oneday_push_send` 只向一个明确的推送安装发送。登记、中继受理和手机收到是不同状态。个人签名构建不支持 APNs。 |
 | 手机 | `oneday_device_list` 核对设备和授权，`oneday_device_location`、`oneday_device_calendar`、`oneday_device_reminders`、`oneday_device_appearance` 发起授权范围内的请求，`oneday_device_status` 按请求 ID 核对结果。 |
+
+## 订阅与选题
+
+手机和订阅工具共用一份订阅。读取时原文在 `raw_text`，生效稿在 `text`。`polish_state` 区分空闲、整理中、成功和失败，依次为 `idle`、`pending`、`done`、`error`。只有成功时 `polished` 才为真。整理通过 Hermes 当前档案的辅助模型执行，不在聊天中追加消息。整理中或失败时继续使用原文。重试可重新提交原文，清空将停止使用之前的稿件。已有定时任务不自动改写。
 
 ## 管理已发布的动态
 
@@ -31,8 +35,10 @@
 
 - `get` 读取正文和来源，保留已读状态。`seen` 标为已读。
 - `love` 用布尔值 `loved` 表达目标状态。传 `true` 喜欢，传 `false` 取消喜欢。
-- `update` 仅更改提供的字段，支持 `title`、`summary`、`body_md` 和 `sources`。至少提供一项，各项不能为空。来源传对象数组，每项包含 HTTP 或 HTTPS 的 `url`。若正文没有引用这个网址，还需提供 `title`。
+- `update` 仅更改提供的字段，支持 `title`、`summary`、`body_md`、`sources` 和 `images`。至少提供一项，只有配图可用空数组清除。来源传对象数组，每项包含 HTTP 或 HTTPS 的 `url`。若正文没有引用这个网址，还需提供 `title`。
 - `delete` 软删除一篇文章。不存在或已删除的 ID 返回 `feed_item_not_found`。
+
+发布或编辑时可附最多 3 张有使用许可的来源配图。`images` 每项的 `url` 是公开 HTTPS 图片直链，`source_url` 必须与 `sources` 中一项完全一致。省略保留原图，改来源时需同步核对引用关系。插件校验格式和对应关系，不代替查阅来源、核实版权或检查链接是否仍有效。
 
 编辑和删除前先用 `get` 核实文章，向用户说明将修改的内容或要删除的文章。仅在用户明确同意后传 `confirm=true`。这两项操作不新增文章，也不改变订阅偏好。
 

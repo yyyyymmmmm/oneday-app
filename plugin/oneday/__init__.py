@@ -30,7 +30,9 @@ def _tool(name, desc, props, required, handler):
                 raise ValueError("invalid arguments")
             for key, value in args.items():
                 kind = props[key]["type"]
-                if kind == "string" and (not isinstance(value, str) or (key in required and not value.strip())):
+                clearing_brief = name == "oneday_feed_brief_update" and key == "text" and value == ""
+                if kind == "string" and (not isinstance(value, str) or
+                                         (key in required and not value.strip() and not clearing_brief)):
                     raise ValueError("invalid " + key)
                 if kind == "boolean" and type(value) is not bool:
                     raise ValueError("invalid " + key)
@@ -105,19 +107,25 @@ def _tools():
     sources = {"type": "array", "items": {"type": "object",
                "properties": {"url": STRING, "title": STRING}, "required": ["url"],
                "additionalProperties": False}}
+    images = {"type": "array", "maxItems": feed_ideas.MAX_FEED_IMAGES,
+              "description": "Optional public HTTPS images found on cited pages. On update, omit to keep or [] to clear.",
+              "items": {"type": "object", "additionalProperties": False,
+                        "required": ["url", "source_url"], "properties": {
+                            "url": {"type": "string", "description": "Direct public HTTPS image link, no credentials."},
+                            "source_url": {"type": "string", "description": "Exact HTTPS page URL from sources."}}}}
     def feed(name, properties, required, handler):
         return _tool(name, core.FEED_TOOLS[name], properties, required, handler)
 
     yield feed("oneday_feed_publish",
                {"title": STRING, "body_md": STRING, "summary": STRING, "category": STRING,
-                "why": STRING, "sources": sources}, ["title", "body_md"], feed_ideas.feed_publish)
+                "why": STRING, "sources": sources, "images": images}, ["title", "body_md"], feed_ideas.feed_publish)
     yield feed("oneday_feed_manage",
                {"action": {"type": "string", "enum": list(feed_ideas.FEED_ACTIONS)},
                 "id": {"type": "integer", "minimum": 1, "description": "Exact feed post id, except for list."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                 "loved": {"type": "boolean", "description": "Required for love. False removes the like."},
                 "title": STRING, "summary": STRING, "body_md": STRING,
-                "sources": {**sources, "minItems": 1}, "confirm": CONFIRM},
+                "sources": {**sources, "minItems": 1}, "images": images, "confirm": CONFIRM},
                ["action"], feed_ideas.feed_manage)
     yield feed("oneday_feed_brief", {}, [], lambda db, a: feed_ideas.feed_brief_get(db))
     yield feed("oneday_feed_brief_update", {"text": STRING, "confirm": CONFIRM}, ["text", "confirm"],

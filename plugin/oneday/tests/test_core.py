@@ -4,17 +4,21 @@ import uuid
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 _root = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(_root.cleanup)
 profile = Path(_root.name).resolve()
 env = patch.dict(os.environ, {"HERMES_HOME": str(profile),
     "ONEDAY_PLUGIN_DATA_DIR": str(profile / "plugin-data"),
     "ONEDAY_FILES_ROOT": str(profile / "files"), "ONEDAY_PUSH_SEAL_KEY": "",
     "ONEDAY_PUSH_RELAY_URL": "", "ONEDAY_SESSIONS_DB": ""})
 env.start()
-unittest.addModuleCleanup(env.stop)
 (profile / "workspace").mkdir()
 (profile / "files").mkdir()
 import core
+
+def setUpModule():
+    # Register at module execution, not discovery. Otherwise an earlier module
+    # can run these cleanups before any tests in this module execute.
+    unittest.addModuleCleanup(_root.cleanup)
+    unittest.addModuleCleanup(env.stop)
 
 class CoreTest(unittest.TestCase):
     def setUp(self):
@@ -153,6 +157,16 @@ class PluginApiImportTest(unittest.TestCase):
         self.assertEqual(status["version"], core.PLUGIN_VERSION)
         self.assertEqual(len(status["tools"]), 22)
         self.assertIn("oneday_feed_manage", status["tools"])
+        with patch.object(mod.feed_ideas, "_start_brief_worker", return_value=True) as start:
+            for bad in ({}, {"text": None}, {"text": 3}, {"text": "  "}):
+                with self.assertRaises(fastapi.HTTPException):
+                    asyncio.run(mod.feed_brief_put(bad))
+            start.assert_not_called()
+            saved = asyncio.run(mod.feed_brief_put({"text": "建筑"}))
+            self.assertEqual(saved["brief"]["polish_state"], "pending")
+            self.assertEqual(asyncio.run(mod.feed_brief()), saved["brief"])
+            self.assertEqual(asyncio.run(mod.feed_brief_put({"text": ""}))["brief"]["polish_state"], "idle")
+            start.assert_called_once()
         self.assertEqual(status["device_protocol"], 2)
         self.assertIn(("POST", "/computers/ssh-target"), routes)
         with patch.object(mod.ssh_storage, "_home", return_value=profile):
@@ -245,7 +259,8 @@ class FeedIdeasTest(unittest.TestCase):
         act = feed_ideas.activity_runs(db)
         assert act["basis"] == "approximate" and act["items"]
         # brief 保存不触发、不假报 queued
-        put = feed_ideas.feed_brief_put(db, "多看科技")
+        with patch.object(feed_ideas, "_start_brief_worker", return_value=True):
+            put = feed_ideas.feed_brief_put(db, "多看科技")
         assert put["generation"]["status"] == "not_triggered"
         assert feed_ideas.feed_brief_get(db)["text"] == "多看科技"
         assert "feed" in core.context()["features"] and "ideas" in core.context()["features"]
@@ -525,7 +540,8 @@ class HodieContracts(unittest.TestCase):
 
     def test_feed_manage_edits_in_place_and_rejects_removed_ids(self):
         db = self.db
-        brief = feed_ideas.feed_brief_put(db, "技术周报")["brief"]
+        with patch.object(feed_ideas, "_start_brief_worker", return_value=True):
+            brief = feed_ideas.feed_brief_put(db, "技术周报")["brief"]
         first = feed_ideas.feed_publish(db, {"title": "第一条", "body_md": "原文", "category": "技术"})
         other = feed_ideas.feed_publish(db, {"title": "第二条", "body_md": "新文章"})
         uid = first["id"]
@@ -561,6 +577,89 @@ class HodieContracts(unittest.TestCase):
         self.assertEqual(manage("list")["units"], [other])
         self.assertEqual(feed_ideas.feed_brief_get(db), brief)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0], 2)
+
+    def test_feed_images_roundtrip_confirm_and_source_consistency(self):
+        db = self.db
+        source = "https://news.example.org/report"
+        article = {"title": "报道", "body_md": source, "sources": [{"url": source}]}
+        first = {"url": "https://cdn.example.org/photo.jpg?w=800", "source_url": source}
+        duplicate = {**first, "url": "https://CDN.example.org:443/photo.jpg?w=800"}
+        second = {**first, "url": "https://cdn.example.org/photo-2?format=webp"}
+        with patch("socket.getaddrinfo", side_effect=AssertionError("no DNS")), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("no fetch")):
+            post = feed_ideas.feed_publish(db, {**article, "images": [first, duplicate, second]})
+            uid = post["id"]
+            self.assertEqual(post["images"], [first, second])
+            self.assertEqual(feed_ideas.feed_get(db, uid), post)
+            self.assertEqual(feed_ideas.feed_list(db)["units"], [post])
+            update = {"action": "update", "id": uid, "confirm": True}
+            other = "https://news.example.org/next"
+            replacement = {"sources": [{"url": other}], "body_md": other}
+            for patch_args in ({"images": [], "confirm": False}, replacement,
+                               {"title": "勿写入", "images": [{**first, "source_url": source + "-suffix"}]}):
+                with self.assertRaises(ValueError):
+                    feed_ideas.feed_manage(db, {**update, **patch_args})
+                self.assertFalse(db.in_transaction)
+                self.assertEqual(feed_ideas.feed_get(db, uid), post)
+            edited = feed_ideas.feed_manage(db, {**update, "summary": "摘要"})
+            self.assertEqual(edited["images"], [first, second])
+            revised = {**second, "source_url": other}
+            edited = feed_ideas.feed_manage(db, {**update, **replacement, "images": [revised]})
+            self.assertEqual(edited["images"], [revised])
+            self.assertEqual(edited["created_at"], post["created_at"])
+            self.assertEqual(feed_ideas.feed_manage(db, {**update, "images": []})["images"], [])
+            self.assertEqual(feed_ideas.feed_get(db, uid)["images"], [])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0], 1)
+
+    def test_feed_images_reject_unsafe_links_and_invalid_payloads_before_publish(self):
+        db = self.db
+        source = "https://news.example.org/story"
+        image = {"url": "https://cdn.example.org/cover.webp", "source_url": source}
+        article = {"title": "封面", "body_md": source, "sources": [{"url": source}]}
+        invalid = [None, "url", {}, ["url"], [{}], [{**image, "extra": True}], [image] * 4,
+                   [{**image, "source_url": [source]}], [{**image, "source_url": source + "/"}],
+                   [{"url": image["url"], "sourceUrl": source}]]
+        links = ["http://cdn.example.org/a.jpg", "file:///tmp/image.jpg", "data:image/png;base64,x",
+                 "https://localhost/a.jpg", "https://nas.local/a.jpg", "https://app.internal/a.jpg",
+                 "https://10.0.0.1/a.jpg", "https://[::1]/a.jpg", "https://127.1/a.jpg",
+                 "https://2130706433/a.jpg", "https://0x7f000001/a.jpg", "https://127.0.0.1.nip.io/a.jpg",
+                 "https://cdn.example.org:8080/img", "https://u:p@cdn.example.org/a.jpg",
+                 "https://cdn.example.org/a.jpg?access_token=example", "https://cdn.example.org/a.jpg?%73ig=test",
+                 "https://cdn.example.org/a.jpg?X-Amz-Credential=example", "https://cdn.example.org/img%0a.png",
+                 "https://cdn.example.org\\@127.0.0.1/img", "https://cdn.example.org/img\n",
+                 "https://cdn.example.org/" + "a" * 2048]
+        for link in links:
+            invalid.append([{**image, "url": link}])
+            with self.subTest(source=link), self.assertRaises(ValueError):
+                feed_ideas.feed_publish(db, {**article, "body_md": link, "sources": [{"url": link}],
+                                             "images": [{**image, "source_url": link}]})
+        for link in ("https://cdn.example.org/", "https://cdn.example.org/article.html",
+                     "https://cdn.example.org/asset.svg", "https://cdn.example.org/cover.jpg#part"):
+            invalid.append([{**image, "url": link}])
+        for images in invalid:
+            with self.subTest(images=images), self.assertRaises(ValueError):
+                feed_ideas.feed_publish(db, {**article, "images": images})
+        with self.assertRaises(ValueError):
+            feed_ideas.feed_publish(db, {**article, "sources": [], "images": [image]})
+        self.assertEqual(feed_ideas.feed_list(db)["units"], [])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0], 0)
+
+    def test_feed_images_read_legacy_source_and_suppress_unsafe_rows_without_rewriting(self):
+        source = "https://news.example.org/report"
+        db = self.db
+        uid = feed_ideas.feed_publish(db, {"title": "旧动态", "body_md": source,
+                                           "sources": [{"url": source}]})["id"]
+        url = "https://cdn.example.org/logo.png"
+        old = json.dumps([{"url": url, "sourceUrl": source},
+                          {"url": "https://localhost/x.jpg", "sourceUrl": source}])
+        with db:
+            db.execute("UPDATE feed_units SET images=? WHERE id=?", (old, uid))
+        post = feed_ideas.feed_manage(db, {"action": "update", "confirm": True, "id": uid, "title": "新标题"})
+        self.assertEqual(post["images"], [{"url": url, "source_url": source}])
+        self.assertEqual(db.execute("SELECT images FROM feed_units WHERE id=?", (uid,)).fetchone()[0], old)
+        with db:
+            db.execute("UPDATE feed_units SET images='malformed' WHERE id=?", (uid,))
+        self.assertEqual(feed_ideas.feed_list(db)["units"][0]["images"], [])
 
     def test_feed_manage_rejects_invalid_arguments_before_editing(self):
         db = self.db
@@ -646,6 +745,11 @@ class HodieContracts(unittest.TestCase):
         self.assertEqual(params["required"], ["action"])
         self.assertEqual(set(params["properties"]["action"]["enum"]),
                          {"list", "get", "seen", "love", "update", "delete"})
+        for name in ("oneday_feed_publish", "oneday_feed_manage"):
+            images = tools[name]["schema"]["parameters"]["properties"]["images"]
+            self.assertEqual(images["maxItems"], 3)
+            self.assertEqual(set(images["items"]["required"]), {"url", "source_url"})
+            self.assertFalse(images["items"]["additionalProperties"])
         post = call("feed_publish", title="标题", body_md="原文")
         self.assertEqual(call("feed_manage", action="list")["units"], [post])
         uid = post["id"]
@@ -656,10 +760,23 @@ class HodieContracts(unittest.TestCase):
         self.assertTrue(call("feed_manage", action="update", id=uid, body_md="修改", confirm=True)["ok"])
         self.assertTrue(call("feed_manage", action="delete", id=uid, confirm=True)["deleted"])
         self.assertEqual(call("feed_manage", action="get", id=uid)["error"], "feed_item_not_found")
+        source = "https://news.example.org/item"
+        image = {"url": "https://cdn.example.org/photo.jpg", "source_url": source}
+        illustrated = call("feed_publish", title="图文", body_md=source, sources=[{"url": source}], images=[image])
+        self.assertEqual(illustrated["images"], [image])
+        self.assertFalse(call("feed_manage", action="update", id=illustrated["id"], images=[])["ok"])
+        self.assertEqual(call("feed_manage", action="update", id=illustrated["id"], images=[],
+                              confirm=True)["images"], [])
         text = "每天看技术新闻"
         self.assertFalse(call("feed_brief_update", text=text)["ok"])
-        self.assertTrue(call("feed_brief_update", text=text, confirm=True)["changed"])
-        self.assertEqual(call("feed_brief")["text"], text)
+        with patch.object(plugin.feed_ideas, "_start_brief_worker", return_value=True) as start:
+            saved = call("feed_brief_update", text=text, confirm=True)
+            self.assertTrue(saved["changed"])
+            self.assertEqual(saved["brief"]["polish_state"], "pending")
+            self.assertEqual(call("feed_brief")["text"], text)
+            self.assertFalse(call("feed_brief_update", text="", confirm=False)["ok"])
+            self.assertEqual(call("feed_brief_update", text="", confirm=True)["brief"]["raw_text"], "")
+            start.assert_called_once()
         (self.home / "workspace").mkdir()
         (self.home / "workspace" / "file.md").write_text("ok")
         file = call("deliver_file", path="file.md")

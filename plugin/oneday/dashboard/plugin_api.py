@@ -172,7 +172,12 @@ async def feed_discuss(uid: int):
 async def feed_brief(): return feed_ideas.feed_brief_get(db())
 @router.put("/feed/brief")
 async def feed_brief_put(body: dict = Body(...)):
-    return feed_ideas.feed_brief_put(db(), body.get("text", ""))
+    if not isinstance(body.get("text"), str):
+        raise HTTPException(400, "text must be a string")
+    try:
+        return feed_ideas.feed_brief_put(db(), body["text"])
+    except ValueError:
+        raise HTTPException(400, "invalid feed preferences") from None
 @router.post("/feed/regenerate")
 async def feed_regenerate(): return feed_ideas.feed_regenerate(db())
 @router.get("/ideas")
