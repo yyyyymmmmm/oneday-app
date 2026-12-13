@@ -156,6 +156,125 @@ public enum GatewayPathChange: Equatable, Sendable {
     }
 }
 
+/// 入站判死（照 HQ 放宽，2026-12-13 七件之1）：
+/// 入站静默满 45 秒且心跳连 miss 3 次才判死——
+/// 单 miss（空闲 ping 无 pong、路径 verify 失败、
+/// 回前台验活失败）一律不杀 socket，后续任一入站
+/// 帧或 pong 到达即清零 miss 计数。旧口径（空闲
+/// 静默 20 秒 ping、单 miss 判死）整删。
+public struct GatewayLivenessTracker: Equatable, Sendable {
+    /// 入站静默判死门槛（HQ 静默 45s 判死）。
+    public static let silenceDeathSeconds = 45.0
+    /// 连 miss 判死门槛：流式/空闲心跳同口径。
+    public static let maxConsecutiveMisses = 3
+    /// 流式生成中静默多久发 ping（HQ 5s）。
+    public static let streamingPingSilenceSeconds = 5.0
+    /// 空闲静默多久发 ping（HQ 心跳间隔 15s）。
+    public static let idlePingSilenceSeconds = 15.0
+    /// pong 等待上限（HQ 流式 7s，空闲同口径）。
+    public static let pongTimeoutSeconds = 7.0
+
+    public private(set) var consecutiveMisses = 0
+
+    public init() {}
+
+    /// 任一入站帧到达：清零 miss 计数（静默时钟
+    /// 由调用方 lastInboundAt 同步刷新）。
+    public mutating func noteInboundFrame() {
+        consecutiveMisses = 0
+    }
+
+    /// pong 到达同入站帧：清零 miss 计数。
+    public mutating func notePong() {
+        consecutiveMisses = 0
+    }
+
+    /// 记一次 miss，返回是否已判死。静默未满
+    /// 45 秒或连 miss 未满 3 次都不判死。
+    @discardableResult
+    public mutating func noteMiss(silenceSeconds: Double) -> Bool {
+        consecutiveMisses += 1
+        return isDead(silenceSeconds: silenceSeconds)
+    }
+
+    public func isDead(silenceSeconds: Double) -> Bool {
+        silenceSeconds >= Self.silenceDeathSeconds
+            && consecutiveMisses >= Self.maxConsecutiveMisses
+    }
+
+    /// 当前静默是否该发 ping 探活。
+    public static func shouldPing(
+        silenceSeconds: Double, streaming: Bool
+    ) -> Bool {
+        silenceSeconds >= (streaming
+            ? streamingPingSilenceSeconds
+            : idlePingSilenceSeconds)
+    }
+}
+
+/// 路径变化触发重连防抖（2026-12-13 七件之2）：
+/// restored/replaced/verify 无 socket 三类路径
+/// 重连触发 15 秒至多一次，窗内多次合并——首个
+/// 立即触发，其余由调用方合并成窗末一次尾触发
+/// （nextAdmissibleAt），不许丢弃到停泊死等。
+/// 旧口径（仅 restored 防抖且 wasOffline 绕过、
+/// replaced 无防抖）整删。
+public struct GatewayPathRedialGate: Equatable, Sendable {
+    public static let windowSeconds = 15.0
+
+    public private(set) var lastRedialAt: Date?
+
+    public init() {}
+
+    /// 窗末时刻（尾触发排期用）；无在窗触发为 nil。
+    public var nextAdmissibleAt: Date? {
+        lastRedialAt?.addingTimeInterval(Self.windowSeconds)
+    }
+
+    /// 申请一次路径重连触发：窗外放行并记账，
+    /// 窗内拒绝（调用方合并尾触发）。
+    @discardableResult
+    public mutating func admit(now: Date) -> Bool {
+        if let last = lastRedialAt,
+           now.timeIntervalSince(last) < Self.windowSeconds {
+            return false
+        }
+        lastRedialAt = now
+        return true
+    }
+
+    public mutating func reset() {
+        lastRedialAt = nil
+    }
+}
+
+/// 就绪门拆分（2026-12-13 七件之3，照 HQ）：
+/// gateway.ready 帧到即 publish 就绪（hello 帧
+/// 已先行发出保首请求序），不等 hello 应答全套；
+/// hello 超时/失败只在同 socket 上重试、耗尽降级
+/// （回放转快照对账），绝不关连接。旧口径
+/// （hello 应答才 publish、10 秒硬超时杀 socket
+/// 进重连梯）整删。
+public enum GatewayHelloPolicy {
+    /// 单次 hello 应答等待上限（HQ 10s）。
+    public static let resultTimeoutSeconds = 10.0
+    /// 同 socket hello 总尝试数（首发 + 重试）。
+    public static let maxAttempts = 3
+
+    /// 第 attempt 次（1 起）失败后是否还重试。
+    public static func shouldRetry(afterAttempt attempt: Int) -> Bool {
+        attempt >= 1 && attempt < maxAttempts
+    }
+
+    /// 第 attempt 次失败后的重试间隔。
+    public static func retryDelaySeconds(afterAttempt attempt: Int) -> Double {
+        switch attempt {
+        case 1: return 2
+        default: return 5
+        }
+    }
+}
+
 // MARK: - 帧解析
 
 /// gateway.ready 首帧（零期实抓：method=event，
@@ -592,7 +711,8 @@ public enum GatewayBackgroundPolicy {
 // MARK: - 握手帧拼装
 
 /// 收到 Session Authority 的 gateway.ready 后，首个请求必须是
-/// client.hello。能力声明和回放水位随同一请求提交，成功后方可发送。
+/// client.hello。能力声明和回放水位随同一请求提交；hello 帧
+/// 发出即 publish 就绪，不等应答（GatewayHelloPolicy）。
 public enum GatewayHandshake {
     public static func capabilitiesParams(
         appVersion: String

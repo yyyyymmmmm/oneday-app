@@ -699,9 +699,14 @@ final class BusySendGatewayTests: XCTestCase {
             let outcome = await gateway.submit(storedSessionID: "s", submissionID: "k", text: "你好")
             guard case .unknown = outcome else { return XCTFail() }
         }
+        var readySignals = 0
+        gateway.onReady = { readySignals += 1 }
         XCTAssertTrue(gateway.acceptReady(try ready(true, true)))
         XCTAssertFalse(gateway.sendUnsupported)
-        XCTAssertFalse(gateway.isReady, "client.hello has not completed")
+        // 七件之3：ready 帧到即 publish，不等 hello 应答
+        XCTAssertTrue(gateway.isReady, "ready publishes before hello completes")
+        XCTAssertFalse(gateway.helloDegraded)
+        XCTAssertEqual(readySignals, 1)
     }
 
     func testLongStreamReplaysNewestThousandInOrderAcrossBufferCompaction() async {

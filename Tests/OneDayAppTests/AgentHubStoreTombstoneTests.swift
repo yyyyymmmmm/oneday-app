@@ -130,7 +130,11 @@ final class AgentHubStoreTombstoneTests: XCTestCase {
         XCTAssertFalse(gateway.retryNoticeDue)
     }
 
-    func testRapidNetworkRestoresWakeTheParkedSocketAndResetItsDeadline() async throws {
+    func testRapidNetworkRestoresCoalesceWithin15SecondPathGate() async throws {
+        // 七件之2：路径重连 15 秒至多一次。首个
+        // restored 立即唤醒停泊循环拨号；窗内第二次
+        // lost/restored 合并成窗末尾触发，不立即重拨
+        // （旧「窗内二次恢复立即重拨」口径作废）。
         let gateway = GatewaySyncClient()
         let config = try XCTUnwrap(ServerConfig(rawInput: "https://example.invalid"))
         gateway.handlePathChange(.lost)
@@ -140,20 +144,23 @@ final class AgentHubStoreTombstoneTests: XCTestCase {
             throw URLError(.cannotConnectToHost)
         }
         defer { gateway.stop() }
-        for count in 1...2 {
-            await Task.yield()
-            XCTAssertFalse(gateway.networkUp)
-            XCTAssertNil(gateway.nextRetryAt)
-            XCTAssertEqual(attempts, count - 1)
-            gateway.handlePathChange(.restored)
-            let timeout = ContinuousClock.now.advanced(by: .seconds(3))
-            while (attempts < count || gateway.nextRetryAt == nil) && ContinuousClock.now < timeout {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(attempts, count)
-            XCTAssertNotNil(gateway.nextRetryAt)
-            gateway.handlePathChange(.lost)
+        await Task.yield()
+        XCTAssertFalse(gateway.networkUp)
+        XCTAssertNil(gateway.nextRetryAt)
+        XCTAssertEqual(attempts, 0)
+        gateway.handlePathChange(.restored)
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while (attempts < 1 || gateway.nextRetryAt == nil) && ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNotNil(gateway.nextRetryAt)
+        gateway.handlePathChange(.lost)
+        XCTAssertNil(gateway.nextRetryAt)
+        gateway.handlePathChange(.restored)
+        XCTAssertTrue(gateway.networkUp)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(attempts, 1, "窗内第二次恢复只合并尾触发，不立即重拨")
         XCTAssertNil(gateway.nextRetryAt)
     }
 

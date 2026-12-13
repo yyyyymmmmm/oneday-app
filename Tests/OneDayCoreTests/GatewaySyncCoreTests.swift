@@ -134,6 +134,82 @@ final class GatewaySyncCoreTests: XCTestCase {
             .none)
     }
 
+    // MARK: - 七件之1-3 连接层（2026-12-13）
+
+    func testLivenessDeathNeeds45sSilenceAndThreeMisses() {
+        var tracker = GatewayLivenessTracker()
+        XCTAssertEqual(GatewayLivenessTracker.silenceDeathSeconds, 45)
+        XCTAssertEqual(GatewayLivenessTracker.maxConsecutiveMisses, 3)
+        // 单 miss 不判死，哪怕静默已满 45 秒
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 60))
+        XCTAssertEqual(tracker.consecutiveMisses, 1)
+        // 连 miss 2 次仍不判死
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 60))
+        // 后续入站帧清零计数
+        tracker.noteInboundFrame()
+        XCTAssertEqual(tracker.consecutiveMisses, 0)
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 60))
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 60))
+        // 第 3 连 miss + 静默满 45 秒才判死
+        XCTAssertTrue(tracker.noteMiss(silenceSeconds: 45))
+        // pong 同样清零
+        tracker.notePong()
+        XCTAssertEqual(tracker.consecutiveMisses, 0)
+        // 静默未满 45 秒，连 miss 3 次也不判死
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 44.9))
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 44.9))
+        XCTAssertFalse(tracker.noteMiss(silenceSeconds: 44.9))
+        XCTAssertFalse(tracker.isDead(silenceSeconds: 44.9))
+        XCTAssertTrue(tracker.isDead(silenceSeconds: 45))
+        // ping 节奏：流式静默 5 秒、空闲静默 15 秒
+        XCTAssertFalse(GatewayLivenessTracker.shouldPing(
+            silenceSeconds: 4.9, streaming: true))
+        XCTAssertTrue(GatewayLivenessTracker.shouldPing(
+            silenceSeconds: 5, streaming: true))
+        XCTAssertFalse(GatewayLivenessTracker.shouldPing(
+            silenceSeconds: 14.9, streaming: false))
+        XCTAssertTrue(GatewayLivenessTracker.shouldPing(
+            silenceSeconds: 15, streaming: false))
+        XCTAssertEqual(GatewayLivenessTracker.pongTimeoutSeconds, 7)
+    }
+
+    func testPathRedialGateCoalescesWithin15Seconds() {
+        var gate = GatewayPathRedialGate()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        XCTAssertNil(gate.nextAdmissibleAt)
+        // 首个触发立即放行
+        XCTAssertTrue(gate.admit(now: t0))
+        XCTAssertEqual(
+            gate.nextAdmissibleAt,
+            t0.addingTimeInterval(15))
+        // 窗内多次只合并、不重复放行
+        XCTAssertFalse(gate.admit(now: t0.addingTimeInterval(1)))
+        XCTAssertFalse(gate.admit(now: t0.addingTimeInterval(14.9)))
+        // 窗末尾触发放行并重新记账
+        XCTAssertTrue(gate.admit(now: t0.addingTimeInterval(15)))
+        XCTAssertFalse(gate.admit(now: t0.addingTimeInterval(29.9)))
+        XCTAssertTrue(gate.admit(now: t0.addingTimeInterval(30)))
+        // reset 后立即可触发（stop/切号）
+        gate.reset()
+        XCTAssertNil(gate.nextAdmissibleAt)
+        XCTAssertTrue(gate.admit(now: t0.addingTimeInterval(31)))
+        XCTAssertEqual(GatewayPathRedialGate.windowSeconds, 15)
+    }
+
+    func testHelloPolicyRetriesBoundedWithoutKillingSocket() {
+        XCTAssertEqual(GatewayHelloPolicy.resultTimeoutSeconds, 10)
+        XCTAssertEqual(GatewayHelloPolicy.maxAttempts, 3)
+        // 首发与第一次重试失败后还重试，第三次耗尽降级
+        XCTAssertTrue(GatewayHelloPolicy.shouldRetry(afterAttempt: 1))
+        XCTAssertTrue(GatewayHelloPolicy.shouldRetry(afterAttempt: 2))
+        XCTAssertFalse(GatewayHelloPolicy.shouldRetry(afterAttempt: 3))
+        XCTAssertFalse(GatewayHelloPolicy.shouldRetry(afterAttempt: 0))
+        XCTAssertEqual(
+            GatewayHelloPolicy.retryDelaySeconds(afterAttempt: 1), 2)
+        XCTAssertEqual(
+            GatewayHelloPolicy.retryDelaySeconds(afterAttempt: 2), 5)
+    }
+
     func testHelloCursorBudgetRecentEight() {
         var book = GatewayWatermarkBook()
         for i in 0..<20 {
