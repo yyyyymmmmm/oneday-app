@@ -158,6 +158,39 @@ final class BusySendGatewayTests: XCTestCase {
         XCTAssertNil(restored.runID)
     }
 
+    /// 保活直发：绑过零 resume——连发五轮只有首轮
+    /// session.resume，后四轮直接 prompt.submit 写帧。
+    func testBoundSessionSubmitsFiveRoundsWithSingleResume() async {
+        let gateway = GatewaySyncClient()
+        var resumes = 0
+        var submits = 0
+        gateway.rpcResponderOverride = { method, _ in
+            switch method {
+            case "session.resume":
+                resumes += 1
+                return .result(["session_id": "runtime",
+                                "stored_session_id": "stored"])
+            case "prompt.submit":
+                submits += 1
+                return .result(["submission_id": "s\(submits)",
+                                "admission_id": "a\(submits)",
+                                "status": "started"])
+            default:
+                XCTFail(method); return .unknown
+            }
+        }
+        for round in 1...5 {
+            let outcome = await gateway.submit(
+                storedSessionID: "stored",
+                submissionID: "s\(round)", text: "hi")
+            guard case .admission = outcome else {
+                return XCTFail("round \(round) not admitted")
+            }
+        }
+        XCTAssertEqual(resumes, 1)
+        XCTAssertEqual(submits, 5)
+    }
+
     func testWrongSubmissionOrAdmissionCannotConfirmDelivery() async {
         let gateway = GatewaySyncClient()
         gateway.rpcResponderOverride = { method, params in

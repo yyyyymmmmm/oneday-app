@@ -79,7 +79,7 @@ final class GatewaySyncCoreTests: XCTestCase {
         XCTAssertEqual(
             GatewayReconnectLadder.stableOpenSeconds, 5)
         XCTAssertEqual(
-            GatewayReconnectLadder.minRedialSeconds, 1)
+            GatewayReconnectLadder.minRedialSeconds, 0.2)
     }
 
     func testTicketTimeoutLadder() {

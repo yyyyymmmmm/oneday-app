@@ -1988,6 +1988,14 @@ struct ChatView: View {
         .onChange(of: firstConversation.threadID != nil && (!composerStore.text.isEmpty || !attachments.isEmpty)) { _, edited in
             if edited { firstConversation.dismissSuggestions() }
         }
+        // 打字预热（保活直发）：草稿由空变有字即确保
+        // 连接活着、会话绑好，恢复成本打字阶段付，
+        // 点发送零等待只写帧。
+        .onChange(of: composerStore.text.isEmpty) { wasEmpty, isEmpty in
+            if wasEmpty, !isEmpty {
+                appState.prewarmChatConnection(storedID: vaultStoredID)
+            }
+        }
         // §165（锚点包）：点达原对话的锚定行——枢纽记
         // 录行/通知回执置位 approvalAnchorRequest，本
         // 页消费：切线程（与抽屉切线同字段）→等条目

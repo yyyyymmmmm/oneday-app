@@ -514,6 +514,13 @@ final class AppState {
         }
     }
 
+    /// 打字预热：输入框有字确保连接活着会话绑好，
+    /// 发送只写帧（保活直发补充）。
+    func prewarmChatConnection(storedID: String?) {
+        startGatewaySyncIfNeeded()
+        gatewaySync.prewarm(storedSessionID: storedID)
+    }
+
     /// WS 票据单飞铸造：铸前先把 Keychain 会话
     /// cookie 回装 jar（冷启首票不吃 401），401 由
     /// performAdmin 走 refresh 重试一次（会话验证

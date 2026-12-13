@@ -139,6 +139,16 @@ final class GatewaySyncClient {
         }
     }
     private var attached: [String: AttachedSession] = [:]
+    /// runtime 绑定缓存常驻（保活直发之2，照 HQ）：
+    /// 绑过一次的 stored→runtime 映射跨断连保留，
+    /// 重连后 submit 直接写帧、resume 异步补订阅，
+    /// 不再每轮 resume 挡首投。只在 stop（切号/登出）
+    /// 与服务端明确 not_found 时摘除。
+    private var runtimeBindings: [String: AttachedSession] = [:]
+    private func rememberBinding(_ session: AttachedSession) {
+        attached[session.storedID] = session
+        runtimeBindings[session.storedID] = session
+    }
     @ObservationIgnored private var openingSessions: [String: (UUID, Task<AttachOutcome, Never>)] = [:]
 
     private func discardSessionBindings() {
@@ -372,6 +382,7 @@ final class GatewaySyncClient {
         dialStartedAt = nil
         backgroundClosed = false
         discardSessionBindings()
+        runtimeBindings.removeAll()
         // 切号/切实例隔离：上一实例的事件缓冲不许
         // 带进新连接——存量 id 同形（oneday-main-*）
         // 时旧帧会被回放进新账号的轮次
@@ -427,6 +438,31 @@ final class GatewaySyncClient {
         }
     }
 
+    /// 打字预热（保活直发补充）：输入框有字即确保
+    /// 连接活着、会话绑好，恢复成本在打字阶段付，
+    /// 点发送只写帧。幂等单飞：已就绪且已绑零动作；
+    /// 未就绪踢快拨，就绪后 attachOutcome 单飞 resume。
+    func prewarm(storedSessionID: String?) {
+        guard loopTask != nil, !sendUnsupported else { return }
+        if isReady {
+            if let storedSessionID, attached[storedSessionID] == nil {
+                Task { [weak self] in
+                    _ = await self?.attachOutcome(
+                        storedSessionID: storedSessionID)
+                }
+            }
+            return
+        }
+        callerWantsSocket()
+        guard let storedSessionID else { return }
+        Task { [weak self] in
+            guard let self, await self.waitReady(seconds: 30)
+            else { return }
+            _ = await self.attachOutcome(
+                storedSessionID: storedSessionID)
+        }
+    }
+
     private func expireReadyWaiter(_ id: UUID) {
         readyWaiters.removeValue(forKey: id)?
             .resume(returning: isReady)
@@ -478,15 +514,15 @@ final class GatewaySyncClient {
     }
 
     /// 有调用方在等 socket（抄 HQ callerWantsSocket）：
-    /// 退避中提前拨，至多每 5 秒一次，忙屏不许把
-    /// 网关故障打成每秒一记票据请求。
+    /// 退避中提前拨，快拨下限 200ms（保活直发之5），
+    /// 单连接复用防风暴，不再固定 5 秒节流垫高恢复。
     private func callerWantsSocket() {
         guard loopTask != nil, !isReady,
               !backgroundClosed, networkUp else { return }
         if socket != nil { return }
         let now = Date()
         if let last = lastCallerDialAt,
-           now.timeIntervalSince(last) < 5 { return }
+           now.timeIntervalSince(last) < GatewayReconnectLadder.minRedialSeconds { return }
         lastCallerDialAt = now
         recordReconnect(trigger: .callerWantsSocket)
         wakeLoop()
@@ -621,6 +657,16 @@ final class GatewaySyncClient {
         case .replaced:
             networkUp = true
             guard admitPathRedial() else { return }
+            // 保活直发之1：健康常驻连接不许因路径变化
+            // 主动关（轮次间 code1000/1001 自关根源）；
+            // 先 ping 验活，判死门（静默45+连miss3）
+            // 定案才关。无健康 socket 才换拨。
+            if isReady, isConnected, let socket {
+                verifyConnection(
+                    socket,
+                    timeout: GatewayLivenessTracker.pongTimeoutSeconds)
+                return
+            }
             if everReady { attempt = 0 }
             abandonDial(trigger: .pathReplaced)
         case .verify:
@@ -984,21 +1030,16 @@ final class GatewaySyncClient {
         isConnected = true
         Self.log.info(
             "gateway.hello instance=\(instanceID, privacy: .public)")
-        try await task.send(.string(helloFrame))
-        guard socket === task, epoch == dialEpoch,
-              !Task.isCancelled else {
-            throw URLError(.cancelled)
-        }
-        // 就绪门拆分（七件之3）：hello 帧已上 socket
-        // 即 publish 就绪，不等 hello 应答全套；应答
-        // 在 helloTask 里异步收，超时/失败只同
-        // socket 重试/降级，绝不杀连接。旧口径
-        // （等满 hello 才 publish、10 秒硬超时抛错
-        // 进重连梯）整删。
+        // 保活直发之3（照 HQ）：ready 同栈 publish，
+        // hello fire-and-forget 异步发+收，replay 不挡
+        // 首投；hello 失败只同 socket 重试/降级，
+        // 绝不杀连接。旧口径（hello 帧上 socket 才
+        // publish）整删。
         acceptReady(ready)
         helloTask = Task { [weak self] in
             await self?.runHello(
-                firstID: helloID, ready: ready,
+                firstID: helloID, firstFrame: helloFrame,
+                ready: ready,
                 task: task, epoch: epoch,
                 instanceID: instanceID)
         }
@@ -1014,12 +1055,21 @@ final class GatewaySyncClient {
     /// 连接、不撤就绪。socket 已换代/任务取消即停，
     /// 不污染新连接的降级标记。
     private func runHello(
-        firstID: Int, ready: GatewayReadyFrame,
+        firstID: Int, firstFrame: String,
+        ready: GatewayReadyFrame,
         task: URLSessionWebSocketTask, epoch: Int,
         instanceID: String
     ) async {
         var attempt = 1
         var helloID = firstID
+        do {
+            try await task.send(.string(firstFrame))
+        } catch {
+            if socket === task { helloDegraded = true }
+            return
+        }
+        guard socket === task, epoch == dialEpoch,
+              !Task.isCancelled else { return }
         while true {
             let box = await awaitResult(
                 id: helloID,
@@ -1645,7 +1695,7 @@ final class GatewaySyncClient {
             isLocalChat: Self.isLocalChatSnapshot(r),
             hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot),
             defaultModel: Self.confirmedModel(r))
-        attached[storedSessionID] = session
+        rememberBinding(session)
         restoreVaultPrompts(r, session: session, prior: prior)
         onPromptSnapshot?(storedSessionID, snapshot)
         return .attached(session)
@@ -1792,7 +1842,7 @@ final class GatewaySyncClient {
             isLocalChat: Self.isLocalChatSnapshot(r),
             hasActivitySnapshot: Self.hasActivitySnapshot(r, snapshot),
             defaultModel: Self.confirmedModel(r))
-        attached[storedID] = session
+        rememberBinding(session)
         restoreVaultPrompts(r, session: session)
         return session
     }
@@ -1822,8 +1872,72 @@ final class GatewaySyncClient {
         attachments: [CanonicalAttachment] = [],
         beforeWrite: (@MainActor () -> Bool)? = nil
     ) async -> SubmitOutcome {
+        // 保活直发之2/3：绑过零 resume——绑定缓存命中
+        // 直接写帧，resume 异步补订阅不挡首投；只有
+        // 从未绑过才串行 attach。直发被明确拒绝
+        // （未订阅/会话回收，证明未受理）才 resume 后
+        // 同 submission_id 重投一次，幂等兜底不双投。
+        if let cached = runtimeBindings[storedSessionID],
+           isReady || rpcResponderOverride != nil {
+            let resumeTask: Task<AttachOutcome, Never>? =
+                attached[storedSessionID] == nil
+                ? Task { [weak self] in
+                    await self?.attachOutcome(
+                        storedSessionID: storedSessionID)
+                        ?? .unknown
+                  }
+                : nil
+            let first = await submitFrame(
+                session: cached, storedSessionID: storedSessionID,
+                submissionID: submissionID, text: text,
+                apiText: apiText, model: model,
+                provider: provider, queued: queued,
+                attachments: attachments,
+                beforeWrite: beforeWrite)
+            if case .refused(let refusal) = first,
+               ["permission_denied", "4007", "4001",
+                "session_not_found", "not_found"]
+                .contains(refusal.code) {
+                let resumed: AttachedSession?
+                if let resumeTask {
+                    if case .attached(let s) = await resumeTask.value {
+                        resumed = s
+                    } else { resumed = nil }
+                } else {
+                    resumed = await attach(
+                        storedSessionID: storedSessionID)
+                }
+                guard let resumed else { return first }
+                return await submitFrame(
+                    session: resumed,
+                    storedSessionID: storedSessionID,
+                    submissionID: submissionID, text: text,
+                    apiText: apiText, model: model,
+                    provider: provider, queued: queued,
+                    attachments: attachments,
+                    beforeWrite: beforeWrite)
+            }
+            return first
+        }
         guard let session = await attach(storedSessionID: storedSessionID)
         else { return .unknown }
+        return await submitFrame(
+            session: session, storedSessionID: storedSessionID,
+            submissionID: submissionID, text: text,
+            apiText: apiText, model: model,
+            provider: provider, queued: queued,
+            attachments: attachments,
+            beforeWrite: beforeWrite)
+    }
+
+    private func submitFrame(
+        session: AttachedSession, storedSessionID: String,
+        submissionID: String, text: String,
+        apiText: String?, model: String?,
+        provider: String?, queued: Bool,
+        attachments: [CanonicalAttachment],
+        beforeWrite: (@MainActor () -> Bool)?
+    ) async -> SubmitOutcome {
         let params = CanonicalWire.params(
             .submit, sessionID: session.runtimeID,
             submissionID: submissionID, text: text,
@@ -1841,13 +1955,15 @@ final class GatewaySyncClient {
             else { return .unknown }
             if let generation = admission.generation {
                 attached[storedSessionID]?.generation = generation
+                runtimeBindings[storedSessionID]?.generation = generation
             }
             return .admission(admission)
         case .refused(let refusal):
-            // 会话已被回收：摘订阅缓存，调用方同键重投时重挂
+            // 会话已被回收：摘订阅与绑定缓存，同键重投时重挂
             if ["4007", "4001", "session_not_found", "not_found"].contains(refusal.code) {
                 vaultPrompts.invalidate(storedID: storedSessionID)
                 attached[storedSessionID] = nil
+                runtimeBindings[storedSessionID] = nil
             }
             return .refused(refusal)
         case .unknown:

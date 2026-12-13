@@ -20,9 +20,10 @@ public enum GatewayReconnectLadder {
     /// 接上即死的继续爬梯防打爆服务器（2026-12-12
     /// 重连治本：旧口径 attempt 永不重置、封顶永久化）。
     public static let stableOpenSeconds = 5.0
-    /// HQ minRedialSeconds：上次拨号失败后至少隔
-    /// 1 秒再拨，防忙屏/风暴打爆票据口。
-    public static let minRedialSeconds = 1.0
+    /// HQ 快拨下限：上次拨号失败后至少隔 200ms
+    /// 再拨（退避 base0.3/上限15/全抖动不变），
+    /// 恢复成本不许被固定 1 秒地板垫高。
+    public static let minRedialSeconds = 0.2
     /// HQ ticketTimeout 阶梯（连超时才升档）。
     public static func ticketTimeoutSeconds(
         afterTimeouts count: Int
