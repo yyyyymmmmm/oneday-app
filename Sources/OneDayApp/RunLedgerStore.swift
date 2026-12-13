@@ -243,11 +243,13 @@ final class RunLedgerStore {
             defaults.set(try? JSONEncoder().encode(snapshot), forKey: Key.entries)
             return
         }
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .utility) { [weak self, snapshot, generation] in
             try? await Task.sleep(for: .milliseconds(50))
-            let current = await MainActor.run { self?.persistGeneration }
-            guard current == generation else { return }
-            defaults.set(try? JSONEncoder().encode(snapshot), forKey: Key.entries)
+            let data = try? JSONEncoder().encode(snapshot)
+            await MainActor.run {
+                guard let self, self.persistGeneration == generation else { return }
+                self.defaults?.set(data, forKey: Key.entries)
+            }
         }
     }
 }
